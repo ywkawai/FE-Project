@@ -50,7 +50,7 @@ CFLAGS_DEBUG = -O0
 
 FFLAGS_OPENMP = -mp -llapack -lblas
 
-NVIDIA_GPU_COMPATIBILITY ?= 80
+NVIDIA_GPU_COMPATIBILITY ?= 90
 FFLAGS_OPENACC = -gpu=lineinfo -gpu=cc$(NVIDIA_GPU_COMPATIBILITY) -acc -cuda -Minfo=accel -cudalib=cusparse,nvtx -DUSE_CUDALIB -DGPU_AWARE_MPI -llapack -lblas
 #FFLAGS_OPENACC = -acc -ta=tesla,cuda8.0,cc60 -Mcuda -Minfo=accel
 
@@ -96,4 +96,4 @@ INSTALL = install
 AR      = ar
 ARFLAGS = r
 RANLIB  = ranlib
-JOBSUB  = sh
+JOBSUB  = qsub
