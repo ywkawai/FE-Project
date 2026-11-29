@@ -1,114 +1,119 @@
-# Documentation for Installation 
+# Installation Guide
 
-## Dependency & Environment
+## Requirements
 
-This FE library requires the following software and libraries:
+The FE library requires the following software and libraries:
 - Fortran compiler supporting Fortran 2008
 - MPI library
 - LAPACK
 - NetCDF
-- SCALE library (https://scale.riken.jp)
+- [SCALE library](https://scale.riken.jp)
 
-For visualization, a Python environment with several Python libraries, such as Xarray and netCDF4, is required.
-Note that Matplotlib version 3.8 or later is assumed.
+Visualization scripts require a Python environment with several libraries, such as Xarray and netCDF4.
+Matplotlib 3.8 or later is assumed.
 
-We have confirmed that our codes can be built successfully in the following environments:
-- Ubuntu 24.04 LTS (with GNU compiler)
+### Tested environments
+
+The code has been built successfully in the following environments:
+- Ubuntu 24.04 LTS (GNU compiler)
   - GNU Fortran 13.2.0
   - Open MPI 4.1.6
   - LAPACK 3.12.0
   - NetCDF 4.9.2
   - SCALE library 5.5.5
-- Ubuntu 22.04 LTS (with Intel oneAPI HPC Toolkit 2025.0)
-  - Intel® Fortran Compiler
-  - Intel MPI Library
-  - Intel oneAPI Math Kernel Library
-  - NetCDF 4.8.0
-  - SCALE library develop version
-- Ubuntu 22.04 LTS (with GNU compiler)
+- Ubuntu 22.04 LTS (GNU compiler)
   - GNU Fortran 11.4.0
   - Open MPI 4.1.2
   - LAPACK 3.10.0
   - NetCDF 4.8.1
   - SCALE library 5.5.5
-- Ubuntu 22.04 LTS (with NVIDIA HPC SDK 26.1 for OpenACC/GPU execution)
+- Ubuntu 22.04 LTS (Intel oneAPI HPC Toolkit 2025.0)
+  - Intel Fortran Compiler
+  - Intel MPI Library
+  - Intel oneAPI Math Kernel Library
+  - NetCDF 4.8.0
+  - SCALE library (develop version)
+- Ubuntu 22.04 LTS (NVIDIA HPC SDK 26.1, for OpenACC/GPU execution)
   - NVIDIA Fortran compiler (nvfortran)
   - NVIDIA Performance Libraries (NVPL)
   - CUDA-aware Open MPI, or another MPI library compatible with nvfortran
   - NetCDF 4.8.1
+  - SCALE library (develop version)
 - macOS Tahoe
   - GNU Fortran 15.2.0
   - Open MPI 5.0.8
   - LAPACK 3.12.0
   - NetCDF 4.9.3
-  - SCALE library develop version
+  - SCALE library (develop version)
 
-Our codes have also been verified on Fugaku and Odyssey with Fujitsu compilers.
+The code has also been tested on Fugaku and Odyssey (Fujitsu compilers)
+and on Miyabi-G (NVIDIA HPC SDK, GPU execution).
 
-## Build FE-library
+## Building the FE library
 
-1. Preparation
-  - Set the SCALE_FE_SYS environment variable. See the sysdep directory for available system-dependent settings.
+1. Set the environment variables.
 
-    `% export SCALE_FE_SYS=MacOSX-gnu-ompi`   (for example)
+   - `SCALE_FE_SYS`: the name of the system-dependent settings.
+     Available settings are listed as `Makedef.*` files in the [sysdep](sysdep/) directory
+     (e.g., `Linux64-gnu-ompi`, `Linux64-intel-impi`, `Linux64-nvidia`, `MacOSX-gnu-ompi`, `FUGAKU`, `Odyssey`, `Miyabi-g`).
+     ```sh
+     export SCALE_FE_SYS=MacOSX-gnu-ompi
+     ```
+   - `SCALE`: the directory containing the SCALE library.
+     ```sh
+     export SCALE=$HOME/workspace/scale-5.5.5
+     ```
+   - `NETCDF`: the directory containing the NetCDF library (if necessary).
+     ```sh
+     export NETCDF=/ap/netcdf4-fortran/4.7.3
+     ```
+   - `SCALE_DEVELOP`: set to `T` if a development version of the SCALE library is used.
+     ```sh
+     export SCALE_DEVELOP=T
+     ```
 
-  - Set the directory that contains SCALE library.
-
-    `% export SCALE="~/workspace/scale-5.5.5/"`   (for example)
-
-  - To enable thread parallelization with OpenMP, set the following variable:
-    `% export SCALE_ENABLE_OPENMP=T`
-
-  - Set the directory that contains the NetCDF library, if necessary.
-
-    `% export NETCDF="/ap/netcdf4-fortran/4.7.3/"`   (for example)
-
-  - If a development version of the SCALE library is used, set the following variable:
-
-    `% export SCALE_DEVELOP=T`
-
+   See [Compilation switches](#compilation-switches) for optional settings such as OpenMP and OpenACC.
 
 2. Build the library in the FElib source directory.
+   ```sh
+   cd <rootdir>/FElib/src
+   make
+   ```
 
-    `% cd rootdir/FElib/src/`
+## Compiling and running sample programs
 
-    `% make`
+For example, for `sample/advect1d`:
+```sh
+cd <rootdir>/sample/advect1d
+make
+make run
+```
 
-## Compile and Run Simple Sample Programs
+## Compiling and running atmospheric models
 
-For example, in the case of sample/advect1d, 
- 
-  `% cd rootdir/sample/advect1d/`
+To build the 3D nonhydrostatic atmospheric model (SCALE-DG) and run an idealized test case,
+such as the density current case:
+```sh
+cd <rootdir>/model/atm_nonhydro3d/test/case/density_current
+make
+make run
+```
 
-  `% make`
+To visualize the results with the Python scripts in the `visualize` directory, run:
+```sh
+make vis
+```
 
-  `% make run`
+## Compilation switches
 
+The following switches are set as environment variables and are enabled only when the value is `T`:
+```sh
+export OPTION_NAME=T
+```
 
-## Compile and Run Atmospheric Models
-
- To build the three-dimensional nonhydrostatic atmospheric model (SCALE-DG) and conduct an idealized test case, such as the density-current case, run the following commands:
- 
-  `% cd rootdir/model/atm_nonhydro3d/test/case/density_current`
-
-  `% make`
-
-  `% make run`
-
- The visualize directory includes several scripts using Python libraries.
- To visualize the simulation results using these scripts, run:
-
-  `% make vis`
-
-## Switches for Compilation
-
-The following options are available as environment variables:
-
-  `% export OPTION_NAME=T`
-
-Switch options are activated only when the value is set to T.
-
-- SCALE_ENABLE_OPENMP   : Enable thread parallelization with OpenMP
-- SCALE_ENABLE_OPENACC  : Enable OpenACC directives for GPU execution in supported programs and components (experimental)
-- SCALE_IGNORE_SRCDEP   : Ignore source dependency during compilation
- 
+- `SCALE_ENABLE_OPENMP`: enable thread parallelization with OpenMP
+- `SCALE_ENABLE_OPENACC`: enable OpenACC directives for GPU execution in supported programs and components (experimental)
+- `SCALE_DEBUG`: build with debug options
+- `SCALE_QUICKDEBUG`: build with optimization plus lightweight debug options (e.g., bounds checking)
+- `SCALE_USE_AGGRESSIVEOPT`: add aggressive optimization options defined in the `Makedef` file
+- `SCALE_IGNORE_SRCDEP`: ignore source dependencies during compilation
