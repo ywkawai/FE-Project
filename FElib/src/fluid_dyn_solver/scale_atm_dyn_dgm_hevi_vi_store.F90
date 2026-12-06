@@ -104,7 +104,6 @@ module scale_atm_dyn_dgm_hevi_vi_store
 
   !> Store of the quantities reused by the vertical implicit solver for all local meshes
   type, public :: AtmDynDGM_HEVI_vi_store
-    logical :: reuse_lu_flag = .false.  ! = VI_reuse_lu_flag
     type(vi_step_store_lc), allocatable :: step_store_list(:) 
     type(vi_geom_lc), allocatable :: geom_list(:)
   contains
@@ -112,7 +111,6 @@ module scale_atm_dyn_dgm_hevi_vi_store
     procedure :: Final => AtmDynDGM_HEVI_vi_store_Final
     procedure :: Get_store_lc => AtmDynDGM_HEVI_vi_get_store_lc
     procedure :: Get_geom_lc => AtmDynDGM_HEVI_vi_get_geom_lc
-    procedure :: Alloc => AtmDynDGM_HEVI_vi_store_alloc
     procedure :: Release => AtmDynDGM_HEVI_vi_store_release
   end type AtmDynDGM_HEVI_vi_store
 
@@ -162,8 +160,6 @@ contains
     endif
     LOG_NML(PARAM_ATMOS_DYN_HEVI_VI_SOLVER)
 
-    this%reuse_lu_flag = VI_reuse_lu_flag
-
     allocate( this%step_store_list(mesh%LOCAL_MESH_NUM) )
     do n=1, mesh%LOCAL_MESH_NUM
       this%step_store_list(n)%var3%reuse_enabled = VI_reuse_lu_flag
@@ -193,31 +189,6 @@ contains
     end if
     return
   end subroutine AtmDynDGM_HEVI_vi_store_Final
-
-  !> alloc
-  subroutine AtmDynDGM_HEVI_vi_store_alloc( this, mesh, im, jm )
-    implicit none
-    class(AtmDynDGM_HEVI_vi_store), intent(inout) :: this
-    class(MeshBase3D), intent(in), target :: mesh
-    integer, intent(in) :: im, jm
-
-    class(LocalMesh3D), pointer :: lmesh
-    class(ElementBase3D), pointer :: refElem3D
-
-    integer :: n
-    !---------------------------------------------------------
-
-    do n=1, mesh%LOCAL_MESH_NUM
-      lmesh => mesh%lcmesh_list(n)
-      refElem3D => lmesh%refElem3D
-      
-      call this%step_store_list(n)%var3%alloc( lmesh, refElem3D, im, jm )
-      call this%step_store_list(n)%uv%alloc( lmesh, refElem3D, im, jm )
-      if ( .not. allocated(this%step_store_list(n)%alph%alph) ) &
-        allocate( this%step_store_list(n)%alph%alph(refElem3D%NfpTot,lmesh%Ne) )
-    end do
-    return
-  end subroutine AtmDynDGM_HEVI_vi_store_alloc
 
   !> release
   subroutine AtmDynDGM_HEVI_vi_store_release( this )

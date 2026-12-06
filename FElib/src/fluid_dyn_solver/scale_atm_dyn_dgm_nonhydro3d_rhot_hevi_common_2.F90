@@ -15,8 +15,6 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   !++ Used modules
   !
   use scale_precision
-  use scale_io
-  use scale_prc
   use scale_prof
   use scale_const, only: &
     GRAV => CONST_GRAV,  &
@@ -56,11 +54,9 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   !
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd
 
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv
 
   !-----------------------------------------------------------------------------
   !
@@ -68,6 +64,8 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   !
   !-------------------
 
+  private :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd
+  private :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv
   private :: vi_cal_del_flux_dyn
   private :: vi_cal_del_flux_dyn_uv
 
