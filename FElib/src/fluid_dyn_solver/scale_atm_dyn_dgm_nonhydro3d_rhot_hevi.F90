@@ -78,15 +78,12 @@ contains
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_Init( mesh )
     use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common, only: &
       atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init
-    use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2, only: &
-      vi_solver_Init => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init
     implicit none
     class(MeshBase3D), intent(in) :: mesh
     !--------------------------------------------
 
     call atm_dyn_dgm_nonhydro3d_common_Init( mesh )
     call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init()
-    call vi_solver_Init()
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_Init
@@ -95,12 +92,9 @@ contains
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_Final()
     use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common, only: &
       atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
-    use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2, only: &
-      vi_solver_Final => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
     implicit none
     !--------------------------------------------
 
-    call vi_solver_Final()
     call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final()
     call atm_dyn_dgm_nonhydro3d_common_Final()
 
@@ -323,8 +317,7 @@ contains
       vi_eval_Ax => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax,       &
       vi_eval_Ax_uv => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv, &
       vi_solve => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve,           &
-      vi_solve_uv => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv,     &
-      vi_lu_reusable => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_lu_reusable
+      vi_solve_uv => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv
 
     implicit none
 
@@ -387,7 +380,7 @@ contains
     vmapP  => geom%vmapP
     GsqrtV => geom%GsqrtV
 
-    ! quantities stored within a step for the reuse in the later calls (see VI_reuse_lu_flag)
+    ! quantities stored within a step for the reuse in the later calls (if VI_reuse_lu_flag)
     store => vi_store%Get_store_lc( lmesh%lcdomID )
 
     call atm_dyn_dgm_hevi_common_linalgebra_get_param( im, jm, & ! (out)
@@ -444,28 +437,17 @@ contains
         !----
 
         call PROF_rapstart( 'hevi_cal_vi_ax', 3)
-        if ( vi_lu_reusable( store%var3, elem, im, impl_fac ) ) then
-          ! The stored LU factors are used in vi_solve: the matrix inputs are not needed
-          call vi_eval_Ax( &
-            DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out) 
-            alph(:,:),                                                   & ! (in)
-            PROG_VARS, DDENS_, MOMZ_, DRHOT_,                            & ! (in)
-            DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
-            impl_fac, lmesh, elem, vmapM, vmapP,                         & ! (in)
-            element3D_operation,                                         & ! (in)
-            im, jm,                                                      & ! (in)
-            b                                                            ) ! (out)
-        else
-          call vi_eval_Ax( &
-            DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out) 
-            alph(:,:),                                                   & ! (in)
-            PROG_VARS, DDENS_, MOMZ_, DRHOT_,                            & ! (in)
-            DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
-            impl_fac, lmesh, elem, vmapM, vmapP,                         & ! (in)
-            element3D_operation,                                         & ! (in)
-            im, jm,                                                      & ! (in)
-            b, WT, POT, DPDRHOT                                          ) ! (out)
-        end if
+        ! If the stored LU factors are used in vi_solve, the matrix inputs are not needed
+        call vi_eval_Ax( &
+          DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out) 
+          alph(:,:),                                                   & ! (in)
+          PROG_VARS, DDENS_, MOMZ_, DRHOT_,                            & ! (in)
+          DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
+          impl_fac, lmesh, elem, vmapM, vmapP,                         & ! (in)
+          element3D_operation,                                         & ! (in)
+          im, jm,                                                      & ! (in)
+          b, WT, POT, DPDRHOT,                                         & ! (out)
+          cal_mat=.not. store%var3%reusable( impl_fac )                ) ! (in)
         call PROF_rapend( 'hevi_cal_vi_ax', 3)
 
         call vi_solve( PROG_VARS,                                      & ! (inout)

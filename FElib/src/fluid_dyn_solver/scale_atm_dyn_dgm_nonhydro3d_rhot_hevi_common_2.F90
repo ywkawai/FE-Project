@@ -54,9 +54,6 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   !
   !++ Public procedures
   !
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
-  
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd
@@ -65,30 +62,6 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv
 
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_lu_reusable
-
-  !-----------------------------------------------------------------------------
-  !
-  !++ Public parameters & variables
-  !
-  !> Reuse the LU factors of the vertical implicit system within a time step.
-  !! The matrix depends only on the linearization point q^n (fixed within a step) and on
-  !! the implicit factor (the diagonal coefficient of the implicit RK part times dt). The
-  !! factors computed at the first implicit solve of a step are kept, and the later solves
-  !! of the step with the same implicit factor only do the substitutions.
-  !! The factors are allocated in the first implicit solve of each step and deallocated
-  !! at the end of the step (see scale_atm_dyn_dgm_hevi_vi_store).
-  !! Note: with terrain (GI3 /= 0), the matrix also depends on the horizontal momentum
-  !! updated by the uv solve of each stage, so that the reuse approximates the matrix.
-  !! The LU factors of the uv system are also reused in the same manner; the uv matrix
-  !! depends only on q^n, GsqrtV and the implicit factor, so that its reuse is exact.
-  !! The penalty coefficient alpha of the vertical numerical flux, which depends only on q^n,
-  !! is also computed only once per step (atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv).
-  !! Used only with the fused solver (atm_dyn_dgm_hevi_common_linalgebra_use_block_var3)
-  !! and the specialized uv kernel (atm_dyn_dgm_hevi_common_linalgebra_use_block_uv).
-  !! Set by the namelist PARAM_ATMOS_DYN_HEVI_VI_SOLVER.
-  logical, public :: VI_reuse_lu_flag = .false.
-  
   !-----------------------------------------------------------------------------
   !
   !++ Private procedures & variables
@@ -100,54 +73,6 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
 
 contains
   !------------------------------------------------
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init()
-    implicit none
-
-    namelist / PARAM_ATMOS_DYN_HEVI_VI_SOLVER / &
-      VI_reuse_lu_flag
-
-    integer :: ierr
-    !---------------------------------------------------------
-
-    !--- read namelist
-    rewind(IO_FID_CONF)
-    read(IO_FID_CONF,nml=PARAM_ATMOS_DYN_HEVI_VI_SOLVER,iostat=ierr)
-    if( ierr < 0 ) then !--- missing
-      LOG_INFO("ATMOS_DYN_nonhydro3d_rhot_hevi_common_2_setup",*) 'Not found namelist. Default used.'
-    elseif( ierr > 0 ) then !--- fatal error
-      LOG_ERROR("ATMOS_DYN_nonhydro3d_rhot_hevi_common_2_setup",*) 'Not appropriate names in namelist PARAM_ATMOS_DYN_HEVI_VI_SOLVER. Check!'
-      call PRC_abort
-    endif
-    LOG_NML(PARAM_ATMOS_DYN_HEVI_VI_SOLVER)
-    return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init
-
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
-    implicit none
-    !---------------------------------------------------------
-    return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
-
-
-  !> Whether the next call of atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve with impl_fac
-  !! will only do the substitutions with the LU factors stored in this step (see
-  !! VI_reuse_lu_flag). If so, the inputs of the matrix construction (WT, POT, DPDRHOT)
-  !! are not used and atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax can skip them.
-  function atm_dyn_dgm_nonhydro3d_rhot_hevi_common_lu_reusable( lu, elem, im, impl_fac ) result(flag)
-    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
-      linkernel_use_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_use_block_var3
-    implicit none
-    class(vi_lu_var3), intent(in) :: lu   !< Stored LU factors of the var3 system for this local mesh
-    class(ElementBase3D), intent(in) :: elem
-    integer, intent(in) :: im
-    real(RP), intent(in) :: impl_fac
-    logical :: flag
-    !---------------------------------------------------------
-    flag = VI_reuse_lu_flag .and. linkernel_use_block_var3( elem%Nnode_v, im )
-    if ( flag ) flag = lu%reusable( impl_fac )
-    return
-  end function atm_dyn_dgm_nonhydro3d_rhot_hevi_common_lu_reusable
-
 
 !OCL SERIAL  
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax( &
@@ -163,7 +88,8 @@ contains
     element3D_operation,                                     & ! (in)
     im, jm,                                                  & ! (in)
     b,                                                       & ! (out)
-    WT, POT, DPDRHOT                                         ) ! (out)
+    WT, POT, DPDRHOT,                                        & ! (out)
+    cal_mat                                                  ) ! (in)
 
     implicit none
 
@@ -193,6 +119,7 @@ contains
     real(RP), intent(out), optional :: WT(im,elem%Nnode_v,jm,lmesh%Ne)
     real(RP), intent(out), optional :: POT(im,elem%Nnode_v,jm,lmesh%Ne)
     real(RP), intent(out), optional :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne)
+    logical, intent(in), optional :: cal_mat  !< Whether WT, POT and DPDRHOT are computed (default: .true.)
 
     real(RP) :: Flux(elem%Np,3), DFlux(elem%Np,2,3)
     real(RP) :: del_flux(elem%NfpTot,PRGVAR_NUM,lmesh%Ne)
@@ -225,8 +152,9 @@ contains
       flag_cal_b = .false.
     end if
     ! The inputs of the matrix construction are computed only if they are requested
-    ! (they are not needed when the stored LU factors are reused; see VI_reuse_lu_flag)
+    ! (they are not needed when the stored LU factors are reused in the solve)
     flag_cal_mat = present(WT) .and. present(POT) .and. present(DPDRHOT)
+    if ( present(cal_mat) ) flag_cal_mat = flag_cal_mat .and. cal_mat
 
     call vi_cal_del_flux_dyn( del_flux, & ! (out)
       alph, PROG_VARS,                                                          & ! (in)
@@ -366,7 +294,7 @@ contains
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
-    class(vi_lu_var3), intent(inout) :: lu   !< Stored LU factors of the var3 system for this local mesh (used with VI_reuse_lu_flag)
+    class(vi_lu_var3), intent(inout) :: lu   !< Stored LU factors of the var3 system for this local mesh (reused if lu%reuse_enabled)
     integer, intent(in) :: im
     integer, intent(in) :: jm
     real(RP), intent(inout) :: PROG_VARS (elem%Nnode_h1D**2,elem%Nnode_v,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
@@ -406,21 +334,19 @@ contains
       Id(pv,pv) = 1.0_RP
     end do
 
-    if ( linkernel_use_block_var3( elem%Nnode_v, im ) ) then
-      if ( VI_reuse_lu_flag ) then
-        if ( lu%reusable( impl_fac ) ) then
-          ! Substitutions only, with the LU factors stored at the first solve of this step
-          call vi_solve_reuse( b,                                    & ! (inout)
-            lu%A, lu%ipiv, lu%L, lu%G, lmesh, elem, im, jm           ) ! (in)
-        else
-          ! Fused solve, keeping the LU factors for the later solves of this step
-          call lu%alloc( lmesh, elem, im, jm )
-          call vi_solve_fused( b, lu%G,                                & ! (inout)
-            WT, POT, DPDRHOT, alph, GsqrtV, lmesh%normal_fn(:,:,3),    & ! (in)
-            Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm, & ! (in)
-            Ast=lu%A, Lst=lu%L, ipivst=lu%ipiv                         ) ! (out)
-          call lu%set_valid( impl_fac )
-        end if
+    if ( lu%reusable( impl_fac ) ) then
+      ! Substitutions only, with the LU factors stored at the first solve of this step
+      call vi_solve_reuse( b,                                        & ! (inout)
+        lu%A, lu%ipiv, lu%L, lu%G, lmesh, elem, im, jm               ) ! (in)
+    else if ( linkernel_use_block_var3( elem%Nnode_v, im ) ) then
+      if ( lu%reuse_enabled ) then
+        ! Fused solve, keeping the LU factors for the later solves of this step
+        call lu%alloc( lmesh, elem, im, jm )
+        call vi_solve_fused( b, lu%G,                                  & ! (inout)
+          WT, POT, DPDRHOT, alph, GsqrtV, lmesh%normal_fn(:,:,3),      & ! (in)
+          Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm,   & ! (in)
+          Ast=lu%A, Lst=lu%L, ipivst=lu%ipiv                           ) ! (out)
+        call lu%set_valid( impl_fac )
       else
         ! Construction, block elimination and LU solve of each column at once (fused)
         allocate( G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ) )
@@ -870,7 +796,7 @@ contains
 
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
-    type(vi_alph_store), intent(inout) :: alph_st   !< Stored alpha for this local mesh (used with VI_reuse_lu_flag)
+    type(vi_alph_store), intent(inout) :: alph_st   !< Stored alpha for this local mesh (reused if alph_st%reuse_enabled)
     real(RP), intent(out) :: MOMX_t(elem%Np,lmesh%NeA)
     real(RP), intent(out) :: MOMY_t(elem%Np,lmesh%NeA)
     real(RP), intent(out) :: alph(elem%NfpTot,lmesh%Ne)
@@ -903,9 +829,9 @@ contains
     logical :: cal_alph
     !--------------------------------------------------------
 
-    ! alpha depends only on q^n: with VI_reuse_lu_flag, it is computed at the first call
+    ! alpha depends only on q^n: if alph_st%reuse_enabled, it is computed at the first call
     ! in a step and the stored value is used for the later calls of the step
-    cal_alph = .not. ( VI_reuse_lu_flag .and. alph_st%valid )
+    cal_alph = .not. alph_st%valid
     if ( .not. cal_alph ) then
       !$omp parallel do
       do ke=lmesh%NeS, lmesh%NeE
@@ -922,7 +848,7 @@ contains
       lmesh%normal_fn(:,:,3), vmapM, vmapP, elem%IndexH2Dto3D_bnd,             & ! (in)
       lmesh, elem, lmesh%lcmesh2D, lmesh%lcmesh2D%refElem2D                    ) ! (in)
 
-    if ( VI_reuse_lu_flag .and. cal_alph ) then
+    if ( alph_st%reuse_enabled .and. cal_alph ) then
       if ( .not. allocated(alph_st%alph) ) allocate( alph_st%alph(elem%NfpTot,lmesh%Ne) )
       !$omp parallel do
       do ke=lmesh%NeS, lmesh%NeE
@@ -986,7 +912,7 @@ contains
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
-    class(vi_lu_uv), intent(inout) :: lu   !< Stored LU factors of the uv system for this local mesh (used with VI_reuse_lu_flag)
+    class(vi_lu_uv), intent(inout) :: lu   !< Stored LU factors of the uv system for this local mesh (reused if lu%reuse_enabled)
     integer, intent(in) :: im
     integer, intent(in) :: jm
     real(RP), intent(inout) :: PROG_VARS(elem%Nnode_h1D**2,elem%Nnode_v,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
@@ -1001,18 +927,16 @@ contains
     integer :: p, pp
     !-----------------------------------------------------------------
 
-    if ( VI_reuse_lu_flag .and. linkernel_use_block_uv( elem%Nnode_v, im ) ) then
-      if ( lu%Reusable( impl_fac ) ) then
-        ! Substitutions only, with the LU factors stored at the first solve of this step
-        call vi_solve_uv_reuse( b_uv, lu%A, lu%ipiv, lu%L, lu%G, &
-          lmesh, elem, im, jm )
-      else
-        ! Construction and solve, keeping the LU factors for the later solves of this step
-        call lu%Alloc( lmesh, elem, im, jm )
-        call vi_solve_uv_construct( b_uv, lu%G, alph, GsqrtV, impl_fac, &
-          lmesh, elem, im, jm, Ast=lu%A, ipivst=lu%ipiv, Lst=lu%L       )
-        call lu%Set_valid( impl_fac )
-      end if
+    if ( lu%Reusable( impl_fac ) ) then
+      ! Substitutions only, with the LU factors stored at the first solve of this step
+      call vi_solve_uv_reuse( b_uv, lu%A, lu%ipiv, lu%L, lu%G, &
+        lmesh, elem, im, jm )
+    else if ( lu%reuse_enabled .and. linkernel_use_block_uv( elem%Nnode_v, im ) ) then
+      ! Construction and solve, keeping the LU factors for the later solves of this step
+      call lu%Alloc( lmesh, elem, im, jm )
+      call vi_solve_uv_construct( b_uv, lu%G, alph, GsqrtV, impl_fac, &
+        lmesh, elem, im, jm, Ast=lu%A, ipivst=lu%ipiv, Lst=lu%L       )
+      call lu%Set_valid( impl_fac )
     else
       allocate( G_uv(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ) )
       call vi_solve_uv_construct( b_uv, G_uv, alph, GsqrtV, impl_fac, &

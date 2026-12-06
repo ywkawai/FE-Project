@@ -12,6 +12,8 @@
 !!        They are kept until the finalization.
 !!      One store of each kind is kept for each local mesh (indexed by lcdomID); the lists
 !!      are allocated at the initialization (Init).
+!!      Whether the quantities are reused within a step is set by VI_reuse_lu_flag in the
+!!      namelist PARAM_ATMOS_DYN_HEVI_VI_SOLVER (read in Init).
 !!
 !! @author Yuta Kawai, Team SCALE
 !<
@@ -23,6 +25,8 @@ module scale_atm_dyn_dgm_hevi_vi_store
   !++ Used modules
   !
   use scale_precision
+  use scale_io
+  use scale_prc
 
   use scale_element_base, only: ElementBase3D
   use scale_localmesh_3d, only: LocalMesh3D
@@ -38,8 +42,9 @@ module scale_atm_dyn_dgm_hevi_vi_store
   
   !> State of the stored LU factors of a vertical implicit system
   type :: vi_lu_state
-    logical :: valid = .false.     ! the factors are computed in the current step
-    real(RP) :: impl_fac = 0.0_RP  ! the implicit factor used for the factors
+    logical :: reuse_enabled = .false.  !< Flag indicating if the factors are kept for the reuse within a step (VI_reuse_lu_flag)
+    logical :: valid = .false.          !< Flag indicating if the factors are computed in the current step
+    real(RP) :: impl_fac = 0.0_RP       !< The factor with implicit scheme
   contains
     procedure :: reusable => vi_lu_state_reusable
     procedure :: set_valid => vi_lu_state_set_valid
@@ -47,10 +52,10 @@ module scale_atm_dyn_dgm_hevi_vi_store
 
   !> Stored LU factors of the var3 (DENS, MOMZ, RHOT) system for one local mesh
   type, extends(vi_lu_state), public :: vi_lu_var3
-    real(RP), allocatable :: A(:,:,:,:,:,:)   ! LU factors of the diagonal blocks (im,3Nv,3Nv,jm,Ne2D,NeZ)
-    integer,  allocatable :: ipiv(:,:,:,:,:)  ! pivot rows                         (im,3Nv,jm,Ne2D,NeZ)
-    real(RP), allocatable :: L(:,:,:,:,:,:)   ! lower blocks                       (im,3Nv,3,jm,Ne2D,NeZ)
-    real(RP), allocatable :: G(:,:,:,:,:,:)   ! D'^-1 U                            (im,3Nv,3,jm,Ne2D,NeZ)
+    real(RP), allocatable :: A(:,:,:,:,:,:)   !<  LU factors of the diagonal blocks (im,3Nv,3Nv,jm,Ne2D,NeZ)
+    integer,  allocatable :: ipiv(:,:,:,:,:)  !< Pivot rows                         (im,3Nv,jm,Ne2D,NeZ)
+    real(RP), allocatable :: L(:,:,:,:,:,:)   !< Lower blocks                       (im,3Nv,3,jm,Ne2D,NeZ)
+    real(RP), allocatable :: G(:,:,:,:,:,:)   !< D'^-1 U                            (im,3Nv,3,jm,Ne2D,NeZ)
   contains
     procedure :: alloc => vi_lu_var3_alloc
     procedure :: release => vi_lu_var3_release
@@ -58,10 +63,10 @@ module scale_atm_dyn_dgm_hevi_vi_store
 
   !> Stored LU factors of the uv (MOMX, MOMY) system for one local mesh
   type, extends(vi_lu_state), public :: vi_lu_uv
-    real(RP), allocatable :: A(:,:,:,:,:,:)   ! LU factors of the diagonal blocks (im,Nv,Nv,jm,Ne2D,NeZ)
-    integer,  allocatable :: ipiv(:,:,:,:,:)  ! pivot rows                         (im,Nv,jm,Ne2D,NeZ)
-    real(RP), allocatable :: L(:,:,:,:)       ! lower blocks                       (im*Nv,jm,Ne2D,NeZ)
-    real(RP), allocatable :: G(:,:,:,:)       ! D'^-1 U                            (im*Nv,jm,Ne2D,NeZ)
+    real(RP), allocatable :: A(:,:,:,:,:,:)   !< LU factors of the diagonal blocks (im,Nv,Nv,jm,Ne2D,NeZ)
+    integer,  allocatable :: ipiv(:,:,:,:,:)  !< Pivot rows                         (im,Nv,jm,Ne2D,NeZ)
+    real(RP), allocatable :: L(:,:,:,:)       !< Lower blocks                       (im*Nv,jm,Ne2D,NeZ)
+    real(RP), allocatable :: G(:,:,:,:)       !< D'^-1 U                            (im*Nv,jm,Ne2D,NeZ)
   contains
     procedure :: alloc => vi_lu_uv_alloc
     procedure :: release => vi_lu_uv_release
@@ -69,8 +74,9 @@ module scale_atm_dyn_dgm_hevi_vi_store
 
   !> Stored penalty coefficient alpha of the vertical numerical flux (depends only on q^n)
   type, public :: vi_alph_store
-    logical :: valid = .false.
-    real(RP), allocatable :: alph(:,:)        ! (NfpTot,Ne)
+    logical :: reuse_enabled = .false.  !< Flag indicating if alpha is kept for the reuse within a step (VI_reuse_lu_flag)
+    logical :: valid = .false.          !< Flag indicating if alpha is computed in the current step
+    real(RP), allocatable :: alph(:,:)  !< Array storing the penalty coefficient alpha (NfpTot,Ne)
   contains
     procedure :: release => vi_alph_store_release
   end type vi_alph_store
@@ -88,9 +94,9 @@ module scale_atm_dyn_dgm_hevi_vi_store
   !! use (after the metrics of the mesh are set), which then sets initialized.
   type, public :: vi_geom_lc
     logical :: initialized = .false.
-    integer, allocatable :: vmapM(:,:)    ! vertical-only vmap (GetVmapZ3D) (NfpTot,Ne)
-    integer, allocatable :: vmapP(:,:)    !                                 (NfpTot,Ne)
-    real(RP), allocatable :: GsqrtV(:,:)  ! vertical metric factor          (Np,Ne)
+    integer, allocatable :: vmapM(:,:)    !< Vertical-only vmap (GetVmapZ3D) (NfpTot,Ne)
+    integer, allocatable :: vmapP(:,:)    !< Vertical-only vmap (GetVmapZ3D) (NfpTot,Ne)
+    real(RP), allocatable :: GsqrtV(:,:)  !< Vertical metric factor          (Np,Ne)
   contains
     procedure :: Setup => vi_geom_setup
     procedure :: Release => vi_geom_release
@@ -98,6 +104,7 @@ module scale_atm_dyn_dgm_hevi_vi_store
 
   !> Store of the quantities reused by the vertical implicit solver for all local meshes
   type, public :: AtmDynDGM_HEVI_vi_store
+    logical :: reuse_lu_flag = .false.  ! = VI_reuse_lu_flag
     type(vi_step_store_lc), allocatable :: step_store_list(:) 
     type(vi_geom_lc), allocatable :: geom_list(:)
   contains
@@ -120,10 +127,49 @@ contains
     class(AtmDynDGM_HEVI_vi_store), intent(inout) :: this
     class(MeshBase3D), intent(in) :: mesh
 
+    !> Reuse the LU factors of the vertical implicit system within a time step.
+    !! The matrix depends only on the linearization point q^n (fixed within a step) and on
+    !! the implicit factor (the diagonal coefficient of the implicit RK part times dt). The
+    !! factors computed at the first implicit solve of a step are kept, and the later solves
+    !! of the step with the same implicit factor only do the substitutions.
+    !! The factors are allocated in the first implicit solve of each step and deallocated
+    !! at the end of the step (Release).
+    !! Note: with terrain (GI3 /= 0), the matrix also depends on the horizontal momentum
+    !! updated by the uv solve of each stage, so that the reuse approximates the matrix.
+    !! The LU factors of the uv system are also reused in the same manner; the uv matrix
+    !! depends only on q^n, GsqrtV and the implicit factor, so that its reuse is exact.
+    !! The penalty coefficient alpha of the vertical numerical flux, which depends only on q^n,
+    !! is also computed only once per step (atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv).
+    !! Used only with the fused solver (atm_dyn_dgm_hevi_common_linalgebra_use_block_var3)
+    !! and the specialized uv kernel (atm_dyn_dgm_hevi_common_linalgebra_use_block_uv).
+    logical :: VI_reuse_lu_flag = .false.
+
+    namelist / PARAM_ATMOS_DYN_HEVI_VI_SOLVER / &
+      VI_reuse_lu_flag
+
+    integer :: ierr
     integer :: n
     !---------------------------------------------------------
 
+    !--- read namelist
+    rewind(IO_FID_CONF)
+    read(IO_FID_CONF,nml=PARAM_ATMOS_DYN_HEVI_VI_SOLVER,iostat=ierr)
+    if( ierr < 0 ) then !--- missing
+      LOG_INFO("AtmDynDGM_HEVI_vi_store_Init",*) 'Not found namelist. Default used.'
+    elseif( ierr > 0 ) then !--- fatal error
+      LOG_ERROR("AtmDynDGM_HEVI_vi_store_Init",*) 'Not appropriate names in namelist PARAM_ATMOS_DYN_HEVI_VI_SOLVER. Check!'
+      call PRC_abort
+    endif
+    LOG_NML(PARAM_ATMOS_DYN_HEVI_VI_SOLVER)
+
+    this%reuse_lu_flag = VI_reuse_lu_flag
+
     allocate( this%step_store_list(mesh%LOCAL_MESH_NUM) )
+    do n=1, mesh%LOCAL_MESH_NUM
+      this%step_store_list(n)%var3%reuse_enabled = VI_reuse_lu_flag
+      this%step_store_list(n)%uv%reuse_enabled   = VI_reuse_lu_flag
+      this%step_store_list(n)%alph%reuse_enabled = VI_reuse_lu_flag
+    end do
 
     allocate( this%geom_list(mesh%LOCAL_MESH_NUM) )
     do n=1, mesh%LOCAL_MESH_NUM
@@ -215,7 +261,9 @@ contains
   !-- type-bound procedures -------------------
 
   !> Whether the stored LU factors can be used for the system with impl_fac
-  !! (the matrix depends only on q^n, fixed within a step, and on impl_fac)
+  !! (the matrix depends only on q^n, fixed within a step, and on impl_fac).
+  !! The factors are valid only if they are kept by the solver in this step
+  !! (reuse_enabled and the kernel supporting the reuse).
   logical function vi_lu_state_reusable( this, impl_fac )
     implicit none
     class(vi_lu_state), intent(in) :: this
