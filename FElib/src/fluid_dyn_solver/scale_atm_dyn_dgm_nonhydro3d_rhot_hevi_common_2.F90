@@ -38,6 +38,12 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
 
   use scale_element_operation_base, only: ElementOperationBase3D
 
+  use scale_atm_dyn_dgm_hevi_vi_store, only: &
+    vi_step_store,                                   &
+    vi_store_Init => atm_dyn_dgm_hevi_vi_store_Init,   &
+    vi_store_Final => atm_dyn_dgm_hevi_vi_store_Final, &
+    vi_store_get => atm_dyn_dgm_hevi_vi_store_get
+
   use scale_atm_dyn_dgm_nonhydro3d_common, only: &
     DENS_VID => PRGVAR_DDENS_ID, RHOT_VID => PRGVAR_DRHOT_ID, &
     MOMX_VID => PRGVAR_MOMX_ID, MOMY_VID => PRGVAR_MOMY_ID,   &
@@ -62,26 +68,23 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv
 
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_release_lu
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_lu_reusable
 
   !-----------------------------------------------------------------------------
   !
   !++ Public parameters & variables
   !
-  logical, public :: VI_use_lapack_flag = .true.
-
   !> Reuse the LU factors of the vertical implicit system within a time step.
   !! The matrix depends only on the linearization point q^n (fixed within a step) and on
   !! the implicit factor (the diagonal coefficient of the implicit RK part times dt). The
   !! factors computed at the first implicit solve of a step are kept, and the later solves
   !! of the step with the same implicit factor only do the substitutions.
   !! The factors are allocated in the first implicit solve of each step and deallocated
-  !! at the end of the step (atm_dyn_dgm_nonhydro3d_rhot_hevi_common_release_lu).
+  !! at the end of the step (see scale_atm_dyn_dgm_hevi_vi_store).
   !! Note: with terrain (GI3 /= 0), the matrix also depends on the horizontal momentum
   !! updated by the uv solve of each stage, so that the reuse approximates the matrix.
   !! The LU factors of the uv system are also reused in the same manner; the uv matrix
-  !! depends only on q^n, GsqrtV, the implicit factor and dt, so that its reuse is exact.
+  !! depends only on q^n, GsqrtV and the implicit factor, so that its reuse is exact.
   !! The penalty coefficient alpha of the vertical numerical flux, which depends only on q^n,
   !! is also computed only once per step (atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv).
   !! Used only with the fused solver (atm_dyn_dgm_hevi_common_linalgebra_use_block_var3)
@@ -95,35 +98,16 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   !
   !-------------------
 
-  !> Stored LU factors of the var3 system for one local mesh
-  type :: vi_lu_store
-    logical :: valid = .false.
-    real(RP) :: impl_fac = 0.0_RP
-    real(RP), allocatable :: A(:,:,:,:,:,:)   ! LU factors of the diagonal blocks (im,3Nv,3Nv,jm,Ne2D,NeZ)
-    integer,  allocatable :: ipiv(:,:,:,:,:)  ! pivot rows                         (im,3Nv,jm,Ne2D,NeZ)
-    real(RP), allocatable :: L(:,:,:,:,:,:)   ! lower blocks                       (im,3Nv,3,jm,Ne2D,NeZ)
-    real(RP), allocatable :: G(:,:,:,:,:,:)   ! D'^-1 U                            (im,3Nv,3,jm,Ne2D,NeZ)
-    ! uv system
-    logical :: uv_valid = .false.
-    real(RP) :: uv_impl_fac = 0.0_RP
-    real(RP) :: uv_dt = 0.0_RP
-    real(RP), allocatable :: A_uv(:,:,:,:,:,:)   ! LU factors of the diagonal blocks (im,Nv,Nv,jm,Ne2D,NeZ)
-    integer,  allocatable :: ipiv_uv(:,:,:,:,:)  ! pivot rows                         (im,Nv,jm,Ne2D,NeZ)
-    real(RP), allocatable :: L_uv(:,:,:,:)       ! lower blocks                       (im*Nv,jm,Ne2D,NeZ)
-    real(RP), allocatable :: G_uv(:,:,:,:)       ! D'^-1 U                            (im*Nv,jm,Ne2D,NeZ)
-    ! the penalty coefficient alpha of the vertical numerical flux (depends only on q^n)
-    logical :: alph_valid = .false.
-    real(RP), allocatable :: alph(:,:)           ! (NfpTot,Ne)
-  end type vi_lu_store
-  type(vi_lu_store), allocatable, target :: vi_lu_store_list(:) ! indexed by lcdomID
 
   private :: vi_cal_del_flux_dyn
   private :: vi_cal_del_flux_dyn_uv
 
 contains
   !------------------------------------------------
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init
+  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init( mesh )
     implicit none
+    class(MeshBase3D), intent(in) :: mesh
+
     namelist / PARAM_ATMOS_DYN_HEVI_VI_SOLVER / &
       VI_reuse_lu_flag
 
@@ -141,45 +125,23 @@ contains
     endif
     LOG_NML(PARAM_ATMOS_DYN_HEVI_VI_SOLVER)
 
+    call vi_store_Init( mesh )
+
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init
 
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
     implicit none
     !---------------------------------------------------------
-    call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_release_lu()
-    if ( allocated(vi_lu_store_list) ) deallocate( vi_lu_store_list )
+    call vi_store_Final()
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
 
-  !> Release the LU factors stored for the reuse within a time step
-  !! (see VI_reuse_lu_flag). Called at the end of each time step of the dynamics.
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_release_lu()
-    implicit none
-    integer :: n
-    !---------------------------------------------------------
-    if ( .not. allocated(vi_lu_store_list) ) return
-    do n=1, size(vi_lu_store_list)
-      vi_lu_store_list(n)%valid = .false.
-      if ( allocated(vi_lu_store_list(n)%A)    ) deallocate( vi_lu_store_list(n)%A )
-      if ( allocated(vi_lu_store_list(n)%ipiv) ) deallocate( vi_lu_store_list(n)%ipiv )
-      if ( allocated(vi_lu_store_list(n)%L)    ) deallocate( vi_lu_store_list(n)%L )
-      if ( allocated(vi_lu_store_list(n)%G)    ) deallocate( vi_lu_store_list(n)%G )
-      vi_lu_store_list(n)%uv_valid = .false.
-      if ( allocated(vi_lu_store_list(n)%A_uv)    ) deallocate( vi_lu_store_list(n)%A_uv )
-      if ( allocated(vi_lu_store_list(n)%ipiv_uv) ) deallocate( vi_lu_store_list(n)%ipiv_uv )
-      if ( allocated(vi_lu_store_list(n)%L_uv)    ) deallocate( vi_lu_store_list(n)%L_uv )
-      if ( allocated(vi_lu_store_list(n)%G_uv)    ) deallocate( vi_lu_store_list(n)%G_uv )
-      vi_lu_store_list(n)%alph_valid = .false.
-      if ( allocated(vi_lu_store_list(n)%alph)    ) deallocate( vi_lu_store_list(n)%alph )
-    end do
-    return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_release_lu
 
   !> Whether the next call of atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve with impl_fac
   !! will only do the substitutions with the LU factors stored in this step (see
-  !! VI_reuse_lu_flag). If so, the inputs of the matrix construction (DENS, W, WT, POT,
-  !! DPDRHOT) are not used and atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax can skip them.
+  !! VI_reuse_lu_flag). If so, the inputs of the matrix construction (WT, POT, DPDRHOT)
+  !! are not used and atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax can skip them.
   function atm_dyn_dgm_nonhydro3d_rhot_hevi_common_lu_reusable( lmesh, elem, im, impl_fac ) result(flag)
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
       linkernel_use_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_use_block_var3
@@ -189,32 +151,33 @@ contains
     integer, intent(in) :: im
     real(RP), intent(in) :: impl_fac
     logical :: flag
+
+    type(vi_step_store), pointer :: store
     !---------------------------------------------------------
-    flag = .false.
-    if ( .not. VI_reuse_lu_flag ) return
-    if ( .not. linkernel_use_block_var3( elem%Nnode_v, im ) ) return
-    if ( .not. allocated(vi_lu_store_list) ) return
-    if ( size(vi_lu_store_list) < lmesh%lcdomID ) return
-    flag = vi_lu_store_list(lmesh%lcdomID)%valid &
-     .and. vi_lu_store_list(lmesh%lcdomID)%impl_fac == impl_fac
+    flag = VI_reuse_lu_flag .and. linkernel_use_block_var3( elem%Nnode_v, im )
+    if ( flag ) then
+      store => vi_store_get( lmesh%lcdomID )
+      flag = store%var3%reusable( impl_fac )
+    end if
     return
   end function atm_dyn_dgm_nonhydro3d_rhot_hevi_common_lu_reusable
+
 
 !OCL SERIAL  
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax( &
     DENS_t, MOMZ_t, RHOT_t,                                  & ! (out)
     alph,                                                    & ! (in)
-    PROG_VARS, PROG_VARS0,                                   & ! (in)
-    DDENS00, MOMX00, MOMY00, MOMZ00, DRHOT00,                & ! (in)
+    PROG_VARS,                                               & ! (in)
+    DDENS00, MOMZ00, DRHOT00,                                & ! (in)
     DENS_hyd, PRES_hyd, THERM_hyd,                           & ! (in)
     Rtot, CPtot, CVtot, GsqrtV,                              & ! (in)
-    impl_fac, dt,                                            & ! (in)
+    impl_fac,                                                & ! (in)
     lmesh, elem,                                             & ! (in)
     vmapM, vmapP,                                            & ! (in)
     element3D_operation,                                     & ! (in)
     im, jm,                                                  & ! (in)
     b,                                                       & ! (out)
-    DENS, W, WT, POT, DPDRHOT                                ) ! (out)
+    WT, POT, DPDRHOT                                         ) ! (out)
 
     implicit none
 
@@ -226,10 +189,7 @@ contains
     real(RP), intent(out) :: RHOT_t(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: alph(elem%NfpTot,lmesh%NeX*lmesh%NeY,lmesh%NeZ)
     real(RP), intent(in)  :: PROG_VARS  (elem%Np,lmesh%NeX*lmesh%NeY*lmesh%NeZ,PRGVAR_NUM)
-    real(RP), intent(in)  :: PROG_VARS0 (elem%Np,lmesh%NeX*lmesh%NeY*lmesh%NeZ,PRGVAR_NUM)
     real(RP), intent(in)  :: DDENS00(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMX00 (elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMY00 (elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMZ00 (elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DRHOT00(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
@@ -240,35 +200,30 @@ contains
     real(RP), intent(in)  :: CVtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
     integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)    
     class(ElementOperationBase3D), intent(in) :: element3D_operation
     real(RP), intent(out), optional :: b(im,3,elem%Nnode_v,jm,lmesh%Ne)
-    real(RP), intent(out), optional :: DENS(im,elem%Nnode_v,jm,lmesh%Ne)
-    real(RP), intent(out), optional :: W(im,elem%Nnode_v,jm,lmesh%Ne)
     real(RP), intent(out), optional :: WT(im,elem%Nnode_v,jm,lmesh%Ne)
     real(RP), intent(out), optional :: POT(im,elem%Nnode_v,jm,lmesh%Ne)
     real(RP), intent(out), optional :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne)
 
     real(RP) :: Flux(elem%Np,3), DFlux(elem%Np,2,3)
     real(RP) :: del_flux(elem%NfpTot,PRGVAR_NUM,lmesh%Ne)
-    real(RP) :: DPRES(elem%Np), RHOT(elem%Np)
+    real(RP) :: RHOT(elem%Np)
+    real(RP) :: DENS_(im,elem%Nnode_v,jm)
 
-    real(RP) :: rdens_, u_, v_, w_, pt_
-    real(RP) :: RGsqrtV(elem%Np), RGsqrt(elem%Np)
-    real(RP) :: Gsqrt_, GsqrtDPRES_, E33
+    real(RP) :: pt_
+    real(RP) :: RGsqrtV(elem%Np)
+    real(RP) :: E33
 
     integer :: ke_xy, ke_z
-    integer :: ke, ke2d
-    real(RP) :: rdt
+    integer :: ke
     real(RP) :: drho(elem%Np)
     
-    real(RP) :: gamm, rgamm    
     real(RP) :: rP0
-    real(RP) :: RovP0, P0ovR
 
-    integer :: i, j, p, pp, pv
+    integer :: i, j, p, pv
 
     real(RP) :: CPtot_ov_CVtot
 
@@ -276,13 +231,7 @@ contains
     logical :: flag_cal_mat
     !--------------------------------------------------------
 
-    gamm  = CPDry / CvDry
-    rgamm = CvDry / CpDry
     rP0   = 1.0_RP / PRES00
-    RovP0 = Rdry * rP0
-    P0ovR = PRES00 / Rdry
-
-    rdt = 1.0_RP / dt
 
     if ( present(b) ) then
       flag_cal_b = .true.
@@ -291,25 +240,23 @@ contains
     end if
     ! The inputs of the matrix construction are computed only if they are requested
     ! (they are not needed when the stored LU factors are reused; see VI_reuse_lu_flag)
-    flag_cal_mat = present(DENS) .and. present(W) .and. present(WT) &
-             .and. present(POT) .and. present(DPDRHOT)
+    flag_cal_mat = present(WT) .and. present(POT) .and. present(DPDRHOT)
 
     call vi_cal_del_flux_dyn( del_flux, & ! (out)
-      alph, PROG_VARS, PROG_VARS0,                                              & ! (in)
+      alph, PROG_VARS,                                                          & ! (in)
       DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot,                        & ! (in)
-      lmesh%Gsqrt, lmesh%GsqrtH, lmesh%gam, GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2), & ! (in)    
-      lmesh%normal_fn(:,:,3), vmapM, vmapP, elem%IndexH2Dto3D_bnd,              & ! (in)
-      lmesh, elem, lmesh%lcmesh2D, lmesh%lcmesh2D%refElem2D                     ) ! (in)
+      GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                               & ! (in)    
+      lmesh%normal_fn(:,:,3), vmapM, vmapP,                                     & ! (in)
+      lmesh, elem                                                               ) ! (in)
 
-    !$omp parallel private( ke_xy, ke_z, ke, ke2d, p, i,j,pv, &
-    !$omp DPRES, RHOT, drho, pt_, Flux, DFlux,                &
-    !$omp E33, RGsqrtV, CPtot_ov_CVtot                        )
+    !$omp parallel private( ke_xy, ke_z, ke, p, i,j,pv, &
+    !$omp RHOT, DENS_, drho, pt_, Flux, DFlux,          &
+    !$omp E33, RGsqrtV, CPtot_ov_CVtot                  )
 
     !$omp do collapse(2)
     do ke_z=1, lmesh%NeZ
     do ke_xy=1, lmesh%NeX*lmesh%NeY
       ke = ke_xy + (ke_z-1)*lmesh%NeX*lmesh%NeY
-      ke2d = lmesh%EMap3Dto2D(ke)
 
       do p=1, elem%Np
         RGsqrtV(p) = 1.0_RP / GsqrtV(p,ke)
@@ -372,10 +319,9 @@ contains
         do pv=1, elem%Nnode_v
         do i=1, im
           p = i + (j-1)*im + (pv-1)*im*jm
-          DENS(i,pv,j,ke) = DENS_hyd(p,ke) + PROG_VARS(p,ke,DENS_VID)
-          POT(i,pv,j,ke) = RHOT(p) / DENS(i,pv,j,ke)
-          W(i,pv,j,ke) = PROG_VARS(p,ke,MOMZ_VID) / DENS(i,pv,j,ke)
-          WT(i,pv,j,ke) = Flux(p,DENS_VID) / DENS(i,pv,j,ke)
+          DENS_(i,pv,j) = DENS_hyd(p,ke) + PROG_VARS(p,ke,DENS_VID)
+          POT(i,pv,j,ke) = RHOT(p) / DENS_(i,pv,j)
+          WT(i,pv,j,ke) = Flux(p,DENS_VID) / DENS_(i,pv,j)
         end do
         end do
         end do
@@ -425,10 +371,9 @@ contains
 
 !OCL SERIAL
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve( PROG_VARS, &
-    b, DENS, W, WT, POT, DPDRHOT, alph,                          &
+    b, WT, POT, DPDRHOT, alph,                                   &
     GsqrtV, IntrpMat_VPOrdM1,                                    &
-    impl_fac, dt,                                                &
-    vmapM, vmapP, lmesh, elem, im, jm                            )
+    impl_fac, lmesh, elem, im, jm                                )
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
       linkernel_use_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_use_block_var3
 
@@ -439,8 +384,6 @@ contains
     integer, intent(in) :: jm
     real(RP), intent(inout) :: PROG_VARS (elem%Nnode_h1D**2,elem%Nnode_v,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
     real(RP), intent(inout) :: b(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: DENS(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: W(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: WT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: POT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
@@ -448,23 +391,19 @@ contains
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: IntrpMat_VPOrdM1(elem%Np,elem%Np)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
-    integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
-    integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
-
 
     integer :: Colmask(elem%Nnode_v)
     real(RP), allocatable :: G(:,:,:,:,:,:)
-    type(vi_lu_store), pointer :: lu_st
     real(RP) :: IntrpMat_VPOrdM1_(elem%Nnode_v,elem%Nnode_v)
     real(RP) :: Dx3(elem%Nnode_v,elem%Nnode_v)
     real(RP) :: Id(elem%Nnode_v,elem%Nnode_v)
 
     integer :: ke_xy, ke_z
     integer :: i, j, ij, pv, pv2
-    integer :: v
     integer :: pp
-    integer :: p, p1, p2, p3
+    integer :: p, p1
+
+    type(vi_step_store), pointer :: store
     !-----------------------------------------------------------------
 
     ij = 1
@@ -484,26 +423,22 @@ contains
 
     if ( linkernel_use_block_var3( elem%Nnode_v, im ) ) then
       if ( VI_reuse_lu_flag ) then
-        lu_st => get_lu_store( lmesh%lcdomID )
-        if ( lu_st%valid .and. lu_st%impl_fac == impl_fac ) then
+        store => vi_store_get( lmesh%lcdomID )
+        associate( lu => store%var3 )
+        if ( lu%reusable( impl_fac ) ) then
           ! Substitutions only, with the LU factors stored at the first solve of this step
-          call vi_solve_reuse( b,                                       & ! (inout)
-            lu_st%A, lu_st%ipiv, lu_st%L, lu_st%G, lmesh, elem, im, jm ) ! (in)
+          call vi_solve_reuse( b,                                    & ! (inout)
+            lu%A, lu%ipiv, lu%L, lu%G, lmesh, elem, im, jm           ) ! (in)
         else
           ! Fused solve, keeping the LU factors for the later solves of this step
-          if ( .not. allocated(lu_st%A) ) then
-            allocate( lu_st%A(im,3*elem%Nnode_v,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ) )
-            allocate( lu_st%ipiv(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ) )
-            allocate( lu_st%L(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ) )
-            allocate( lu_st%G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ) )
-          end if
-          call vi_solve_fused( b, lu_st%G,                             & ! (inout)
+          call lu%alloc( lmesh, elem, im, jm )
+          call vi_solve_fused( b, lu%G,                                & ! (inout)
             WT, POT, DPDRHOT, alph, GsqrtV, lmesh%normal_fn(:,:,3),    & ! (in)
             Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm, & ! (in)
-            Ast=lu_st%A, Lst=lu_st%L, ipivst=lu_st%ipiv                ) ! (out)
-          lu_st%valid = .true.
-          lu_st%impl_fac = impl_fac
+            Ast=lu%A, Lst=lu%L, ipivst=lu%ipiv                         ) ! (out)
+          call lu%set_valid( impl_fac )
         end if
+        end associate
       else
         ! Construction, block elimination and LU solve of each column at once (fused)
         allocate( G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ) )
@@ -515,8 +450,8 @@ contains
     else
       ! Construction, block elimination and LU solve for all columns per element layer
       call vi_solve_split( b,                                        & ! (inout)
-        DENS, W, WT, POT, DPDRHOT, alph, GsqrtV,                     & ! (in)
-        Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, dt, lmesh, elem, im, jm ) ! (in)
+        WT, POT, DPDRHOT, alph, GsqrtV,                              & ! (in)
+        Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm    ) ! (in)
     end if
 
     call PROF_rapstart( 'hevi_cal_vi_lin', 3)
@@ -547,8 +482,8 @@ contains
   !! columns (construct_matbnd), eliminate the lower blocks, and solve the diagonal blocks
   !! (atm_dyn_dgm_hevi_common_linalgebra_solve_var3); then backward substitution.
   subroutine vi_solve_split( b,                                   &
-    DENS, W, WT, POT, DPDRHOT, alph, GsqrtV,                      &
-    Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, dt, lmesh, elem, im, jm )
+    WT, POT, DPDRHOT, alph, GsqrtV,                               &
+    Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm     )
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
       linkernel_solve_var3 => atm_dyn_dgm_hevi_common_linalgebra_solve_var3
 
@@ -558,8 +493,6 @@ contains
     integer, intent(in) :: im
     integer, intent(in) :: jm
     real(RP), intent(inout) :: b(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: DENS(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: W(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: WT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: POT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
@@ -569,7 +502,6 @@ contains
     real(RP), intent(in) :: Dx3(elem%Nnode_v,elem%Nnode_v)
     real(RP), intent(in) :: IntrpMat_VPOrdM1_(elem%Nnode_v,elem%Nnode_v)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
 
     real(RP) :: tmp_v3(3)
     real(RP) :: BndMatD(im,3*elem%Nnode_v,3*elem%Nnode_v,jm,lmesh%Ne2D)
@@ -578,7 +510,6 @@ contains
 
     integer :: ke_xy, ke_z
     integer :: i, j, pv
-    integer :: v
     integer :: p1, p2, p3
     !-----------------------------------------------------------------
 
@@ -588,9 +519,9 @@ contains
 #endif
       call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd( &
         BndMatL, BndMatD, G(:,:,:,:,:,ke_z),                         & ! (out)
-        DENS, W, WT, POT, DPDRHOT, alph,                             &
+        WT, POT, DPDRHOT, alph,                                      &
         GsqrtV, lmesh%normal_fn(:,:,3), Id, Dx3, IntrpMat_VPOrdM1_,  &
-        impl_fac, dt, lmesh, elem, im, jm, ke_z )
+        impl_fac, lmesh, elem, im, jm, ke_z )
 #ifdef FAPP
       call fapp_stop( 'hevi_matbnd', 1, 0 )
 #endif
@@ -598,7 +529,7 @@ contains
       call PROF_rapstart( 'hevi_cal_vi_lin', 3)        
 !      call PROF_rapstart( 'hevi_cal_vi_lin_pre', 3)          
       if ( ke_z > 1 ) then        
-        !$omp parallel do private( ke_xy,j,pv,i,v, p1,p2,p3,tmp_v3 ) collapse(2)
+        !$omp parallel do private( ke_xy,j,pv,i, p1,p2,p3,tmp_v3 ) collapse(2)
         do ke_xy=1, lmesh%NeX * lmesh%NeY
         do j=1, jm
           do pv=1, 3*elem%Nnode_v
@@ -713,7 +644,6 @@ contains
 
     integer :: ke_xy, ke_z
     integer :: i, j, pv
-    integer :: p1, p2, p3
     !-----------------------------------------------------------------
 
     store = present(Ast) .and. present(Lst) .and. present(ipivst)
@@ -722,10 +652,6 @@ contains
 #ifdef FAPP
     call fapp_start( 'hevi_fused', 1, 0 )
 #endif
-
-    p1 = 1 + (elem%Nnode_v-1)*3
-    p2 = p1 + 1
-    p3 = p1 + 2
 
     !$omp parallel do collapse(2) private( ke_xy, j, ke_z, pv, i, tmp_v3, A, Lblk, ipiv )
     do ke_xy=1, lmesh%Ne2D
@@ -942,57 +868,15 @@ contains
     return
   end subroutine vi_solve_reuse
 
-  !> The store of the LU factors for the local mesh lcdomID (the list is extended if needed)
-  function get_lu_store( lcdomID ) result(lu_st)
-    implicit none
-    integer, intent(in) :: lcdomID
-    type(vi_lu_store), pointer :: lu_st
-
-    type(vi_lu_store), allocatable :: tmp_list(:)
-    integer :: n
-    !-----------------------------------------------------------------
-    if ( .not. allocated(vi_lu_store_list) ) then
-      allocate( vi_lu_store_list(lcdomID) )
-    else if ( size(vi_lu_store_list) < lcdomID ) then
-      allocate( tmp_list(lcdomID) )
-      do n=1, size(vi_lu_store_list)
-        tmp_list(n)%valid = vi_lu_store_list(n)%valid
-        tmp_list(n)%impl_fac = vi_lu_store_list(n)%impl_fac
-        if ( allocated(vi_lu_store_list(n)%A) ) then
-          call move_alloc( vi_lu_store_list(n)%A,    tmp_list(n)%A )
-          call move_alloc( vi_lu_store_list(n)%ipiv, tmp_list(n)%ipiv )
-          call move_alloc( vi_lu_store_list(n)%L,    tmp_list(n)%L )
-          call move_alloc( vi_lu_store_list(n)%G,    tmp_list(n)%G )
-        end if
-        tmp_list(n)%uv_valid = vi_lu_store_list(n)%uv_valid
-        tmp_list(n)%uv_impl_fac = vi_lu_store_list(n)%uv_impl_fac
-        tmp_list(n)%uv_dt = vi_lu_store_list(n)%uv_dt
-        if ( allocated(vi_lu_store_list(n)%A_uv) ) then
-          call move_alloc( vi_lu_store_list(n)%A_uv,    tmp_list(n)%A_uv )
-          call move_alloc( vi_lu_store_list(n)%ipiv_uv, tmp_list(n)%ipiv_uv )
-          call move_alloc( vi_lu_store_list(n)%L_uv,    tmp_list(n)%L_uv )
-          call move_alloc( vi_lu_store_list(n)%G_uv,    tmp_list(n)%G_uv )
-        end if
-        tmp_list(n)%alph_valid = vi_lu_store_list(n)%alph_valid
-        if ( allocated(vi_lu_store_list(n)%alph) ) &
-          call move_alloc( vi_lu_store_list(n)%alph, tmp_list(n)%alph )
-      end do
-      call move_alloc( tmp_list, vi_lu_store_list )
-    end if
-    lu_st => vi_lu_store_list(lcdomID)
-    return
-  end function get_lu_store
-
-
 !OCL SERIAL  
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv( &
     MOMX_t, MOMY_t,                                          & ! (out)
     alph,                                                    & ! (out)
     PROG_VARS, PROG_VARS0,                                   & ! (in)
-    DDENS00, MOMX00, MOMY00, MOMZ00, DRHOT00,                & ! (in)
-    DENS_hyd, PRES_hyd, THERM_hyd,                           & ! (in)
+    MOMX00, MOMY00,                                          & ! (in)
+    DENS_hyd, THERM_hyd,                                     & ! (in)
     Rtot, CPtot, CVtot, GsqrtV,                              & ! (in)
-    impl_fac, dt,                                            & ! (in)
+    impl_fac,                                                & ! (in)
     lmesh, elem,                                             & ! (in)
     vmapM, vmapP,                                            & ! (in)
     element3D_operation,                                     & ! (in)
@@ -1008,20 +892,15 @@ contains
     real(RP), intent(out) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in)  :: PROG_VARS  (elem%Np,lmesh%Ne,PRGVAR_NUM)
     real(RP), intent(in)  :: PROG_VARS0 (elem%Np,lmesh%Ne,PRGVAR_NUM)
-    real(RP), intent(in)  :: DDENS00(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMX00 (elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMY00 (elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMZ00 (elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DRHOT00(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)  ! hydrostatic part of RHOT
     real(RP), intent(in)  :: Rtot(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: CVtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
     integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)   
     class(ElementOperationBase3D), intent(in) :: element3D_operation
@@ -1032,55 +911,55 @@ contains
     real(RP) :: LiftDelFlx(elem%Np,2)
     real(RP) :: del_flux(elem%NfpTot,2,lmesh%Ne)
     integer :: ke_xy, ke_z
-    integer :: ke, ke2D
+    integer :: ke
     integer :: fp
 
     integer :: i, j, p, pp, pv
 
     logical :: cal_alph
-    type(vi_lu_store), pointer :: lu_st
+    type(vi_step_store), pointer :: store
     !--------------------------------------------------------
+
+    store => vi_store_get( lmesh%lcdomID )
+    associate( alph_st => store%alph )
 
     ! alpha depends only on q^n: with VI_reuse_lu_flag, it is computed at the first call
     ! in a step and the stored value is used for the later calls of the step
-    cal_alph = .true.
-    if ( VI_reuse_lu_flag ) then
-      lu_st => get_lu_store( lmesh%lcdomID )
-      if ( lu_st%alph_valid ) then
-        !$omp parallel do
-        do ke=lmesh%NeS, lmesh%NeE
-          alph(:,ke) = lu_st%alph(:,ke)
-        end do
-        cal_alph = .false.
-      end if
+    cal_alph = .not. ( VI_reuse_lu_flag .and. alph_st%valid )
+    if ( .not. cal_alph ) then
+      !$omp parallel do
+      do ke=lmesh%NeS, lmesh%NeE
+        alph(:,ke) = alph_st%alph(:,ke)
+      end do
     end if
 
     call vi_cal_del_flux_dyn_uv( del_flux, alph, & ! (out), (inout)
       cal_alph,                                                                & ! (in)
       PROG_VARS, PROG_VARS0,                                                   & ! (in)
-      DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot,                       & ! (in)
-      lmesh%Gsqrt, lmesh%GIJ(:,:,1,1), lmesh%GIJ(:,:,1,2), lmesh%GIJ(:,:,2,2), & ! (in)
-      lmesh%GsqrtH, lmesh%gam, GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),     & ! (in)    
+      DENS_hyd, THERM_hyd, Rtot, CPtot, CVtot,                                 & ! (in)
+      lmesh%GIJ(:,:,1,1), lmesh%GIJ(:,:,1,2), lmesh%GIJ(:,:,2,2),              & ! (in)
+      lmesh%gam, GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                   & ! (in)    
       lmesh%normal_fn(:,:,3), vmapM, vmapP, elem%IndexH2Dto3D_bnd,             & ! (in)
       lmesh, elem, lmesh%lcmesh2D, lmesh%lcmesh2D%refElem2D                    ) ! (in)
 
     if ( VI_reuse_lu_flag .and. cal_alph ) then
-      if ( .not. allocated(lu_st%alph) ) allocate( lu_st%alph(elem%NfpTot,lmesh%Ne) )
+      if ( .not. allocated(alph_st%alph) ) allocate( alph_st%alph(elem%NfpTot,lmesh%Ne) )
       !$omp parallel do
       do ke=lmesh%NeS, lmesh%NeE
-        lu_st%alph(:,ke) = alph(:,ke)
+        alph_st%alph(:,ke) = alph(:,ke)
       end do
-      lu_st%alph_valid = .true.
+      alph_st%valid = .true.
     end if
 
-    !$omp parallel private( ke_xy, ke_z, ke, ke2D, fp, pv, i, j, p, pp, &
+    end associate
+
+    !$omp parallel private( ke_xy, ke_z, ke, fp, pv, i, j, p, pp, &
     !$omp LiftDelFlx, RGsqrtV                         )
 
     !$omp do collapse(2)
     do ke_z=1, lmesh%NeZ
     do ke_xy=1, lmesh%NeX*lmesh%NeY
       ke = Ke_xy + (ke_z-1)*lmesh%NeX*lmesh%NeY
-      ke2D = lmesh%EMap3Dto2D(ke)
 
       call element3D_operation%LiftV( del_flux(:,1,ke), LiftDelFlx(:,1)  )
       call element3D_operation%LiftV( del_flux(:,2,ke), LiftDelFlx(:,2)  )
@@ -1123,10 +1002,8 @@ contains
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv( PROG_VARS, &
     b_uv, alph,                                                  &
     GsqrtV,                                                      &
-    impl_fac, dt,                                                &
-    vmapM, vmapP, lmesh, elem, im, jm                            )
+    impl_fac, lmesh, elem, im, jm                                )
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
-      linkernel_solve_uv => atm_dyn_dgm_hevi_common_linalgebra_solve_uv, &
       linkernel_use_block_uv => atm_dyn_dgm_hevi_common_linalgebra_use_block_uv
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
@@ -1138,42 +1015,34 @@ contains
     real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
-    integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
-    integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
 
-    type(vi_lu_store), pointer :: lu_st
     real(RP), allocatable :: G_uv(:,:,:,:)
-    integer :: Nv
     integer :: ke_xy, ke_z
     integer :: i, pv, j
     integer :: p, pp
+
+    type(vi_step_store), pointer :: store
     !-----------------------------------------------------------------
 
-    Nv = elem%Nnode_v
-    if ( VI_reuse_lu_flag .and. linkernel_use_block_uv( Nv, im ) ) then
-      lu_st => get_lu_store( lmesh%lcdomID )
-      if ( lu_st%uv_valid .and. lu_st%uv_impl_fac == impl_fac .and. lu_st%uv_dt == dt ) then
-        call vi_solve_uv_reuse( b_uv, lu_st%A_uv, lu_st%ipiv_uv, lu_st%L_uv, lu_st%G_uv, &
+    if ( VI_reuse_lu_flag .and. linkernel_use_block_uv( elem%Nnode_v, im ) ) then
+      store => vi_store_get( lmesh%lcdomID )
+      associate( lu => store%uv )
+      if ( lu%reusable( impl_fac ) ) then
+        ! Substitutions only, with the LU factors stored at the first solve of this step
+        call vi_solve_uv_reuse( b_uv, lu%A, lu%ipiv, lu%L, lu%G, &
           lmesh, elem, im, jm )
       else
-        if ( .not. allocated(lu_st%A_uv) ) then
-          allocate( lu_st%A_uv(im,Nv,Nv,jm,lmesh%Ne2D,lmesh%NeZ) )
-          allocate( lu_st%ipiv_uv(im,Nv,jm,lmesh%Ne2D,lmesh%NeZ) )
-          allocate( lu_st%L_uv(im*Nv,jm,lmesh%Ne2D,lmesh%NeZ) )
-          allocate( lu_st%G_uv(im*Nv,jm,lmesh%Ne2D,lmesh%NeZ) )
-        end if
-        call vi_solve_uv_construct( b_uv, lu_st%G_uv, alph, GsqrtV, impl_fac, dt, &
-          vmapM, vmapP, lmesh, elem, im, jm,                                     &
-          Ast=lu_st%A_uv, ipivst=lu_st%ipiv_uv, Lst=lu_st%L_uv                   )
-        lu_st%uv_valid = .true.
-        lu_st%uv_impl_fac = impl_fac
-        lu_st%uv_dt = dt
+        ! Construction and solve, keeping the LU factors for the later solves of this step
+        call lu%alloc( lmesh, elem, im, jm )
+        call vi_solve_uv_construct( b_uv, lu%G, alph, GsqrtV, impl_fac, &
+          lmesh, elem, im, jm, Ast=lu%A, ipivst=lu%ipiv, Lst=lu%L      )
+        call lu%set_valid( impl_fac )
       end if
+      end associate
     else
-      allocate( G_uv(im*Nv,jm,lmesh%Ne2D,lmesh%NeZ) )
-      call vi_solve_uv_construct( b_uv, G_uv, alph, GsqrtV, impl_fac, dt, &
-        vmapM, vmapP, lmesh, elem, im, jm )
+      allocate( G_uv(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ) )
+      call vi_solve_uv_construct( b_uv, G_uv, alph, GsqrtV, impl_fac, &
+        lmesh, elem, im, jm )
       deallocate( G_uv )
     end if
 
@@ -1202,7 +1071,7 @@ contains
   !! If Ast, ipivst and Lst are present, the LU factors of the diagonal blocks, their pivot
   !! rows and the lower blocks are stored for vi_solve_uv_reuse (G_uv is stored by the caller).
   subroutine vi_solve_uv_construct( b_uv, G_uv,         &
-    alph, GsqrtV, impl_fac, dt, vmapM, vmapP,           &
+    alph, GsqrtV, impl_fac,                             &
     lmesh, elem, im, jm, Ast, ipivst, Lst               )
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
       linkernel_solve_uv => atm_dyn_dgm_hevi_common_linalgebra_solve_uv
@@ -1216,9 +1085,6 @@ contains
     real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
-    integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
-    integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
     real(RP), intent(out), optional :: Ast(im,elem%Nnode_v,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     integer,  intent(out), optional :: ipivst(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(out), optional :: Lst(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
@@ -1238,7 +1104,7 @@ contains
     do ke_z=1, lmesh%NeZ
       call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv( &
         BndMatL_uv, BndMatD_uv,  G_uv(:,:,:,ke_z),                     & ! (out)
-        alph, GsqrtV, impl_fac, dt, lmesh, elem, im, jm, vmapM, vmapP, & ! (in)
+        alph, GsqrtV, impl_fac, lmesh, elem, im, jm, & ! (in)
         ke_z ) ! (in)
 
       call PROF_rapstart( 'hevi_cal_vi_lin_uv', 3)        
@@ -1362,10 +1228,10 @@ contains
 !OCL SERIAL  
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd( &
     BndMatL, BndMatD, BndMatU,              & ! (out)
-    DENS, W, WT, POT, DPDRHOT,              & ! (in)
+    WT, POT, DPDRHOT,                       & ! (in)
     alph, GsqrtV, nz,                       & ! (in)
     Id, fac_Dx3, fac_IntrpMat_VPOrdM1,      & ! (in)
-    impl_fac, dt,                           & ! (in)
+    impl_fac,                               & ! (in)
     lmesh, elem, im, jm,                    & ! (in)
     ke_z                                    ) ! (in)
 
@@ -1375,8 +1241,6 @@ contains
     real(RP), intent(out) :: BndMatL(im,3,elem%Nnode_v,3,jm,lmesh%Ne2D)
     real(RP), intent(out) :: BndMatD(im,3,elem%Nnode_v,3,elem%Nnode_v,jm,lmesh%Ne2D)
     real(RP), intent(out) :: BndMatU(im,3,elem%Nnode_v,3,jm,lmesh%Ne2D)
-    real(RP), intent(in) :: DENS(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: W(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: WT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: POT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
@@ -1387,7 +1251,6 @@ contains
     real(RP), intent(in) :: fac_Dx3(elem%Nnode_v,elem%Nnode_v)
     real(RP), intent(in) :: fac_IntrpMat_VPOrdM1(elem%Nnode_v,elem%Nnode_v)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
     integer, intent(in) :: ke_z
 
     integer :: ke2D, j
@@ -1613,9 +1476,9 @@ contains
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv( &
     BndMatL_uv, BndMatD_uv, BndMatU_uv,     & ! (out)
     alph, GsqrtV,                           & ! (in)
-    impl_fac, dt,                           & ! (in)
+    impl_fac,                               & ! (in)
     lmesh, elem, im, jm,                    & ! (in)
-    vmapM, vmapP, ke_z                      ) ! (in)
+    ke_z                                    ) ! (in)
 
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
@@ -1626,14 +1489,9 @@ contains
     real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
-    integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
-    integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)    
     integer, intent(in) :: ke_z
 
-    integer :: Colmask(elem%Nnode_v)
     real(RP) :: Id(elem%Nnode_v,elem%Nnode_v)
-    real(RP) :: Dd(elem%Nnode_v)
     real(RP) :: tmp1(im,elem%Nnode_v)
 
     integer :: p, pv, pv1, pv2
@@ -1725,8 +1583,8 @@ contains
   subroutine vi_cal_del_flux_dyn_uv( del_flux, alph,          & ! (out), (inout)
     cal_alph,                                                 & ! (in)
     PVARS_, PVARS0_,                                          & ! (in)
-    DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot,        & ! (in)
-    Gsqrt, G11, G12, G22, GsqrtH, gam, GsqrtV, G13, G23,      & ! (in)
+    DENS_hyd, THERM_hyd, Rtot, CPtot, CVtot,                  & ! (in)
+    G11, G12, G22, gam, GsqrtV, G13, G23,                     & ! (in)
     nz, vmapM, vmapP, iM2Dto3D, lmesh, elem, lmesh2D, elem2D  ) ! (in)
 
     implicit none
@@ -1741,16 +1599,13 @@ contains
     real(RP), intent(in) ::  PVARS_ (elem%Np*lmesh%Ne,PRGVAR_NUM)
     real(RP), intent(in) ::  PVARS0_(elem%Np*lmesh%Ne,PRGVAR_NUM)
     real(RP), intent(in) ::  DENS_hyd(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  PRES_hyd(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  THERM_hyd(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  Rtot(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  CPtot(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  CVtot(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  Gsqrt(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  G11(elem2D%Np,lmesh2D%Ne)
     real(RP), intent(in) ::  G12(elem2D%Np,lmesh2D%Ne)
     real(RP), intent(in) ::  G22(elem2D%Np,lmesh2D%Ne)
-    real(RP), intent(in) ::  GsqrtH(elem2D%Np,lmesh2D%Ne)
     real(RP), intent(in) :: gam(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  GsqrtV(elem%Np*lmesh%Ne)
     real(RP), intent(in) ::  G13(elem%Np*lmesh%NeA)
@@ -1772,7 +1627,6 @@ contains
     real(RP) :: pres0(elem%NfpTot,2)
     real(RP) :: rdens0(elem%NfpTot,2)
 
-    real(RP) :: Gsqrt_(elem%NfpTot,2)
     real(RP) :: GsqrtV_(elem%NfpTot,2)
     real(RP) :: RGsqrtV(elem%NfpTot,2)
     real(RP) :: rgam2(elem%NfpTot,2)
@@ -1785,7 +1639,7 @@ contains
 
     real(RP) :: tmp1
 
-    real(RP) :: gamm, rgamm, PRES0ovRdry, rP0
+    real(RP) :: gamm, rP0
 
     integer :: fs, fe
     integer, parameter :: IN = 1
@@ -1799,14 +1653,12 @@ contains
     fe = elem%NfpTot
 
     gamm  = CpDry / CvDry
-    rgamm = CvDry / CpDry
-    PRES0ovRdry = PRES00 / Rdry
     rP0 = 1.0_RP / PRES00
     
     !$omp parallel private( ke, ke2D, fp, iM, iP,                        &
     !$omp MOMX0, MOMY0, DRHOT0, wt0, rdens0, pres0,                      &
     !$omp CPtot_ov_CVtot, Rtot_, rhot_hyd,                               &
-    !$omp Gsqrt_, GsqrtV_, RGsqrtV, G11_, G12_, G22_, G13_, G23_, rgam2, &
+    !$omp GsqrtV_, RGsqrtV, G11_, G12_, G22_, G13_, G23_, rgam2,         &
     !$omp Gxz_, Gyz_, Gnn_M, Gnn_P,                                      &
     !$omp tmp1 )  
 
@@ -1817,8 +1669,6 @@ contains
 
       if ( cal_alph ) then
       alph(1:fs-1,ke) = 0.0_RP
-      Gsqrt_(fs:fe,IN) = Gsqrt(iM(fs:fe))
-      Gsqrt_(fs:fe,EX) = Gsqrt(iP(fs:fe))
 
       rgam2(fs:fe,IN) = 1.0_RP / gam(iM(fs:fe))**2
       rgam2(fs:fe,EX) = 1.0_RP / gam(iP(fs:fe))**2
@@ -1891,39 +1741,32 @@ contains
 
 !OCL SERIAL  
   subroutine vi_cal_del_flux_dyn( del_flux, alph,            & ! (out)
-    PVARS_, PVARS0_,                                         & ! (in)
+    PVARS_,                                                  & ! (in)
     DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot,       & ! (in)
-    Gsqrt, GsqrtH, gam, GsqrtV, G13, G23,                    & ! (in)
-    nz, vmapM, vmapP, iM2Dto3D, lmesh, elem, lmesh2D, elem2D ) ! (in)
+    GsqrtV, G13, G23,                                        & ! (in)
+    nz, vmapM, vmapP, lmesh, elem                            ) ! (in)
 
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem  
-    class(LocalMesh2D), intent(in) :: lmesh2D
-    class(ElementBase2D), intent(in) :: elem2D 
     real(RP), intent(out) ::  del_flux(elem%NfpTot,PRGVAR_NUM,lmesh%Ne)
     real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) ::  PVARS_ (elem%Np*lmesh%Ne,PRGVAR_NUM)
-    real(RP), intent(in) ::  PVARS0_(elem%Np*lmesh%Ne,PRGVAR_NUM)
     real(RP), intent(in) ::  DENS_hyd(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  PRES_hyd(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  THERM_hyd(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  Rtot(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  CPtot(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  CVtot(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  Gsqrt(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  GsqrtH(elem2D%Np,lmesh2D%Ne)
-    real(RP), intent(in) :: gam(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  GsqrtV(elem%Np*lmesh%Ne)
     real(RP), intent(in) ::  G13(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  G23(elem%Np*lmesh%NeA)
     real(RP), intent(in) :: nz(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
-    integer, intent(in) :: iM2Dto3D(elem%NfpTot)
     
-    integer :: fp, ke, ke2D, ke_z, ke_xy
+    integer :: fp, ke, ke_z, ke_xy
     integer :: iP(elem%NfpTot), iM(elem%NfpTot)
     real(RP) :: DDENS(elem%NfpTot,2)
     real(RP) :: MOMZ(elem%NfpTot,2)
@@ -1936,15 +1779,13 @@ contains
     real(RP) :: dpres(elem%NfpTot,2)
     real(RP) :: dens(elem%NfpTot,2)
 
-    real(RP) :: Gsqrt_(elem%NfpTot,2)
     real(RP) :: GsqrtV_(elem%NfpTot,2)
-    real(RP) :: rgam2(elem%NfpTot,2)
     real(RP) :: G13_(elem%NfpTot,2)
     real(RP) :: G23_(elem%NfpTot,2)
 
     real(RP) :: tmp1
 
-    real(RP) :: rgamm, PRES0ovRdry, rP0
+    real(RP) :: rP0
 
     integer :: fs, fe
     integer, parameter :: IN = 1
@@ -1957,28 +1798,20 @@ contains
     fs = elem%Nfp_h * elem%Nfaces_h + 1
     fe = elem%NfpTot
 
-    rgamm = CvDry / CpDry
-    PRES0ovRdry = PRES00 / Rdry
     rP0 = 1.0_RP / PRES00
     
-    !$omp parallel private( ke_z, ke_xy, ke, ke2D, fp, iM, iP, &
+    !$omp parallel private( ke_z, ke_xy, ke, fp, iM, iP,       &
     !$omp DDENS, MOMZ, MOMW, DRHOT,                           &
     !$omp CPtot_ov_CVtot, Rtot_, rhot_hyd, pott, dpres, dens, &
-    !$omp Gsqrt_, GsqrtV_, G13_, G23_, rgam2                  )  
+    !$omp GsqrtV_, G13_, G23_                                 )  
 
     !$omp do collapse(2)
     do ke_z=1, lmesh%NeZ
     do ke_xy=1, lmesh%Ne2D
       ke = ke_xy + (ke_z-1)*lmesh%Ne2D
-      ke2D = lmesh%EMap3Dto2D(ke)
 
       iM(:) = vmapM(:,ke); iP(:) = vmapP(:,ke)
 
-      Gsqrt_(fs:fe,IN) = Gsqrt(iM(fs:fe))
-      Gsqrt_(fs:fe,EX) = Gsqrt(iP(fs:fe))
-
-      rgam2(fs:fe,IN) = 1.0_RP / gam(iM(fs:fe))**2
-      rgam2(fs:fe,EX) = 1.0_RP / gam(iP(fs:fe))**2
       GsqrtV_(fs:fe,IN) = GsqrtV(iM(fs:fe))
       GsqrtV_(fs:fe,EX) = GsqrtV(iP(fs:fe))
 

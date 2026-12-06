@@ -147,6 +147,7 @@ OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_heve_gpu.o         \
 	scale_atm_dyn_dgm_nonhydro3d_etot_hevi_common.o      \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common.o      \
+	scale_atm_dyn_dgm_hevi_vi_store.o                    \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2.o    \
 	scale_atm_dyn_dgm_hevi_common_linalgebra.o           \
 	scale_atm_dyn_dgm_nonhydro3d_etot_hevi_numflux.o     \

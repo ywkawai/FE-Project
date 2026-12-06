@@ -85,7 +85,7 @@ contains
 
     call atm_dyn_dgm_nonhydro3d_common_Init( mesh )
     call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init()
-    call vi_solver_Init()
+    call vi_solver_Init( mesh )
 
     return
   end subroutine atm_dyn_dgm_globalnonhydro3d_rhot_hevi_Init
@@ -936,14 +936,11 @@ contains
     integer :: ke_xy, ke_z, ke, ke2d
     integer :: p
     integer :: itr_nlin
-    integer :: ij, i, j, im, jm
-    logical :: is_converged
+    integer :: im, jm
 
     real(RP), allocatable :: b_uv(:,:,:,:)
     real(RP), allocatable :: b   (:,:,:)
 
-    real(RP) :: DENS(elem%Np,lmesh%Ne)
-    real(RP) :: W(elem%Np,lmesh%Ne)
     real(RP) :: WT(elem%Np,lmesh%Ne)
     real(RP) :: POT(elem%Np,lmesh%Ne)
     real(RP) :: DPDRHOT(elem%Np,lmesh%Ne)
@@ -996,10 +993,10 @@ contains
         call vi_eval_Ax_uv( &
           MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
           PROG_VARS, PROG_VARS0,                        & ! (in)
-          DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,          & ! (in)
-          DENS_hyd, PRES_hyd, THERM_hyd,                & ! (in)
+          MOMX_, MOMY_,                                 & ! (in)
+          DENS_hyd, THERM_hyd,                          & ! (in)
           Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
-          impl_fac, dt,                                 & ! (in) 
+          impl_fac,                                     & ! (in) 
           lmesh, elem, vmapM, vmapP,                    & ! (in)
           element3D_operation,                          & ! (in)
           im, jm,                                       & ! (in)
@@ -1009,8 +1006,7 @@ contains
         call vi_solve_uv( PROG_VARS,        & ! (inout)
           b_uv, alph,                       & ! (in)
           GsqrtV,                           & ! (in)
-          impl_fac, dt,                     & ! (in)
-          vmapM, vmapP, lmesh, elem, im, jm ) ! (in)
+          impl_fac, lmesh, elem, im, jm     ) ! (in)
 
         !----
 
@@ -1018,19 +1014,18 @@ contains
         call vi_eval_Ax( &
           DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out) 
           alph(:,:),                                                   & ! (in)
-          PROG_VARS, PROG_VARS0, DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,  & ! (in)
+          PROG_VARS, DDENS_, MOMZ_, DRHOT_,                            & ! (in)
           DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
-          impl_fac, dt, lmesh, elem, vmapM, vmapP,                     & ! (in)
+          impl_fac, lmesh, elem, vmapM, vmapP,                         & ! (in)
           element3D_operation,                                         & ! (in)
           im, jm,                                                      & ! (in)
-          b, DENS, W, WT, POT, DPDRHOT                                 ) ! (out)
+          b, WT, POT, DPDRHOT                                          ) ! (out)
         call PROF_rapend( 'hevi_cal_vi_ax', 3)
 
         call vi_solve( PROG_VARS,                                      & ! (inout)
-          b, DENS, W, WT, POT, DPDRHOT, alph,                          & ! (in)
+          b, WT, POT, DPDRHOT, alph,                                   & ! (in)
           GsqrtV, IntrpMat_VPOrdM1,                                    & ! (in)
-          impl_fac, dt,                                                & ! (in)
-          vmapM, vmapP, lmesh, elem, im, jm                            ) ! (in)
+          impl_fac, lmesh, elem, im, jm                                ) ! (in)
       end do ! itr nlin
 
       call PROF_rapend( 'hevi_cal_vi_itr', 3)
@@ -1053,19 +1048,19 @@ contains
       call vi_eval_Ax_uv( &
         MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
         PROG_VARS, PROG_VARS0,                        & ! (in)
-        DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,          & ! (in)
-        DENS_hyd, PRES_hyd, THERM_hyd,                & ! (in)
+        MOMX_, MOMY_,                                 & ! (in)
+        DENS_hyd, THERM_hyd,                          & ! (in)
         Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
-        impl_fac, dt,                                 & ! (in) 
+        impl_fac,                                     & ! (in) 
         lmesh, elem, vmapM, vmapP,                    & ! (in)
         element3D_operation, im, jm                   ) ! (in)
 
       call vi_eval_Ax( &
         DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out, dummy) 
         alph(:,:),                                                   & ! (in)
-        PROG_VARS, PROG_VARS0, DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,  & ! (in)
+        PROG_VARS, DDENS_, MOMZ_, DRHOT_,                            & ! (in)
         DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
-        impl_fac, dt, lmesh, elem, vmapM, vmapP,                     & ! (in)
+        impl_fac, lmesh, elem, vmapM, vmapP,                         & ! (in)
         element3D_operation, im, jm                                  ) ! (in)
     end if
     call PROF_rapend( 'hevi_cal_vi_retrun_var', 3)

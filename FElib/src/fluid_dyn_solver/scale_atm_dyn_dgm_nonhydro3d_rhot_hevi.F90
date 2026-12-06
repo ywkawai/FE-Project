@@ -72,13 +72,15 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi
   !-------------------
 
   !> Time-independent geometric quantities used in the vertical implicit solver (cal_vi)
+  !> Time-independent geometric quantities for cal_vi of one local mesh
+  !! (computed at the first call of cal_vi, after the metrics of the mesh are set)
   type :: vi_geom
     logical :: initialized = .false.
     integer, allocatable :: vmapM(:,:)    ! vertical-only vmap (GetVmapZ3D) (NfpTot,Ne)
     integer, allocatable :: vmapP(:,:)    !                                 (NfpTot,Ne)
     real(RP), allocatable :: GsqrtV(:,:)  ! Gsqrt / GsqrtH                  (Np,Ne)
   end type vi_geom
-  type(vi_geom), allocatable, target :: vi_geom_list(:)  ! indexed by lcdomID
+  type(vi_geom), allocatable, target :: vi_geom_list(:)  ! indexed by lcdomID (allocated in Init)
 
   private :: get_vi_geom
 
@@ -94,7 +96,9 @@ contains
 
     call atm_dyn_dgm_nonhydro3d_common_Init( mesh )
     call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init()
-    call vi_solver_Init()
+    call vi_solver_Init( mesh )
+
+    allocate( vi_geom_list(mesh%LOCAL_MESH_NUM) )
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_Init
@@ -845,17 +849,13 @@ contains
     real(RP), pointer, contiguous :: GsqrtV(:,:)
     integer, pointer, contiguous :: vmapM(:,:)
     integer, pointer, contiguous :: vmapP(:,:)
-    integer :: ke_xy, ke_z, ke, ke2d
-    integer :: p
+    integer :: ke_xy, ke_z, ke
     integer :: itr_nlin
-    integer :: ij, i, j, im, jm
-    logical :: is_converged
+    integer :: im, jm
 
     real(RP), allocatable :: b_uv(:,:,:,:)
     real(RP), allocatable :: b   (:,:,:)
 
-    real(RP) :: DENS(elem%Np,lmesh%Ne)
-    real(RP) :: W(elem%Np,lmesh%Ne)
     real(RP) :: WT(elem%Np,lmesh%Ne)
     real(RP) :: POT(elem%Np,lmesh%Ne)
     real(RP) :: DPDRHOT(elem%Np,lmesh%Ne)
@@ -874,8 +874,8 @@ contains
     
     !-
     ! Note: PROG_VARS is q^n until the first update in vi_solve_uv. The values of q^n
-    ! (PROG_VARS0 in vi_eval_Ax_uv / vi_eval_Ax) are used only in vi_eval_Ax_uv, which is called
-    ! before the update, so that PROG_VARS is passed for them (no copy of q^n is made).
+    ! (PROG_VARS0 in vi_eval_Ax_uv) are used before the update, so that PROG_VARS is
+    ! passed for them (no copy of q^n is made).
     !$omp parallel do collapse(2) private( ke_xy, ke_z, ke )
     do ke_z =1, lmesh%NeZ
     do ke_xy=1, lmesh%NeX * lmesh%NeY
@@ -904,10 +904,10 @@ contains
         call vi_eval_Ax_uv( &
           MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
           PROG_VARS, PROG_VARS,                         & ! (in)
-          DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,          & ! (in)
-          DENS_hyd, PRES_hyd, THERM_hyd,                & ! (in)
+          MOMX_, MOMY_,                                 & ! (in)
+          DENS_hyd, THERM_hyd,                          & ! (in)
           Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
-          impl_fac, dt,                                 & ! (in) 
+          impl_fac,                                     & ! (in) 
           lmesh, elem, vmapM, vmapP,                    & ! (in)
           element3D_operation,                          & ! (in)
           im, jm,                                       & ! (in)
@@ -917,8 +917,7 @@ contains
         call vi_solve_uv( PROG_VARS,        & ! (inout)
           b_uv, alph,                       & ! (in)
           GsqrtV,                           & ! (in)
-          impl_fac, dt,                     & ! (in)
-          vmapM, vmapP, lmesh, elem, im, jm ) ! (in)
+          impl_fac, lmesh, elem, im, jm     ) ! (in)
 
         !----
 
@@ -928,9 +927,9 @@ contains
           call vi_eval_Ax( &
             DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out) 
             alph(:,:),                                                   & ! (in)
-            PROG_VARS, PROG_VARS,  DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,  & ! (in)
+            PROG_VARS, DDENS_, MOMZ_, DRHOT_,                            & ! (in)
             DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
-            impl_fac, dt, lmesh, elem, vmapM, vmapP,                     & ! (in)
+            impl_fac, lmesh, elem, vmapM, vmapP,                         & ! (in)
             element3D_operation,                                         & ! (in)
             im, jm,                                                      & ! (in)
             b                                                            ) ! (out)
@@ -938,20 +937,19 @@ contains
           call vi_eval_Ax( &
             DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out) 
             alph(:,:),                                                   & ! (in)
-            PROG_VARS, PROG_VARS,  DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,  & ! (in)
+            PROG_VARS, DDENS_, MOMZ_, DRHOT_,                            & ! (in)
             DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
-            impl_fac, dt, lmesh, elem, vmapM, vmapP,                     & ! (in)
+            impl_fac, lmesh, elem, vmapM, vmapP,                         & ! (in)
             element3D_operation,                                         & ! (in)
             im, jm,                                                      & ! (in)
-            b, DENS, W, WT, POT, DPDRHOT                                 ) ! (out)
+            b, WT, POT, DPDRHOT                                          ) ! (out)
         end if
         call PROF_rapend( 'hevi_cal_vi_ax', 3)
 
         call vi_solve( PROG_VARS,                                      & ! (inout)
-          b, DENS, W, WT, POT, DPDRHOT, alph,                          & ! (in)
+          b, WT, POT, DPDRHOT, alph,                                   & ! (in)
           GsqrtV, IntrpMat_VPOrdM1,                                    & ! (in)
-          impl_fac, dt,                                                & ! (in)
-          vmapM, vmapP, lmesh, elem, im, jm                            ) ! (in)
+          impl_fac, lmesh, elem, im, jm                                ) ! (in)
       end do ! itr nlin
 
       call PROF_rapend( 'hevi_cal_vi_itr', 3)
@@ -974,19 +972,19 @@ contains
       call vi_eval_Ax_uv( &
         MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
         PROG_VARS, PROG_VARS,                         & ! (in)
-        DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,          & ! (in)
-        DENS_hyd, PRES_hyd, THERM_hyd,                & ! (in)
+        MOMX_, MOMY_,                                 & ! (in)
+        DENS_hyd, THERM_hyd,                          & ! (in)
         Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
-        impl_fac, dt,                                 & ! (in) 
+        impl_fac,                                     & ! (in) 
         lmesh, elem, vmapM, vmapP,                    & ! (in)
         element3D_operation, im, jm                   ) ! (in)
 
       call vi_eval_Ax( &
         DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out, dummy) 
         alph(:,:),                                                   & ! (in)
-        PROG_VARS, PROG_VARS,  DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,  & ! (in)
+        PROG_VARS, DDENS_, MOMZ_, DRHOT_,                            & ! (in)
         DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
-        impl_fac, dt, lmesh, elem, vmapM, vmapP,                     & ! (in)
+        impl_fac, lmesh, elem, vmapM, vmapP,                         & ! (in)
         element3D_operation, im, jm                                  ) ! (in)
     end if
     call PROF_rapend( 'hevi_cal_vi_retrun_var', 3)
@@ -995,31 +993,15 @@ contains
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi  
 
   !> Time-independent geometric quantities for cal_vi of the local mesh lmesh
-  !! (computed at the first call; the list is extended if needed)
+  !! (computed at the first call)
   function get_vi_geom( lmesh, elem ) result(geom)
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
     type(vi_geom), pointer :: geom
 
-    type(vi_geom), allocatable :: tmp_list(:)
-    integer :: n
     integer :: ke, ke2D, p
     !-----------------------------------------------------------------
-    if ( .not. allocated(vi_geom_list) ) then
-      allocate( vi_geom_list(lmesh%lcdomID) )
-    else if ( size(vi_geom_list) < lmesh%lcdomID ) then
-      allocate( tmp_list(lmesh%lcdomID) )
-      do n=1, size(vi_geom_list)
-        tmp_list(n)%initialized = vi_geom_list(n)%initialized
-        if ( vi_geom_list(n)%initialized ) then
-          call move_alloc( vi_geom_list(n)%vmapM,  tmp_list(n)%vmapM )
-          call move_alloc( vi_geom_list(n)%vmapP,  tmp_list(n)%vmapP )
-          call move_alloc( vi_geom_list(n)%GsqrtV, tmp_list(n)%GsqrtV )
-        end if
-      end do
-      call move_alloc( tmp_list, vi_geom_list )
-    end if
     geom => vi_geom_list(lmesh%lcdomID)
 
     if ( .not. geom%initialized ) then

@@ -92,8 +92,8 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_asis,   &
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend,      &
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi
-  use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2, only: &
-    atm_dyn_dgm_nonhydro3d_rhot_hevi_common_release_lu
+  use scale_atm_dyn_dgm_hevi_vi_store, only: &
+    atm_dyn_dgm_hevi_vi_store_release
 
   !- REGIONAL / ETOT / HEVI
   use scale_atm_dyn_dgm_nonhydro3d_etot_hevi, only: &
@@ -957,7 +957,7 @@ contains
     end do ! end for RK loop
 
     ! Release the LU factors of the vertical implicit solver kept within this step (if any)
-    if ( this%hevi_flag ) call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_release_lu()
+    if ( this%hevi_flag ) call atm_dyn_dgm_hevi_vi_store_release()
 
     call PROF_rapstart( 'ATM_DYN_update_post', 2)
     if ( QA > 0 ) then
