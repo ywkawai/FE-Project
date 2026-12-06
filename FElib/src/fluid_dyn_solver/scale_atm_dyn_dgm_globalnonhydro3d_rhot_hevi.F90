@@ -39,6 +39,9 @@ module scale_atm_dyn_dgm_globalnonhydro3d_rhot_hevi
   use scale_localmeshfield_base, only: LocalMeshField3D
   use scale_meshfield_base, only: MeshField3D
 
+  use scale_atm_dyn_dgm_hevi_vi_store, only: &
+    AtmDynDGM_HEVI_vi_store, vi_geom_lc, vi_step_store_lc
+
   use scale_atm_dyn_dgm_nonhydro3d_common, only: &
     atm_dyn_dgm_nonhydro3d_common_Init,                       &
     atm_dyn_dgm_nonhydro3d_common_Final,                      &
@@ -72,6 +75,8 @@ module scale_atm_dyn_dgm_globalnonhydro3d_rhot_hevi
   !
   !-------------------
 
+  private :: get_vi_geom
+
 contains
 !OCL SERIAL
   subroutine atm_dyn_dgm_globalnonhydro3d_rhot_hevi_Init( mesh )
@@ -85,7 +90,7 @@ contains
 
     call atm_dyn_dgm_nonhydro3d_common_Init( mesh )
     call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init()
-    call vi_solver_Init( mesh )
+    call vi_solver_Init()
 
     return
   end subroutine atm_dyn_dgm_globalnonhydro3d_rhot_hevi_Init
@@ -595,6 +600,7 @@ contains
     DDENS0_, MOMX0_, MOMY0_, MOMZ0_, DRHOT0_,                & ! (in)
     Rtot, CVtot, CPtot,                                      & ! (in)
     element3D_operation, Dz, Lift,                           & ! (in)
+    vi_store,                                                & ! (inout)
     impl_fac, dt,                                            & ! (in)
     lmesh, elem, lmesh2D, elem2D                             ) ! (in)
 
@@ -635,6 +641,7 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     class(ElementOperationBase3D), intent(in) :: element3D_operation
     class(SparseMat), intent(in) :: Dz, Lift
+    class(AtmDynDGM_HEVI_vi_store), intent(inout), target :: vi_store
     real(RP), intent(in) :: impl_fac
     real(RP), intent(in) :: dt
 
@@ -883,6 +890,7 @@ contains
     DDENS0_, MOMX0_, MOMY0_, MOMZ0_, DRHOT0_,                & ! (in)
     Rtot, CVtot, CPtot,                                      & ! (in)
     element3D_operation, Dz, Lift,                           & ! (in)
+    vi_store,                                                & ! (inout)
     impl_fac, dt,                                            & ! (in)
     lmesh, elem, lmesh2D, elem2D                             ) ! (in)
 
@@ -923,18 +931,20 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     class(ElementOperationBase3D), intent(in) :: element3D_operation
     class(SparseMat), intent(in) :: Dz, Lift
+    class(AtmDynDGM_HEVI_vi_store), intent(inout), target :: vi_store
     real(RP), intent(in) :: impl_fac
     real(RP), intent(in) :: dt
 
     real(RP) :: PROG_VARS (elem%Np,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
     real(RP) :: PROG_VARS0(elem%Np,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
     real(RP) :: alph(elem%NfpTot,lmesh%Ne)
-    real(RP) :: GsqrtV(elem%Np,lmesh%Ne)
 
-    integer :: vmapM(elem%NfpTot,lmesh%Ne)
-    integer :: vmapP(elem%NfpTot,lmesh%Ne)
-    integer :: ke_xy, ke_z, ke, ke2d
-    integer :: p
+    type(vi_geom_lc), pointer :: geom
+    real(RP), pointer, contiguous :: GsqrtV(:,:)
+    integer, pointer, contiguous :: vmapM(:,:)
+    integer, pointer, contiguous :: vmapP(:,:)
+    type(vi_step_store_lc), pointer :: store
+    integer :: ke_xy, ke_z, ke
     integer :: itr_nlin
     integer :: im, jm
 
@@ -948,27 +958,30 @@ contains
 
     call PROF_rapstart( 'hevi_cal_vi_prep', 3)
 
-    call lmesh%GetVmapZ3D( vmapM, vmapP ) ! (out)
+    ! vmapM, vmapP and GsqrtV do not depend on time: computed at the first call only
+    geom => get_vi_geom( vi_store, lmesh, elem )
+    vmapM  => geom%vmapM
+    vmapP  => geom%vmapP
+    GsqrtV => geom%GsqrtV
+
+    ! quantities stored within a step for the reuse in the later calls (see VI_reuse_lu_flag)
+    store => vi_store%Get_store_lc( lmesh%lcdomID )
+
     call atm_dyn_dgm_hevi_common_linalgebra_get_param( im, jm, & ! (out)
       elem%Nnode_h1D ) ! (in)
     
     !-
-    !$omp parallel private( ke_xy, ke_z, ke, ke2D, p )
+    !$omp parallel private( ke_xy, ke_z, ke )
     !$omp do collapse(2)
     do ke_z =1, lmesh%NeZ
     do ke_xy=1, lmesh%NeX * lmesh%NeY
       ke = ke_xy + (ke_z-1)*lmesh%NeX*lmesh%NeY
-      ke2D = lmesh%EMap3Dto2D(ke)
 
       PROG_VARS(:,ke_xy,ke_z,DENS_VID) = DDENS0_(:,ke)
       PROG_VARS(:,ke_xy,ke_z,MOMX_VID) = MOMX0_ (:,ke)
       PROG_VARS(:,ke_xy,ke_z,MOMY_VID) = MOMY0_ (:,ke)
       PROG_VARS(:,ke_xy,ke_z,MOMZ_VID) = MOMZ0_ (:,ke)
       PROG_VARS(:,ke_xy,ke_z,RHOT_VID) = DRHOT0_(:,ke)
-
-      do p=1, elem%Np
-        GsqrtV(p,ke)  = lmesh%Gsqrt(p,ke) / ( lmesh%gam(p,ke)**2 * lmesh%GsqrtH(elem%IndexH2Dto3D(p),ke2D) )
-      end do
     end do
     end do
     !$omp end do
@@ -996,7 +1009,7 @@ contains
           MOMX_, MOMY_,                                 & ! (in)
           DENS_hyd, THERM_hyd,                          & ! (in)
           Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
-          impl_fac,                                     & ! (in) 
+          impl_fac, store%alph,                         & ! (in), (inout)
           lmesh, elem, vmapM, vmapP,                    & ! (in)
           element3D_operation,                          & ! (in)
           im, jm,                                       & ! (in)
@@ -1006,7 +1019,8 @@ contains
         call vi_solve_uv( PROG_VARS,        & ! (inout)
           b_uv, alph,                       & ! (in)
           GsqrtV,                           & ! (in)
-          impl_fac, lmesh, elem, im, jm     ) ! (in)
+          impl_fac, store%uv,               & ! (in), (inout)
+          lmesh, elem, im, jm               ) ! (in)
 
         !----
 
@@ -1025,7 +1039,8 @@ contains
         call vi_solve( PROG_VARS,                                      & ! (inout)
           b, WT, POT, DPDRHOT, alph,                                   & ! (in)
           GsqrtV, IntrpMat_VPOrdM1,                                    & ! (in)
-          impl_fac, lmesh, elem, im, jm                                ) ! (in)
+          impl_fac, store%var3,                                        & ! (in), (inout)
+          lmesh, elem, im, jm                                          ) ! (in)
       end do ! itr nlin
 
       call PROF_rapend( 'hevi_cal_vi_itr', 3)
@@ -1051,7 +1066,7 @@ contains
         MOMX_, MOMY_,                                 & ! (in)
         DENS_hyd, THERM_hyd,                          & ! (in)
         Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
-        impl_fac,                                     & ! (in) 
+        impl_fac, store%alph,                         & ! (in), (inout)
         lmesh, elem, vmapM, vmapP,                    & ! (in)
         element3D_operation, im, jm                   ) ! (in)
 
@@ -1067,4 +1082,32 @@ contains
 
     return
   end subroutine atm_dyn_dgm_globalnonhydro3d_rhot_hevi_cal_vi  
+
+  !> Time-independent geometric quantities for cal_vi of the local mesh lmesh
+  !! (computed at the first call; GsqrtV = Gsqrt / ( gam**2 * GsqrtH ) in the global model)
+  function get_vi_geom( vi_store, lmesh, elem ) result(geom)
+    implicit none
+    class(AtmDynDGM_HEVI_vi_store), intent(inout), target :: vi_store
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    type(vi_geom_lc), pointer :: geom
+
+    integer :: ke, ke2D, p
+    !-----------------------------------------------------------------
+    ! the arrays and vmapM, vmapP are set in vi_store%Init; GsqrtV is computed here
+    ! at the first call, after the metrics of the mesh are set
+    geom => vi_store%Get_geom_lc( lmesh%lcdomID )
+
+    if ( .not. geom%initialized ) then
+      !$omp parallel do private( ke, ke2D, p )
+      do ke=lmesh%NeS, lmesh%NeE
+        ke2D = lmesh%EMap3Dto2D(ke)
+        do p=1, elem%Np
+          geom%GsqrtV(p,ke) = lmesh%Gsqrt(p,ke) / ( lmesh%gam(p,ke)**2 * lmesh%GsqrtH(elem%IndexH2Dto3D(p),ke2D) )
+        end do
+      end do
+      geom%initialized = .true.
+    end if
+    return
+  end function get_vi_geom
 end module scale_atm_dyn_dgm_globalnonhydro3d_rhot_hevi

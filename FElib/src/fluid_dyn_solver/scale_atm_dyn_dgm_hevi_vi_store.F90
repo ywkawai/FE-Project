@@ -2,15 +2,16 @@
 !> module FElib / Fluid dyn solver / Atmosphere / HEVI / Store of the vertical implicit solver
 !!
 !! @par Description
-!!      Storage of the quantities reused by the vertical implicit solver of HEVI.
-!!      - vi_step_store: the quantities reused within a time step (the LU factors of the
+!!      Storage of the quantities reused by the vertical implicit solver of HEVI
+!!      (AtmDynDGM_HEVI_vi_store, held by the dynamical core driver).
+!!      - vi_step_store_lc: the quantities reused within a time step (the LU factors of the
 !!        var3 and uv block-tridiagonal systems and the penalty coefficient of the vertical
 !!        numerical flux). The arrays are allocated in the first implicit solve of each step
-!!        and deallocated at the end of the step (atm_dyn_dgm_hevi_vi_store_release).
-!!      - vi_geom: the time-independent geometric quantities (vertical-only vmap and GsqrtV).
-!!        They are computed at the first use and kept until the finalization.
+!!        and deallocated at the end of the step (Release).
+!!      - vi_geom_lc: the time-independent geometric quantities (vertical-only vmap and GsqrtV).
+!!        They are kept until the finalization.
 !!      One store of each kind is kept for each local mesh (indexed by lcdomID); the lists
-!!      are allocated at the initialization.
+!!      are allocated at the initialization (Init).
 !!
 !! @author Yuta Kawai, Team SCALE
 !<
@@ -22,6 +23,7 @@ module scale_atm_dyn_dgm_hevi_vi_store
   !++ Used modules
   !
   use scale_precision
+
   use scale_element_base, only: ElementBase3D
   use scale_localmesh_3d, only: LocalMesh3D
   use scale_mesh_base3d, only: MeshBase3D
@@ -31,18 +33,9 @@ module scale_atm_dyn_dgm_hevi_vi_store
   private
   !-----------------------------------------------------------------------------
   !
-  !++ Public procedures
+  !++ Public procedures & types
   !
-  public :: atm_dyn_dgm_hevi_vi_store_Init
-  public :: atm_dyn_dgm_hevi_vi_store_Final
-  public :: atm_dyn_dgm_hevi_vi_store_release
-  public :: atm_dyn_dgm_hevi_vi_store_get
-  public :: atm_dyn_dgm_hevi_vi_store_get_geom
-
-  !-----------------------------------------------------------------------------
-  !
-  !++ Public types
-  !
+  
   !> State of the stored LU factors of a vertical implicit system
   type :: vi_lu_state
     logical :: valid = .false.     ! the factors are computed in the current step
@@ -53,7 +46,7 @@ module scale_atm_dyn_dgm_hevi_vi_store
   end type vi_lu_state
 
   !> Stored LU factors of the var3 (DENS, MOMZ, RHOT) system for one local mesh
-  type, extends(vi_lu_state) :: vi_lu_var3
+  type, extends(vi_lu_state), public :: vi_lu_var3
     real(RP), allocatable :: A(:,:,:,:,:,:)   ! LU factors of the diagonal blocks (im,3Nv,3Nv,jm,Ne2D,NeZ)
     integer,  allocatable :: ipiv(:,:,:,:,:)  ! pivot rows                         (im,3Nv,jm,Ne2D,NeZ)
     real(RP), allocatable :: L(:,:,:,:,:,:)   ! lower blocks                       (im,3Nv,3,jm,Ne2D,NeZ)
@@ -64,7 +57,7 @@ module scale_atm_dyn_dgm_hevi_vi_store
   end type vi_lu_var3
 
   !> Stored LU factors of the uv (MOMX, MOMY) system for one local mesh
-  type, extends(vi_lu_state) :: vi_lu_uv
+  type, extends(vi_lu_state), public :: vi_lu_uv
     real(RP), allocatable :: A(:,:,:,:,:,:)   ! LU factors of the diagonal blocks (im,Nv,Nv,jm,Ne2D,NeZ)
     integer,  allocatable :: ipiv(:,:,:,:,:)  ! pivot rows                         (im,Nv,jm,Ne2D,NeZ)
     real(RP), allocatable :: L(:,:,:,:)       ! lower blocks                       (im*Nv,jm,Ne2D,NeZ)
@@ -75,7 +68,7 @@ module scale_atm_dyn_dgm_hevi_vi_store
   end type vi_lu_uv
 
   !> Stored penalty coefficient alpha of the vertical numerical flux (depends only on q^n)
-  type :: vi_alph_store
+  type, public :: vi_alph_store
     logical :: valid = .false.
     real(RP), allocatable :: alph(:,:)        ! (NfpTot,Ne)
   contains
@@ -83,87 +76,141 @@ module scale_atm_dyn_dgm_hevi_vi_store
   end type vi_alph_store
 
   !> Quantities stored within a time step for one local mesh
-  type, public :: vi_step_store
+  type, public :: vi_step_store_lc
     type(vi_lu_var3) :: var3
     type(vi_lu_uv) :: uv
     type(vi_alph_store) :: alph
-  end type vi_step_store
+  end type vi_step_store_lc
 
   !> Time-independent geometric quantities for the vertical implicit solver of one local mesh.
-  !! setup allocates the arrays and computes vmapM and vmapP; GsqrtV, whose definition
-  !! depends on the model (regional or global), is set by the caller, which then sets
-  !! initialized. The metrics of the mesh must be set before.
-  type, public :: vi_geom
+  !! Setup (called in Init) allocates the arrays and computes vmapM and vmapP; GsqrtV, whose
+  !! definition depends on the model (regional or global), is set by the caller at the first
+  !! use (after the metrics of the mesh are set), which then sets initialized.
+  type, public :: vi_geom_lc
     logical :: initialized = .false.
     integer, allocatable :: vmapM(:,:)    ! vertical-only vmap (GetVmapZ3D) (NfpTot,Ne)
     integer, allocatable :: vmapP(:,:)    !                                 (NfpTot,Ne)
     real(RP), allocatable :: GsqrtV(:,:)  ! vertical metric factor          (Np,Ne)
   contains
-    procedure :: setup => vi_geom_setup
-  end type vi_geom
+    procedure :: Setup => vi_geom_setup
+    procedure :: Release => vi_geom_release
+  end type vi_geom_lc
+
+  !> Store of the quantities reused by the vertical implicit solver for all local meshes
+  type, public :: AtmDynDGM_HEVI_vi_store
+    type(vi_step_store_lc), allocatable :: step_store_list(:) 
+    type(vi_geom_lc), allocatable :: geom_list(:)
+  contains
+    procedure :: Init => AtmDynDGM_HEVI_vi_store_Init
+    procedure :: Final => AtmDynDGM_HEVI_vi_store_Final
+    procedure :: Get_store_lc => AtmDynDGM_HEVI_vi_get_store_lc
+    procedure :: Get_geom_lc => AtmDynDGM_HEVI_vi_get_geom_lc
+    procedure :: Alloc => AtmDynDGM_HEVI_vi_store_alloc
+    procedure :: Release => AtmDynDGM_HEVI_vi_store_release
+  end type AtmDynDGM_HEVI_vi_store
 
   !-----------------------------------------------------------------------------
   !
   !++ Private variables
   !
-  type(vi_step_store), allocatable, target :: vi_store_list(:) ! indexed by lcdomID
-  type(vi_geom), allocatable, target :: vi_geom_list(:)        ! indexed by lcdomID
 
 contains
-  !------------------------------------------------
-  subroutine atm_dyn_dgm_hevi_vi_store_Init( mesh )
+  subroutine AtmDynDGM_HEVI_vi_store_Init( this, mesh )
     implicit none
+    class(AtmDynDGM_HEVI_vi_store), intent(inout) :: this
     class(MeshBase3D), intent(in) :: mesh
-    !---------------------------------------------------------
-    if ( allocated(vi_store_list) ) return
-    allocate( vi_store_list(mesh%LOCAL_MESH_NUM) )
-    allocate( vi_geom_list(mesh%LOCAL_MESH_NUM) )
-    return
-  end subroutine atm_dyn_dgm_hevi_vi_store_Init
 
-  subroutine atm_dyn_dgm_hevi_vi_store_Final()
-    implicit none
-    !---------------------------------------------------------
-    call atm_dyn_dgm_hevi_vi_store_release()
-    if ( allocated(vi_store_list) ) deallocate( vi_store_list )
-    if ( allocated(vi_geom_list) ) deallocate( vi_geom_list )
-    return
-  end subroutine atm_dyn_dgm_hevi_vi_store_Final
-
-  !> Release the quantities stored for the reuse within a time step.
-  !! Called at the end of each time step of the dynamics.
-  subroutine atm_dyn_dgm_hevi_vi_store_release()
-    implicit none
     integer :: n
     !---------------------------------------------------------
-    if ( .not. allocated(vi_store_list) ) return
-    do n=1, size(vi_store_list)
-      call vi_store_list(n)%var3%release()
-      call vi_store_list(n)%uv%release()
-      call vi_store_list(n)%alph%release()
+
+    allocate( this%step_store_list(mesh%LOCAL_MESH_NUM) )
+
+    allocate( this%geom_list(mesh%LOCAL_MESH_NUM) )
+    do n=1, mesh%LOCAL_MESH_NUM
+      call this%geom_list(n)%Setup( mesh%lcmesh_list(n), mesh%refElem3D )    
     end do
     return
-  end subroutine atm_dyn_dgm_hevi_vi_store_release
+  end subroutine AtmDynDGM_HEVI_vi_store_Init
+
+  subroutine AtmDynDGM_HEVI_vi_store_Final( this )
+    implicit none
+    class(AtmDynDGM_HEVI_vi_store), intent(inout) :: this
+
+    integer :: n
+    !---------------------------------------------------------
+    if ( allocated(this%step_store_list) ) deallocate( this%step_store_list )
+    if ( allocated(this%geom_list) ) then
+      do n=1, size(this%geom_list)
+        call this%geom_list(n)%Release()
+      end do
+      deallocate( this%geom_list )
+    end if
+    return
+  end subroutine AtmDynDGM_HEVI_vi_store_Final
+
+  !> alloc
+  subroutine AtmDynDGM_HEVI_vi_store_alloc( this, mesh, im, jm )
+    implicit none
+    class(AtmDynDGM_HEVI_vi_store), intent(inout) :: this
+    class(MeshBase3D), intent(in), target :: mesh
+    integer, intent(in) :: im, jm
+
+    class(LocalMesh3D), pointer :: lmesh
+    class(ElementBase3D), pointer :: refElem3D
+
+    integer :: n
+    !---------------------------------------------------------
+
+    do n=1, mesh%LOCAL_MESH_NUM
+      lmesh => mesh%lcmesh_list(n)
+      refElem3D => lmesh%refElem3D
+      
+      call this%step_store_list(n)%var3%alloc( lmesh, refElem3D, im, jm )
+      call this%step_store_list(n)%uv%alloc( lmesh, refElem3D, im, jm )
+      if ( .not. allocated(this%step_store_list(n)%alph%alph) ) &
+        allocate( this%step_store_list(n)%alph%alph(refElem3D%NfpTot,lmesh%Ne) )
+    end do
+    return
+  end subroutine AtmDynDGM_HEVI_vi_store_alloc
+
+  !> release
+  subroutine AtmDynDGM_HEVI_vi_store_release( this )
+    implicit none
+    class(AtmDynDGM_HEVI_vi_store), intent(inout) :: this
+
+    integer :: n
+    !---------------------------------------------------------
+    if ( .not. allocated(this%step_store_list) ) return
+    do n=1, size(this%step_store_list)
+      call this%step_store_list(n)%var3%release()
+      call this%step_store_list(n)%uv%release()
+      call this%step_store_list(n)%alph%release()
+    end do
+    return
+  end subroutine AtmDynDGM_HEVI_vi_store_release
 
   !> The store of the local mesh lcdomID
-  function atm_dyn_dgm_hevi_vi_store_get( lcdomID ) result(store)
+  function  AtmDynDGM_HEVI_vi_get_store_lc( this, lcdomID ) result(store)
     implicit none
     integer, intent(in) :: lcdomID
-    type(vi_step_store), pointer :: store
+    class(AtmDynDGM_HEVI_vi_store), intent(in), target :: this
+    type(vi_step_store_lc), pointer :: store
     !---------------------------------------------------------
-    store => vi_store_list(lcdomID)
+    store => this%step_store_list(lcdomID)
     return
-  end function atm_dyn_dgm_hevi_vi_store_get
+  end function AtmDynDGM_HEVI_vi_get_store_lc
 
   !> The time-independent geometric quantities of the local mesh lcdomID
-  function atm_dyn_dgm_hevi_vi_store_get_geom( lcdomID ) result(geom)
+  function AtmDynDGM_HEVI_vi_get_geom_lc( this, lcdomID ) result(geom)
     implicit none
+    class(AtmDynDGM_HEVI_vi_store), intent(in), target :: this
     integer, intent(in) :: lcdomID
-    type(vi_geom), pointer :: geom
+    type(vi_geom_lc), pointer :: geom
     !---------------------------------------------------------
-    geom => vi_geom_list(lcdomID)
+    geom => this%geom_list(lcdomID)
     return
-  end function atm_dyn_dgm_hevi_vi_store_get_geom
+  end function AtmDynDGM_HEVI_vi_get_geom_lc
+
 
   !-- type-bound procedures -------------------
 
@@ -251,19 +298,27 @@ contains
     return
   end subroutine vi_alph_store_release
 
-
   subroutine vi_geom_setup( this, lmesh, elem )
     implicit none
-    class(vi_geom), intent(inout) :: this
+    class(vi_geom_lc), intent(inout) :: this
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
     !---------------------------------------------------------
-    if ( .not. allocated(this%vmapM) ) then
-      allocate( this%vmapM(elem%NfpTot,lmesh%Ne), this%vmapP(elem%NfpTot,lmesh%Ne) )
-      allocate( this%GsqrtV(elem%Np,lmesh%Ne) )
-    end if
+
+    allocate( this%vmapM(elem%NfpTot,lmesh%Ne), this%vmapP(elem%NfpTot,lmesh%Ne) )
+    allocate( this%GsqrtV(elem%Np,lmesh%Ne) )
+    
     call lmesh%GetVmapZ3D( this%vmapM, this%vmapP ) ! (out)
     return
   end subroutine vi_geom_setup
+
+  subroutine vi_geom_release( this )
+    implicit none
+    class(vi_geom_lc), intent(inout) :: this
+    !---------------------------------------------------------
+    this%initialized = .false.
+    if ( allocated(this%vmapM) ) deallocate( this%vmapM, this%vmapP, this%GsqrtV )
+    return
+  end subroutine vi_geom_release
 
 end module scale_atm_dyn_dgm_hevi_vi_store
