@@ -64,14 +64,25 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   !
   !-------------------
 
-  private :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd
-  private :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv
+  private :: vi_solve_split
+  private :: vi_solve_fused
+  private :: vi_solve_reuse
+
+  private :: vi_solve_uv_construct
+  private :: vi_solve_uv_reuse
+
+  private :: fused_block
+  private :: construct_block
+  private :: construct_matbnd
+  private :: construct_matbnd_uv
+  
   private :: vi_cal_del_flux_dyn
   private :: vi_cal_del_flux_dyn_uv
 
 contains
   !------------------------------------------------
 
+  !> Evaluate the action of the system matrix on the state vector for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL  
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax( &
     DENS_t, MOMZ_t, RHOT_t,                                  & ! (out)
@@ -281,6 +292,7 @@ contains
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax
 
+  !> Solve the linear system for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve( PROG_VARS, &
     b, WT, POT, DPDRHOT, alph,                                   &
@@ -379,9 +391,201 @@ contains
     end do
 !    call PROF_rapend( 'hevi_cal_vi_lin_post', 3)
     call PROF_rapend( 'hevi_cal_vi_lin', 3)
-
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve
+
+  !> Evaluate the action of the system matrix on the state vector for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
+!OCL SERIAL  
+  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv( &
+    MOMX_t, MOMY_t,                                          & ! (out)
+    alph,                                                    & ! (out)
+    PROG_VARS, PROG_VARS0,                                   & ! (in)
+    MOMX00, MOMY00,                                          & ! (in)
+    DENS_hyd, THERM_hyd,                                     & ! (in)
+    Rtot, CPtot, CVtot, GsqrtV,                              & ! (in)
+    impl_fac,                                                & ! (in)
+    alph_st,                                                 & ! (inout)
+    lmesh, elem,                                             & ! (in)
+    vmapM, vmapP,                                            & ! (in)
+    element3D_operation,                                     & ! (in)
+    im, jm,                                                  & ! (in)
+    b1D_ij_uv                                                ) ! (out)
+
+    implicit none
+
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    class(vi_alph_store), intent(inout) :: alph_st   !< Stored alpha for this local mesh (reused if alph_st%reuse_enabled)
+    real(RP), intent(out) :: MOMX_t(elem%Np,lmesh%NeA)
+    real(RP), intent(out) :: MOMY_t(elem%Np,lmesh%NeA)
+    real(RP), intent(out) :: alph(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in)  :: PROG_VARS  (elem%Np,lmesh%Ne,PRGVAR_NUM)
+    real(RP), intent(in)  :: PROG_VARS0 (elem%Np,lmesh%Ne,PRGVAR_NUM)
+    real(RP), intent(in)  :: MOMX00 (elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: MOMY00 (elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)  ! hydrostatic part of RHOT
+    real(RP), intent(in)  :: Rtot(elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: CVtot(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
+    real(RP), intent(in) :: impl_fac
+    integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
+    integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)   
+    class(ElementOperationBase3D), intent(in) :: element3D_operation
+    integer, intent(in) :: im, jm
+    real(RP), intent(out), optional :: b1D_ij_uv(im*elem%Nnode_v,2,jm,lmesh%Ne)
+
+    real(RP) :: RGsqrtV
+    real(RP) :: LiftDelFlx(elem%Np,2)
+    real(RP) :: del_flux(elem%NfpTot,2,lmesh%Ne)
+    integer :: ke_xy, ke_z
+    integer :: ke
+    integer :: fp
+
+    integer :: i, j, p, pp, pv
+
+    logical :: cal_alph
+    !--------------------------------------------------------
+
+    ! alpha depends only on q^n: if alph_st%reuse_enabled, it is computed at the first call
+    ! in a step and the stored value is used for the later calls of the step
+    cal_alph = .not. alph_st%reusable()
+    if ( .not. cal_alph ) then
+      !$omp parallel do
+      do ke=lmesh%NeS, lmesh%NeE
+        alph(:,ke) = alph_st%alph(:,ke)
+      end do
+    end if
+
+    call vi_cal_del_flux_dyn_uv( del_flux, alph, & ! (out), (inout)
+      cal_alph,                                                                & ! (in)
+      PROG_VARS, PROG_VARS0,                                                   & ! (in)
+      DENS_hyd, THERM_hyd, Rtot, CPtot, CVtot,                                 & ! (in)
+      lmesh%GIJ(:,:,1,1), lmesh%GIJ(:,:,1,2), lmesh%GIJ(:,:,2,2),              & ! (in)
+      lmesh%gam, GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                   & ! (in)    
+      lmesh%normal_fn(:,:,3), vmapM, vmapP, elem%IndexH2Dto3D_bnd,             & ! (in)
+      lmesh, elem, lmesh%lcmesh2D, lmesh%lcmesh2D%refElem2D                    ) ! (in)
+
+    if ( alph_st%reuse_enabled .and. cal_alph ) then
+      call alph_st%alloc( lmesh, elem )
+      !$omp parallel do
+      do ke=lmesh%NeS, lmesh%NeE
+        alph_st%alph(:,ke) = alph(:,ke)
+      end do
+      call alph_st%set_valid()
+    end if
+
+    !$omp parallel private( ke_xy, ke_z, ke, fp, pv, i, j, p, pp, &
+    !$omp LiftDelFlx, RGsqrtV                         )
+
+    !$omp do collapse(2)
+    do ke_z=1, lmesh%NeZ
+    do ke_xy=1, lmesh%NeX*lmesh%NeY
+      ke = Ke_xy + (ke_z-1)*lmesh%NeX*lmesh%NeY
+
+      call element3D_operation%LiftV( del_flux(:,1,ke), LiftDelFlx(:,1)  )
+      call element3D_operation%LiftV( del_flux(:,2,ke), LiftDelFlx(:,2)  )
+
+      do fp=1, elem%Np
+        RGsqrtV = 1.0_RP / GsqrtV(fp,ke)
+        MOMX_t(fp,ke) = - LiftDelFlx(fp,1) * RGsqrtV
+        MOMY_t(fp,ke) = - LiftDelFlx(fp,2) * RGsqrtV
+      end do
+    end do
+    end do
+    !$omp end do
+
+    if ( present( b1D_ij_uv ) ) then
+      !$omp do collapse(2)
+      do ke=1, lmesh%Ne
+      do pv=1, elem%Nnode_v
+      do j=1, jm
+      do i=1, im
+        pp = i + (pv-1)*im
+        p  = i + (j-1)*im + (pv-1)*im*jm
+        b1D_ij_uv(pp,1,j,ke) = impl_fac * MOMX_t(p,ke)    &
+                             - PROG_VARS  (p,ke,MOMX_VID) &
+                             + MOMX00(p,ke)
+        b1D_ij_uv(pp,2,j,ke) = impl_fac * MOMY_t(p,ke)    &
+                             - PROG_VARS  (p,ke,MOMY_VID) &
+                             + MOMY00(p,ke)
+      end do
+      end do
+      end do
+      end do
+      !$omp end do
+    end if
+    !$omp end parallel
+
+    return
+  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv
+
+  !> Solve the linear system for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
+!OCL SERIAL
+  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv( PROG_VARS, &
+    b_uv, alph,                                                  &
+    GsqrtV,                                                      &
+    impl_fac, lu, lmesh, elem, im, jm                            )
+    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
+      linkernel_use_block_uv => atm_dyn_dgm_hevi_common_linalgebra_use_block_uv
+    implicit none
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    class(vi_lu_uv), intent(inout) :: lu   !< Stored LU factors of the uv system for this local mesh (reused if lu%reuse_enabled)
+    integer, intent(in) :: im
+    integer, intent(in) :: jm
+    real(RP), intent(inout) :: PROG_VARS(elem%Nnode_h1D**2,elem%Nnode_v,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
+    real(RP), intent(inout) :: b_uv(im*elem%Nnode_v,2,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
+    real(RP), intent(in) :: impl_fac
+
+    real(RP), allocatable :: G_uv(:,:,:,:)
+    integer :: ke_xy, ke_z
+    integer :: i, pv, j
+    integer :: p, pp
+    !-----------------------------------------------------------------
+
+    if ( lu%Reusable( impl_fac ) ) then
+      ! Substitutions only, with the LU factors stored at the first solve of this step
+      call vi_solve_uv_reuse( b_uv, lu%A, lu%ipiv, lu%L, lu%G, &
+        lmesh, elem, im, jm )
+    else if ( lu%reuse_enabled .and. linkernel_use_block_uv( elem%Nnode_v, im ) ) then
+      ! Construction and solve, keeping the LU factors for the later solves of this step
+      call lu%Alloc( lmesh, elem, im, jm )
+      call vi_solve_uv_construct( b_uv, lu%G, alph, GsqrtV, impl_fac, &
+        lmesh, elem, im, jm, Ast=lu%A, ipivst=lu%ipiv, Lst=lu%L       )
+      call lu%Set_valid( impl_fac )
+    else
+      allocate( G_uv(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ) )
+      call vi_solve_uv_construct( b_uv, G_uv, alph, GsqrtV, impl_fac, &
+        lmesh, elem, im, jm )
+      deallocate( G_uv )
+    end if
+
+    call PROF_rapstart( 'hevi_cal_vi_lin_uv', 3)
+    !$omp parallel do private(ke_z,ke_xy,j,pv,i,pp,p) collapse(2)
+    do ke_z=1, lmesh%NeZ
+    do ke_xy=1, lmesh%NeX * lmesh%NeY
+      do j=1, jm
+        do pv=1, elem%Nnode_v
+        do i=1, im    
+          p = i + (pv-1)*im
+          pp = i + (j-1)*im
+          PROG_VARS(pp,pv,ke_xy,ke_z,MOMX_VID) = PROG_VARS(pp,pv,ke_xy,ke_z,MOMX_VID) + b_uv(p,1,j,ke_xy,ke_z)
+          PROG_VARS(pp,pv,ke_xy,ke_z,MOMY_VID) = PROG_VARS(pp,pv,ke_xy,ke_z,MOMY_VID) + b_uv(p,2,j,ke_xy,ke_z)
+        end do
+        end do
+      end do
+    end do
+    end do
+    call PROF_rapend( 'hevi_cal_vi_lin_uv', 3) 
+
+    return
+  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv
+
+!-- private subroutines -------------------------------------------------
 
 !OCL SERIAL
   !> Vertical implicit solve (var3): for each element layer, construct the blocks of all
@@ -423,7 +627,7 @@ contains
 #ifdef FAPP
       call fapp_start( 'hevi_matbnd', 1, 0 )
 #endif
-      call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd( &
+      call construct_matbnd( &
         BndMatL, BndMatD, G(:,:,:,:,:,ke_z),                         & ! (out)
         WT, POT, DPDRHOT, alph,                                      &
         GsqrtV, lmesh%normal_fn(:,:,3), Id, Dx3, IntrpMat_VPOrdM1_,  &
@@ -774,195 +978,6 @@ contains
     return
   end subroutine vi_solve_reuse
 
-!OCL SERIAL  
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv( &
-    MOMX_t, MOMY_t,                                          & ! (out)
-    alph,                                                    & ! (out)
-    PROG_VARS, PROG_VARS0,                                   & ! (in)
-    MOMX00, MOMY00,                                          & ! (in)
-    DENS_hyd, THERM_hyd,                                     & ! (in)
-    Rtot, CPtot, CVtot, GsqrtV,                              & ! (in)
-    impl_fac,                                                & ! (in)
-    alph_st,                                                 & ! (inout)
-    lmesh, elem,                                             & ! (in)
-    vmapM, vmapP,                                            & ! (in)
-    element3D_operation,                                     & ! (in)
-    im, jm,                                                  & ! (in)
-    b1D_ij_uv                                                ) ! (out)
-
-    implicit none
-
-    class(LocalMesh3D), intent(in) :: lmesh
-    class(ElementBase3D), intent(in) :: elem
-    type(vi_alph_store), intent(inout) :: alph_st   !< Stored alpha for this local mesh (reused if alph_st%reuse_enabled)
-    real(RP), intent(out) :: MOMX_t(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: MOMY_t(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: alph(elem%NfpTot,lmesh%Ne)
-    real(RP), intent(in)  :: PROG_VARS  (elem%Np,lmesh%Ne,PRGVAR_NUM)
-    real(RP), intent(in)  :: PROG_VARS0 (elem%Np,lmesh%Ne,PRGVAR_NUM)
-    real(RP), intent(in)  :: MOMX00 (elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMY00 (elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)  ! hydrostatic part of RHOT
-    real(RP), intent(in)  :: Rtot(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: CVtot(elem%Np,lmesh%NeA)
-    real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
-    real(RP), intent(in) :: impl_fac
-    integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
-    integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)   
-    class(ElementOperationBase3D), intent(in) :: element3D_operation
-    integer, intent(in) :: im, jm
-    real(RP), intent(out), optional :: b1D_ij_uv(im*elem%Nnode_v,2,jm,lmesh%Ne)
-
-    real(RP) :: RGsqrtV
-    real(RP) :: LiftDelFlx(elem%Np,2)
-    real(RP) :: del_flux(elem%NfpTot,2,lmesh%Ne)
-    integer :: ke_xy, ke_z
-    integer :: ke
-    integer :: fp
-
-    integer :: i, j, p, pp, pv
-
-    logical :: cal_alph
-    !--------------------------------------------------------
-
-    ! alpha depends only on q^n: if alph_st%reuse_enabled, it is computed at the first call
-    ! in a step and the stored value is used for the later calls of the step
-    cal_alph = .not. alph_st%valid
-    if ( .not. cal_alph ) then
-      !$omp parallel do
-      do ke=lmesh%NeS, lmesh%NeE
-        alph(:,ke) = alph_st%alph(:,ke)
-      end do
-    end if
-
-    call vi_cal_del_flux_dyn_uv( del_flux, alph, & ! (out), (inout)
-      cal_alph,                                                                & ! (in)
-      PROG_VARS, PROG_VARS0,                                                   & ! (in)
-      DENS_hyd, THERM_hyd, Rtot, CPtot, CVtot,                                 & ! (in)
-      lmesh%GIJ(:,:,1,1), lmesh%GIJ(:,:,1,2), lmesh%GIJ(:,:,2,2),              & ! (in)
-      lmesh%gam, GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                   & ! (in)    
-      lmesh%normal_fn(:,:,3), vmapM, vmapP, elem%IndexH2Dto3D_bnd,             & ! (in)
-      lmesh, elem, lmesh%lcmesh2D, lmesh%lcmesh2D%refElem2D                    ) ! (in)
-
-    if ( alph_st%reuse_enabled .and. cal_alph ) then
-      if ( .not. allocated(alph_st%alph) ) allocate( alph_st%alph(elem%NfpTot,lmesh%Ne) )
-      !$omp parallel do
-      do ke=lmesh%NeS, lmesh%NeE
-        alph_st%alph(:,ke) = alph(:,ke)
-      end do
-      alph_st%valid = .true.
-    end if
-
-    !$omp parallel private( ke_xy, ke_z, ke, fp, pv, i, j, p, pp, &
-    !$omp LiftDelFlx, RGsqrtV                         )
-
-    !$omp do collapse(2)
-    do ke_z=1, lmesh%NeZ
-    do ke_xy=1, lmesh%NeX*lmesh%NeY
-      ke = Ke_xy + (ke_z-1)*lmesh%NeX*lmesh%NeY
-
-      call element3D_operation%LiftV( del_flux(:,1,ke), LiftDelFlx(:,1)  )
-      call element3D_operation%LiftV( del_flux(:,2,ke), LiftDelFlx(:,2)  )
-
-      do fp=1, elem%Np
-        RGsqrtV = 1.0_RP / GsqrtV(fp,ke)
-        MOMX_t(fp,ke) = - LiftDelFlx(fp,1) * RGsqrtV
-        MOMY_t(fp,ke) = - LiftDelFlx(fp,2) * RGsqrtV
-      end do
-    end do
-    end do
-    !$omp end do
-
-    if ( present( b1D_ij_uv ) ) then
-      !$omp do collapse(2)
-      do ke=1, lmesh%Ne
-      do pv=1, elem%Nnode_v
-      do j=1, jm
-      do i=1, im
-        pp = i + (pv-1)*im
-        p  = i + (j-1)*im + (pv-1)*im*jm
-        b1D_ij_uv(pp,1,j,ke) = impl_fac * MOMX_t(p,ke)    &
-                             - PROG_VARS  (p,ke,MOMX_VID) &
-                             + MOMX00(p,ke)
-        b1D_ij_uv(pp,2,j,ke) = impl_fac * MOMY_t(p,ke)    &
-                             - PROG_VARS  (p,ke,MOMY_VID) &
-                             + MOMY00(p,ke)
-      end do
-      end do
-      end do
-      end do
-      !$omp end do
-    end if
-    !$omp end parallel
-
-    return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv
-
-!OCL SERIAL
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv( PROG_VARS, &
-    b_uv, alph,                                                  &
-    GsqrtV,                                                      &
-    impl_fac, lu, lmesh, elem, im, jm                            )
-    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
-      linkernel_use_block_uv => atm_dyn_dgm_hevi_common_linalgebra_use_block_uv
-    implicit none
-    class(LocalMesh3D), intent(in) :: lmesh
-    class(ElementBase3D), intent(in) :: elem
-    class(vi_lu_uv), intent(inout) :: lu   !< Stored LU factors of the uv system for this local mesh (reused if lu%reuse_enabled)
-    integer, intent(in) :: im
-    integer, intent(in) :: jm
-    real(RP), intent(inout) :: PROG_VARS(elem%Nnode_h1D**2,elem%Nnode_v,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
-    real(RP), intent(inout) :: b_uv(im*elem%Nnode_v,2,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
-    real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
-    real(RP), intent(in) :: impl_fac
-
-    real(RP), allocatable :: G_uv(:,:,:,:)
-    integer :: ke_xy, ke_z
-    integer :: i, pv, j
-    integer :: p, pp
-    !-----------------------------------------------------------------
-
-    if ( lu%Reusable( impl_fac ) ) then
-      ! Substitutions only, with the LU factors stored at the first solve of this step
-      call vi_solve_uv_reuse( b_uv, lu%A, lu%ipiv, lu%L, lu%G, &
-        lmesh, elem, im, jm )
-    else if ( lu%reuse_enabled .and. linkernel_use_block_uv( elem%Nnode_v, im ) ) then
-      ! Construction and solve, keeping the LU factors for the later solves of this step
-      call lu%Alloc( lmesh, elem, im, jm )
-      call vi_solve_uv_construct( b_uv, lu%G, alph, GsqrtV, impl_fac, &
-        lmesh, elem, im, jm, Ast=lu%A, ipivst=lu%ipiv, Lst=lu%L       )
-      call lu%Set_valid( impl_fac )
-    else
-      allocate( G_uv(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ) )
-      call vi_solve_uv_construct( b_uv, G_uv, alph, GsqrtV, impl_fac, &
-        lmesh, elem, im, jm )
-      deallocate( G_uv )
-    end if
-
-    call PROF_rapstart( 'hevi_cal_vi_lin_uv', 3)
-    !$omp parallel do private(ke_z,ke_xy,j,pv,i,pp,p) collapse(2)
-    do ke_z=1, lmesh%NeZ
-    do ke_xy=1, lmesh%NeX * lmesh%NeY
-      do j=1, jm
-        do pv=1, elem%Nnode_v
-        do i=1, im    
-          p = i + (pv-1)*im
-          pp = i + (j-1)*im
-          PROG_VARS(pp,pv,ke_xy,ke_z,MOMX_VID) = PROG_VARS(pp,pv,ke_xy,ke_z,MOMX_VID) + b_uv(p,1,j,ke_xy,ke_z)
-          PROG_VARS(pp,pv,ke_xy,ke_z,MOMY_VID) = PROG_VARS(pp,pv,ke_xy,ke_z,MOMY_VID) + b_uv(p,2,j,ke_xy,ke_z)
-        end do
-        end do
-      end do
-    end do
-    end do
-    call PROF_rapend( 'hevi_cal_vi_lin_uv', 3) 
-
-    return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv
-
   !> Construct the uv block-tridiagonal system and solve it by the block Thomas algorithm.
   !! If Ast, ipivst and Lst are present, the LU factors of the diagonal blocks, their pivot
   !! rows and the lower blocks are stored for vi_solve_uv_reuse (G_uv is stored by the caller).
@@ -998,7 +1013,7 @@ contains
     store = present(Ast) .and. present(ipivst) .and. present(Lst)
 
     do ke_z=1, lmesh%NeZ
-      call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv( &
+      call construct_matbnd_uv( &
         BndMatL_uv, BndMatD_uv,  G_uv(:,:,:,ke_z),                     & ! (out)
         alph, GsqrtV, impl_fac, lmesh, elem, im, jm, & ! (in)
         ke_z ) ! (in)
@@ -1122,7 +1137,7 @@ contains
 
 !--
 !OCL SERIAL  
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd( &
+  subroutine construct_matbnd( &
     BndMatL, BndMatD, BndMatU,              & ! (out)
     WT, POT, DPDRHOT,                       & ! (in)
     alph, GsqrtV, nz,                       & ! (in)
@@ -1166,7 +1181,7 @@ contains
     call PROF_rapend( 'hevi_cal_vi_matbnd', 3)
 
     return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd
+  end subroutine construct_matbnd
 
 !OCL SERIAL
   !> Construct ONE diagonal block (and the off-diagonal blocks L, U) of the vertical
@@ -1367,9 +1382,8 @@ contains
     return
   end subroutine construct_block
 
-
 !OCL SERIAL  
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv( &
+  subroutine construct_matbnd_uv( &
     BndMatL_uv, BndMatD_uv, BndMatU_uv,     & ! (out)
     alph, GsqrtV,                           & ! (in)
     impl_fac,                               & ! (in)
@@ -1471,9 +1485,7 @@ contains
     call PROF_rapend( 'hevi_cal_vi_matbnd_uv', 3)
 
     return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv
-
-!-- private ----------------
+  end subroutine construct_matbnd_uv
 
 !OCL SERIAL  
   subroutine vi_cal_del_flux_dyn_uv( del_flux, alph,          & ! (out), (inout)

@@ -40,10 +40,14 @@ module scale_atm_dyn_dgm_hevi_vi_store
   !++ Public procedures & types
   !
   
+  !> State of a quantity stored within a time step for the reuse in the later calls of the step
+  type :: vi_reuse_state
+    logical :: reuse_enabled = .false.  !< Flag indicating if the quantity is kept for the reuse within a step (VI_reuse_lu_flag)
+    logical :: valid = .false.          !< Flag indicating if the quantity is computed in the current step
+  end type vi_reuse_state
+
   !> State of the stored LU factors of a vertical implicit system
-  type :: vi_lu_state
-    logical :: reuse_enabled = .false.  !< Flag indicating if the factors are kept for the reuse within a step (VI_reuse_lu_flag)
-    logical :: valid = .false.          !< Flag indicating if the factors are computed in the current step
+  type, extends(vi_reuse_state) :: vi_lu_state
     real(RP) :: impl_fac = 0.0_RP       !< The factor with implicit scheme
   contains
     procedure :: reusable => vi_lu_state_reusable
@@ -73,11 +77,12 @@ module scale_atm_dyn_dgm_hevi_vi_store
   end type vi_lu_uv
 
   !> Stored penalty coefficient alpha of the vertical numerical flux (depends only on q^n)
-  type, public :: vi_alph_store
-    logical :: reuse_enabled = .false.  !< Flag indicating if alpha is kept for the reuse within a step (VI_reuse_lu_flag)
-    logical :: valid = .false.          !< Flag indicating if alpha is computed in the current step
+  type, extends(vi_reuse_state), public :: vi_alph_store
     real(RP), allocatable :: alph(:,:)  !< Array storing the penalty coefficient alpha (NfpTot,Ne)
   contains
+    procedure :: reusable => vi_alph_store_reusable
+    procedure :: set_valid => vi_alph_store_set_valid
+    procedure :: alloc => vi_alph_store_alloc
     procedure :: release => vi_alph_store_release
   end type vi_alph_store
 
@@ -307,6 +312,34 @@ contains
     if ( allocated(this%A) ) deallocate( this%A, this%ipiv, this%L, this%G )
     return
   end subroutine vi_lu_uv_release
+
+  !> Whether the stored alpha can be used (alpha depends only on q^n, fixed within a step)
+  logical function vi_alph_store_reusable( this )
+    implicit none
+    class(vi_alph_store), intent(in) :: this
+    !---------------------------------------------------------
+    vi_alph_store_reusable = this%valid
+    return
+  end function vi_alph_store_reusable
+
+  subroutine vi_alph_store_set_valid( this )
+    implicit none
+    class(vi_alph_store), intent(inout) :: this
+    !---------------------------------------------------------
+    this%valid = .true.
+    return
+  end subroutine vi_alph_store_set_valid
+
+  subroutine vi_alph_store_alloc( this, lmesh, elem )
+    implicit none
+    class(vi_alph_store), intent(inout) :: this
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    !---------------------------------------------------------
+    if ( allocated(this%alph) ) return
+    allocate( this%alph(elem%NfpTot,lmesh%Ne) )
+    return
+  end subroutine vi_alph_store_alloc
 
   subroutine vi_alph_store_release( this )
     implicit none
