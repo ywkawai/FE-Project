@@ -92,6 +92,8 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_asis,   &
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend,      &
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi
+  use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2, only: &
+    atm_dyn_dgm_nonhydro3d_rhot_hevi_common_release_lu
 
   !- REGIONAL / ETOT / HEVI
   use scale_atm_dyn_dgm_nonhydro3d_etot_hevi, only: &
@@ -218,7 +220,7 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
   abstract interface    
     subroutine atm_dyn_nonhydro3d_cal_vi( &
       DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,             & ! (out)
-      DDENS_, MOMX_, MOMY_, MOMZ_, THERM_, DENS_hyd, PRES_hyd, & ! (in)
+      DDENS_, MOMX_, MOMY_, MOMZ_, THERM_, DENS_hyd, PRES_hyd, THERM_hyd, & ! (in)
       DDENS0_, MOMX0_, MOMY0_, MOMZ0_, THERM0_,                & ! (in) 
       Rtot, CVtot, CPtot,                                      & ! (in)
       element3D_operation, Dz, Lift,                           & ! (in)
@@ -251,6 +253,7 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
       real(RP), intent(in)  :: THERM_(elem%Np,lmesh%NeA)
       real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
       real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)
       real(RP), intent(in)  :: DDENS0_(elem%Np,lmesh%NeA)
       real(RP), intent(in)  :: MOMX0_(elem%Np,lmesh%NeA)
       real(RP), intent(in)  :: MOMY0_(elem%Np,lmesh%NeA)
@@ -773,7 +776,7 @@ contains
             this%tint(n)%tend_buf2D_im(:,:,THERM_VID,tintbuf_ind),                          & ! (out)
             DDENS%local(n)%val, MOMX%local(n)%val, MOMY%local(n)%val, MOMZ%local(n)%val,    & ! (in)
             THERM%local(n)%val,                                                             & ! (in)
-            DENS_hyd%local(n)%val, PRES_hyd%local(n)%val,                                   & ! (in)
+            DENS_hyd%local(n)%val, PRES_hyd%local(n)%val, THERM_hyd%local(n)%val,           & ! (in)
             this%tint(n)%var0_2D(:,:,DENS_VID), this%tint(n)%var0_2D(:,:,MOMX_VID),         & ! (in)
             this%tint(n)%var0_2D(:,:,MOMY_VID ), this%tint(n)%var0_2D(:,:,MOMZ_VID),        & ! (in)
             this%tint(n)%var0_2D(:,:,THERM_VID ),                                           & ! (in)
@@ -952,6 +955,9 @@ contains
       end do
     
     end do ! end for RK loop
+
+    ! Release the LU factors of the vertical implicit solver kept within this step (if any)
+    if ( this%hevi_flag ) call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_release_lu()
 
     call PROF_rapstart( 'ATM_DYN_update_post', 2)
     if ( QA > 0 ) then

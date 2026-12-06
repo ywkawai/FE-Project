@@ -33,6 +33,12 @@ module scale_atm_dyn_dgm_hevi_common_linalgebra
   public :: atm_dyn_dgm_hevi_common_linalgebra_get_param
   public :: atm_dyn_dgm_hevi_common_linalgebra_solve_uv
   public :: atm_dyn_dgm_hevi_common_linalgebra_solve_var3
+  public :: atm_dyn_dgm_hevi_common_linalgebra_use_block_var3
+  public :: atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3
+  public :: atm_dyn_dgm_hevi_common_linalgebra_use_block_uv
+  public :: atm_dyn_dgm_hevi_common_linalgebra_subst_block_uv
+  public :: atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3
+  public :: atm_dyn_dgm_hevi_common_linalgebra_subst_cols4_var3
 
   !-----------------------------------------------------------------------------
   !
@@ -44,6 +50,29 @@ module scale_atm_dyn_dgm_hevi_common_linalgebra
   !++ Private procedures & variables
   !
   !-------------------
+
+  !- Diagnostics of the var3 LU kernel (for performance analysis).
+  !  Disabled by default; enabled only through the following environment variables:
+  !    SCALEDG_HEVI_LU_STAT=1              : count row interchanges by partial pivoting
+  !    SCALEDG_HEVI_LU_REPORT_INTERVAL=<n> : report the statistics every n calls (default: 2880)
+  !    SCALEDG_HEVI_LU_DUMP_START=<n>      : dump the diagonal blocks D passed at the n-th call
+  !    SCALEDG_HEVI_LU_DUMP_COUNT=<n>      : number of consecutive calls to be dumped (default: 1)
+  !    SCALEDG_HEVI_LU_DUMP_RANK=<n>       : MPI rank which dumps the blocks (default: 0)
+  !    SCALEDG_HEVI_LU_DUMP_PREFIX=<str>   : prefix of dump files (default: hevi_lu_dump)
+  logical    :: diag_initialized     = .false.
+  logical    :: diag_stat            = .false.
+  integer    :: diag_report_interval = 2880
+  integer    :: diag_dump_start      = -1
+  integer    :: diag_dump_count      = 1
+  integer    :: diag_dump_rank       = 0
+  character(len=256) :: diag_dump_prefix = 'hevi_lu_dump'
+  integer(8) :: diag_ncall       = 0 ! number of calls of solve_var3
+  integer(8) :: diag_nkstep      = 0 ! number of elimination steps (summed over blocks)
+  integer(8) :: diag_nswap_lane  = 0 ! number of row interchanges (summed over lanes)
+  integer(8) :: diag_nuniform    = 0 ! number of steps in which all lanes choose the same pivot row
+  integer(8) :: diag_nnoswap     = 0 ! number of steps in which no lane interchanges rows
+  integer    :: diag_veclen      = 0
+
 contains
 !OCL SERIAL
   subroutine atm_dyn_dgm_hevi_common_linalgebra_get_param( im, jm, Nnode_h1D )
@@ -64,7 +93,12 @@ contains
   end subroutine atm_dyn_dgm_hevi_common_linalgebra_get_param
 
 !OCL SERIAL
-  subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_uv( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
+  !> Solve the diagonal blocks of the uv system for all columns of one element layer.
+  !! If Ast and ipivst are present (only when atm_dyn_dgm_hevi_common_linalgebra_use_block_uv
+  !! returns .true.), the LU factors and pivot rows are also returned, which can be passed
+  !! to atm_dyn_dgm_hevi_common_linalgebra_subst_block_uv.
+  subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_uv( D, b, G, Nnode_v, im, jm, Ne2D, is_top, &
+    Ast, ipivst )
     implicit none
     integer, intent(in) :: Nnode_v
     integer, intent(in) :: im, jm
@@ -73,13 +107,19 @@ contains
     real(RP), intent(inout) :: b(im,Nnode_v,2,jm,Ne2D)
     real(RP), intent(inout) :: G(im,Nnode_v,jm,Ne2D)
     logical, intent(in) :: is_top
+    real(RP), intent(out), optional :: Ast(im,Nnode_v,Nnode_v,jm,Ne2D)
+    integer,  intent(out), optional :: ipivst(im,Nnode_v,jm,Ne2D)
     !------------------------------------------
     select case(Nnode_v)
 % for n in 2..AUTOGEN_VECMAX
 %  veclen=VECLEN_list[n]
     case( <%=n%> )
       if ( im == <%=veclen%> ) then
-        call solve_Nnode<%=n%>_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+        if ( present(Ast) .and. present(ipivst) ) then
+          call solve_Nnode<%=n%>_uv( D, b, G, Nnode_v, jm, Ne2D, is_top, Ast, ipivst )
+        else
+          call solve_Nnode<%=n%>_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+        end if
       else
         call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
       end if
@@ -90,6 +130,46 @@ contains
     end select
     return
   end subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_uv
+
+  !> Whether a specialized uv kernel exists for (Nnode_v, im), so that the LU factors can be
+  !! returned by atm_dyn_dgm_hevi_common_linalgebra_solve_uv and reused with
+  !! atm_dyn_dgm_hevi_common_linalgebra_subst_block_uv.
+  function atm_dyn_dgm_hevi_common_linalgebra_use_block_uv( Nnode_v, im ) result(flag)
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im
+    logical :: flag
+    !------------------------------------------
+    flag = .false.
+    select case(Nnode_v)
+% for n in 2..AUTOGEN_VECMAX
+      case( <%=n%> )
+        flag = ( im == <%=VECLEN_list[n]%> )
+% end
+    end select
+    return
+  end function atm_dyn_dgm_hevi_common_linalgebra_use_block_uv
+
+  !> Solve ONE diagonal block of the uv system for the two right-hand sides b(:,:,1:2),
+  !! with the LU factors (A) and pivot rows (ipiv) returned by
+  !! atm_dyn_dgm_hevi_common_linalgebra_solve_uv (called inside an OpenMP parallel region).
+!OCL SERIAL
+  subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_block_uv( A, ipiv, b, Nnode_v, im )
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im
+    real(RP), intent(in) :: A(im,Nnode_v,Nnode_v)
+    integer, intent(in) :: ipiv(im,Nnode_v)
+    real(RP), intent(inout) :: b(im,Nnode_v,2)
+    !------------------------------------------
+    select case(Nnode_v)
+% for n in 2..AUTOGEN_VECMAX
+      case( <%=n%> )
+        call subst_block_Nnode<%=n%>_uv( A, ipiv, b )
+% end
+    end select
+    return
+  end subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_block_uv
 
 !OCL SERIAL
   subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_var3( D, b, G, Nnode_v, im, jm, Ne2D, is_top)
@@ -102,6 +182,10 @@ contains
     real(RP), intent(inout) :: G(im,3*Nnode_v,3,jm,Ne2D)
     logical, intent(in) :: is_top
     !------------------------------------------
+    if ( .not. diag_initialized ) call diag_init()
+    diag_ncall = diag_ncall + 1
+    if ( diag_dump_start > 0 ) call diag_dump( D, Nnode_v, im, jm, Ne2D, is_top )
+
     select case(Nnode_v)
 % for n in 2..AUTOGEN_VECMAX
 %   veclen=VECLEN_list[n]
@@ -116,14 +200,109 @@ contains
         LOG_INFO('atm_dyn_dgm_hevi_common_linalgebra_solve',*) "im > <%=AUTOGEN_VECMAX%> is not supported. Check!"
         call PRC_abort
     end select
+
+    if ( diag_stat ) call diag_report()
     return
   end subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_var3
+
+  !> Whether the block-wise solver (atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3)
+  !! can be used: a specialized kernel exists for (Nnode_v, im), and the diagnostics of
+  !! the LU kernel (SCALEDG_HEVI_LU_*), which need the whole-array solver, are disabled.
+!OCL SERIAL
+  function atm_dyn_dgm_hevi_common_linalgebra_use_block_var3( Nnode_v, im ) result(flag)
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im
+    logical :: flag
+    !------------------------------------------
+    if ( .not. diag_initialized ) call diag_init()
+    flag = .false.
+    if ( diag_stat .or. diag_dump_start > 0 ) return
+    select case(Nnode_v)
+% for n in 2..AUTOGEN_VECMAX
+      case( <%=n%> )
+        flag = ( im == <%=VECLEN_list[n]%> )
+% end
+    end select
+    return
+  end function atm_dyn_dgm_hevi_common_linalgebra_use_block_var3
+
+  !> Solve ONE diagonal block A x = [b, G] of the var3 system (called inside an OpenMP
+  !! parallel region). On return, A holds the LU factors (with the reciprocals of the
+  !! diagonal of U) and ipiv the pivot rows, which can be passed to
+  !! atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3 to solve with another right-hand
+  !! side. Use only when atm_dyn_dgm_hevi_common_linalgebra_use_block_var3 returns .true.
+!OCL SERIAL
+  subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3( A, b, G, ipiv, Nnode_v, im, is_top )
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im
+    real(RP), intent(inout) :: A(im,3*Nnode_v,3*Nnode_v)
+    real(RP), intent(inout) :: b(im,3*Nnode_v)
+    real(RP), intent(inout) :: G(im,3*Nnode_v,3)
+    integer, intent(out) :: ipiv(im,3*Nnode_v)
+    logical, intent(in) :: is_top
+    !------------------------------------------
+    select case(Nnode_v)
+% for n in 2..AUTOGEN_VECMAX
+      case( <%=n%> )
+        call lu_block_Nnode<%=n%>_var3( A, b, G, ipiv, is_top )
+% end
+    end select
+    return
+  end subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3
+
+  !> Solve ONE diagonal block of the var3 system for the right-hand side b only, with the
+  !! LU factors (A) and pivot rows (ipiv) returned by
+  !! atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3. The arithmetic for b is the same
+  !! as in atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3.
+!OCL SERIAL
+  subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3( A, ipiv, b, Nnode_v, im )
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im
+    real(RP), intent(in) :: A(im,3*Nnode_v,3*Nnode_v)
+    integer, intent(in) :: ipiv(im,3*Nnode_v)
+    real(RP), intent(inout) :: b(im,3*Nnode_v)
+    !------------------------------------------
+    select case(Nnode_v)
+% for n in 2..AUTOGEN_VECMAX
+      case( <%=n%> )
+        call subst_block_Nnode<%=n%>_var3( A, ipiv, b )
+% end
+    end select
+    return
+  end subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3
+
+  !> Same as atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3, but for the diagonal
+  !! blocks of 4 columns at once. The substitutions of the columns are interleaved, so
+  !! that their (independent) chains of multiply-adds hide the latency of each other.
+  !! The arithmetic of each column is the same as
+  !! atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3.
+!OCL SERIAL
+  subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_cols4_var3( A, ipiv, b, Nnode_v, im )
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im
+    real(RP), intent(in) :: A(im,3*Nnode_v,3*Nnode_v,4)
+    integer, intent(in) :: ipiv(im,3*Nnode_v,4)
+    real(RP), intent(inout) :: b(im,3*Nnode_v,4)
+    !------------------------------------------
+    select case(Nnode_v)
+% for n in 2..AUTOGEN_VECMAX
+      case( <%=n%> )
+        call subst_cols4_Nnode<%=n%>_var3( A, ipiv, b )
+% end
+    end select
+    return
+  end subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_cols4_var3
 
 !------
 % for n in 2..AUTOGEN_VECMAX
 %   veclen=VECLEN_list[n]
+%   kb = ( (3*n) % 4 == 0 ) ? 4 : 3
 !OCL SERIAL
-  subroutine solve_Nnode<%=n%>_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+  subroutine solve_Nnode<%=n%>_uv( D, b, G, Nnode_v, jm, Ne2D, is_top, Ast, ipivst )
     implicit none
     integer, intent(in) :: Nnode_v
     integer, intent(in) :: jm
@@ -132,6 +311,8 @@ contains
     real(RP), intent(inout) :: b(<%=veclen%>,<%=n%>,2,jm,Ne2D)
     real(RP), intent(inout) :: G(<%=veclen%>,<%=n%>,jm,Ne2D)
     logical, intent(in) :: is_top
+    real(RP), intent(out), optional :: Ast(<%=veclen%>,<%=n%>,<%=n%>,jm,Ne2D)  ! LU factors (if present)
+    integer,  intent(out), optional :: ipivst(<%=veclen%>,<%=n%>,jm,Ne2D)     ! pivot rows (if present)
 
     integer :: ke_xy
     integer :: v2
@@ -144,7 +325,10 @@ contains
     real(RP) :: bb(<%=veclen%>,3,<%=n%>)
     real(RP) :: tmpb(<%=veclen%>,3)
     real(RP) :: tmp
+    logical :: store
     !------------------------------
+
+    store = present(Ast) .and. present(ipivst)
 
     !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
     do ke_xy=1, Ne2D
@@ -186,6 +370,10 @@ contains
           end do
         end do
       end do
+      if ( store ) then
+        Ast(:,:,:,v2,ke_xy) = A(:,:,:)
+        ipivst(:,:,v2,ke_xy) = ipiv(:,:)
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, <%=n%>-1
@@ -276,6 +464,65 @@ contains
     end do
     return
   end subroutine solve_Nnode<%=n%>_uv
+
+!OCL SERIAL
+  !> Forward/backward substitution for ONE diagonal block of the uv system with the LU
+  !! factors and pivot rows from solve_Nnode<%=n%>_uv (two right-hand sides; the same
+  !! arithmetic as the substitution in solve_Nnode<%=n%>_uv). The lane loop v is written
+  !! explicitly with NOFULLUNROLL_PRE_SIMD (see subst_block_Nnode<%=n%>_var3).
+  subroutine subst_block_Nnode<%=n%>_uv( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(<%=veclen%>,<%=n%>,<%=n%>)
+    integer, intent(in) :: ipiv(<%=veclen%>,<%=n%>)
+    real(RP), intent(inout) :: b(<%=veclen%>,<%=n%>,2)
+
+    integer :: i, j, v
+    integer :: ip
+    real(RP) :: t1(<%=veclen%>), t2(<%=veclen%>)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, <%=n%>-1
+      do v=1, <%=veclen%>
+        ip = ipiv(v,i)
+        if (ip /= i) then
+          tmp = b(v,i,1)
+          b(v,i,1) = b(v,ip,1)
+          b(v,ip,1) = tmp
+          tmp = b(v,i,2)
+          b(v,i,2) = b(v,ip,2)
+          b(v,ip,2) = tmp
+        end if
+      end do
+    end do
+    do i=1, <%=n%>
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, <%=veclen%>
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+    end do
+    do i=<%=n%>, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      do j=i+1, <%=n%>
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, <%=veclen%>
+          t1(v) = t1(v) - A(v,i,j) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j) * b(v,j,2)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i)
+      b(:,i,2) = t2(:) * A(:,i,i)
+    end do
+    return
+  end subroutine subst_block_Nnode<%=n%>_uv
 !OCL SERIAL
   subroutine solve_Nnode<%=n%>_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -292,14 +539,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(<%=veclen%>,<%=3*n%>)
+    integer :: ipk(<%=3*n%>) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(<%=veclen%>)
     real(RP) :: A(<%=veclen%>,<%=3*n%>,<%=3*n%>)
     real(RP) :: bb(<%=veclen%>,4,<%=3*n%>)
     real(RP) :: tmpb(<%=veclen%>,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -315,16 +568,35 @@ contains
             end if
           end do
         end do
-        do v=1, <%=veclen%>
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, <%=veclen%>
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, <%=3*n%>
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, <%=veclen%>
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, <%=3*n%>
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -341,17 +613,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, <%=3*n%>
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, <%=3*n%>-1
-          do v=1, <%=veclen%>
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, <%=veclen%>
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, <%=3*n%>
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -369,24 +658,38 @@ contains
         end do
       else
         do i=1, <%=3*n%>-1
-          do v=1, <%=veclen%>
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, <%=veclen%>
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, <%=3*n%>
           do v=1,<%=veclen%>
@@ -425,8 +728,399 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = <%=veclen%>
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * <%=3*n%>, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode<%=n%>_var3  
+  end subroutine solve_Nnode<%=n%>_var3
+!OCL SERIAL
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode<%=n%>_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=<%=kb%> elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order).
+  subroutine lu_block_Nnode<%=n%>_var3( A, b, G, ipiv, is_top )
+    implicit none
+    real(RP), intent(inout) :: A(<%=veclen%>,<%=3*n%>,<%=3*n%>)
+    real(RP), intent(inout) :: b(<%=veclen%>,<%=3*n%>)
+    real(RP), intent(inout) :: G(<%=veclen%>,<%=3*n%>,3)
+    integer, intent(out) :: ipiv(<%=veclen%>,<%=3*n%>)
+    logical, intent(in) :: is_top
+
+    integer, parameter :: KB = <%=kb%>     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
+    integer :: ip
+    integer :: ipk(<%=3*n%>) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(<%=veclen%>)
+    real(RP) :: amax(<%=veclen%>), aval(<%=veclen%>)
+    integer(8) :: irow(<%=veclen%>)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(<%=veclen%>,4,<%=3*n%>)
+    real(RP) :: tmpb(<%=veclen%>,4)
+    real(RP) :: tmp
+    !------------------------------
+
+    do k0=1, <%=3*n%>, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, <%=3*n%>
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, <%=veclen%>
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, <%=3*n%>
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, <%=veclen%>
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, <%=3*n%>
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
+        !--
+        tmpv(:) = 1.0_RP / A(:,k,k)
+        A(:,k,k) = tmpv(:)
+        do i=k+1, <%=3*n%>
+          A(:,i,k) = A(:,i,k) * tmpv(:)
+        end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, <%=3*n%>
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, <%=3*n%>
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
+          end do
+        end do
+      end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      do j=k1+1, <%=3*n%>
+        do i=k1+1, <%=3*n%>
+          do v=1, <%=veclen%>
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+% (1...kb).each do |s|
+                                - A(v,i,k0+<%=s%>) * A(v,k0+<%=s%>,j)<%= s < kb-1 ? ' &' : '' %>
+% end
+          end do
+        end do
+      end do
+    end do
+      !---------------------------
+      if ( is_top ) then
+        do i=1, <%=3*n%>-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+            end if
+          else
+            do v=1, <%=veclen%>
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
+        end do
+        do i=1, <%=3*n%>
+          tmpv(:) = b(:,i)
+          do j=1, i-1
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
+          end do
+          b(:,i) = tmpv(:)
+        end do
+        do i=<%=3*n%>, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, <%=3*n%>
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
+          end do
+          b(:,i) = tmpv(:) * A(:,i,i)
+        end do
+      else
+        do i=1, <%=3*n%>-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
+            end if
+          else
+            do v=1, <%=veclen%>
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
+        end do        
+        do i=1, <%=3*n%>
+          do v=1,<%=veclen%>
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
+          end do
+        end do
+        do i=1, <%=3*n%>
+          tmpb(:,:) = bb(:,:,i)
+          do j=1, i-1
+            do r=1, 4
+              tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
+            end do
+          end do
+          bb(:,:,i) = tmpb(:,:)
+        end do
+        do i=<%=3*n%>, 1, -1
+          tmpb(:,:) = bb(:,:,i)
+          do j=i+1, <%=3*n%>
+            do r=1, 4
+              tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
+            end do
+          end do
+          do r=1, 4
+            bb(:,r,i) = tmpb(:,r) * A(:,i,i)
+          end do
+        end do
+        do i=1, <%=3*n%>
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode<%=n%>_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode<%=n%>_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode<%=n%>_var3).
+  subroutine subst_block_Nnode<%=n%>_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(<%=veclen%>,<%=3*n%>,<%=3*n%>)
+    integer, intent(in) :: ipiv(<%=veclen%>,<%=3*n%>)
+    real(RP), intent(inout) :: b(<%=veclen%>,<%=3*n%>)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(<%=veclen%>)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, <%=3*n%>-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, <%=veclen%>
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, <%=veclen%>
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
+        end do
+      end if
+    end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, <%=3*n%>
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, <%=veclen%>
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=<%=3*n%>, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, <%=3*n%>
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, <%=veclen%>
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
+    end do
+    return
+  end subroutine subst_block_Nnode<%=n%>_var3
+
+% [4].each do |nc|
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of <%=nc%> columns at once
+  !! (see subst_block_Nnode<%=n%>_var3; the same arithmetic for each column).
+  !! The <%=nc%> columns are written out as separate statements, so that <%=nc%> independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode<%=n%>_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols<%=nc%>_Nnode<%=n%>_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(<%=veclen%>,<%=3*n%>,<%=3*n%>,<%=nc%>)
+    integer, intent(in) :: ipiv(<%=veclen%>,<%=3*n%>,<%=nc%>)
+    real(RP), intent(inout) :: b(<%=veclen%>,<%=3*n%>,<%=nc%>)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(<%=veclen%>)
+% (1..nc).each do |c|
+    real(RP) :: t<%=c%>(<%=veclen%>)
+% end
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, <%=nc%>
+      do i=1, <%=3*n%>-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, <%=veclen%>
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, <%=veclen%>
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, <%=3*n%>
+% (1..nc).each do |c|
+      t<%=c%>(:) = b(:,i,<%=c%>)
+% end
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, <%=veclen%>
+% (1..nc).each do |c|
+          t<%=c%>(v) = t<%=c%>(v) - b(v,j,<%=c%>) * A(v,i,j,<%=c%>)
+% end
+        end do
+      end do
+% (1..nc).each do |c|
+      b(:,i,<%=c%>) = t<%=c%>(:)
+% end
+    end do
+    do i=<%=3*n%>, 1, -1
+% (1..nc).each do |c|
+      t<%=c%>(:) = b(:,i,<%=c%>)
+% end
+      do j=i+1, <%=3*n%>
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, <%=veclen%>
+% (1..nc).each do |c|
+          t<%=c%>(v) = t<%=c%>(v) - A(v,i,j,<%=c%>) * b(v,j,<%=c%>)
+% end
+        end do
+      end do
+% (1..nc).each do |c|
+      b(:,i,<%=c%>) = t<%=c%>(:) * A(:,i,i,<%=c%>)
+% end
+    end do
+    return
+  end subroutine subst_cols<%=nc%>_Nnode<%=n%>_var3
+
+% end
+
 % end
 !OCL SERIAL
   subroutine solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
@@ -734,6 +1428,88 @@ contains
     end do
     end do
     return
-  end subroutine solve_var3_im  
+  end subroutine solve_var3_im
+
+!- Diagnostics -----------------------------------------------------------------
+
+!OCL SERIAL
+  subroutine diag_init()
+    implicit none
+    character(len=256) :: str
+    integer :: stat, ierr
+    !------------------------------------------
+    diag_initialized = .true.
+
+    call get_environment_variable( 'SCALEDG_HEVI_LU_STAT', str, status=stat )
+    if ( stat == 0 ) diag_stat = ( trim(str) == '1' )
+    call get_environment_variable( 'SCALEDG_HEVI_LU_REPORT_INTERVAL', str, status=stat )
+    if ( stat == 0 ) read(str,*,iostat=ierr) diag_report_interval
+    call get_environment_variable( 'SCALEDG_HEVI_LU_DUMP_START', str, status=stat )
+    if ( stat == 0 ) read(str,*,iostat=ierr) diag_dump_start
+    call get_environment_variable( 'SCALEDG_HEVI_LU_DUMP_COUNT', str, status=stat )
+    if ( stat == 0 ) read(str,*,iostat=ierr) diag_dump_count
+    call get_environment_variable( 'SCALEDG_HEVI_LU_DUMP_RANK', str, status=stat )
+    if ( stat == 0 ) read(str,*,iostat=ierr) diag_dump_rank
+    call get_environment_variable( 'SCALEDG_HEVI_LU_DUMP_PREFIX', str, status=stat )
+    if ( stat == 0 ) diag_dump_prefix = trim(str)
+    diag_report_interval = max( diag_report_interval, 1 )
+
+    if ( diag_stat .or. diag_dump_start > 0 ) then
+      LOG_INFO('hevi_lu_diag',*) 'stat=', diag_stat, ', report_interval=', diag_report_interval, &
+        ', dump_start=', diag_dump_start, ', dump_count=', diag_dump_count,                   &
+        ', dump_rank=', diag_dump_rank, ', dump_prefix=', trim(diag_dump_prefix)
+    end if
+    return
+  end subroutine diag_init
+
+!OCL SERIAL
+  subroutine diag_dump( D, Nnode_v, im, jm, Ne2D, is_top )
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im, jm
+    integer, intent(in) :: Ne2D
+    real(RP), intent(in) :: D(im,3*Nnode_v,3*Nnode_v,jm,Ne2D)
+    logical, intent(in) :: is_top
+
+    character(len=512) :: fname
+    integer :: fid
+    integer :: itop
+    !------------------------------------------
+    if ( PRC_myrank /= diag_dump_rank ) return
+    if ( diag_ncall < diag_dump_start .or. diag_ncall >= diag_dump_start + diag_dump_count ) return
+
+    itop = 0
+    if ( is_top ) itop = 1
+    write(fname,'(A,A,I6.6,A,I8.8,A)') trim(diag_dump_prefix), '.pe', PRC_myrank, '.call', diag_ncall, '.bin'
+    ! header: (3*Nnode_v, im, jm, Ne2D, call index, is_top, bytes of real) as int32, followed by D (Fortran order)
+    open( newunit=fid, file=trim(fname), access='stream', form='unformatted', status='replace' )
+    write(fid) int(3*Nnode_v,4), int(im,4), int(jm,4), int(Ne2D,4), int(diag_ncall,4), int(itop,4), int(RP,4)
+    write(fid) D
+    close(fid)
+    LOG_INFO('hevi_lu_diag',*) 'dumped diagonal blocks to ', trim(fname)
+    return
+  end subroutine diag_dump
+
+!OCL SERIAL
+  subroutine diag_report()
+    use mpi
+    implicit none
+    integer(8) :: buf(4), gbuf(4)
+    integer :: ierr
+    real(8) :: nlane
+    !------------------------------------------
+    if ( mod( diag_ncall, int(diag_report_interval,kind=8) ) /= 0 ) return
+
+    buf(:) = (/ diag_nkstep, diag_nswap_lane, diag_nuniform, diag_nnoswap /)
+    call MPI_Allreduce( buf, gbuf, 4, MPI_INTEGER8, MPI_SUM, PRC_LOCAL_COMM_WORLD, ierr )
+
+    nlane = real(gbuf(1),8) * real(max(diag_veclen,1),8)
+    LOG_INFO('hevi_lu_diag',*) 'ncall=', diag_ncall,                              &
+      ': steps(all ranks)=', gbuf(1),                                          &
+      ', swap ratio per lane=', real(gbuf(2),8) / max(nlane, 1.0_8),           &
+      ', all-lanes-same-pivot ratio=', real(gbuf(3),8) / max(real(gbuf(1),8), 1.0_8), &
+      ', no-swap-in-all-lanes ratio=', real(gbuf(4),8) / max(real(gbuf(1),8), 1.0_8)
+    return
+  end subroutine diag_report
 
 end module scale_atm_dyn_dgm_hevi_common_linalgebra

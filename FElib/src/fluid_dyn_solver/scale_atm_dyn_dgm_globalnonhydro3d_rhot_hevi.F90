@@ -77,12 +77,15 @@ contains
   subroutine atm_dyn_dgm_globalnonhydro3d_rhot_hevi_Init( mesh )
     use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common, only: &
       atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init
+    use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2, only: &
+      vi_solver_Init => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init
     implicit none
     class(MeshBase3D), intent(in) :: mesh
     !--------------------------------------------
 
     call atm_dyn_dgm_nonhydro3d_common_Init( mesh )
     call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init()
+    call vi_solver_Init()
 
     return
   end subroutine atm_dyn_dgm_globalnonhydro3d_rhot_hevi_Init
@@ -91,9 +94,12 @@ contains
   subroutine atm_dyn_dgm_globalnonhydro3d_rhot_hevi_Final()
     use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common, only: &
       atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
+    use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2, only: &
+      vi_solver_Final => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
     implicit none
     !--------------------------------------------
     
+    call vi_solver_Final()
     call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final()
     call atm_dyn_dgm_nonhydro3d_common_Final()    
 
@@ -585,7 +591,7 @@ contains
 !OCL SERIAL  
   subroutine atm_dyn_dgm_globalnonhydro3d_rhot_hevi_cal_vi_asis( &
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,             & ! (out)
-    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DENS_hyd, PRES_hyd, & ! (in)
+    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DENS_hyd, PRES_hyd, THERM_hyd, & ! (in)
     DDENS0_, MOMX0_, MOMY0_, MOMZ0_, DRHOT0_,                & ! (in)
     Rtot, CVtot, CPtot,                                      & ! (in)
     element3D_operation, Dz, Lift,                           & ! (in)
@@ -618,6 +624,7 @@ contains
     real(RP), intent(in)  :: DRHOT_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DDENS0_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMX0_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMY0_(elem%Np,lmesh%NeA)
@@ -872,7 +879,7 @@ contains
 !OCL SERIAL  
   subroutine atm_dyn_dgm_globalnonhydro3d_rhot_hevi_cal_vi( &
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,             & ! (out)
-    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DENS_hyd, PRES_hyd, & ! (in)
+    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DENS_hyd, PRES_hyd, THERM_hyd, & ! (in)
     DDENS0_, MOMX0_, MOMY0_, MOMZ0_, DRHOT0_,                & ! (in)
     Rtot, CVtot, CPtot,                                      & ! (in)
     element3D_operation, Dz, Lift,                           & ! (in)
@@ -905,6 +912,7 @@ contains
     real(RP), intent(in)  :: DRHOT_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DDENS0_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMX0_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMY0_(elem%Np,lmesh%NeA)
@@ -989,7 +997,7 @@ contains
           MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
           PROG_VARS, PROG_VARS0,                        & ! (in)
           DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,          & ! (in)
-          DENS_hyd, PRES_hyd,                           & ! (in)
+          DENS_hyd, PRES_hyd, THERM_hyd,                & ! (in)
           Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
           impl_fac, dt,                                 & ! (in) 
           lmesh, elem, vmapM, vmapP,                    & ! (in)
@@ -1011,7 +1019,7 @@ contains
           DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out) 
           alph(:,:),                                                   & ! (in)
           PROG_VARS, PROG_VARS0, DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,  & ! (in)
-          DENS_hyd, PRES_hyd, Rtot, CPtot, CVtot, GsqrtV,              & ! (in)
+          DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
           impl_fac, dt, lmesh, elem, vmapM, vmapP,                     & ! (in)
           element3D_operation,                                         & ! (in)
           im, jm,                                                      & ! (in)
@@ -1046,7 +1054,7 @@ contains
         MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
         PROG_VARS, PROG_VARS0,                        & ! (in)
         DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,          & ! (in)
-        DENS_hyd, PRES_hyd,                           & ! (in)
+        DENS_hyd, PRES_hyd, THERM_hyd,                & ! (in)
         Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
         impl_fac, dt,                                 & ! (in) 
         lmesh, elem, vmapM, vmapP,                    & ! (in)
@@ -1056,7 +1064,7 @@ contains
         DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out, dummy) 
         alph(:,:),                                                   & ! (in)
         PROG_VARS, PROG_VARS0, DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,  & ! (in)
-        DENS_hyd, PRES_hyd, Rtot, CPtot, CVtot, GsqrtV,              & ! (in)
+        DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
         impl_fac, dt, lmesh, elem, vmapM, vmapP,                     & ! (in)
         element3D_operation, im, jm                                  ) ! (in)
     end if
