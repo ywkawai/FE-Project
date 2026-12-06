@@ -38,6 +38,9 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi
   use scale_localmeshfield_base, only: LocalMeshField3D
   use scale_meshfield_base, only: MeshField3D
 
+  use scale_atm_dyn_dgm_hevi_vi_store, only: &
+    vi_geom, vi_store_get_geom => atm_dyn_dgm_hevi_vi_store_get_geom
+
   use scale_atm_dyn_dgm_nonhydro3d_common, only: &
     atm_dyn_dgm_nonhydro3d_common_Init,                       &
     atm_dyn_dgm_nonhydro3d_common_Final,                      &
@@ -71,17 +74,6 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi
   !
   !-------------------
 
-  !> Time-independent geometric quantities used in the vertical implicit solver (cal_vi)
-  !> Time-independent geometric quantities for cal_vi of one local mesh
-  !! (computed at the first call of cal_vi, after the metrics of the mesh are set)
-  type :: vi_geom
-    logical :: initialized = .false.
-    integer, allocatable :: vmapM(:,:)    ! vertical-only vmap (GetVmapZ3D) (NfpTot,Ne)
-    integer, allocatable :: vmapP(:,:)    !                                 (NfpTot,Ne)
-    real(RP), allocatable :: GsqrtV(:,:)  ! Gsqrt / GsqrtH                  (Np,Ne)
-  end type vi_geom
-  type(vi_geom), allocatable, target :: vi_geom_list(:)  ! indexed by lcdomID (allocated in Init)
-
   private :: get_vi_geom
 
 contains
@@ -98,8 +90,6 @@ contains
     call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init()
     call vi_solver_Init( mesh )
 
-    allocate( vi_geom_list(mesh%LOCAL_MESH_NUM) )
-
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_Init
 
@@ -115,7 +105,6 @@ contains
     call vi_solver_Final()
     call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final()
     call atm_dyn_dgm_nonhydro3d_common_Final()
-    if ( allocated(vi_geom_list) ) deallocate( vi_geom_list )
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_Final  
@@ -993,7 +982,7 @@ contains
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi  
 
   !> Time-independent geometric quantities for cal_vi of the local mesh lmesh
-  !! (computed at the first call)
+  !! (computed at the first call; GsqrtV = Gsqrt / GsqrtH in the regional model)
   function get_vi_geom( lmesh, elem ) result(geom)
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
@@ -1002,12 +991,10 @@ contains
 
     integer :: ke, ke2D, p
     !-----------------------------------------------------------------
-    geom => vi_geom_list(lmesh%lcdomID)
+    geom => vi_store_get_geom( lmesh%lcdomID )
 
     if ( .not. geom%initialized ) then
-      allocate( geom%vmapM(elem%NfpTot,lmesh%Ne), geom%vmapP(elem%NfpTot,lmesh%Ne) )
-      allocate( geom%GsqrtV(elem%Np,lmesh%Ne) )
-      call lmesh%GetVmapZ3D( geom%vmapM, geom%vmapP ) ! (out)
+      call geom%setup( lmesh, elem )
       !$omp parallel do private( ke, ke2D, p )
       do ke=lmesh%NeS, lmesh%NeE
         ke2D = lmesh%EMap3Dto2D(ke)
