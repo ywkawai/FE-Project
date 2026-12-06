@@ -83,6 +83,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P1
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P1
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P1
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P1
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P1
     procedure, public :: Div => element_operation_tensorprod3D_Div_P1
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P1
@@ -117,6 +118,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P2
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P2
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P2
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P2
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P2
     procedure, public :: Div => element_operation_tensorprod3D_Div_P2
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P2
@@ -151,6 +153,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P3
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P3
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P3
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P3
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P3
     procedure, public :: Div => element_operation_tensorprod3D_Div_P3
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P3
@@ -185,6 +188,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P4
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P4
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P4
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P4
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P4
     procedure, public :: Div => element_operation_tensorprod3D_Div_P4
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P4
@@ -219,6 +223,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P5
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P5
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P5
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P5
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P5
     procedure, public :: Div => element_operation_tensorprod3D_Div_P5
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P5
@@ -253,6 +258,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P6
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P6
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P6
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P6
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P6
     procedure, public :: Div => element_operation_tensorprod3D_Div_P6
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P6
@@ -287,6 +293,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P7
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P7
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P7
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P7
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P7
     procedure, public :: Div => element_operation_tensorprod3D_Div_P7
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P7
@@ -321,6 +328,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P8
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P8
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P8
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P8
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P8
     procedure, public :: Div => element_operation_tensorprod3D_Div_P8
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P8
@@ -355,6 +363,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P9
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P9
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P9
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P9
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P9
     procedure, public :: Div => element_operation_tensorprod3D_Div_P9
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P9
@@ -389,6 +398,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P10
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P10
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P10
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P10
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P10
     procedure, public :: Div => element_operation_tensorprod3D_Div_P10
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P10
@@ -423,6 +433,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P11
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P11
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P11
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P11
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P11
     procedure, public :: Div => element_operation_tensorprod3D_Div_P11
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P11
@@ -457,6 +468,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P12
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P12
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P12
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P12
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P12
     procedure, public :: Div => element_operation_tensorprod3D_Div_P12
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P12
@@ -491,6 +503,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P13
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P13
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P13
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P13
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P13
     procedure, public :: Div => element_operation_tensorprod3D_Div_P13
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P13
@@ -525,6 +538,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P14
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P14
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P14
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P14
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P14
     procedure, public :: Div => element_operation_tensorprod3D_Div_P14
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P14
@@ -559,6 +573,7 @@ module scale_element_operation_tensorprod3D
     procedure, public :: Dy => element_operation_tensorprod3D_Dy_P15
     procedure, public :: Dz => element_operation_tensorprod3D_Dz_P15
     procedure, public :: Lift => element_operation_tensorprod3D_Lift_P15
+    procedure, public :: LiftV => element_operation_tensorprod3D_LiftV_P15
     procedure, public :: DxDyDzLift => element_operation_tensorprod3D_DxDyDzLift_P15
     procedure, public :: Div => element_operation_tensorprod3D_Div_P15
     procedure, public :: Div_var5 => element_operation_tensorprod3D_Div_var5_P15
@@ -770,6 +785,21 @@ contains
     call element_operation_kernel_matvec_Lift_hexahedral_P1( this%Lift_mat, vec_in, vec_out )
     return
   end subroutine element_operation_tensorprod3D_Lift_P1
+
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P1( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P1
+    implicit none
+    class(ElementOperationTensorProd3D_P1), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P1( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P1
 
 !> Calculate the 3D gradient
 !!
@@ -1093,6 +1123,21 @@ contains
     return
   end subroutine element_operation_tensorprod3D_Lift_P2
 
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P2( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P2
+    implicit none
+    class(ElementOperationTensorProd3D_P2), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P2( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P2
+
 !> Calculate the 3D gradient
 !!
 !OCL SERIAL
@@ -1414,6 +1459,21 @@ contains
     call element_operation_kernel_matvec_Lift_hexahedral_P3( this%Lift_mat, vec_in, vec_out )
     return
   end subroutine element_operation_tensorprod3D_Lift_P3
+
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P3( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P3
+    implicit none
+    class(ElementOperationTensorProd3D_P3), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P3( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P3
 
 !> Calculate the 3D gradient
 !!
@@ -1737,6 +1797,21 @@ contains
     return
   end subroutine element_operation_tensorprod3D_Lift_P4
 
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P4( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P4
+    implicit none
+    class(ElementOperationTensorProd3D_P4), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P4( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P4
+
 !> Calculate the 3D gradient
 !!
 !OCL SERIAL
@@ -2058,6 +2133,21 @@ contains
     call element_operation_kernel_matvec_Lift_hexahedral_P5( this%Lift_mat, vec_in, vec_out )
     return
   end subroutine element_operation_tensorprod3D_Lift_P5
+
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P5( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P5
+    implicit none
+    class(ElementOperationTensorProd3D_P5), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P5( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P5
 
 !> Calculate the 3D gradient
 !!
@@ -2381,6 +2471,21 @@ contains
     return
   end subroutine element_operation_tensorprod3D_Lift_P6
 
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P6( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P6
+    implicit none
+    class(ElementOperationTensorProd3D_P6), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P6( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P6
+
 !> Calculate the 3D gradient
 !!
 !OCL SERIAL
@@ -2702,6 +2807,21 @@ contains
     call element_operation_kernel_matvec_Lift_hexahedral_P7( this%Lift_mat, vec_in, vec_out )
     return
   end subroutine element_operation_tensorprod3D_Lift_P7
+
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P7( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P7
+    implicit none
+    class(ElementOperationTensorProd3D_P7), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P7( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P7
 
 !> Calculate the 3D gradient
 !!
@@ -3025,6 +3145,21 @@ contains
     return
   end subroutine element_operation_tensorprod3D_Lift_P8
 
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P8( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P8
+    implicit none
+    class(ElementOperationTensorProd3D_P8), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P8( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P8
+
 !> Calculate the 3D gradient
 !!
 !OCL SERIAL
@@ -3346,6 +3481,21 @@ contains
     call element_operation_kernel_matvec_Lift_hexahedral_P9( this%Lift_mat, vec_in, vec_out )
     return
   end subroutine element_operation_tensorprod3D_Lift_P9
+
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P9( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P9
+    implicit none
+    class(ElementOperationTensorProd3D_P9), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P9( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P9
 
 !> Calculate the 3D gradient
 !!
@@ -3669,6 +3819,21 @@ contains
     return
   end subroutine element_operation_tensorprod3D_Lift_P10
 
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P10( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P10
+    implicit none
+    class(ElementOperationTensorProd3D_P10), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P10( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P10
+
 !> Calculate the 3D gradient
 !!
 !OCL SERIAL
@@ -3990,6 +4155,21 @@ contains
     call element_operation_kernel_matvec_Lift_hexahedral_P11( this%Lift_mat, vec_in, vec_out )
     return
   end subroutine element_operation_tensorprod3D_Lift_P11
+
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P11( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P11
+    implicit none
+    class(ElementOperationTensorProd3D_P11), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P11( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P11
 
 !> Calculate the 3D gradient
 !!
@@ -4313,6 +4493,21 @@ contains
     return
   end subroutine element_operation_tensorprod3D_Lift_P12
 
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P12( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P12
+    implicit none
+    class(ElementOperationTensorProd3D_P12), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P12( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P12
+
 !> Calculate the 3D gradient
 !!
 !OCL SERIAL
@@ -4634,6 +4829,21 @@ contains
     call element_operation_kernel_matvec_Lift_hexahedral_P13( this%Lift_mat, vec_in, vec_out )
     return
   end subroutine element_operation_tensorprod3D_Lift_P13
+
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P13( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P13
+    implicit none
+    class(ElementOperationTensorProd3D_P13), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P13( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P13
 
 !> Calculate the 3D gradient
 !!
@@ -4957,6 +5167,21 @@ contains
     return
   end subroutine element_operation_tensorprod3D_Lift_P14
 
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P14( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P14
+    implicit none
+    class(ElementOperationTensorProd3D_P14), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P14( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P14
+
 !> Calculate the 3D gradient
 !!
 !OCL SERIAL
@@ -5278,6 +5503,21 @@ contains
     call element_operation_kernel_matvec_Lift_hexahedral_P15( this%Lift_mat, vec_in, vec_out )
     return
   end subroutine element_operation_tensorprod3D_Lift_P15
+
+!> Calculate the lifting term only with the vertical faces
+!! (the entries of the horizontal faces in vec_in are ignored)
+!!
+!OCL SERIAL
+  subroutine element_operation_tensorprod3D_LiftV_P15( this, vec_in, vec_out )
+    use scale_element_operation_tensorprod3D_kernel, only: element_operation_kernel_matvec_LiftV_hexahedral_P15
+    implicit none
+    class(ElementOperationTensorProd3D_P15), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+    !----------------------------------------------------------
+    call element_operation_kernel_matvec_LiftV_hexahedral_P15( this%Lift_mat, vec_in, vec_out )
+    return
+  end subroutine element_operation_tensorprod3D_LiftV_P15
 
 !> Calculate the 3D gradient
 !!
