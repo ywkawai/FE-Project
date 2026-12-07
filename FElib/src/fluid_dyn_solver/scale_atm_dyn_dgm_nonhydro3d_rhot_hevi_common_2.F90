@@ -71,7 +71,7 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   private :: vi_solve_uv_construct
   private :: vi_solve_uv_reuse
 
-  private :: fused_block
+  private :: vi_solve_fused_block
   private :: construct_block
   private :: construct_matbnd
   private :: construct_matbnd_uv
@@ -86,8 +86,7 @@ contains
 !OCL SERIAL  
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax( &
     DENS_t, MOMZ_t, RHOT_t,                                  & ! (out)
-    alph,                                                    & ! (in)
-    PROG_VARS,                                               & ! (in)
+    alph, PROG_VARS,                                         & ! (in)
     DDENS00, MOMZ00, DRHOT00,                                & ! (in)
     DENS_hyd, PRES_hyd, THERM_hyd,                           & ! (in)
     Rtot, CPtot, CVtot, GsqrtV,                              & ! (in)
@@ -160,17 +159,18 @@ contains
     else
       flag_cal_b = .false.
     end if
-    ! The inputs of the matrix construction are computed only if they are requested
-    ! (they are not needed when the stored LU factors are reused in the solve)
+
+    ! Set flag whether the inputs of the matrix construction are computed
     flag_cal_mat = present(WT) .and. present(POT) .and. present(DPDRHOT)
     if ( present(cal_mat) ) flag_cal_mat = flag_cal_mat .and. cal_mat
 
+
     call vi_cal_del_flux_dyn( del_flux, & ! (out)
-      alph, PROG_VARS,                                                          & ! (in)
-      DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot,                        & ! (in)
-      GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                               & ! (in)    
-      lmesh%normal_fn(:,:,3), vmapM, vmapP,                                     & ! (in)
-      lmesh, elem                                                               ) ! (in)
+      alph, PROG_VARS,                                     & ! (in)
+      DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot,   & ! (in)
+      GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),          & ! (in)    
+      lmesh%normal_fn(:,:,3), vmapM, vmapP,                & ! (in)
+      lmesh, elem                                          ) ! (in)
 
     !$omp parallel private( ke_xy, ke_z, ke, p, i,j,pv, &
     !$omp RHOT, DENS_, drho, pt_, Flux, DFlux,          &
@@ -237,6 +237,7 @@ contains
             - Grav * drho(p) 
       end do
 
+      ! Construct inputs for the matrix construction
       if ( flag_cal_mat ) then
         do j=1, jm
         do pv=1, elem%Nnode_v
@@ -265,6 +266,7 @@ contains
     end do
     !$omp end do
 
+    ! Construct the right-hand side vector for the linear system
     if ( flag_cal_b ) then
       !$omp do collapse(2)
       do ke=1, lmesh%Ne
@@ -294,8 +296,8 @@ contains
 
   !> Solve the linear system for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve( PROG_VARS, &
-    b, WT, POT, DPDRHOT, alph,                                   &
+  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve( PROG_VARS, b, &
+    WT, POT, DPDRHOT, alph,                                      &
     GsqrtV, IntrpMat_VPOrdM1,                                    &
     impl_fac, lu, lmesh, elem, im, jm                            )
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
@@ -344,27 +346,26 @@ contains
       Id(pv,pv) = 1.0_RP
     end do
 
+    ! Note: lu%reuse_enabled is set only if the fused solver (use_block_var3) is used
     if ( lu%reusable( impl_fac ) ) then
       ! Substitutions only, with the LU factors stored at the first solve of this step
       call vi_solve_reuse( b,                                        & ! (inout)
         lu%A, lu%ipiv, lu%L, lu%G, lmesh, elem, im, jm               ) ! (in)
+    else if ( lu%reuse_enabled ) then
+      ! Fused solve, keeping the LU factors for the later solves of this step
+      call lu%alloc( lmesh, elem, im, jm )
+      call vi_solve_fused( b, lu%G,                                  & ! (inout)
+        WT, POT, DPDRHOT, alph, GsqrtV, lmesh%normal_fn(:,:,3),      & ! (in)
+        Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm,   & ! (in)
+        Ast=lu%A, Lst=lu%L, ipivst=lu%ipiv                           ) ! (out)
+      call lu%set_valid( impl_fac )
     else if ( linkernel_use_block_var3( elem%Nnode_v, im ) ) then
-      if ( lu%reuse_enabled ) then
-        ! Fused solve, keeping the LU factors for the later solves of this step
-        call lu%alloc( lmesh, elem, im, jm )
-        call vi_solve_fused( b, lu%G,                                  & ! (inout)
-          WT, POT, DPDRHOT, alph, GsqrtV, lmesh%normal_fn(:,:,3),      & ! (in)
-          Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm,   & ! (in)
-          Ast=lu%A, Lst=lu%L, ipivst=lu%ipiv                           ) ! (out)
-        call lu%set_valid( impl_fac )
-      else
-        ! Construction, block elimination and LU solve of each column at once (fused)
-        allocate( G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ) )
-        call vi_solve_fused( b, G,                                     & ! (inout)
-          WT, POT, DPDRHOT, alph, GsqrtV, lmesh%normal_fn(:,:,3),      & ! (in)
-          Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm    ) ! (in)
-        deallocate( G )
-      end if
+      ! Construction, block elimination and LU solve of each column at once (fused)
+      allocate( G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ) )
+      call vi_solve_fused( b, G,                                     & ! (inout)
+        WT, POT, DPDRHOT, alph, GsqrtV, lmesh%normal_fn(:,:,3),      & ! (in)
+        Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm    ) ! (in)
+      deallocate( G )
     else
       ! Construction, block elimination and LU solve for all columns per element layer
       call vi_solve_split( b,                                        & ! (inout)
@@ -398,7 +399,6 @@ contains
 !OCL SERIAL  
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv( &
     MOMX_t, MOMY_t,                                          & ! (out)
-    alph,                                                    & ! (out)
     PROG_VARS, PROG_VARS0,                                   & ! (in)
     MOMX00, MOMY00,                                          & ! (in)
     DENS_hyd, THERM_hyd,                                     & ! (in)
@@ -415,10 +415,9 @@ contains
 
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
-    class(vi_alph_store), intent(inout) :: alph_st   !< Stored alpha for this local mesh (reused if alph_st%reuse_enabled)
+    class(vi_alph_store), intent(inout) :: alph_st   !< alpha for this local mesh: computed here (into alph_st%alph) unless reusable
     real(RP), intent(out) :: MOMX_t(elem%Np,lmesh%NeA)
     real(RP), intent(out) :: MOMY_t(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in)  :: PROG_VARS  (elem%Np,lmesh%Ne,PRGVAR_NUM)
     real(RP), intent(in)  :: PROG_VARS0 (elem%Np,lmesh%Ne,PRGVAR_NUM)
     real(RP), intent(in)  :: MOMX00 (elem%Np,lmesh%NeA)
@@ -448,33 +447,20 @@ contains
     logical :: cal_alph
     !--------------------------------------------------------
 
-    ! alpha depends only on q^n: if alph_st%reuse_enabled, it is computed at the first call
-    ! in a step and the stored value is used for the later calls of the step
+    ! alpha depends only on q^n: if alph_st%reuse_enabled, it is computed at the first call in a step.
+    ! The stored value is used for the later calls of the step.
     cal_alph = .not. alph_st%reusable()
-    if ( .not. cal_alph ) then
-      !$omp parallel do
-      do ke=lmesh%NeS, lmesh%NeE
-        alph(:,ke) = alph_st%alph(:,ke)
-      end do
-    end if
 
-    call vi_cal_del_flux_dyn_uv( del_flux, alph, & ! (out), (inout)
-      cal_alph,                                                                & ! (in)
-      PROG_VARS, PROG_VARS0,                                                   & ! (in)
-      DENS_hyd, THERM_hyd, Rtot, CPtot, CVtot,                                 & ! (in)
-      lmesh%GIJ(:,:,1,1), lmesh%GIJ(:,:,1,2), lmesh%GIJ(:,:,2,2),              & ! (in)
-      lmesh%gam, GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                   & ! (in)    
-      lmesh%normal_fn(:,:,3), vmapM, vmapP, elem%IndexH2Dto3D_bnd,             & ! (in)
-      lmesh, elem, lmesh%lcmesh2D, lmesh%lcmesh2D%refElem2D                    ) ! (in)
+    call vi_cal_del_flux_dyn_uv( del_flux, alph_st%alph,           & ! (out), (inout)
+      cal_alph,                                                    & ! (in)
+      PROG_VARS, PROG_VARS0,                                       & ! (in)
+      DENS_hyd, THERM_hyd, Rtot, CPtot, CVtot,                     & ! (in)
+      lmesh%GIJ(:,:,1,1), lmesh%GIJ(:,:,1,2), lmesh%GIJ(:,:,2,2),  & ! (in)
+      lmesh%gam, GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),       & ! (in)    
+      lmesh%normal_fn(:,:,3), vmapM, vmapP, elem%IndexH2Dto3D_bnd, & ! (in)
+      lmesh, elem, lmesh%lcmesh2D, lmesh%lcmesh2D%refElem2D        ) ! (in)
 
-    if ( alph_st%reuse_enabled .and. cal_alph ) then
-      call alph_st%alloc( lmesh, elem )
-      !$omp parallel do
-      do ke=lmesh%NeS, lmesh%NeE
-        alph_st%alph(:,ke) = alph(:,ke)
-      end do
-      call alph_st%set_valid()
-    end if
+    if ( alph_st%reuse_enabled .and. cal_alph ) call alph_st%set_valid()
 
     !$omp parallel private( ke_xy, ke_z, ke, fp, pv, i, j, p, pp, &
     !$omp LiftDelFlx, RGsqrtV                         )
@@ -523,12 +509,9 @@ contains
 
   !> Solve the linear system for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv( PROG_VARS, &
-    b_uv, alph,                                                  &
-    GsqrtV,                                                      &
+  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv( PROG_VARS, b_uv, &
+    alph, GsqrtV,                                                &
     impl_fac, lu, lmesh, elem, im, jm                            )
-    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
-      linkernel_use_block_uv => atm_dyn_dgm_hevi_common_linalgebra_use_block_uv
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
@@ -548,19 +531,21 @@ contains
     !-----------------------------------------------------------------
 
     if ( lu%Reusable( impl_fac ) ) then
-      ! Substitutions only, with the LU factors stored at the first solve of this step
-      call vi_solve_uv_reuse( b_uv, lu%A, lu%ipiv, lu%L, lu%G, &
-        lmesh, elem, im, jm )
-    else if ( lu%reuse_enabled .and. linkernel_use_block_uv( elem%Nnode_v, im ) ) then
-      ! Construction and solve, keeping the LU factors for the later solves of this step
+      ! Substitutions only, with the LU factors stored at the first solve of this step.
+      call vi_solve_uv_reuse( b_uv, & ! (inout)
+        lu%A, lu%ipiv, lu%L, lu%G,  & ! (in)
+        lmesh, elem, im, jm )         ! (in)
+    else if ( lu%reuse_enabled ) then   ! Set only if the specialized kernel (use_block_uv) is used.
+      ! Construction and solve. The LU factors are kept for the later solves of this step.
       call lu%Alloc( lmesh, elem, im, jm )
-      call vi_solve_uv_construct( b_uv, lu%G, alph, GsqrtV, impl_fac, &
-        lmesh, elem, im, jm, Ast=lu%A, ipivst=lu%ipiv, Lst=lu%L       )
+      call vi_solve_uv_construct( b_uv, lu%G,        & ! (inout)
+        alph, GsqrtV, impl_fac, lmesh, elem, im, jm, & ! (in)
+        Ast=lu%A, ipivst=lu%ipiv, Lst=lu%L           ) ! (out)
       call lu%Set_valid( impl_fac )
     else
       allocate( G_uv(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ) )
-      call vi_solve_uv_construct( b_uv, G_uv, alph, GsqrtV, impl_fac, &
-        lmesh, elem, im, jm )
+      call vi_solve_uv_construct( b_uv, G_uv,       & ! (inout)
+        alph, GsqrtV, impl_fac, lmesh, elem, im, jm ) ! (in)
       deallocate( G_uv )
     end if
 
@@ -585,12 +570,13 @@ contains
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv
 
-!-- private subroutines -------------------------------------------------
+!-- Private subroutines -------------------------------------------------
 
 !OCL SERIAL
-  !> Vertical implicit solve (var3): for each element layer, construct the blocks of all
-  !! columns (construct_matbnd), eliminate the lower blocks, and solve the diagonal blocks
-  !! (atm_dyn_dgm_hevi_common_linalgebra_solve_var3); then backward substitution.
+  !> Vertical implicit solve (var3)
+  !!
+  !! For each element layer, construct the blocks of all columns, eliminate the lower blocks, 
+  !! and solve the diagonal blocks; then backward substitution.
   subroutine vi_solve_split( b,                                   &
     WT, POT, DPDRHOT, alph, GsqrtV,                               &
     Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm     )
@@ -627,6 +613,7 @@ contains
 #ifdef FAPP
       call fapp_start( 'hevi_matbnd', 1, 0 )
 #endif
+      ! Construct the matrix blocks for the current element layer
       call construct_matbnd( &
         BndMatL, BndMatD, G(:,:,:,:,:,ke_z),                         & ! (out)
         WT, POT, DPDRHOT, alph,                                      &
@@ -637,7 +624,8 @@ contains
 #endif
 
       call PROF_rapstart( 'hevi_cal_vi_lin', 3)        
-!      call PROF_rapstart( 'hevi_cal_vi_lin_pre', 3)          
+!      call PROF_rapstart( 'hevi_cal_vi_lin_pre', 3)  
+      ! Eliminate the lower blocks for the current element layer
       if ( ke_z > 1 ) then        
         !$omp parallel do private( ke_xy,j,pv,i, p1,p2,p3,tmp_v3 ) collapse(2)
         do ke_xy=1, lmesh%NeX * lmesh%NeY
@@ -676,6 +664,7 @@ contains
 #ifdef FAPP
       call fapp_start( 'hevi_lin_core', 2, 0 )
 #endif
+      ! Solve the diagonal blocks for the current element layer
       call linkernel_solve_var3( BndMatD, b(:,:,:,:,ke_z), G(:,:,:,:,:,ke_z), &
         elem%Nnode_v, im, jm, lmesh%Ne2D, ke_z == lmesh%NeZ )
 #ifdef FAPP
@@ -688,6 +677,7 @@ contains
 
     call PROF_rapstart( 'hevi_cal_vi_lin', 3)
 !    call PROF_rapstart( 'hevi_cal_vi_lin_post', 3)
+    ! Backward substitution for the current element layer
     do ke_z=lmesh%NeZ-1, 1, -1
       !$omp parallel do private( ke_xy,j,pv,i, tmp_v3 ) collapse(2)          
       do ke_xy=1, lmesh%NeX * lmesh%NeY
@@ -710,13 +700,13 @@ contains
   end subroutine vi_solve_split
 
 !OCL SERIAL
-  !> Vertical implicit solve (var3), fused version: each thread takes columns (ke2D, j)
-  !! and, for each element layer, constructs the diagonal block directly into a private
-  !! work array, eliminates the lower block, and solves the block; then the backward
-  !! substitution of the column. The large arrays BndMatD/BndMatL are not needed.
-  !! The arithmetic is the same as vi_solve_split.
-  !! If Ast, Lst and ipivst are present, the LU factors of the diagonal blocks, the lower
-  !! blocks and the pivot rows are also stored (for vi_solve_reuse).
+  !> Vertical implicit solve (var3), fused version
+  !! <summary>
+  !! Each thread takes columns (ke2D, j) and, for each element layer, constructs the diagonal block directly into a private work array, 
+  !! eliminates the lower block, and solves the block; then the backward substitution of the column. The arithmetic is the same as vi_solve_split.
+  !!
+  !! If Ast, Lst and ipivst are present, the LU factors of the diagonal blocks, the lower blocks and the pivot rows are also stored (for vi_solve_reuse).
+  !! </summary>
   subroutine vi_solve_fused( b, G,                                &
     WT, POT, DPDRHOT, alph, GsqrtV, nz,                           &
     Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm,    &
@@ -729,8 +719,8 @@ contains
     class(ElementBase3D), intent(in) :: elem
     integer, intent(in) :: im
     integer, intent(in) :: jm
-    real(RP), intent(inout) :: b(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(out) :: G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ)  ! D'^-1 U
+    real(RP), intent(inout) :: b(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)  !< Array of right-hand side vectors
+    real(RP), intent(out) :: G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ)  !< D'^-1 U 
     real(RP), intent(in) :: WT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: POT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
@@ -741,10 +731,9 @@ contains
     real(RP), intent(in) :: Dx3(elem%Nnode_v,elem%Nnode_v)
     real(RP), intent(in) :: IntrpMat_VPOrdM1_(elem%Nnode_v,elem%Nnode_v)
     real(RP), intent(in) :: impl_fac
-
-    real(RP), intent(out), optional :: Ast(im,3*elem%Nnode_v,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(out), optional :: Lst(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ)
-    integer,  intent(out), optional :: ipivst(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(out), optional :: Ast(im,3*elem%Nnode_v,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ) !< A diagonal block
+    real(RP), intent(out), optional :: Lst(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ)              !< L lower block
+    integer,  intent(out), optional :: ipivst(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)             !< pivot rows
 
     real(RP) :: tmp_v3(3)
     real(RP) :: A(im,3*elem%Nnode_v,3*elem%Nnode_v)   ! diagonal block (thread private)
@@ -768,21 +757,21 @@ contains
     do j=1, jm
       do ke_z=1, lmesh%NeZ
         if ( store ) then
-          ! the block is constructed and factorized directly in the store (no copy)
-          call fused_block( Ast(:,:,:,j,ke_xy,ke_z), Lst(:,:,:,j,ke_xy,ke_z),   & ! (out)
-            ipivst(:,:,j,ke_xy,ke_z), b, G,                                     & ! (inout)
+          ! The block is constructed and factorized directly in the store (no copy).
+          call vi_solve_fused_block( &
+            Ast(:,:,:,j,ke_xy,ke_z), Lst(:,:,:,j,ke_xy,ke_z), ipivst(:,:,j,ke_xy,ke_z), b, G,  & ! (out,inout,out,inout,inout)
             WT, POT, DPDRHOT, alph, GsqrtV, nz,                                 & ! (in)
             Id, Dx3, IntrpMat_VPOrdM1_, impl_fac,                               & ! (in)
             lmesh, elem, im, jm, ke_xy, j, ke_z                                 ) ! (in)
         else
-          call fused_block( A, Lblk, ipiv, b, G,                                &
-            WT, POT, DPDRHOT, alph, GsqrtV, nz,                                 &
-            Id, Dx3, IntrpMat_VPOrdM1_, impl_fac,                               &
-            lmesh, elem, im, jm, ke_xy, j, ke_z                                 )
+          call vi_solve_fused_block( A, Lblk, ipiv, b, G,  & ! (out,inout,out,inout,inout)
+            WT, POT, DPDRHOT, alph, GsqrtV, nz,            & ! (in)
+            Id, Dx3, IntrpMat_VPOrdM1_, impl_fac,          & ! (in)
+            lmesh, elem, im, jm, ke_xy, j, ke_z            ) ! (in)
         end if
       end do
 
-      ! backward substitution of this column
+      ! Backward substitution of this column
       do ke_z=lmesh%NeZ-1, 1, -1
         do pv=1, 3*elem%Nnode_v
         do i=1, im
@@ -806,13 +795,15 @@ contains
   end subroutine vi_solve_fused
 
 !OCL SERIAL
-  !> One block of vi_solve_fused: construction of the diagonal block A and the lower
-  !! block Lblk, elimination of the lower block (A and b), and the LU solve of A x = [b, G].
-  !! On return, A holds the LU factors and ipiv the pivot rows.
-  subroutine fused_block( A, Lblk, ipiv, b, G,                    &
-    WT, POT, DPDRHOT, alph, GsqrtV, nz,                           &
-    Id, Dx3, IntrpMat_VPOrdM1_, impl_fac,                         &
-    lmesh, elem, im, jm, ke_xy, j, ke_z                           )
+  !> One block of vi_solve_fused
+  !! <summary>
+  !! Construction of the diagonal block A and the lower block Lblk, elimination of the lower block (A and b), 
+  !! and the LU solve of A x = [b, G]. On return, A holds the LU factors and ipiv the pivot rows.
+  !! </summary>
+  subroutine vi_solve_fused_block( A, Lblk, ipiv, b, G,    &
+    WT, POT, DPDRHOT, alph, GsqrtV, nz,                    &
+    Id, Dx3, IntrpMat_VPOrdM1_, impl_fac,                  &
+    lmesh, elem, im, jm, ke_xy, j, ke_z                    )
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
       linkernel_solve_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3
 
@@ -847,10 +838,10 @@ contains
     p2 = p1 + 1
     p3 = p1 + 2
 
-    call construct_block( A, Lblk, G(:,:,:,j,ke_xy,ke_z),         & ! (out)
-      WT, POT, DPDRHOT, alph, GsqrtV, nz,                         & ! (in)
-      Id, Dx3, IntrpMat_VPOrdM1_, impl_fac,                       & ! (in)
-      lmesh, elem, im, jm, ke_xy, j, ke_z                         ) ! (in)
+    call construct_block( A, Lblk, G(:,:,:,j,ke_xy,ke_z),  & ! (out,inout,inout)
+      WT, POT, DPDRHOT, alph, GsqrtV, nz,                  & ! (in)
+      Id, Dx3, IntrpMat_VPOrdM1_, impl_fac,                & ! (in)
+      lmesh, elem, im, jm, ke_xy, j, ke_z                  ) ! (in)
 
     if ( ke_z > 1 ) then
       do pv=1, 3*elem%Nnode_v
@@ -880,15 +871,15 @@ contains
       ipiv, elem%Nnode_v, im, ke_z == lmesh%NeZ )
 
     return
-  end subroutine fused_block
+  end subroutine vi_solve_fused_block
 
 !OCL SERIAL
-  !> Vertical implicit solve (var3) with the LU factors stored by vi_solve_fused in the
-  !! same time step: for each column, the forward elimination of b with the lower blocks
-  !! and the substitutions with the diagonal blocks, then the backward substitution.
-  !! If jm is a multiple of 4, the substitutions of 4 columns (j) are done together
-  !! (independent chains of multiply-adds overlap; 8 columns were slower on A64FX). The arithmetic for b is the same as
-  !! vi_solve_fused.
+  !> Vertical implicit solve (var3) with the LU factors stored by vi_solve_fused in the same time step
+  !! <summary>
+  !! For each column, the forward elimination of b with the lower blocks and the substitutions with the diagonal blocks, then the backward substitution.
+  !! If jm is a multiple of 4, the substitutions of 4 columns (j) are done together (independent chains of multiply-adds overlap; 8 columns were slower on A64FX). 
+  !! The arithmetic for b is the same as vi_solve_fused.
+  !! </summary>
   subroutine vi_solve_reuse( b,                                   &
     Ast, ipivst, Lst, G, lmesh, elem, im, jm                      )
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
@@ -946,11 +937,11 @@ contains
         end if
 
         if ( ncol == 4 ) then
-          call linkernel_subst_cols4_var3( Ast(:,:,:,j0+1:j0+4,ke_xy,ke_z),   &
+          call linkernel_subst_cols4_var3( Ast(:,:,:,j0+1:j0+4,ke_xy,ke_z),  &
             ipivst(:,:,j0+1:j0+4,ke_xy,ke_z), b(:,:,j0+1:j0+4,ke_xy,ke_z),   &
             elem%Nnode_v, im )
         else
-          call linkernel_subst_block_var3( Ast(:,:,:,j0+1,ke_xy,ke_z),        &
+          call linkernel_subst_block_var3( Ast(:,:,:,j0+1,ke_xy,ke_z),       &
             ipivst(:,:,j0+1,ke_xy,ke_z), b(:,:,j0+1,ke_xy,ke_z),             &
             elem%Nnode_v, im )
         end if
@@ -979,8 +970,8 @@ contains
   end subroutine vi_solve_reuse
 
   !> Construct the uv block-tridiagonal system and solve it by the block Thomas algorithm.
-  !! If Ast, ipivst and Lst are present, the LU factors of the diagonal blocks, their pivot
-  !! rows and the lower blocks are stored for vi_solve_uv_reuse (G_uv is stored by the caller).
+  !! If Ast, ipivst and Lst are present, the LU factors of the diagonal blocks, 
+  !! their pivot rows and the lower blocks are stored for vi_solve_uv_reuse (G_uv is stored by the caller).
   subroutine vi_solve_uv_construct( b_uv, G_uv,         &
     alph, GsqrtV, impl_fac,                             &
     lmesh, elem, im, jm, Ast, ipivst, Lst               )
@@ -1014,7 +1005,7 @@ contains
 
     do ke_z=1, lmesh%NeZ
       call construct_matbnd_uv( &
-        BndMatL_uv, BndMatD_uv,  G_uv(:,:,:,ke_z),                     & ! (out)
+        BndMatL_uv, BndMatD_uv,  G_uv(:,:,:,ke_z),   & ! (out)
         alph, GsqrtV, impl_fac, lmesh, elem, im, jm, & ! (in)
         ke_z ) ! (in)
 
@@ -1184,10 +1175,8 @@ contains
   end subroutine construct_matbnd
 
 !OCL SERIAL
-  !> Construct ONE diagonal block (and the off-diagonal blocks L, U) of the vertical
-  !! implicit system for the column (ke2D, j) and the element layer ke_z.
-  !! Called inside OpenMP parallel regions (A, Lblk, Ublk: private or disjoint).
-  !! Lblk (Ublk) is not defined at the bottom (top) boundary.
+  !> Construct ONE diagonal block (and the off-diagonal blocks L, U) of the vertical implicit system for the column (ke2D, j) and the element layer ke_z.
+  !! Called inside OpenMP parallel regions (A, Lblk, Ublk: private or disjoint). Lblk (Ublk) is not defined at the bottom (top) boundary.
   subroutine construct_block( &
     A, Lblk, Ublk,                          & ! (out)
     WT, POT, DPDRHOT,                       & ! (in)
@@ -1487,6 +1476,7 @@ contains
     return
   end subroutine construct_matbnd_uv
 
+  !> Calculate element boundary fluxes for the uv system
 !OCL SERIAL  
   subroutine vi_cal_del_flux_dyn_uv( del_flux, alph,          & ! (out), (inout)
     cal_alph,                                                 & ! (in)
@@ -1647,6 +1637,7 @@ contains
     return
   end subroutine vi_cal_del_flux_dyn_uv
 
+  !> Calculate element boundary fluxes for the (RHO,RHOW,RHOT) system
 !OCL SERIAL  
   subroutine vi_cal_del_flux_dyn( del_flux, alph,            & ! (out)
     PVARS_,                                                  & ! (in)

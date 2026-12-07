@@ -103,6 +103,7 @@ contains
 
   !-------------------------------
 
+  !> Calculate tendencies with explicit contribution for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend( &
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (out)
@@ -300,6 +301,7 @@ contains
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend
 
   !------
+  !> Calculate tendencies with vertical implicit contribution for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL  
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi( &
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,             & ! (out)
@@ -353,7 +355,7 @@ contains
     real(RP), intent(in) :: dt
 
     real(RP) :: PROG_VARS(elem%Np,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
-    real(RP) :: alph(elem%NfpTot,lmesh%Ne)
+    real(RP), pointer, contiguous :: alph(:,:)  ! penalty coefficient of the vertical flux (in the store)
 
     type(vi_geom_lc), pointer :: geom
     real(RP), pointer, contiguous :: GsqrtV(:,:)
@@ -382,6 +384,7 @@ contains
 
     ! quantities stored within a step for the reuse in the later calls (if VI_reuse_lu_flag)
     store => vi_store%Get_store_lc( lmesh%lcdomID )
+    alph  => store%alph%alph  ! computed (or reused) in vi_eval_Ax_uv
 
     call atm_dyn_dgm_hevi_common_linalgebra_get_param( im, jm, & ! (out)
       elem%Nnode_h1D ) ! (in)
@@ -415,36 +418,29 @@ contains
       ! dG/dq^n+1 del[q] = - G(q^n*)
       do itr_nlin = 1, 1
         call PROF_rapstart( 'hevi_cal_vi_ax_uv', 3)
-        call vi_eval_Ax_uv( &
-          MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
-          PROG_VARS, PROG_VARS,                         & ! (in)
-          MOMX_, MOMY_,                                 & ! (in)
-          DENS_hyd, THERM_hyd,                          & ! (in)
-          Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
-          impl_fac, store%alph,                         & ! (in), (inout)
-          lmesh, elem, vmapM, vmapP,                    & ! (in)
-          element3D_operation,                          & ! (in)
-          im, jm,                                       & ! (in)
-          b_uv                                          ) ! (out)
+        call vi_eval_Ax_uv( MOMX_dt, MOMY_dt,             & ! (out)
+          PROG_VARS, PROG_VARS, MOMX_, MOMY_,             & ! (in)
+          DENS_hyd, THERM_hyd,                            & ! (in)
+          Rtot, CPtot, CVtot, GsqrtV,                     & ! (in)
+          impl_fac, store%alph,                           & ! (in), (inout)
+          lmesh, elem, vmapM, vmapP, element3D_operation, & ! (in)
+          im, jm,                                         & ! (in)
+          b_uv                                            ) ! (out)
         call PROF_rapend( 'hevi_cal_vi_ax_uv', 3)
 
-        call vi_solve_uv( PROG_VARS,        & ! (inout)
-          b_uv, alph,                       & ! (in)
-          GsqrtV,                           & ! (in)
-          impl_fac, store%uv,               & ! (in), (inout)
-          lmesh, elem, im, jm               ) ! (in)
+        call vi_solve_uv( PROG_VARS,    & ! (inout)
+          b_uv, alph, GsqrtV,           & ! (in)
+          impl_fac, store%uv,           & ! (in), (inout)
+          lmesh, elem, im, jm           ) ! (in)
 
         !----
 
         call PROF_rapstart( 'hevi_cal_vi_ax', 3)
         ! If the stored LU factors are used in vi_solve, the matrix inputs are not needed
-        call vi_eval_Ax( &
-          DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out) 
-          alph(:,:),                                                   & ! (in)
-          PROG_VARS, DDENS_, MOMZ_, DRHOT_,                            & ! (in)
+        call vi_eval_Ax( DENS_dt, MOMZ_dt, RHOT_dt,                    & ! (out) 
+          alph, PROG_VARS, DDENS_, MOMZ_, DRHOT_,                      & ! (in)
           DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
-          impl_fac, lmesh, elem, vmapM, vmapP,                         & ! (in)
-          element3D_operation,                                         & ! (in)
+          impl_fac, lmesh, elem, vmapM, vmapP, element3D_operation,    & ! (in)
           im, jm,                                                      & ! (in)
           b, WT, POT, DPDRHOT,                                         & ! (out)
           cal_mat=.not. store%var3%reusable( impl_fac )                ) ! (in)
@@ -474,20 +470,16 @@ contains
       end do
       end do
     else
-      call vi_eval_Ax_uv( &
-        MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
-        PROG_VARS, PROG_VARS,                         & ! (in)
-        MOMX_, MOMY_,                                 & ! (in)
+      call vi_eval_Ax_uv( MOMX_dt, MOMY_dt,           & ! (out)
+        PROG_VARS, PROG_VARS, MOMX_, MOMY_,           & ! (in)
         DENS_hyd, THERM_hyd,                          & ! (in)
         Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
         impl_fac, store%alph,                         & ! (in), (inout)
         lmesh, elem, vmapM, vmapP,                    & ! (in)
         element3D_operation, im, jm                   ) ! (in)
 
-      call vi_eval_Ax( &
-        DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out, dummy) 
-        alph(:,:),                                                   & ! (in)
-        PROG_VARS, DDENS_, MOMZ_, DRHOT_,                            & ! (in)
+      call vi_eval_Ax( DENS_dt, MOMZ_dt, RHOT_dt,                    & ! (out, dummy) 
+        alph, PROG_VARS, DDENS_, MOMZ_, DRHOT_,                      & ! (in)
         DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
         impl_fac, lmesh, elem, vmapM, vmapP,                         & ! (in)
         element3D_operation, im, jm                                  ) ! (in)
@@ -497,8 +489,9 @@ contains
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi  
 
-  !> Time-independent geometric quantities for cal_vi of the local mesh lmesh
-  !! (computed at the first call; GsqrtV = Gsqrt / GsqrtH in the regional model)
+  !> Calculate time-independent geometric quantities GsqrtV for cal_vi of the local mesh lmesh
+  !! The arrays and vmapM, vmapP are set in vi_store%Init. 
+  !! GsqrtV is computed here at the first call, after the metrics of the mesh are set.
   function get_vi_geom( vi_store, lmesh, elem ) result(geom)
     implicit none
     class(AtmDynDGM_HEVI_vi_store), intent(inout), target :: vi_store
@@ -508,8 +501,7 @@ contains
 
     integer :: ke, ke2D, p
     !-----------------------------------------------------------------
-    ! the arrays and vmapM, vmapP are set in vi_store%Init; GsqrtV is computed here
-    ! at the first call, after the metrics of the mesh are set
+
     geom => vi_store%Get_geom_lc( lmesh%lcdomID )
 
     if ( .not. geom%initialized ) then

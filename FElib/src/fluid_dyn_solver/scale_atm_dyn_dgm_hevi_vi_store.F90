@@ -6,14 +6,17 @@
 !!      (AtmDynDGM_HEVI_vi_store, held by the dynamical core driver).
 !!      - vi_step_store_lc: the quantities reused within a time step (the LU factors of the
 !!        var3 and uv block-tridiagonal systems and the penalty coefficient of the vertical
-!!        numerical flux). The arrays are allocated in the first implicit solve of each step
-!!        and deallocated at the end of the step (Release).
+!!        numerical flux). The arrays of the LU factors are allocated in the first implicit
+!!        solve of each step and deallocated at the end of the step (Release). The array of
+!!        the penalty coefficient is used in every call (whether reused or not), so that it is
+!!        allocated at the initialization and only invalidated at the end of the step.
 !!      - vi_geom_lc: the time-independent geometric quantities (vertical-only vmap and GsqrtV).
 !!        They are kept until the finalization.
 !!      One store of each kind is kept for each local mesh (indexed by lcdomID); the lists
 !!      are allocated at the initialization (Init).
 !!      Whether the quantities are reused within a step is set by VI_reuse_lu_flag in the
-!!      namelist PARAM_ATMOS_DYN_HEVI_VI_SOLVER (read in Init).
+!!      namelist PARAM_ATMOS_DYN_HEVI_VI_SOLVER (read in Init). The LU factors are reused only
+!!      with the kernels supporting it (atm_dyn_dgm_hevi_common_linalgebra_use_block_var3/uv).
 !!
 !! @author Yuta Kawai, Team SCALE
 !<
@@ -78,7 +81,7 @@ module scale_atm_dyn_dgm_hevi_vi_store
 
   !> Stored penalty coefficient alpha of the vertical numerical flux (depends only on q^n)
   type, extends(vi_reuse_state), public :: vi_alph_store
-    real(RP), allocatable :: alph(:,:)  !< Array storing the penalty coefficient alpha (NfpTot,Ne)
+    real(RP), allocatable :: alph(:,:)  !< Penalty coefficient alpha (NfpTot,Ne); computed in each call unless reusable
   contains
     procedure :: reusable => vi_alph_store_reusable
     procedure :: set_valid => vi_alph_store_set_valid
@@ -126,6 +129,10 @@ module scale_atm_dyn_dgm_hevi_vi_store
 
 contains
   subroutine AtmDynDGM_HEVI_vi_store_Init( this, mesh )
+    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
+      linkernel_get_param => atm_dyn_dgm_hevi_common_linalgebra_get_param,         &
+      linkernel_use_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_use_block_var3, &
+      linkernel_use_block_uv => atm_dyn_dgm_hevi_common_linalgebra_use_block_uv
     implicit none
     class(AtmDynDGM_HEVI_vi_store), intent(inout) :: this
     class(MeshBase3D), intent(in) :: mesh
@@ -152,6 +159,8 @@ contains
 
     integer :: ierr
     integer :: n
+    integer :: im, jm
+    logical :: reuse_var3, reuse_uv
     !---------------------------------------------------------
 
     !--- read namelist
@@ -165,11 +174,23 @@ contains
     endif
     LOG_NML(PARAM_ATMOS_DYN_HEVI_VI_SOLVER)
 
+    ! The LU factors are kept only by the kernels supporting it
+    call linkernel_get_param( im, jm, mesh%refElem3D%Nnode_h1D )
+    reuse_var3 = VI_reuse_lu_flag .and. linkernel_use_block_var3( mesh%refElem3D%Nnode_v, im )
+    reuse_uv   = VI_reuse_lu_flag .and. linkernel_use_block_uv( mesh%refElem3D%Nnode_v, im )
+    if ( VI_reuse_lu_flag .and. .not. reuse_var3 ) then
+      LOG_WARN("AtmDynDGM_HEVI_vi_store_Init",*) 'LU factors of var3: not reused (unsupported kernel)'
+    end if
+    if ( VI_reuse_lu_flag .and. .not. reuse_uv ) then
+      LOG_WARN("AtmDynDGM_HEVI_vi_store_Init",*) 'LU factors of uv: not reused (unsupported kernel)'
+    end if
+
     allocate( this%step_store_list(mesh%LOCAL_MESH_NUM) )
     do n=1, mesh%LOCAL_MESH_NUM
-      this%step_store_list(n)%var3%reuse_enabled = VI_reuse_lu_flag
-      this%step_store_list(n)%uv%reuse_enabled   = VI_reuse_lu_flag
+      this%step_store_list(n)%var3%reuse_enabled = reuse_var3
+      this%step_store_list(n)%uv%reuse_enabled   = reuse_uv
       this%step_store_list(n)%alph%reuse_enabled = VI_reuse_lu_flag
+      call this%step_store_list(n)%alph%alloc( mesh%lcmesh_list(n), mesh%refElem3D )
     end do
 
     allocate( this%geom_list(mesh%LOCAL_MESH_NUM) )
@@ -341,12 +362,12 @@ contains
     return
   end subroutine vi_alph_store_alloc
 
+  !> Invalidate the stored alpha at the end of a step (the array is kept, since it is used in every call)
   subroutine vi_alph_store_release( this )
     implicit none
     class(vi_alph_store), intent(inout) :: this
     !---------------------------------------------------------
     this%valid = .false.
-    if ( allocated(this%alph) ) deallocate( this%alph )
     return
   end subroutine vi_alph_store_release
 

@@ -931,7 +931,7 @@ contains
 
     real(RP) :: PROG_VARS (elem%Np,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
     real(RP) :: PROG_VARS0(elem%Np,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
-    real(RP) :: alph(elem%NfpTot,lmesh%Ne)
+    real(RP), pointer, contiguous :: alph(:,:)  ! penalty coefficient of the vertical flux (in the store)
 
     type(vi_geom_lc), pointer :: geom
     real(RP), pointer, contiguous :: GsqrtV(:,:)
@@ -960,6 +960,7 @@ contains
 
     ! quantities stored within a step for the reuse in the later calls (if VI_reuse_lu_flag)
     store => vi_store%Get_store_lc( lmesh%lcdomID )
+    alph  => store%alph%alph  ! computed (or reused) in vi_eval_Ax_uv
 
     call atm_dyn_dgm_hevi_common_linalgebra_get_param( im, jm, & ! (out)
       elem%Nnode_h1D ) ! (in)
@@ -998,7 +999,7 @@ contains
       do itr_nlin = 1, 1
         call PROF_rapstart( 'hevi_cal_vi_ax_uv', 3)
         call vi_eval_Ax_uv( &
-          MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
+          MOMX_dt(:,:), MOMY_dt(:,:),                   & ! (out)
           PROG_VARS, PROG_VARS0,                        & ! (in)
           MOMX_, MOMY_,                                 & ! (in)
           DENS_hyd, THERM_hyd,                          & ! (in)
@@ -1057,7 +1058,7 @@ contains
       end do
     else
       call vi_eval_Ax_uv( &
-        MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
+        MOMX_dt(:,:), MOMY_dt(:,:),                   & ! (out)
         PROG_VARS, PROG_VARS0,                        & ! (in)
         MOMX_, MOMY_,                                 & ! (in)
         DENS_hyd, THERM_hyd,                          & ! (in)
