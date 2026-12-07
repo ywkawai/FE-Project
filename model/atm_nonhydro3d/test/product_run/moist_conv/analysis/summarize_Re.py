@@ -23,6 +23,8 @@ are inserted at the markers ``<!-- auto:NAME -->``:
   tvis-summary    per case, the variable whose locking becomes visible first (min T_vis)
                   and the ratio T_vis(map) / T_vis(composite)
   variables       one figure per variable: R_e (+- SE) and sigma(a) of each case
+  re-xiz          xi-z figures of the locking normalised like R_e (DDENS, PT, QV, W; main cases),
+                  copied from re_xiz/fig_re_xiz_<VAR>.pdf made by re_xiz.py (skipped if absent)
 
 The figures (English) are written to ``<output>_build/`` together with the LaTeX source.
 Without XeLaTeX (or if it fails) only the figures are collected into the PDF.
@@ -68,15 +70,15 @@ i.e. the two kinds of figures times the averaging periods 30, 100 and 1000 days.
 
 The values are also written to ``<output>.csv`` and the criteria to ``<output>_criteria.csv``.
 
-Usage (in Eh8Ez4P7/analysis/)::
+Usage (in moist_conv/<EXP>/analysis/, e.g. Eh8Ez4P7/analysis/)::
 
-    python3 make_report.py ../asis ../PostPR2p7 ...        # make / update the JSON files first
-    python3 window_Re.py ../asis ../PostPR2p7 ... --window 30 60 120   # SE and n
-    python3 summarize_Re.py                                # -> Re_summary.pdf
-    python3 summarize_Re.py --cases asis PostPR2p7 PrePR2p11_PostPR2p7   # subset and order
-    python3 summarize_Re.py --kappa 1 --criterion practical=map:1000 --criterion strict=composite:1000
-    python3 summarize_Re.py --criteria-vars PREC W_FT       # tables / T_vis for more variables
-    python3 summarize_Re.py --document my_report.md -o reports/Re_summary.pdf
+    python3 ../../analysis/make_report.py ../asis ../PostPR2p7 ...        # make / update the JSON files first
+    python3 ../../analysis/window_Re.py ../asis ../PostPR2p7 ... --window 30 60 120   # SE and n
+    python3 ../../analysis/summarize_Re.py                                # -> Re_summary.pdf
+    python3 ../../analysis/summarize_Re.py --cases asis PostPR2p7 PrePR2p11_PostPR2p7   # subset and order
+    python3 ../../analysis/summarize_Re.py --kappa 1 --criterion practical=map:1000 --criterion strict=composite:1000
+    python3 ../../analysis/summarize_Re.py --criteria-vars PREC W_FT       # tables / T_vis for more variables
+    python3 ../../analysis/summarize_Re.py --document my_report.md -o reports/Re_summary.pdf
 """
 from __future__ import annotations
 
@@ -98,7 +100,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
 import numpy as np  # noqa: E402
 
-HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import mc_paths as MCP  # noqa: E402  (puts lib/ on sys.path; WORK = moist_conv/<EXP>/analysis)
 
 #: reference case shown first by default
 REFERENCE_CASE = "asis"
@@ -161,17 +164,88 @@ def order_cases(reports, cases=None):
     return sorted(reports, key=case_sort_key)
 
 
+#: suffixes of case names for variants of the numerics: (short tag, Japanese description)
+EXTRA_TAGS = {"NegfixEnth": ("NfEnth", "PE 一様 + $c_p T$"),
+              "NegfixCol": ("NfCol", "鉛直列")}
+#: groups of variables for the split figures: (title, variables); other variables go to the last group
+VAR_GROUPS = [("precipitation, heating and vertical velocity", ["PREC", "MP_RHOH", "W"]),
+              ("density, potential temperature and QV", ["DDENS", "PT", "QV"])]
+
+
+def split_case(case):
+    """(base, sflx, extra): e.g. PrePR2p11_PostPR2p5_SFLXPrePR2p11_NegfixCol ->
+    ('PrePR2p11_PostPR2p5', 'PrePR2p11', 'NegfixCol'); sflx is '' when the surface flux and the BL mixing
+    use the primary container, extra is '' for the default numerics."""
+    extra = ""
+    m = re.match(r"(.*)_(Negfix\w+)$", case)
+    if m:
+        case, extra = m.group(1), m.group(2)
+    m = re.match(r"(.*?)_SFLX(.+)$", case)
+    base, sflx = (m.group(1), m.group(2)) if m else (case, "")
+    return base, sflx, extra
+
+
+def split_sflx(case):
+    """(base, sflx) of split_case (the variant suffix is dropped)."""
+    return split_case(case)[:2]
+
+
+def short_label(case):
+    """Short label for the figures and tables, e.g. 'Pre12+Post6+S12+NfCol' (Nr of Reconstruction2,
+    A3M4 for the moment reconstruction, S... for the pre-processing of the surface processes)."""
+    base, sflx, extra = split_case(case)
+    if base == REFERENCE_CASE:
+        s = base
+    else:
+        parts = []
+        for kind in ("Pre", "Post"):
+            m = re.search(kind + r"(All)?PR2p(\d+)", base)
+            if m:
+                parts.append(f"{kind}{m.group(1) or ''}{int(m.group(2)) + 1}")
+                continue
+            m = re.search(kind + r"(A\d+M\d+)", base)
+            if m:
+                parts.append(m.group(1) if kind == "Pre" else kind + m.group(1))
+        s = "+".join(parts) or base
+    if sflx:
+        m = re.search(r"PR2p(\d+)", sflx)
+        s += "+S" + (str(int(m.group(1)) + 1) if m else sflx.replace("Pre", ""))
+    if extra:
+        s += "+" + EXTRA_TAGS.get(extra, (extra,))[0]
+    return s
+
+
+def group_keys(keys):
+    """[(title, [(variable, layer)])] of VAR_GROUPS (keys not in any group go to the last group)."""
+    out = [(t, [k for k in keys if k[0] in vs]) for t, vs in VAR_GROUPS]
+    rest = [k for k in keys if not any(k[0] in vs for _, vs in VAR_GROUPS)]
+    out[-1][1].extend(rest)
+    return [(t, ks) for t, ks in out if ks]
+
+
+def key_label(key, sep=" "):
+    v, ln = key
+    return v if ln == "" else f"{v}{sep}{ln}"
+
+
 def case_sort_key(case):
     """Order by the processing: reference (asis), post only, pre only, then pre + post; within
     a group Reconstruction2 pre-processing first, from weak to strong smoothing (larger Nr
-    first), then other pre-processing (e.g. moment reconstruction A3M4), then by name."""
+    first), then other pre-processing (e.g. moment reconstruction A3M4), then by name.
+    A case with pre-processing for the surface processes (_SFLX...) follows its base case."""
+    base, sflx, extra = split_case(case)
+
     def nr(kind):
-        m = re.search(kind + r"PR2p(\d+)", case)
+        m = re.search(kind + r"(?:All)?PR2p(\d+)", base)
         return int(m.group(1)) + 1 if m else 0
-    has_pre, has_post = "Pre" in case, "Post" in case
-    group = 0 if case == REFERENCE_CASE else (1 if not has_pre else (2 if not has_post else 3))
-    other_pre = has_pre and not re.search(r"PrePR2p\d+", case)
-    return (group, other_pre, -nr("Pre"), -nr("Post"), case)
+    post_all = "PostAll" in base   # post-processing of all MP tendencies: after the RHOH-only cases
+    has_pre, has_post = "Pre" in base, "Post" in base
+    group = 0 if base == REFERENCE_CASE else (1 if not has_pre else (2 if not has_post else 3))
+    other_pre = has_pre and not re.search(r"PrePR2p\d+", base)
+    sflx_key = (sflx != "", not sflx.startswith("A"), sflx)
+    extra_key = (extra != "", list(EXTRA_TAGS).index(extra) if extra in EXTRA_TAGS else len(EXTRA_TAGS), extra)
+    return (group, other_pre, -nr("Pre"), -nr("Post"), post_all, base.replace("PostAll", "Post"),
+            sflx_key, extra_key)
 
 
 def collect(reports, cases):
@@ -375,40 +449,43 @@ def warnings_for(reports, cases, min_samples, winfo=None, window_days=30.0):
 # Figures (English)
 # ---------------------------------------------------------------------------
 
-def fig_heatmap(rows, variables, layers, cases, se):
+def _vsep(ax, keys, axis="x"):
+    """Lines between the variables along the columns (axis="x") of a case x (variable, layer) image."""
+    for j in range(1, len(keys)):
+        if keys[j][0] != keys[j - 1][0]:
+            (ax.axvline if axis == "x" else ax.axhline)(j - 0.5, color="k", lw=0.8)
+
+
+def fig_heatmap(rows, keys, cases, se, title=""):
+    """R_e (rows: cases, columns: variable / layer) with the SE in each cell."""
     tab = lookup(rows)
-    keys = row_keys(tab, variables, layers)
-    labels = [v if ln == "" else f"{v} {ln}" for v, ln in keys]
     vals = np.array([[np.nanmean([tab.get((v, ln, c, m), (np.nan,))[0] for m, _, _ in MODES])
-                      for c in cases] for v, ln in keys], dtype=float)
-    ses = np.array([[se.get((v, ln, c, "mean"), np.nan) for c in cases] for v, ln in keys], dtype=float)
-    fig, ax = plt.subplots(figsize=(FIGW, 0.42 * len(labels) + 1.4), constrained_layout=True)
+                      for v, ln in keys] for c in cases], dtype=float)
+    ses = np.array([[se.get((v, ln, c, "mean"), np.nan) for v, ln in keys] for c in cases], dtype=float)
+    fig, ax = plt.subplots(figsize=(FIGW, 0.36 * len(cases) + 1.5), constrained_layout=True)
     im = ax.imshow(vals, cmap="RdBu_r", vmin=-HEATMAP_VMAX, vmax=HEATMAP_VMAX, aspect="auto")
+    fs = 7.5 if len(keys) <= 7 else 6.8
     for i in range(vals.shape[0]):
         for j in range(vals.shape[1]):
             if not np.isfinite(vals[i, j]):
-                ax.text(j, i, "n/a", ha="center", va="center", fontsize=7, color="0.5")
+                ax.text(j, i, "n/a", ha="center", va="center", fontsize=fs, color="0.5")
                 continue
             txt = f"{vals[i, j]:+.3f}"
             if np.isfinite(ses[i, j]):
                 if abs(vals[i, j]) < SIG_FACTOR * ses[i, j]:
                     txt = f"({txt})"
                 txt += f"\n\u00b1{ses[i, j]:.3f}"
-            ax.text(j, i, txt, ha="center", va="center", fontsize=7.5 if len(cases) <= 5 else 6.5, linespacing=1.1,
+            ax.text(j, i, txt, ha="center", va="center", fontsize=fs, linespacing=1.05,
                     color="white" if abs(vals[i, j]) > 0.6 * HEATMAP_VMAX else "black")
-    ax.set_xticks(range(len(cases)))
-    ax.set_xticklabels(cases, rotation=20, ha="right")
-    ax.set_yticks(range(len(labels)))
-    ax.set_yticklabels(labels)
-    i0 = 0
-    for v in variables:
-        n = sum(1 for k in keys if k[0] == v)
-        if i0 > 0:
-            ax.axhline(i0 - 0.5, color="k", lw=0.8)
-        i0 += n
+    ax.set_xticks(range(len(keys)))
+    ax.set_xticklabels([key_label(k, "\n") for k in keys], fontsize=8)
     ax.xaxis.tick_top()
-    plt.setp(ax.get_xticklabels(), rotation=20, ha="left")
-    fig.colorbar(im, ax=ax, label="R_e (mean of (2,0) and (0,2))", shrink=0.6, pad=0.01)
+    ax.set_yticks(range(len(cases)))
+    ax.set_yticklabels([short_label(c) for c in cases], fontsize=8)
+    _vsep(ax, keys)
+    if title:
+        ax.set_title(title, loc="left", fontsize=9, pad=4)
+    fig.colorbar(im, ax=ax, label="R_e (mean of (2,0) and (0,2))", shrink=0.8, pad=0.01, aspect=30)
     return fig
 
 
@@ -417,7 +494,7 @@ def fig_variable(rows, v, layers, cases, reports, se):
     is2d = any(k[0] == v and k[1] == "" for k in tab)
     lns = [""] if is2d else layers
     units = next((u for (vv, _, _, _), (_, _, u) in tab.items() if vv == v and u), "")
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(FIGW, 3.9), sharex=True, constrained_layout=True,
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(FIGW, 4.6), sharex=True, constrained_layout=True,
                                    gridspec_kw={"height_ratios": [2.2, 1.0]})
     x = np.arange(len(cases))
     nl = len(lns)
@@ -441,19 +518,22 @@ def fig_variable(rows, v, layers, cases, reports, se):
         ax1.axvline(xs, color="0.88", lw=0.8)
         ax2.axvline(xs, color="0.88", lw=0.8)
     ax1.set_ylabel("R_e  (+: edge, -: centre)")
-    ax1.legend(ncol=len(lns), loc="best", framealpha=0.9)
+    ax1.legend(ncol=len(lns), loc="best", framealpha=0.9, fontsize=7.5)
     ax1.set_title(f"{v}" + ("" if is2d else " (layer means)"), loc="left", weight="bold")
     ax2.set_ylabel(f"sigma(a) [{units}]" if units else "sigma(a)")
     sg_all = np.array([s for (vv, _, _, _), (_, s, _) in tab.items() if vv == v], dtype=float)
     if np.all(np.isfinite(sg_all)) and np.all(sg_all > 0) and sg_all.max() / sg_all.min() > 20:
         ax2.set_yscale("log")
     ax2.set_xticks(x)
-    ax2.set_xticklabels([f"{c}\n(n={reports[c].get('nsamples', 0)})" for c in cases], rotation=15, ha="right")
+    nmax = max(reports[c].get("nsamples", 0) for c in cases)
+    ax2.set_xticklabels([short_label(c) + ("" if reports[c].get("nsamples", 0) == nmax
+                                           else f" (n={reports[c].get('nsamples', 0)})") for c in cases],
+                        rotation=35, ha="right", fontsize=8)
     return fig
 
 
 def fig_tvis(crit, cases, criteria, var="PREC", layer=""):
-    fig, ax = plt.subplots(figsize=(FIGW, 4.0), constrained_layout=True)
+    fig, ax = plt.subplots(figsize=(FIGW, 4.4), constrained_layout=True)
     x = np.arange(len(cases))
     tmax = 1e6
     shown = set()
@@ -475,11 +555,12 @@ def fig_tvis(crit, cases, criteria, var="PREC", layer=""):
         for name, kind in lst:
             ax.axhline(T, color="C0" if kind == "map" else "C1", ls="--" if kind == "map" else ":", lw=1.2)
         txt = " / ".join(f"{name} ({kind})" for name, kind in lst) + f": {T:g} d"
-        ax.text(-0.45, T * 1.08, txt, color="0.25", va="bottom", ha="left", fontsize=7.5)
+        ax.text(-0.45, T * 1.08, txt, color="0.25", va="bottom", ha="left", fontsize=7,
+                bbox=dict(facecolor="white", edgecolor="none", alpha=0.7, pad=0.5))
     ax.set_yscale("log")
     ax.set_ylim(0.1, tmax)
     ax.set_xticks(x)
-    ax.set_xticklabels(cases, rotation=15, ha="right")
+    ax.set_xticklabels([short_label(c) for c in cases], rotation=35, ha="right", fontsize=8)
     ax.set_xlim(-0.5, len(cases) - 0.5)
     ax.set_ylabel("T_vis [day]")
     lab = var if not layer else f"{var} {layer}"
@@ -513,47 +594,42 @@ def _tvis_text(t, dt):
     return f"{mant.removesuffix('.0')}e{int(e)}"
 
 
-def fig_tvis_map(crit, variables, layers, cases, criteria, tab, dt):
-    """T_vis (map | composite) for every variable / layer and case, in classes of the
-    criterion periods."""
+def fig_tvis_map(crit, keys, cases, criteria, dt, kind, title=""):
+    """T_vis of one kind ("map" or "composite") for every case (rows) and variable / layer (columns),
+    in classes of the criterion periods."""
     from matplotlib.colors import BoundaryNorm, ListedColormap
-    keys = row_keys(tab, variables, layers)
-    labels = [v if ln == "" else f"{v} {ln}" for v, ln in keys]
+    key_t = "T_vis_map" if kind == "map" else "T_vis_comp"
     periods = sorted({T for _, _, T in criteria})
     bounds = [dt] + periods + [periods[-1] * 10]
     edges = [1e-9] + bounds + [1e12]
     cols = ["#b2182b", "#ef8a62", "#fddbc7", "#d1e5f0", "#67a9cf", "#2166ac", "#053061"][:len(edges) - 1]
     cmap, norm = ListedColormap(cols), BoundaryNorm(edges, len(cols))
-    fig, axes = plt.subplots(1, 2, figsize=(FIGW, 0.25 * len(labels) + 1.7), sharey=True,
-                             constrained_layout=True)
-    for ax, (kind, key) in zip(axes, (("map", "T_vis_map"), ("composite", "T_vis_comp"))):
-        vals = np.full((len(keys), len(cases)), np.nan)
-        for i, (v, ln) in enumerate(keys):
-            for j, c in enumerate(cases):
-                x = crit.get((v, ln, c))
-                if x is None or not np.isfinite(x[key][0]) and not np.isinf(x[key][0]):
-                    continue
-                vals[i, j] = min(x[key][0], 1e11)
-                insig = np.isfinite(x["SE"]) and abs(x["R"]) < SIG_FACTOR * x["SE"]
-                txt = _tvis_text(x[key][0], dt)
-                ax.text(j, i, f"({txt})" if insig else txt, ha="center", va="center", fontsize=7 if len(cases) <= 5 else 5.8,
-                        color="white" if vals[i, j] < periods[0] or vals[i, j] > periods[-1] * 10 else "black")
-        im = ax.imshow(np.ma.masked_invalid(vals), cmap=cmap, norm=norm, aspect="auto")
-        ax.set_facecolor("#e0e0e0")
-        ax.set_xticks(range(len(cases)))
-        ax.set_xticklabels(cases, rotation=35, ha="right", fontsize=7.5)
-        ax.set_title(f"T_vis [day]: {kind}", fontsize=9.5)
-        i0 = 0
-        for v in variables:
-            n = sum(1 for k in keys if k[0] == v)
-            if i0 > 0:
-                ax.axhline(i0 - 0.5, color="k", lw=0.6)
-            i0 += n
-    axes[0].set_yticks(range(len(labels)))
-    axes[0].set_yticklabels(labels, fontsize=8)
-    cb = fig.colorbar(im, ax=axes, shrink=0.7, pad=0.01, ticks=bounds)
+    fig, ax = plt.subplots(figsize=(FIGW, 0.34 * len(cases) + 1.6), constrained_layout=True)
+    vals = np.full((len(cases), len(keys)), np.nan)
+    fs = 7.5 if len(keys) <= 7 else 7
+    for i, c in enumerate(cases):
+        for j, (v, ln) in enumerate(keys):
+            x = crit.get((v, ln, c))
+            if x is None or not np.isfinite(x[key_t][0]) and not np.isinf(x[key_t][0]):
+                continue
+            vals[i, j] = min(x[key_t][0], 1e11)
+            insig = np.isfinite(x["SE"]) and abs(x["R"]) < SIG_FACTOR * x["SE"]
+            txt = _tvis_text(x[key_t][0], dt)
+            ax.text(j, i, f"({txt})" if insig else txt, ha="center", va="center", fontsize=fs,
+                    color="white" if vals[i, j] < periods[0] or vals[i, j] > periods[-1] * 10 else "black")
+    im = ax.imshow(np.ma.masked_invalid(vals), cmap=cmap, norm=norm, aspect="auto")
+    ax.set_facecolor("#e0e0e0")
+    ax.set_xticks(range(len(keys)))
+    ax.set_xticklabels([key_label(k, "\n") for k in keys], fontsize=7.5)
+    ax.xaxis.tick_top()
+    ax.set_yticks(range(len(cases)))
+    ax.set_yticklabels([short_label(c) for c in cases], fontsize=8)
+    _vsep(ax, keys)
+    ax.set_title(f"T_vis [day], {'time-mean map' if kind == 'map' else 'element composite'}"
+                 + (f": {title}" if title else ""), loc="left", fontsize=9, pad=4)
+    cb = fig.colorbar(im, ax=ax, shrink=0.85, pad=0.01, aspect=30, ticks=bounds)
     cb.ax.set_yticklabels([f"{b:g}" for b in bounds], fontsize=7.5)
-    cb.set_label("T_vis [day]  (class boundaries: sampling interval and criterion periods)", fontsize=7.5)
+    cb.set_label("T_vis [day] (class boundaries: sampling interval, criterion periods)", fontsize=7.5)
     return fig
 
 
@@ -572,51 +648,58 @@ def auto_tvis_summary(crit, variables, layers, cases, tab, dt):
         rows = [((v, ln), crit[(v, ln, c)]) for v, ln in keys if (v, ln, c) in crit
                 and np.isfinite(crit[(v, ln, c)]["T_vis_map"][0])]
         if not rows:
-            tex.append(f"{_tt(c)} & — & — & — & — & — \\\\")
+            tex.append(f"{tex_escape(short_label(c))} & — & — & — & — & — \\\\")
             continue
         km, xm = min(rows, key=lambda r: r[1]["T_vis_map"][0])
         kc, xc = min(rows, key=lambda r: r[1]["T_vis_comp"][0])
         ratio = np.array([x["T_vis_map"][0] / x["T_vis_comp"][0] for _, x in rows
                           if np.isfinite(x["T_vis_comp"][0]) and x["T_vis_comp"][0] > 0])
         lab = lambda k: tex_escape(k[0] + (" " + k[1] if k[1] else ""))
-        tex.append(f"{_tt(c)} & {lab(km)} & {tex_escape(_tvis_text(xm['T_vis_map'][0], dt))} & "
+        tex.append(f"{tex_escape(short_label(c))} & {lab(km)} & {tex_escape(_tvis_text(xm['T_vis_map'][0], dt))} & "
                    f"{lab(kc)} & {tex_escape(_tvis_text(xc['T_vis_comp'][0], dt))} & "
                    f"{np.median(ratio):.0f} ({ratio.min():.0f}–{ratio.max():.0f}) \\\\")
     tex += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     return tex
 
 
-def fig_criteria_map(crit, variables, layers, cases, criteria, tab):
-    keys = row_keys(tab, variables, layers)
-    labels = [v if ln == "" else f"{v} {ln}" for v, ln in keys]
+def fig_criteria_map(crit, keys, cases, criteria, title=""):
+    """Status of the criteria: rows cases, columns variable / layer, each cell split into the criteria."""
     nc = len(criteria)
-    fig, ax = plt.subplots(figsize=(FIGW, 0.3 * len(labels) + 1.6), constrained_layout=True)
-    for i, (v, ln) in enumerate(keys):
-        for j, c in enumerate(cases):
+    fig, ax = plt.subplots(figsize=(FIGW, 0.32 * len(cases) + 1.7), constrained_layout=True)
+    seg = 0.9 / nc
+    fs = min(7.5, 70.0 / (len(keys) * nc) * 6)
+    for i, c in enumerate(cases):
+        for j, (v, ln) in enumerate(keys):
             x = crit.get((v, ln, c))
             for k, (name, _, _) in enumerate(criteria):
                 st = x["status"][name][0] if x else "n/a"
                 sym, _, col = STATUS[st]
-                x0 = j - 0.45 + k * 0.9 / nc
-                ax.add_patch(plt.Rectangle((x0, i - 0.42), 0.9 / nc, 0.84, facecolor=col, edgecolor="white"))
-                ax.text(x0 + 0.45 / nc, i, sym, ha="center", va="center", fontsize=8 if len(cases) * nc <= 30 else 5.5)
-    for j in range(len(cases)):
-        for k, (name, _, _) in enumerate(criteria):
-            ax.text(j - 0.45 + (k + 0.5) * 0.9 / nc, -0.75, str(k + 1), ha="center", va="bottom",
-                    fontsize=7 if len(cases) * nc <= 30 else 5, color="0.3")
-    ax.set_xlim(-0.5, len(cases) - 0.5)
-    ax.set_ylim(len(labels) - 0.5, -1.0)
-    ax.set_xticks(range(len(cases)))
-    ax.set_xticklabels(cases, rotation=15, ha="right")
-    ax.set_yticks(range(len(labels)))
-    ax.set_yticklabels(labels)
-    for s_ in ("top", "right"):
+                x0 = j - 0.45 + k * seg
+                ax.add_patch(plt.Rectangle((x0, i - 0.42), seg, 0.84, facecolor=col, edgecolor="white", lw=0.6))
+                ax.text(x0 + seg / 2, i, sym, ha="center", va="center", fontsize=fs)
+    for j in range(len(keys)):
+        for k in range(nc):
+            ax.text(j - 0.45 + (k + 0.5) * seg, len(cases) - 0.45, str(k + 1), ha="center", va="top",
+                    fontsize=fs * 0.9, color="0.35")
+    ax.set_xlim(-0.5, len(keys) - 0.5)
+    ax.set_ylim(len(cases) + 0.1, -0.5)
+    ax.set_xticks(range(len(keys)))
+    ax.set_xticklabels([key_label(k, "\n") for k in keys], fontsize=8)
+    ax.xaxis.tick_top()
+    ax.set_yticks(range(len(cases)))
+    ax.set_yticklabels([short_label(c) for c in cases], fontsize=8)
+    for s_ in ("bottom", "right"):
         ax.spines[s_].set_visible(False)
+    for j in range(1, len(keys)):
+        if keys[j][0] != keys[j - 1][0]:
+            ax.axvline(j - 0.5, color="k", lw=0.8)
     byk = {}
     for k, (_, kind, T) in enumerate(criteria):
         byk.setdefault(kind, []).append(f"{k + 1}={T:g} d")
     legend = "    |    ".join(f"{kind}: " + ", ".join(v) for kind, v in byk.items())
-    ax.set_title(f"{legend}\no pass   ~ borderline   x fail   - n/a", fontsize=8)
+    ax.set_xlabel(f"{legend}\no pass   ~ borderline   x fail   - n/a", fontsize=7.5)
+    if title:
+        ax.set_title(title, loc="left", fontsize=9, pad=4)
     return fig
 
 
@@ -779,17 +862,20 @@ def _days(t):
 
 
 def _processing(case):
-    """(pre, post) of a case name like PrePR2p11_PostPR2p7 or PreA3M4_PostPR2p7."""
-    def one(kind):
-        m = re.search(kind + r"PR2p(\d+)", case)
+    """(pre, post, sflx) of a case name like PrePR2p11_PostPR2p7, PreA3M4_PostPR2p7 or
+    PreA3M4_PostPR2p7_SFLXPrePR2p11 (sflx: pre-processing of the surface flux and BL mixing)."""
+    base, sflx = split_sflx(case)
+
+    def one(kind, name):
+        m = re.search(kind + r"(All)?PR2p(\d+)", name)
         if m:
-            return f"Reconstruction2 (Nr = {int(m.group(1)) + 1})"
-        m = re.search(kind + r"A(\d+)M(\d+)", case)
+            return f"PR2 (Nr = {int(m.group(2)) + 1})" + ("、全傾向" if m.group(1) else "")
+        m = re.search(kind + r"A(\d+)M(\d+)", name)
         if m:
-            return f"モーメント再構築 A{m.group(1)}M{m.group(2)}"
-        m = re.search(kind + r"([A-Za-z0-9]+)", case)
+            return f"A{m.group(1)}M{m.group(2)}"
+        m = re.search(kind + r"([A-Za-z0-9]+)", name)
         return m.group(1) if m else "なし"
-    return one("Pre"), one("Post")
+    return one("Pre", base), one("Post", base), (one("Pre", sflx) if sflx else "なし")
 
 
 def _figure(path, caption, label, width=r"\linewidth"):
@@ -798,11 +884,35 @@ def _figure(path, caption, label, width=r"\linewidth"):
             r"\caption{" + caption + "}", r"\label{" + label + "}", r"\end{figure}"]
 
 
+RE_XIZ_VARS = [("DDENS", "密度偏差"), ("PT", "温位"), ("QV", "水蒸気"), ("W", "鉛直流")]
+
+
+def auto_re_xiz(build):
+    """xi-z figures made by re_xiz.py (re_xiz/fig_re_xiz_<VAR>.pdf), copied into the build directory."""
+    tex = []
+    for v, ja in RE_XIZ_VARS:
+        src = MCP.out("re_xiz", mkdir=False) / f"fig_re_xiz_{v}.pdf"
+        if not src.exists():
+            continue
+        shutil.copyfile(src, os.path.join(build, src.name))
+        tex += _figure(src.name,
+                       tex_escape(v) + f" ({ja}) の要素内の形の $\\xi$–$z$ 図。各節点の高さで、水平の Legendre 係数の時間平均 "
+                       r"$\langle a_m \rangle$ ($m \ge 1$、x 方向と y 方向の平均) から要素内の形を作り、モード 2 の係数の標準偏差 "
+                       r"$\sigma(a_2)$ で規格化した: $R(\xi, z) = \sum_{m \ge 1} \langle a_m \rangle \phi_m(\xi) / (\sigma(a_2) \phi_2(1))$。"
+                       r"モード 2 の成分は、要素の端で $R_e(z)$、中央で $-R_e(z)/2$ になる。色の範囲は全ケース共通で ±0.1 (asis は大部分で振り切れる)。"
+                       r"黒の実線は鉛直の要素境界 (2.76、10.34 km)、灰色の破線は層の境界 (1.2、11、15 km)。15 km より上はスポンジ層。右は節点ごとの $R_e(z)$ (横軸は ±0.15 で、asis ははみ出す)。",
+                       f"fig:re-xiz-{v}")
+    if not tex:
+        tex = [r"\noindent (re\_xiz.py の図がない)"]
+    return tex
+
+
 def auto_meta(args, reports, cases, winfo):
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     gen = max((reports[c].get("generated", "") for c in cases), default="")
     rows = [("作成", now + " (summarize\\_Re.py)"),
-            ("ケース数", f"{len(cases)} (" + ", ".join(_tt(c) for c in cases) + ")"),
+            ("ケース数", f"{len(cases)} (" + ", ".join(tex_escape(short_label(c)) for c in cases)
+             + r"。表 \ref{tab:cases}、\ref{tab:case-names})"),
             ("$R_e$ の出典", r"\texttt{report\_<case>.json} (make\_report.py、最新 " + tex_escape(gen) + ")"),
             ("SE と n の出典", _tt(os.path.basename(args.window_json or "なし"))
              + f" ({args.window_days:g} 日窓、window\\_Re.py)"),
@@ -815,16 +925,28 @@ def auto_meta(args, reports, cases, winfo):
 
 def auto_cases(reports, cases, msgs):
     tex = [r"\begin{table}[H]", r"\centering\footnotesize",
-           r"\caption{比較したケース。サンプルは 2.5 日ごとの history 出力。}", r"\label{tab:cases}",
-           r"\begin{tabular}{@{}lllrl@{}}", r"\toprule",
-           r"ケース & 前処理 (MP 入力) & 後処理 (MP 加熱) & サンプル & 解析期間 \\", r"\midrule"]
+           r"\caption{比較したケース。略称は図と表で使う。PR2 は Reconstruction2 (Nr は節点数)、"
+           r"地表過程の前処理は地表フラックスと境界層混合の風速にかける。負値修正の欄は、トレーサー移流の"
+           r"負値修正の変種 (空欄は既定)。後処理は MP の加熱 (RHOH) にだけかける。「全傾向」は MP のすべての傾向"
+           r"にかけたもの (PostAll)。サンプルは 2.5 日ごとの history 出力。}", r"\label{tab:cases}",
+           r"\setlength{\tabcolsep}{3.5pt}",
+           r"\begin{tabular}{@{}lllllrl@{}}", r"\toprule",
+           r"略称 & 前処理 & 後処理 & 地表過程の & 負値修正 & サンプル & 解析期間 \\",
+           r" & (MP 入力) & (MP 傾向) & 前処理 & & & \\", r"\midrule"]
     for c in cases:
         d = reports[c]
-        pre, post = _processing(c)
+        pre, post, sflx = _processing(c)
+        extra = split_case(c)[2]
         per = d.get("period", ["?", "?"])
         p0, p1 = (str(per[0])[:10], str(per[1])[:10])
-        tex.append(f"{_tt(c)} & {tex_escape(pre)} & {tex_escape(post)} & {d.get('nsamples', 0)} & "
-                   f"{p0} – {p1} \\\\")
+        tex.append(f"{tex_escape(short_label(c))} & {tex_escape(pre)} & {tex_escape(post)} & {tex_escape(sflx)} & "
+                   f"{inline(EXTRA_TAGS[extra][1]) if extra in EXTRA_TAGS else tex_escape(extra)} & "
+                   f"{d.get('nsamples', 0)} & {p0} – {p1} \\\\")
+    tex += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
+    tex += [r"\begin{table}[H]", r"\centering\footnotesize",
+            r"\caption{略称と、実験ディレクトリ (" + MCP.EXPNAME + "/ の下) の対応。}", r"\label{tab:case-names}",
+            r"\begin{tabular}{@{}ll@{}}", r"\toprule", r"略称 & ディレクトリ \\", r"\midrule"]
+    tex += [f"{tex_escape(short_label(c))} & {_tt(c)} \\\\" for c in cases]
     tex += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     if msgs:
         tex += [r"\begin{warnbox}", r"\textbf{比較の前に確認すること}", r"\begin{itemize}"]
@@ -905,7 +1027,7 @@ def auto_criteria_table(crit, cases, criteria, var, layer):
             if not np.isfinite(t[0]):
                 return "—"
             return f"{_days(t[0])} \\,{{\\footnotesize [{_days(t[1])}–{_days(t[2])}]}}"
-        tex.append(f"{_tt(c)} & ${x['R']:+.3f}$ & {_num(x['SE'], '.3f')} & {_num(x['n_map'], '.3f')} & "
+        tex.append(f"{tex_escape(short_label(c))} & ${x['R']:+.3f}$ & {_num(x['SE'], '.3f')} & {_num(x['n_map'], '.3f')} & "
                    f"{_num(x['n_comp'], '.1f')} & {_num(x['nwin'], '.0f')} & {rng(tm)} & {rng(tcm)} \\\\")
     tex += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
 
@@ -933,7 +1055,7 @@ def auto_criteria_table(crit, cases, criteria, var, layer):
         for c in cases:
             x = crit.get((var, layer, c))
             if x is not None:
-                t.append(f"{_tt(c)} & " + " & ".join(cell(x["status"][name]) for name, _, _ in criteria) + r" \\")
+                t.append(f"{tex_escape(short_label(c))} & " + " & ".join(cell(x["status"][name]) for name, _, _ in criteria) + r" \\")
         return t + [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
 
     def cell_status(stv):
@@ -1000,16 +1122,17 @@ PREAMBLE = r"""\documentclass[10pt,a4paper]{article}
 \setlength{\tabcolsep}{5pt}
 \pagestyle{fancy}
 \fancyhf{}
-\fancyhead[L]{\small\color{gray} 要素ロック比 $R_e$ のまとめ (Eh8Ez4P7)}
+\fancyhead[L]{\small\color{gray} 要素ロック比 $R_e$ のまとめ (@@EXP@@)}
 \fancyhead[R]{\small\color{gray} \leftmark}
 \fancyfoot[C]{\small \thepage}
 \renewcommand{\headrulewidth}{0.4pt}
 \renewcommand{\sectionmark}[1]{\markboth{\thesection\quad #1}{}}
 \setcounter{tocdepth}{2}
 \begin{document}
+\sloppy
 \begin{center}
 {\LARGE\bfseries\color{headc} 要素ロック構造に対する前処理・後処理の効果}\par\vspace{0.6em}
-{\large 要素ロック比 $R_e$・不確かさ・用途別 criterion のまとめ — Eh8Ez4P7 理想化湿潤対流実験}\par\vspace{0.4em}
+{\large 要素ロック比 $R_e$・不確かさ・用途別 criterion のまとめ — @@EXP@@ 理想化湿潤対流実験}\par\vspace{0.4em}
 {\small DATE}
 \end{center}
 \vspace{0.5em}
@@ -1019,7 +1142,7 @@ PREAMBLE = r"""\documentclass[10pt,a4paper]{article}
 
 
 def build_latex(body, date):
-    return PREAMBLE.replace("DATE", date) + body + "\n\\end{document}\n"
+    return PREAMBLE.replace("@@EXP@@", MCP.EXPNAME).replace("DATE", date) + body + "\n\\end{document}\n"
 
 
 def run_xelatex(tex_path):
@@ -1067,18 +1190,18 @@ def write_criteria_csv(crit, criteria, path):
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter,
-                                epilog=__doc__.split("Usage (in Eh8Ez4P7/analysis/)::")[1])
+                                epilog=__doc__.split("Usage (in moist_conv/<EXP>/analysis/, e.g. Eh8Ez4P7/analysis/)::")[1])
     p.add_argument("--json", nargs="+", default=None,
-                   help="report JSON files (default: report_*.json in this directory)")
+                   help="report JSON files (default: report/report_*.json)")
     p.add_argument("--cases", nargs="+", default=None,
                    help=f"cases to show, in this order (default: all, '{REFERENCE_CASE}' first)")
-    p.add_argument("-o", "--output", default=str(HERE / "Re_summary.pdf"), help="output PDF")
-    p.add_argument("--document", default=str(HERE / "Re_report.md"),
-                   help="Markdown text of the report (default Re_report.md)")
+    p.add_argument("-o", "--output", default=str(MCP.out("Re_summary") / "Re_summary.pdf"), help="output PDF")
+    p.add_argument("--document", default=str(MCP.out("Re_summary") / "Re_report.md"),
+                   help="Markdown text of the report (default Re_summary/Re_report.md)")
     p.add_argument("--min-samples", type=int, default=100,
                    help="warn about cases with fewer samples (default 100)")
-    p.add_argument("--window-json", default=str(HERE / "window_Re.json"),
-                   help="SE and n from window_Re.py (default window_Re.json; '' to skip)")
+    p.add_argument("--window-json", default=str(MCP.out("window_Re") / "window_Re.json"),
+                   help="SE and n from window_Re.py (default window_Re/window_Re.json; '' to skip)")
     p.add_argument("--window-days", type=float, default=30.0, help="window length of the SE [day]")
     p.add_argument("--kappa", type=float, default=KAPPA,
                    help=f"visibility threshold of |R_e| sqrt(n T) (default {KAPPA:g})")
@@ -1089,7 +1212,7 @@ def main(argv=None) -> int:
                    help="variables (VAR or VAR_LAYER) with criterion tables and a T_vis figure")
     args = p.parse_args(argv)
 
-    paths = args.json or sorted(glob.glob(str(HERE / "report_*.json")))
+    paths = args.json or sorted(glob.glob(str(MCP.out("report") / "report_*.json")))
     if not paths:
         p.error("no report_*.json found; run make_report.py first")
     reports = load_reports(paths)
@@ -1125,10 +1248,16 @@ def main(argv=None) -> int:
         figs[name] = path
         return os.path.basename(path)
 
-    save("re_heatmap", fig_heatmap(rows, variables, layers, cases, se))
-    save("criteria_map", fig_criteria_map(crit, variables, layers, cases, criteria, tab))
+    keys = row_keys(tab, variables, layers)
+    groups = group_keys(keys)
+    gtags = "abcdefgh"
+    for g, (title, gk) in enumerate(groups):
+        save(f"re_heatmap_{gtags[g]}", fig_heatmap(rows, gk, cases, se, f"R_e: {title}"))
+        save(f"criteria_map_{gtags[g]}", fig_criteria_map(crit, gk, cases, criteria, f"criteria: {title}"))
     dt = sample_dt(args.window_json)
-    save("tvis_map", fig_tvis_map(crit, variables, layers, cases, criteria, tab, dt))
+    for kind in ("map", "composite"):
+        for g, (title, gk) in enumerate(groups):
+            save(f"tvis_map_{kind}_{gtags[g]}", fig_tvis_map(crit, gk, cases, criteria, dt, kind, title))
     cvars = [_split_key(cv) for cv in args.criteria_vars]
     for v, ln in cvars:
         save(f"tvis_{v}{'_' + ln if ln else ''}", fig_tvis(crit, cases, criteria, v, ln))
@@ -1139,11 +1268,13 @@ def main(argv=None) -> int:
     auto = {
         "meta": auto_meta(args, reports, cases, winfo),
         "cases": auto_cases(reports, cases, msgs),
-        "re-heatmap": _figure("fig_re_heatmap.pdf",
-                              r"全変数・全ケースの $R_e$ (モード (2,0) と (0,2) の平均)。赤は端寄り、青は中央寄り。"
-                              r"各欄に $R_e$ と SE を示す。括弧付きの値は $|R_e| < 2\,\mathrm{SE}$ で、0 と区別できない。"
-                              r"PREC は降水、ほかは層平均 (BL 0–1.2 km、FT 1.2–11 km、UL 11–15 km)。",
-                              "fig:re-heatmap"),
+        "re-heatmap": sum((_figure(f"fig_re_heatmap_{gtags[g]}.pdf",
+                                   ("降水・MP 加熱・鉛直流" if g == 0 else "密度偏差・温位・QV")
+                                   + r" の $R_e$ (モード (2,0) と (0,2) の平均)。赤は端寄り、青は中央寄り。"
+                                   r"各欄に $R_e$ と SE を示す。括弧付きの値は $|R_e| < 2\,\mathrm{SE}$ で、0 と区別できない。"
+                                   r"PREC は降水、ほかは層平均 (BL 0–1.2 km、FT 1.2–11 km、UL 11–15 km)。"
+                                   r"ケースの略称は表 \ref{tab:cases}。",
+                                   f"fig:re-heatmap-{gtags[g]}") for g in range(len(groups))), []),
         "criteria-def": auto_criteria_def(args, criteria),
         "criteria-table": sum((auto_criteria_table(crit, cases, criteria, v, ln) for v, ln in cvars), []),
         "criteria-tvis": sum((_figure(f"fig_tvis_{v}{'_' + ln if ln else ''}.pdf",
@@ -1153,20 +1284,24 @@ def main(argv=None) -> int:
                                       r"(破線: 地図、点線: コンポジット)。マーカーが、同じ種類の線より上にあれば合格。",
                                       f"fig:tvis-{v}{'-' + ln if ln else ''}", r"0.92\linewidth")
                               for v, ln in cvars), []),
-        "criteria-map": _figure("fig_criteria_map.pdf",
-                                r"全変数・全ケースの criterion の判定。各ケースの " + str(len(criteria)) + r" つの小列は、左から "
-                                + "、".join(CRITERIA_JA.get(n, tex_escape(n)) for n, _, _ in criteria)
-                                + r"。緑 (o) 合格、黄 (\textasciitilde) 境界、赤 (x) 不合格、灰 (-) 判定なし。",
-                                "fig:criteria-map"),
-        "tvis-map": _figure("fig_tvis_map.pdf",
-                            r"全変数・全ケースの、要素ロックが見え出す平均期間 $T_\mathrm{vis}$ [日] "
-                            r"(左: 時間平均の地図、右: 要素コンポジット)。色の境界は、出力間隔 ("
-                            + f"{dt:g}" + r" 日) と criterion の平均期間 ("
-                            + "・".join(f"{T:g}" for T in sorted({T for _, _, T in criteria}))
-                            + r" 日)。赤いほど早く見える。括弧付きは $|R_e| < 2\,\mathrm{SE}$ で、値の不確かさが大きい。"
-                            r"解析期間 (約 1000 日) より長い $T_\mathrm{vis}$ は外挿。",
-                            "fig:tvis-map"),
+        "criteria-map": sum((_figure(f"fig_criteria_map_{gtags[g]}.pdf",
+                                     ("降水・MP 加熱・鉛直流" if g == 0 else "密度偏差・温位・QV")
+                                     + r" の criterion の判定。各欄の " + str(len(criteria)) + r" つの小列は、左から "
+                                     + "、".join(CRITERIA_JA.get(n, tex_escape(n)) for n, _, _ in criteria)
+                                     + r"。緑 (o) 合格、黄 (\textasciitilde) 境界、赤 (x) 不合格、灰 (-) 判定なし。",
+                                     f"fig:criteria-map-{gtags[g]}") for g in range(len(groups))), []),
+        "tvis-map": sum((_figure(f"fig_tvis_map_{kind}_{gtags[g]}.pdf",
+                                 ("降水・MP 加熱・鉛直流" if g == 0 else "密度偏差・温位・QV")
+                                 + r" の、要素ロックが見え出す平均期間 $T_\mathrm{vis}$ [日] ("
+                                 + ("時間平均の地図" if kind == "map" else "要素コンポジット")
+                                 + r")。色の境界は、出力間隔 (" + f"{dt:g}" + r" 日) と criterion の平均期間 ("
+                                 + "・".join(f"{T:g}" for T in sorted({T for _, _, T in criteria}))
+                                 + r" 日)。赤いほど早く見える。括弧付きは $|R_e| < 2\,\mathrm{SE}$ で、値の不確かさが大きい。"
+                                 r"解析期間 (約 1000 日) より長い $T_\mathrm{vis}$ は外挿。",
+                                 f"fig:tvis-map-{kind}-{gtags[g]}")
+                         for kind in ("map", "composite") for g in range(len(groups))), []),
         "tvis-summary": auto_tvis_summary(crit, variables, layers, cases, tab, dt),
+        "re-xiz": auto_re_xiz(build),
         "variables": sum((_figure(f"fig_var_{v}.pdf",
                                   tex_escape(v) + r" の $R_e$ (上、誤差棒 ±1 SE) と $\sigma(a)$ (下)。"
                                   r"横軸の n はサンプル数。", f"fig:var-{v}")
@@ -1190,8 +1325,8 @@ def main(argv=None) -> int:
     else:
         print(f"  LaTeX failed ({tex_path}); writing the figures only:\n{info}", file=sys.stderr)
         with PdfPages(args.output) as pdf:
-            for fig in [fig_heatmap(rows, variables, layers, cases, se),
-                        fig_criteria_map(crit, variables, layers, cases, criteria, tab)] + \
+            for fig in [fig_heatmap(rows, gk, cases, se, t) for t, gk in groups] + \
+                       [fig_criteria_map(crit, gk, cases, criteria, t) for t, gk in groups] + \
                        [fig_tvis(crit, cases, criteria, v, ln) for v, ln in cvars] + \
                        [fig_variable(rows, v, layers, cases, reports, se) for v in variables]:
                 pdf.savefig(fig)

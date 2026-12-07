@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make a PDF report of one or more experiment cases of Eh8Ez4P7.
+"""Make a PDF report of one or more experiment cases of moist_conv (e.g. Eh8Ez4P7).
 
 The figures and numbers are those of ``analysis_PrePR2p11_PostPR2p7.ipynb``:
 
@@ -19,15 +19,15 @@ The figures and numbers are those of ``analysis_PrePR2p11_PostPR2p7.ipynb``:
 
 The numbers of p.1 are also written to ``<output>.json`` for comparing cases.
 
-Usage (in Eh8Ez4P7/analysis/)::
+Usage (in moist_conv/<EXP>/analysis/, e.g. Eh8Ez4P7/analysis/)::
 
-    python3 make_report.py ../PrePR2p11_PostPR2p7                 # -> report_PrePR2p11_PostPR2p7.pdf
-    python3 make_report.py ../asis ../PrePR2p11_PostPR2p7          # one PDF per case
-    python3 make_report.py ../asis --runs 1 2 --tstart 1           # select runs / skip the first step
-    python3 make_report.py ../asis --tslice 20:                    # time index slice
-    python3 make_report.py ../asis --range W=-0.01,0.01 --range PREC_COMP=auto
-    python3 make_report.py ../asis -o reports/asis_run1.pdf
-    python3 make_report.py ../asis --layer BL=0,1000 --layer UL=11000,14000   # height ranges [m]
+    python3 ../../analysis/make_report.py ../PrePR2p11_PostPR2p7                 # -> report/report_PrePR2p11_PostPR2p7.pdf
+    python3 ../../analysis/make_report.py ../asis ../PrePR2p11_PostPR2p7          # one PDF per case
+    python3 ../../analysis/make_report.py ../asis --runs 1 2 --tstart 1           # select runs / skip the first step
+    python3 ../../analysis/make_report.py ../asis --tslice 20:                    # time index slice
+    python3 ../../analysis/make_report.py ../asis --range W=-0.01,0.01 --range PREC_COMP=auto
+    python3 ../../analysis/make_report.py ../asis -o reports/asis_run1.pdf
+    python3 ../../analysis/make_report.py ../asis --layer BL=0,1000 --layer UL=11000,14000   # height ranges [m]
 
 Progress is printed while running, and the time spent in each part is summarised at the
 end of each case (``--quiet`` prints only the summary line).  The data are read lazily,
@@ -51,8 +51,7 @@ import time
 import warnings
 
 # the analysis library must be imported before any netCDF file is opened
-LIB = pathlib.Path(__file__).resolve().parent.joinpath("..", "..", "..", "lib").resolve()
-sys.path.insert(0, str(LIB))
+import mc_paths as MCP  # noqa: E402  (puts lib/ on sys.path; WORK = moist_conv/<EXP>/analysis)
 
 import matplotlib  # noqa: E402
 matplotlib.use("Agg")
@@ -488,7 +487,7 @@ def make_report(case_dir: str, runs, tslice: slice, output: str, write_json: boo
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter,
-                                epilog=__doc__.split("Usage (in Eh8Ez4P7/analysis/)::")[1])
+                                epilog=__doc__.split("Usage (in moist_conv/<EXP>/analysis/, e.g. Eh8Ez4P7/analysis/)::")[1])
     p.add_argument("cases", nargs="+", help="case directories containing run1, run2, ...")
     p.add_argument("--runs", nargs="+", default=None,
                    help="runs to read (numbers or names; default: all runs with history output)")
@@ -497,7 +496,7 @@ def main(argv=None) -> int:
                    help="first time index used for the time means (default 1: skip step 0)")
     g.add_argument("--tslice", type=parse_tslice, default=None, help="time index slice, e.g. 20: or 10:80")
     p.add_argument("-o", "--output", default=None,
-                   help="output PDF (only with one case). Default: report_<case>.pdf in this directory")
+                   help="output PDF (only with one case). Default: report/report_<case>.pdf")
     p.add_argument("--range", action="append", default=[], metavar="NAME=VMIN,VMAX",
                    help=f"plotting range; NAME in {sorted(RANGES)}; VMIN,VMAX or 'auto'")
     p.add_argument("--auto-range", action="store_true", help="use the data range for all plots")
@@ -545,11 +544,10 @@ def main(argv=None) -> int:
     else:
         tslice = slice(1 if args.tstart is None else args.tstart, None)
 
-    here = pathlib.Path(__file__).resolve().parent
     status = 0
     for case in args.cases:
         name = os.path.basename(os.path.normpath(case))
-        out = args.output or str(here / f"report_{name}.pdf")
+        out = args.output or str(MCP.out("report") / f"report_{name}.pdf")
         try:
             info = make_report(case, runs, tslice, out, write_json=not args.no_json,
                                verbose=not args.quiet)
