@@ -18,8 +18,8 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
   use scale_prc
   use scale_prof
   use scale_const, only: &
-    GRAV => CONST_GRAV,  &
-    Rdry => CONST_Rdry,  &
+    GRAV => CONST_GRAV,   &
+    Rdry => CONST_Rdry,   &
     CPdry => CONST_CPdry, &
     CVdry => CONST_CVdry, &
     PRES00 => CONST_PRE00  
@@ -38,8 +38,7 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
   use scale_meshfield_base, only: &
     MeshFieldBase, MeshField2D, MeshField3D
 
-  use scale_element_modalfilter, only: &
-    ModalFilter
+  use scale_element_modalfilter, only: ModalFilter
 
   use scale_model_mesh_manager, only: ModelMesh3D
   use scale_model_var_manager, only: &
@@ -88,8 +87,6 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
   use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi, only: &
     atm_dyn_dgm_nonhydro3d_rhot_hevi_Init,          &
     atm_dyn_dgm_nonhydro3d_rhot_hevi_Final,         &
-    atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend_asis, &
-    atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_asis,   &
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend,      &
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi
 
@@ -158,6 +155,8 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
   use scale_atm_dyn_dgm_bnd, only: AtmDynBnd
   use scale_atm_dyn_dgm_spongelayer, only: AtmDynSpongeLayer
 
+  use scale_atm_dyn_dgm_hevi_vi_store, only: AtmDynDGM_HEVI_vi_store
+
   !-----------------------------------------------------------------------------
   implicit none
   private
@@ -217,13 +216,15 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
 
   abstract interface    
     subroutine atm_dyn_nonhydro3d_cal_vi( &
-      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,             & ! (out)
-      DDENS_, MOMX_, MOMY_, MOMZ_, THERM_, DENS_hyd, PRES_hyd, & ! (in)
-      DDENS0_, MOMX0_, MOMY0_, MOMZ0_, THERM0_,                & ! (in) 
-      Rtot, CVtot, CPtot,                                      & ! (in)
-      element3D_operation, Dz, Lift,                           & ! (in)
-      impl_fac, dt,                                            & ! (in)
-      lmesh, elem, lmesh2D, elem2D )
+      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,   & ! (out)
+      DDENS_, MOMX_, MOMY_, MOMZ_, THERM_,           & ! (in)
+      DENS_hyd, PRES_hyd, THERM_hyd,                 & ! (in)
+      DDENS0_, MOMX0_, MOMY0_, MOMZ0_, THERM0_,      & ! (in) 
+      Rtot, CVtot, CPtot,                            & ! (in)
+      element3D_operation, Dz, Lift,                 & ! (in)
+      vi_store,                                      & ! (inout)
+      impl_fac, dt,                                  & ! (in)
+      lmesh, elem, lmesh2D, elem2D )                   ! (in)
   
       import RP
       import LocalMesh3D
@@ -233,6 +234,7 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
       import ModalFilter
       import ElementOperationBase3D
       import SparseMat
+      import AtmDynDGM_HEVI_vi_store
       implicit none
   
       class(LocalMesh3D), intent(in) :: lmesh
@@ -251,6 +253,7 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
       real(RP), intent(in)  :: THERM_(elem%Np,lmesh%NeA)
       real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
       real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)
       real(RP), intent(in)  :: DDENS0_(elem%Np,lmesh%NeA)
       real(RP), intent(in)  :: MOMX0_(elem%Np,lmesh%NeA)
       real(RP), intent(in)  :: MOMY0_(elem%Np,lmesh%NeA)
@@ -261,6 +264,7 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
       real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
       class(ElementOperationBase3D), intent(in) :: element3D_operation
       class(SparseMat), intent(in) :: Dz, Lift
+      class(AtmDynDGM_HEVI_vi_store), intent(inout), target :: vi_store
       real(RP), intent(in) :: impl_fac
       real(RP), intent(in) :: dt
     end subroutine atm_dyn_nonhydro3d_cal_vi
@@ -277,16 +281,16 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     logical :: ENTOT_CONSERVE_SCHEME_FLAG   !< Flag whether total energy is a prognostic variable
 
     ! element-wise modal filter
-    logical :: MODALFILTER_FLAG             !< Flag wheter modal filtering is applied
-    type(ModalFilter) :: modal_filter_3d
-    type(ModalFilter) :: modal_filter_v1D
+    logical :: MODALFILTER_FLAG             !< Flag whether modal filtering is applied
+    type(ModalFilter) :: modal_filter_3d    !< Object for 3D modal filtering
+    type(ModalFilter) :: modal_filter_v1D   !< Object for vertical 1D modal filtering
 
-    type(ModalFilter) :: modal_filterH1D
-    type(ModalFilter) :: modal_filterV1D
+    type(ModalFilter) :: modal_filterH1D    !< Object for horizontal 1D modal filtering
+    type(ModalFilter) :: modal_filterV1D    !< Object for vertical 1D modal filtering
 
     ! sponge layer
-    type(AtmDynSpongeLayer) :: sponge_layer
-    logical :: SPONGELAYER_FLAG              !< Flag wheter sponge layer is applied
+    type(AtmDynSpongeLayer) :: sponge_layer  !< Object for sponge layer
+    logical :: SPONGELAYER_FLAG              !< Flag whether sponge layer is applied
 
     ! diagnostic variables
     type(MeshField3D), allocatable :: AUX_DYNVARS3D(:)
@@ -294,14 +298,17 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     integer :: AUXDYNVAR3D_commid
 
     ! boundary condition
-    type(AtmDynBnd) :: boundary_cond
+    type(AtmDynBnd) :: boundary_cond         !< Object for boundary condition
 
-    ! HEVI soler
-    logical :: hevi_flag                     !< Flag wheter HEVI is applied
-    logical :: hevi_use_lapack_flag          !< Flag wheter lapack is used in HEVI solver
+    ! HEVI solver
+    ! Note: declared as polymorphic so that calling its type-bound procedures does not
+    ! create a polymorphic descriptor at every call (which degrades the performance with Fujitsu compiler)
+    class(AtmDynDGM_HEVI_vi_store), allocatable :: vi_store  !< Store of the quantities reused by the vertical implicit solver
+    logical :: hevi_flag                     !< Flag whether HEVI is applied
+    logical :: hevi_use_lapack_flag          !< Flag whether lapack is used in HEVI solver
 
     ! data communication with MPI
-    logical :: hide_mpi_comm_flag            !< Flag wheter hiding MPI communication is performed
+    logical :: hide_mpi_comm_flag            !< Flag whether hiding MPI communication is performed
 
     procedure (atm_dyn_nonhydro3d_cal_vi), pointer, nopass :: cal_vi => null()
     procedure (atm_dyn_nonhydro3d_cal_tend_ex), pointer, nopass :: cal_tend_ex => null()
@@ -362,14 +369,14 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
   private :: setup_modalfilter
   
 contains
-!> Initialize a object to provide a driver of atmospheric dynamical core
-!!
-!! @param eqs_type_name Name of governing equation
-!! @param tint_type_name Name of temporal scheme
-!! @param sponge_layer_flag Flag whether sponge layer is applied
-!! @param modal_filter_flag Flag whether modal filtering is applied
-!! @param hide_mpi_comm_flag Flag whether hiding MPI communication is performed
-!! @param model_mesh3D Object managing 3D model mesh
+  !> Initialize a object to provide a driver of atmospheric dynamical core
+  !!
+  !! @param eqs_type_name Name of governing equation
+  !! @param tint_type_name Name of temporal scheme
+  !! @param sponge_layer_flag Flag whether sponge layer is applied
+  !! @param modal_filter_flag Flag whether modal filtering is applied
+  !! @param hide_mpi_comm_flag Flag whether hiding MPI communication is performed
+  !! @param model_mesh3D Object managing 3D model mesh
 !OCL SERIAL  
   subroutine AtmDynDGMDriver_nonhydro3d_Init( this, &
     eqs_type_name, tint_type_name, dtsec,           &
@@ -508,13 +515,6 @@ contains
       this%cal_vi => null()
       this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_heve_splitform_Final
     !-- HEVI ------------------
-    case("NONHYDRO3D_HEVI_ASIS", "NONHYDRO3D_RHOT_HEVI_ASIS") 
-      this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVI
-      call atm_dyn_dgm_nonhydro3d_rhot_hevi_Init( mesh3D )
-      this%cal_tend_ex => atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend_asis
-      this%cal_vi => atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_asis
-      this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_hevi_Final
-      this%hevi_flag = .true.
     case("NONHYDRO3D_HEVI", "NONHYDRO3D_RHOT_HEVI") 
       this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVI
       call atm_dyn_dgm_nonhydro3d_rhot_hevi_Init( mesh3D )
@@ -619,6 +619,12 @@ contains
       call setup_modalfilter( this, refElem3D, model_mesh3D%element3D_operation )
     end if
 
+    !-- initialize the vertical implicit store
+    if ( this%hevi_flag ) then
+      allocate( AtmDynDGM_HEVI_vi_store :: this%vi_store )
+      call this%vi_store%Init( mesh3D )
+    end if
+    
     return
   end subroutine AtmDynDGMDriver_nonhydro3d_Init
 
@@ -773,12 +779,13 @@ contains
             this%tint(n)%tend_buf2D_im(:,:,THERM_VID,tintbuf_ind),                          & ! (out)
             DDENS%local(n)%val, MOMX%local(n)%val, MOMY%local(n)%val, MOMZ%local(n)%val,    & ! (in)
             THERM%local(n)%val,                                                             & ! (in)
-            DENS_hyd%local(n)%val, PRES_hyd%local(n)%val,                                   & ! (in)
+            DENS_hyd%local(n)%val, PRES_hyd%local(n)%val, THERM_hyd%local(n)%val,           & ! (in)
             this%tint(n)%var0_2D(:,:,DENS_VID), this%tint(n)%var0_2D(:,:,MOMX_VID),         & ! (in)
             this%tint(n)%var0_2D(:,:,MOMY_VID ), this%tint(n)%var0_2D(:,:,MOMZ_VID),        & ! (in)
             this%tint(n)%var0_2D(:,:,THERM_VID ),                                           & ! (in)
             Rtot%local(n)%val, CVtot%local(n)%val, CPtot%local(n)%val,                      & ! (in)
             element_operation, Dz, Lift,                                                    & ! (in)
+            this%vi_store,                                                                  & ! (inout)
             implicit_fac, dt,                                                               & ! (in)
             lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D    ) ! (in)
           
@@ -953,6 +960,9 @@ contains
     
     end do ! end for RK loop
 
+    ! Release the LU factors of the vertical implicit solver kept within this step (if any)
+    if ( this%hevi_flag ) call this%vi_store%Release()
+
     call PROF_rapstart( 'ATM_DYN_update_post', 2)
     if ( QA > 0 ) then
       do n=1, mesh3D%LOCAL_MESH_NUM
@@ -992,7 +1002,7 @@ contains
     return
   end subroutine AtmDynDGMDriver_nonhydro3d_update
 
-!> Finalize a object to provide a driver of atmospheric dynamical core
+  !> Finalize a object to provide a driver of atmospheric dynamical core
 !OCL SERIAL
   subroutine AtmDynDGMDriver_nonhydro3d_Final( this )
     implicit none
@@ -1009,6 +1019,11 @@ contains
       call this%modal_filter_3d%Final()
       if ( this%hevi_flag ) call this%modal_filter_v1D%Final()
     end if
+
+    if ( this%hevi_flag ) then
+      call this%vi_store%Final()
+      deallocate( this%vi_store )
+    end if
     
     call this%AUXDYNVAR3D_manager%Final()
     call AtmDynDGMDriver_base3D_Final( this )   
@@ -1024,9 +1039,9 @@ contains
     implicit none
 
     class(AtmDynDGMDriver_nonhydro3d), intent(in) :: this
-    class(MeshField3D), intent(inout) :: PRES
-    class(ModelVarManager), intent(inout) :: PROG_VARS
-    class(ModelVarManager), intent(inout) :: AUX_VARS
+    class(MeshField3D), intent(inout) :: PRES            !< Object representing pressure
+    class(ModelVarManager), intent(inout) :: PROG_VARS   !< Object managing prognostic variables
+    class(ModelVarManager), intent(inout) :: AUX_VARS    !< Object managing auxiliary variables
 
     class(MeshBase3D), pointer :: mesh3D
     class(MeshField3D), pointer :: DDENS, MOMX, MOMY, MOMZ, THERM

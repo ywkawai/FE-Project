@@ -39,6 +39,8 @@ module scale_atm_dyn_dgm_globalnonhydro3d_etot_hevi
   use scale_localmeshfield_base, only: LocalMeshField3D
   use scale_meshfield_base, only: MeshField3D
 
+  use scale_atm_dyn_dgm_hevi_vi_store, only: AtmDynDGM_HEVI_vi_store
+
   use scale_atm_dyn_dgm_nonhydro3d_common, only: &
     atm_dyn_dgm_nonhydro3d_common_Init,                       &
     atm_dyn_dgm_nonhydro3d_common_Final,                      &
@@ -338,10 +340,11 @@ contains
 !OCL SERIAL  
   subroutine atm_dyn_dgm_globalnonhydro3d_etot_hevi_cal_vi( &
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, ETOT_dt,             & ! (out)
-    DDENS_, MOMX_, MOMY_, MOMZ_, ETOT_, DENS_hyd, PRES_hyd,  & ! (in)
+    DDENS_, MOMX_, MOMY_, MOMZ_, ETOT_, DENS_hyd, PRES_hyd, THERM_hyd, & ! (in)
     DDENS0_, MOMX0_, MOMY0_, MOMZ0_, ETOT0_,                 & ! (in)
     Rtot, CVtot, CPtot,                                      & ! (in)
     element3D_operation, Dz, Lift,                           & ! (in)
+    vi_store,                                                & ! (inout)
     impl_fac, dt,                                            & ! (in)
     lmesh, elem, lmesh2D, elem2D                             ) ! (in)
 
@@ -369,6 +372,7 @@ contains
     real(RP), intent(in)  :: ETOT_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)  ! (not used)
     real(RP), intent(in)  :: DDENS0_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMX0_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMY0_(elem%Np,lmesh%NeA)
@@ -379,6 +383,7 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     class(ElementOperationBase3D), intent(in) :: element3D_operation
     class(SparseMat), intent(in) :: Dz, Lift
+    class(AtmDynDGM_HEVI_vi_store), intent(inout), target :: vi_store
     real(RP), intent(in) :: impl_fac
     real(RP), intent(in) :: dt
 

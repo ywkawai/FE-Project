@@ -37,6 +37,7 @@ module scale_element_operation_tensorprod3D_kernel
   public :: element_operation_kernel_matvec_dirY_P<%=p%>  
   public :: element_operation_kernel_matvec_dirZ_P<%=p%>
   public :: element_operation_kernel_matvec_Lift_hexahedral_P<%=p%>
+  public :: element_operation_kernel_matvec_LiftV_hexahedral_P<%=p%>
   public :: element_operation_kernel_matvec_gradlike_dirXYZ_P<%=p%>
   public :: element_operation_kernel_matvec_divlike_dirXYZ_P<%=p%>
   public :: element_operation_kernel_matvec_ModalFilter_P<%=p%>
@@ -157,6 +158,31 @@ contains
 
     return
   end subroutine element_operation_kernel_matvec_Lift_hexahedral_P<%=p%>
+
+!> Calculate a matrix-vector multiplication with lifting operations only for the vertical faces
+!! (faces 5 and 6) of a hexahedral element of order p=<%=p%>
+!!
+!OCL SERIAL
+  subroutine element_operation_kernel_matvec_LiftV_hexahedral_P<%=p%>( Lift, vec_in, vec_out )
+    implicit none
+    real(RP), intent(in) :: Lift(<%=np%>,<%=np%>,<%=np%>,6)
+    real(RP), intent(in) :: vec_in(<%=np%>,<%=np%>,6)
+    real(RP), intent(out) :: vec_out(<%=np%>,<%=np%>,<%=np%>)
+
+    integer :: i, j, k
+    !----------------------------------------------------------
+
+    do k=1, <%=np%>
+    do j=1, <%=np%>
+    do i=1, <%=np%>
+        vec_out(i,j,k) = Lift(i,j,k,5) * vec_in(i,j,5) &
+                       + Lift(i,j,k,6) * vec_in(i,j,6)
+    end do
+    end do
+    end do
+
+    return
+  end subroutine element_operation_kernel_matvec_LiftV_hexahedral_P<%=p%>
   
 !> Calculate a matrix-vector multiplication associated with mathematical operations in the x, y, and z direction (third dimension of vec_in) with p=<%=p%>
 !! For a matrix-vector multiplication (vec_d_out = Mat_d vec_in where d=x,y,z), the passed variables of Mat_y and Mat_z should be transposed.

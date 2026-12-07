@@ -38,6 +38,9 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi
   use scale_localmeshfield_base, only: LocalMeshField3D
   use scale_meshfield_base, only: MeshField3D
 
+  use scale_atm_dyn_dgm_hevi_vi_store, only: &
+    AtmDynDGM_HEVI_vi_store, vi_geom_lc, vi_step_store_lc
+
   use scale_atm_dyn_dgm_nonhydro3d_common, only: &
     atm_dyn_dgm_nonhydro3d_common_Init,                       &
     atm_dyn_dgm_nonhydro3d_common_Final,                      &
@@ -56,9 +59,7 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_Init
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_Final
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend_asis
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_asis
 
   !-----------------------------------------------------------------------------
   !
@@ -70,6 +71,8 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi
   !++ Private procedures & variables
   !
   !-------------------
+
+  private :: get_vi_geom
 
 contains
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_Init( mesh )
@@ -100,191 +103,7 @@ contains
 
   !-------------------------------
 
-!OCL SERIAL  
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend_asis( &
-    DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (out)
-    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_,         & ! (in)
-    DENS_hyd, PRES_hyd, PRES_hyd_ref, THERM_hyd,         & ! (in)
-    CORIOLIS, Rtot, CVtot, CPtot, DPhydDx, DPhydDy,      & ! (in)
-    element3D_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,   & ! (in)
-    lmesh, elem, lmesh2D, elem2D )                         ! (in)
-
-    use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux, only: &
-      get_ebnd_flux => atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux_get_generalvc_asis
-
-    implicit none
-
-    class(LocalMesh3D), intent(in) :: lmesh
-    class(ElementBase3D), intent(in) :: elem
-    class(LocalMesh2D), intent(in) :: lmesh2D
-    class(ElementBase2D), intent(in) :: elem2D
-    class(ElementOperationBase3D), intent(in) :: element3D_operation
-    type(SparseMat), intent(in) :: Dx, Dy, Dz, Sx, Sy, Sz, Lift
-    real(RP), intent(out) :: DENS_dt(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: MOMX_dt(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: MOMY_dt(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: MOMZ_dt(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: RHOT_dt(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DDENS_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMX_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMY_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMZ_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DRHOT_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DPRES_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: PRES_hyd_ref(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: CORIOLIS(elem2D%Np,lmesh2D%NeA)
-    real(RP), intent(in)  :: Rtot(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: CVtot(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
-    real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
-    real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
-
-    real(RP) :: Fx(elem%Np), Fy(elem%Np), Fz(elem%Np), LiftDelFlx(elem%Np)
-    real(RP) :: DPRES_hyd(elem%Np), GradPhyd_x(elem%Np), GradPhyd_y(elem%Np)
-    real(RP) :: del_flux(elem%NfpTot,lmesh%Ne,PRGVAR_NUM)
-    real(RP) :: del_flux_hyd(elem%NfpTot,lmesh%Ne,2)
-    real(RP) :: RHOT_(elem%Np)
-    real(RP) :: rdens_(elem%Np), u_(elem%Np), v_(elem%Np), w_(elem%Np), wt_(elem%Np)
-    real(RP) :: GsqrtV(elem%Np), RGsqrtV(elem%Np)
-    real(RP) :: Cori(elem%Np)
-
-    integer :: ke, ke2d
-
-    real(RP) :: gamm, rgamm    
-    real(RP) :: rP0
-    real(RP) :: RovP0, P0ovR       
-    !------------------------------------------------------------------------
-
-    call PROF_rapstart( 'cal_dyn_tend_bndflux', 3)
-    call get_ebnd_flux( &
-      del_flux, del_flux_hyd,                                                 & ! (out)
-      DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_, DENS_hyd, PRES_hyd,        & ! (in)
-      Rtot, CVtot, CPtot,                                                     & ! (in)
-      lmesh%Gsqrt, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                        & ! (in)    
-      lmesh%normal_fn(:,:,1), lmesh%normal_fn(:,:,2), lmesh%normal_fn(:,:,3), & ! (in)
-      lmesh%vmapM, lmesh%vmapP,                                               & ! (in)
-      lmesh, elem, lmesh2D, elem2D )                                            ! (in)
-    call PROF_rapend( 'cal_dyn_tend_bndflux', 3)
- 
-    !-----
-    call PROF_rapstart( 'cal_dyn_tend_interior', 3)
-    gamm = CPDry / CvDry
-    rgamm = CvDry / CpDry
-    rP0   = 1.0_RP / PRES00
-    RovP0 = Rdry * rP0
-    P0ovR = PRES00 / Rdry
-
-    !$omp parallel do private( ke2d, Cori,         &
-    !$omp RHOT_, rdens_, u_, v_, w_, wt_,          &
-    !$omp DPRES_hyd, GradPhyd_x, GradPhyd_y,       &
-    !$omp GsqrtV, RGsqrtV,                         &
-    !$omp Fx, Fy, Fz, LiftDelFlx )
-    do ke = lmesh%NeS, lmesh%NeE
-      !--
-      ke2d = lmesh%EMap3Dto2D(ke)
-      Cori(:) = CORIOLIS(elem%IndexH2Dto3D(:),ke2d)
-
-      GsqrtV(:)  = lmesh%Gsqrt(:,ke) / lmesh%GsqrtH(elem%IndexH2Dto3D,ke2d)
-      RGsqrtV(:) = 1.0_RP / GsqrtV(:)
-
-      !--
-      RHOT_(:) = P0ovR * (PRES_hyd(:,ke) * rP0)**rgamm + DRHOT_(:,ke)
-      ! DPRES_(:) = PRES00 * ( Rtot(:,ke) * rP0 * RHOT_(:) )**( CPtot(:,ke) / CVtot(:,ke) ) &
-      !           - PRES_hyd(:,ke)
-
-      rdens_(:) = 1.0_RP / (DDENS_(:,ke) + DENS_hyd(:,ke))
-      u_ (:) = MOMX_(:,ke) * rdens_(:)
-      v_ (:) = MOMY_(:,ke) * rdens_(:)
-      w_ (:) = MOMZ_(:,ke) * rdens_(:)
-      wt_(:) = w_(:) * RGsqrtV(:) + lmesh%GI3(:,ke,1) * u_(:) + lmesh%GI3(:,ke,2) * v_(:) 
-
-      !-- Gradient hydrostatic pressure
-      
-      DPRES_hyd(:) = PRES_hyd(:,ke) - PRES_hyd_ref(:,ke)
-
-      call sparsemat_matmul(Dx, GsqrtV(:) * DPRES_hyd(:), Fx)
-      call sparsemat_matmul(Dz, GsqrtV(:) * lmesh%GI3(:,ke,1) * DPRES_hyd(:), Fz)
-      call sparsemat_matmul(Lift, lmesh%Fscale(:,ke) * del_flux_hyd(:,ke,1), LiftDelFlx)
-      GradPhyd_x(:) = lmesh%Escale(:,ke,1,1) * Fx(:) &
-                    + lmesh%Escale(:,ke,3,3) * Fz(:) &
-                    + LiftDelFlx(:)
-
-      call sparsemat_matmul(Dy, GsqrtV(:) * DPRES_hyd(:), Fy)
-      call sparsemat_matmul(Dz, GsqrtV(:) * lmesh%GI3(:,ke,2) * DPRES_hyd(:), Fz)
-      call sparsemat_matmul(Lift, lmesh%Fscale(:,ke) * del_flux_hyd(:,ke,2), LiftDelFlx)
-      GradPhyd_y(:) = lmesh%Escale(:,ke,2,2) * Fy(:) &
-                    + lmesh%Escale(:,ke,3,3) * Fz(:) &
-                    + LiftDelFlx(:)
-      !-- DENS
-      call sparsemat_matmul(Dx, lmesh%Gsqrt(:,ke) * MOMX_(:,ke), Fx)
-      call sparsemat_matmul(Dy, lmesh%Gsqrt(:,ke) * MOMY_(:,ke), Fy)
-      call sparsemat_matmul(Lift, lmesh%Fscale(:,ke) * del_flux(:,ke,DENS_VID), LiftDelFlx)
-
-      DENS_dt(:,ke) = - ( &
-            lmesh%Escale(:,ke,1,1) * Fx(:)    &
-          + lmesh%Escale(:,ke,2,2) * Fy(:)    &
-          + LiftDelFlx(:) ) / lmesh%Gsqrt(:,ke)
-      
-      !-- MOMX
-      call sparsemat_matmul(Dx, lmesh%Gsqrt(:,ke) * (  u_(:) * MOMX_(:,ke) + DPRES_(:,ke) ), Fx)
-      call sparsemat_matmul(Dy, lmesh%Gsqrt(:,ke) *    v_(:) * MOMX_(:,ke)                 , Fy)
-      call sparsemat_matmul(Dz, lmesh%Gsqrt(:,ke) * ( wt_(:) * MOMX_(:,ke)                     &
-                                                    + lmesh%GI3(:,ke,1) * DPRES_(:,ke)    ), Fz)
-      call sparsemat_matmul(Lift, lmesh%Fscale(:,ke) * del_flux(:,ke,MOMX_VID), LiftDelFlx)
-
-      MOMX_dt(:,ke) = &
-          - ( lmesh%Escale(:,ke,1,1) * Fx(:)      &
-            + lmesh%Escale(:,ke,2,2) * Fy(:)      &
-            + lmesh%Escale(:,ke,3,3) * Fz(:)      &
-            + LiftDelFlx(:) ) / lmesh%Gsqrt(:,ke) &
-          - GradPhyd_x(:) * RGsqrtV(:)            &
-          + Cori(:) * MOMY_(:,ke)
-
-      !-- MOMY
-      call sparsemat_matmul(Dx, lmesh%Gsqrt(:,ke) *    u_(:) * MOMY_(:,ke)                 , Fx)
-      call sparsemat_matmul(Dy, lmesh%Gsqrt(:,ke) * (  v_(:) * MOMY_(:,ke) + DPRES_(:,ke) ), Fy)
-      call sparsemat_matmul(Dz, lmesh%Gsqrt(:,ke) * ( wt_(:) * MOMY_(:,ke)                     &
-                                                    + lmesh%GI3(:,ke,2) * DPRES_(:,ke)    ), Fz)
-      call sparsemat_matmul(Lift, lmesh%Fscale(:,ke) * del_flux(:,ke,MOMY_VID), LiftDelFlx)
-
-      MOMY_dt(:,ke) = &
-          - ( lmesh%Escale(:,ke,1,1) * Fx(:)      &
-            + lmesh%Escale(:,ke,2,2) * Fy(:)      &
-            + lmesh%Escale(:,ke,3,3) * Fz(:)      &
-            + LiftDelFlx(:) ) / lmesh%Gsqrt(:,ke) &
-          - GradPhyd_y(:) * RGsqrtV(:)            &
-          - Cori(:) * MOMX_(:,ke)
-
-      !-- MOMZ
-      call sparsemat_matmul(Dx, lmesh%Gsqrt(:,ke) *  u_(:) * MOMZ_(:,ke), Fx)
-      call sparsemat_matmul(Dy, lmesh%Gsqrt(:,ke) *  v_(:) * MOMZ_(:,ke), Fy)
-      call sparsemat_matmul(Dz, lmesh%Gsqrt(:,ke) * wt_(:) * MOMZ_(:,ke), Fz)
-      call sparsemat_matmul(Lift, lmesh%Fscale(:,ke) * del_flux(:,ke,MOMZ_VID), LiftDelFlx)
-      
-      MOMZ_dt(:,ke) = &
-          - ( lmesh%Escale(:,ke,1,1) * Fx(:)       &
-            + lmesh%Escale(:,ke,2,2) * Fy(:)       &
-            + lmesh%Escale(:,ke,3,3) * Fz(:)       &
-            + LiftDelFlx(:) ) / lmesh%Gsqrt(:,ke)
-
-      !-- RHOT
-      call sparsemat_matmul(Dx, lmesh%Gsqrt(:,ke) *   u_ (:) * RHOT_(:), Fx)
-      call sparsemat_matmul(Dy, lmesh%Gsqrt(:,ke) *   v_ (:) * RHOT_(:), Fy)
-      call sparsemat_matmul(Lift, lmesh%Fscale(:,ke) * del_flux(:,ke,RHOT_VID), LiftDelFlx)
-      
-      RHOT_dt(:,ke) = &
-          - ( lmesh%Escale(:,ke,1,1) * Fx(:)      &
-            + lmesh%Escale(:,ke,2,2) * Fy(:)      &
-            + LiftDelFlx(:) ) / lmesh%Gsqrt(:,ke) 
-    end do
-    call PROF_rapend( 'cal_dyn_tend_interior', 3)
-
-    return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend_asis
-
+  !> Calculate tendencies with explicit contribution for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend( &
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (out)
@@ -482,299 +301,15 @@ contains
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend
 
   !------
-
-!OCL SERIAL  
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_asis( &
-    DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,             & ! (out)
-    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DENS_hyd, PRES_hyd, & ! (in)
-    DDENS0_, MOMX0_, MOMY0_, MOMZ0_, DRHOT0_,                & ! (in)
-    Rtot, CVtot, CPtot,                                      & ! (in)
-    element3D_operation, Dz, Lift,                           & ! (in)
-    impl_fac, dt,                                            & ! (in)
-    lmesh, elem, lmesh2D, elem2D                             ) ! (in)
-
-    use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common, only: &
-      vi_eval_Ax => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax,                         &
-      vi_eval_Ax_uv => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv,                   &
-      vi_construct_matbnd => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd,       &
-      vi_construct_matbnd_uv => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv, &
-      VI_use_lapack_flag
-    use scale_linalgebra, only: linalgebra_SolveLinEq_BndMat
-    implicit none
-
-    class(LocalMesh3D), intent(in) :: lmesh
-    class(ElementBase3D), intent(in) :: elem
-    class(LocalMesh2D), intent(in) :: lmesh2D
-    class(ElementBase2D), intent(in) :: elem2D
-    real(RP), intent(out) :: DENS_dt(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: MOMX_dt(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: MOMY_dt(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: MOMZ_dt(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: RHOT_dt(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DDENS_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMX_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMY_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMZ_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DRHOT_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DDENS0_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMX0_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMY0_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMZ0_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DRHOT0_(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: Rtot(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: CVtot(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
-    class(ElementOperationBase3D), intent(in) :: element3D_operation
-    class(SparseMat), intent(in) :: Dz, Lift
-    real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
-
-    real(RP) :: PROG_VARS (elem%Np,lmesh%NeZ,PRGVAR_NUM,lmesh%NeX*lmesh%NeY)
-    real(RP) :: PROG_VARS0(elem%Np,lmesh%NeZ,PRGVAR_NUM,lmesh%NeX*lmesh%NeY)
-    real(RP) :: b1D(3,elem%Nnode_v,lmesh%NeZ,elem%Nnode_h1D**2,lmesh%NeX*lmesh%NeY)
-    integer :: ipiv(elem%Nnode_v*3*lmesh%NeZ,elem%Nnode_h1D**2)
-    real(RP) :: b1D_uv(elem%Nnode_v,lmesh%NeZ,2,elem%Nnode_h1D**2,lmesh%NeX*lmesh%NeY)
-    integer :: ipiv_uv(elem%Nnode_v*1*lmesh%NeZ,elem%Nnode_h1D**2)
-    real(RP) :: alph(elem%NfpTot,lmesh%NeZ,lmesh%NeX*lmesh%NeY)
-    real(RP) :: Rtot_z(elem%Np,lmesh%NeZ,lmesh%NeX*lmesh%NeY)
-    real(RP) :: CPtot_ov_CVtot(elem%Np,lmesh%NeZ,lmesh%NeX*lmesh%NeY)
-    real(RP) :: DENS_hyd_z(elem%Np,lmesh%NeZ,lmesh%NeX*lmesh%NeY)
-    real(RP) :: PRES_hyd_z(elem%Np,lmesh%NeZ,lmesh%NeX*lmesh%NeY)
-    real(RP) :: GnnM_z(elem%Np,lmesh%NeZ,lmesh%NeX*lmesh%NeY)
-    real(RP) :: G13_z(elem%Np,lmesh%NeZ,lmesh%NeX*lmesh%NeY)
-    real(RP) :: G23_z(elem%Np,lmesh%NeZ,lmesh%NeX*lmesh%NeY)
-    real(RP) :: GsqrtV_z(elem%Np,lmesh%NeZ,lmesh%NeX*lmesh%NeY)
-    real(RP) :: nz(elem%NfpTot,lmesh%NeZ,lmesh%NeX*lmesh%NeY)
-    integer :: vmapM(elem%NfpTot,lmesh%NeZ)
-    integer :: vmapP(elem%NfpTot,lmesh%NeZ)
-    integer :: ColMask(elem%Nnode_v)
-    integer :: ke_xy, ke_z, ke, ke2D, v
-    integer :: itr_nlin
-    integer :: kl, ku, nz_1D
-    integer :: kl_uv, ku_uv, nz_1D_uv
-    integer :: ij
-    logical :: is_converged
-
-    real(RP), allocatable :: PmatBnd(:,:,:)
-    real(RP), allocatable :: PmatBnd_uv(:,:,:)
-    integer :: info, info_uv
-    !------------------------------------------------------------------------
-
-    call PROF_rapstart( 'hevi_cal_vi_prep', 3)
-
-    nz_1D = elem%Nnode_v * 3 * lmesh%NeZ
-    kl = ( elem%Nnode_v + 1 ) * 3 - 1
-    ku = kl
-    nz_1D_uv = elem%Nnode_v * 1 * lmesh%NeZ
-    kl_uv = elem%Nnode_v
-    ku_uv = kl_uv
-    allocate( PmatBnd   (2*kl+ku+1,nz_1D,elem%Nnode_h1D**2) )
-    allocate( PmatBnd_uv(2*kl_uv+ku_uv+1,nz_1D_uv,elem%Nnode_h1D**2) )
-
-    call lmesh%GetVmapZ1D( vmapM, vmapP ) ! (out)
-
-    !-
-    
-    !$omp parallel private( ke_xy, ke_z, ke, ke2D )
-    !$omp do collapse(2)
-    do ke_xy=1, lmesh%NeX*lmesh%NeY
-    do ke_z=1, lmesh%NeZ
-      ke = ke_xy + (ke_z-1)*lmesh%NeX*lmesh%NeY
-      ke2D = lmesh%EMap3Dto2D(ke)
-
-      PROG_VARS(:,ke_z,DENS_VID,ke_xy) = DDENS0_(:,ke)
-      PROG_VARS(:,ke_z,MOMX_VID,ke_xy) = MOMX0_ (:,ke)
-      PROG_VARS(:,ke_z,MOMY_VID,ke_xy) = MOMY0_ (:,ke)
-      PROG_VARS(:,ke_z,MOMZ_VID,ke_xy) = MOMZ0_ (:,ke)
-      PROG_VARS(:,ke_z,RHOT_VID,ke_xy) = DRHOT0_(:,ke)
-
-      DENS_hyd_z(:,ke_z,ke_xy) = DENS_hyd(:,ke)
-      PRES_hyd_z(:,ke_z,ke_xy) = PRES_hyd(:,ke)
-      
-      Rtot_z(:,ke_z,ke_xy) = Rtot(:,ke)
-      CPtot_ov_CVtot(:,ke_z,ke_xy) = CPtot(:,ke) / CVtot(:,ke)
-
-      nz(:,ke_z,ke_xy) = lmesh%normal_fn(:,ke,3)
-      G13_z   (:,ke_z,ke_xy) = lmesh%GI3(:,ke,1)
-      G23_z   (:,ke_z,ke_xy) = lmesh%GI3(:,ke,2)
-      GsqrtV_z(:,ke_z,ke_xy) = lmesh%Gsqrt(:,ke) / lmesh%GsqrtH(elem%IndexH2Dto3D,ke2D)
-
-      GnnM_z(:,ke_z,ke_xy) = ( 1.0_RP / GsqrtV_z(:,ke_z,ke_xy)**2          &
-                           + G13_z(:,ke_z,ke_xy)**2 + G23_z(:,ke_z,ke_xy)  )
-    end do
-    end do
-    !$omp end do
-    !$omp workshare
-    PROG_VARS0 (:,:,:,:) = PROG_VARS(:,:,:,:)
-    !$omp end workshare
-    !$omp end parallel
-      
-    call PROF_rapend( 'hevi_cal_vi_prep', 3)
-
-    !--
-
-    if ( abs(impl_fac) > 0.0_RP ) then
-      call PROF_rapstart( 'hevi_cal_vi_itr', 3)
-
-      ! G = (q^n+1 - q^n*) + impl_fac * A(q^n+1) = 0
-      ! dG/dq^n+1 del[q] = - G(q^n*)
-      do itr_nlin = 1, 1
-        call PROF_rapstart( 'hevi_cal_vi_ax', 3)
-
-        call vi_eval_Ax_uv( &
-          MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:,:),        & ! (out)
-          PROG_VARS, PROG_VARS0,                          & ! (in)
-          DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,            & ! (in)
-          DENS_hyd_z, PRES_hyd_z,                         & ! (in)
-          Rtot_z, CPtot_ov_CVtot,                         & ! (in)
-          Dz, Lift, IntrpMat_VPOrdM1,                     & ! (in)
-          GnnM_z, G13_z, G23_z, GsqrtV_z,                 & ! (in)
-          impl_fac, dt,                                   & ! (in) 
-          lmesh, elem, nz, vmapM, vmapP,                  & ! (in)
-          b1D_uv(:,:,:,:,:)                               ) ! (out)
-        
-        call PROF_rapend( 'hevi_cal_vi_ax', 3)
-
-        do ke_xy=1, lmesh%NeX * lmesh%NeY
-          call PROF_rapstart( 'hevi_cal_vi_matbnd', 3)
-
-          call vi_construct_matbnd_uv( PmatBnd_uv(:,:,:),              & ! (out)
-            kl_uv, ku_uv, nz_1D_uv,                                    & ! (in)
-            PROG_VARS(:,:,:,ke_xy),                                    & ! (in)
-            DENS_hyd_z(:,:,ke_xy), PRES_hyd_z(:,:,ke_xy),              & ! (in)
-            G13_z(:,:,ke_xy), G23_z(:,:,ke_xy), GsqrtV_z(:,:,ke_xy),   & ! (in)
-            alph(:,:,ke_xy),                                           & ! (in)
-            Rtot_z(:,:,ke_xy), CPtot_ov_CVtot(:,:,ke_xy),              & ! (in)
-            Dz, Lift, IntrpMat_VPOrdM1,                                & ! (in)
-            impl_fac, dt,                                              & ! (in)
-            lmesh, elem, nz(:,:,ke_xy), vmapM, vmapP, ke_xy, 1         ) ! (in)
-
-          call PROF_rapend( 'hevi_cal_vi_matbnd', 3)
-          
-          call PROF_rapstart( 'hevi_cal_vi_lin', 3)
-          !$omp parallel private(ij, v, ke_z, info_uv, ColMask)
-          !$omp do
-          do ij=1, elem%Nnode_h1D**2
-            call linalgebra_SolveLinEq_BndMat( PmatBnd_uv(:,:,ij), b1D_uv(:,:,:,ij,ke_xy), ipiv_uv(:,ij), nz_1D_uv, kl_uv, ku_uv, 2, VI_use_lapack_flag )
-
-            ColMask(:) = elem%Colmask(:,ij)
-            do ke_z=1, lmesh%NeZ
-              PROG_VARS(ColMask(:),ke_z,MOMX_VID,ke_xy) = PROG_VARS(Colmask(:),ke_z,MOMX_VID,ke_xy) + b1D_uv(:,ke_z,1,ij,ke_xy)
-              PROG_VARS(ColMask(:),ke_z,MOMY_VID,ke_xy) = PROG_VARS(Colmask(:),ke_z,MOMY_VID,ke_xy) + b1D_uv(:,ke_z,2,ij,ke_xy)
-            end do
-          end do ! for ij
-          !$omp end do
-          !$omp end parallel
-          call PROF_rapend( 'hevi_cal_vi_lin', 3)
-
-        end do ! for ke_xy
-        
-        call PROF_rapstart( 'hevi_cal_vi_ax', 3)
-        call vi_eval_Ax( &
-          DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                             & ! (out, dummy) 
-          alph(:,:,:),                                                          & ! (in)
-          PROG_VARS, PROG_VARS0,                                                & ! (in)
-          DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,                                  & ! (in)
-          DENS_hyd_z, PRES_hyd_z,                                               & ! (in)
-          Rtot_z, CPtot_ov_CVtot,                                               & ! (in)
-          Dz, Lift, IntrpMat_VPOrdM1,                                           & ! (in)
-          GnnM_z, G13_z, G23_z, GsqrtV_z,                                       & ! (in)
-          impl_fac, dt,                                                         & ! (in) 
-          lmesh, elem, nz, vmapM, vmapP,                                        & ! (in)
-          b1D(:,:,:,:,:)                                                        ) ! (out)
-        call PROF_rapend( 'hevi_cal_vi_ax', 3)
-
-        do ke_xy=1, lmesh%NeX * lmesh%NeY
-          call PROF_rapstart( 'hevi_cal_vi_matbnd', 3)
-          call vi_construct_matbnd( PmatBnd(:,:,:),                    & ! (out)
-            kl, ku, nz_1D,                                             & ! (in)
-            PROG_VARS(:,:,:,ke_xy),                                    & ! (in)
-            DENS_hyd_z(:,:,ke_xy), PRES_hyd_z(:,:,ke_xy),              & ! (in)
-            G13_z(:,:,ke_xy), G23_z(:,:,ke_xy), GsqrtV_z(:,:,ke_xy),   & ! (in)
-            alph(:,:,ke_xy),                                           & ! (in)
-            Rtot_z(:,:,ke_xy), CPtot_ov_CVtot(:,:,ke_xy),              & ! (in)
-            Dz, Lift, IntrpMat_VPOrdM1,                                & ! (in)
-            impl_fac, dt,                                              & ! (in)
-            lmesh, elem, nz(:,:,ke_xy), vmapM, vmapP, ke_xy, 1         ) ! (in)
-
-          call PROF_rapend( 'hevi_cal_vi_matbnd', 3)
-          
-          call PROF_rapstart( 'hevi_cal_vi_lin', 3)
-          !$omp parallel private(ij, v, ke_z, info, ColMask)
-          !$omp do
-          do ij=1, elem%Nnode_h1D**2
-            call linalgebra_SolveLinEq_BndMat( PmatBnd(:,:,ij), b1D(:,:,:,ij,ke_xy), ipiv(:,ij), nz_1D, kl, ku, 1, VI_use_lapack_flag )
-            ColMask(:) = elem%Colmask(:,ij)
-            do ke_z=1, lmesh%NeZ
-              PROG_VARS(ColMask(:),ke_z,DENS_VID,ke_xy) = PROG_VARS(Colmask(:),ke_z,DENS_VID,ke_xy) + b1D(1,:,ke_z,ij,ke_xy)
-              PROG_VARS(ColMask(:),ke_z,MOMZ_VID,ke_xy) = PROG_VARS(Colmask(:),ke_z,MOMZ_VID,ke_xy) + b1D(2,:,ke_z,ij,ke_xy)
-              PROG_VARS(ColMask(:),ke_z,RHOT_VID,ke_xy) = PROG_VARS(Colmask(:),ke_z,RHOT_VID,ke_xy) + b1D(3,:,ke_z,ij,ke_xy)
-            end do
-          end do ! for ij
-         !$omp end do
-         !$omp end parallel          
-        call PROF_rapend( 'hevi_cal_vi_lin', 3)
-
-        end do ! for ke_xy
-      end do ! itr nlin
-
-      call PROF_rapend( 'hevi_cal_vi_itr', 3)
-    end if
-
-
-    call PROF_rapstart( 'hevi_cal_vi_retrun_var', 3)
-    if ( abs(impl_fac) > 0.0_RP) then
-      !$omp parallel do collapse(2) private(ke_xy, ke_z, ke)
-      do ke_xy=1, lmesh%NeX * lmesh%NeY
-      do ke_z=1, lmesh%NeZ
-        ke = ke_xy + (ke_z-1)*lmesh%NeX*lmesh%NeY
-        DENS_dt(:,ke) = ( PROG_VARS(:,ke_z,DENS_VID,ke_xy) - DDENS_(:,ke) ) / impl_fac
-        MOMX_dt(:,ke) = ( PROG_VARS(:,ke_z,MOMX_VID,ke_xy) - MOMX_ (:,ke) ) / impl_fac
-        MOMY_dt(:,ke) = ( PROG_VARS(:,ke_z,MOMY_VID,ke_xy) - MOMY_ (:,ke) ) / impl_fac
-        MOMZ_dt(:,ke) = ( PROG_VARS(:,ke_z,MOMZ_VID,ke_xy) - MOMZ_ (:,ke) ) / impl_fac
-        RHOT_dt(:,ke) = ( PROG_VARS(:,ke_z,RHOT_VID,ke_xy) - DRHOT_(:,ke) ) / impl_fac
-      end do
-      end do
-    else
-      call vi_eval_Ax_uv( & 
-        MOMX_dt(:,:), MOMY_dt(:,:),                                           & ! (out) 
-        alph(:,:,:),                                                          & ! (out, dummy)
-        PROG_VARS, PROG_VARS0,                                                & ! (in)
-        DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,                                  & ! (in)
-        DENS_hyd_z, PRES_hyd_z,                                               & ! (in)
-        Rtot_z, CPtot_ov_CVtot,                                               & ! (in)
-        Dz, Lift, IntrpMat_VPOrdM1,                                           & ! (in)
-        GnnM_z, G13_z, G23_z, GsqrtV_z,                                       & ! (in)
-        impl_fac, dt,                                                         & ! (in) 
-        lmesh, elem, nz, vmapM, vmapP                                         ) ! (in)
-
-      call vi_eval_Ax( & 
-        DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:), & ! (out) 
-        alph(:,:,:),                                                          & ! (in, dummy)
-        PROG_VARS, PROG_VARS0,                                                & ! (in)
-        DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,                                  & ! (in)
-        DENS_hyd_z, PRES_hyd_z,                                               & ! (in)
-        Rtot_z, CPtot_ov_CVtot,                                               & ! (in)
-        Dz, Lift, IntrpMat_VPOrdM1,                                           & ! (in)
-        GnnM_z, G13_z, G23_z, GsqrtV_z,                                       & ! (in)
-        impl_fac, dt,                                                         & ! (in) 
-        lmesh, elem, nz, vmapM, vmapP                                         ) ! (in)
-    end if
-    call PROF_rapend( 'hevi_cal_vi_retrun_var', 3)
-
-    return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_asis
-
-
+  !> Calculate tendencies with vertical implicit contribution for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL  
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi( &
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,             & ! (out)
-    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DENS_hyd, PRES_hyd, & ! (in)
+    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DENS_hyd, PRES_hyd, THERM_hyd, & ! (in)
     DDENS0_, MOMX0_, MOMY0_, MOMZ0_, DRHOT0_,                & ! (in)
     Rtot, CVtot, CPtot,                                      & ! (in)
     element3D_operation, Dz, Lift,                           & ! (in)
+    vi_store,                                                & ! (inout)
     impl_fac, dt,                                            & ! (in)
     lmesh, elem, lmesh2D, elem2D                             ) ! (in)
 
@@ -804,6 +339,7 @@ contains
     real(RP), intent(in)  :: DRHOT_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DDENS0_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMX0_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMY0_(elem%Np,lmesh%NeA)
@@ -814,27 +350,25 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     class(ElementOperationBase3D), intent(in) :: element3D_operation
     class(SparseMat), intent(in) :: Dz, Lift
+    class(AtmDynDGM_HEVI_vi_store), intent(inout), target :: vi_store
     real(RP), intent(in) :: impl_fac
     real(RP), intent(in) :: dt
 
-    real(RP) :: PROG_VARS (elem%Np,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
-    real(RP) :: PROG_VARS0(elem%Np,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
-    real(RP) :: alph(elem%NfpTot,lmesh%Ne)
-    real(RP) :: GsqrtV(elem%Np,lmesh%Ne)
+    real(RP) :: PROG_VARS(elem%Np,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
+    real(RP), pointer, contiguous :: alph(:,:)  ! penalty coefficient of the vertical flux (in the store)
 
-    integer :: vmapM(elem%NfpTot,lmesh%Ne)
-    integer :: vmapP(elem%NfpTot,lmesh%Ne)
-    integer :: ke_xy, ke_z, ke, ke2d
-    integer :: p
+    type(vi_geom_lc), pointer :: geom
+    real(RP), pointer, contiguous :: GsqrtV(:,:)
+    integer, pointer, contiguous :: vmapM(:,:)
+    integer, pointer, contiguous :: vmapP(:,:)
+    type(vi_step_store_lc), pointer :: store
+    integer :: ke_xy, ke_z, ke
     integer :: itr_nlin
-    integer :: ij, i, j, im, jm
-    logical :: is_converged
+    integer :: im, jm
 
     real(RP), allocatable :: b_uv(:,:,:,:)
     real(RP), allocatable :: b   (:,:,:)
 
-    real(RP) :: DENS(elem%Np,lmesh%Ne)
-    real(RP) :: W(elem%Np,lmesh%Ne)
     real(RP) :: WT(elem%Np,lmesh%Ne)
     real(RP) :: POT(elem%Np,lmesh%Ne)
     real(RP) :: DPDRHOT(elem%Np,lmesh%Ne)
@@ -842,34 +376,34 @@ contains
 
     call PROF_rapstart( 'hevi_cal_vi_prep', 3)
 
-    call lmesh%GetVmapZ3D( vmapM, vmapP ) ! (out)
+    ! vmapM, vmapP and GsqrtV do not depend on time: computed at the first call only
+    geom => get_vi_geom( vi_store, lmesh, elem )
+    vmapM  => geom%vmapM
+    vmapP  => geom%vmapP
+    GsqrtV => geom%GsqrtV
+
+    ! quantities stored within a step for the reuse in the later calls (if VI_reuse_lu_flag)
+    store => vi_store%Get_store_lc( lmesh%lcdomID )
+    alph  => store%alph%alph  ! computed (or reused) in vi_eval_Ax_uv
+
     call atm_dyn_dgm_hevi_common_linalgebra_get_param( im, jm, & ! (out)
       elem%Nnode_h1D ) ! (in)
     
     !-
-    !$omp parallel private( ke_xy, ke_z, ke, ke2D, p )
-    !$omp do collapse(2)
+    ! Note: PROG_VARS is q^n until the first update in vi_solve_uv. The values of q^n
+    ! (PROG_VARS0 in vi_eval_Ax_uv) are used before the update, so that PROG_VARS is
+    ! passed for them (no copy of q^n is made).
+    !$omp parallel do collapse(2) private( ke_xy, ke_z, ke )
     do ke_z =1, lmesh%NeZ
     do ke_xy=1, lmesh%NeX * lmesh%NeY
       ke = ke_xy + (ke_z-1)*lmesh%NeX*lmesh%NeY
-      ke2D = lmesh%EMap3Dto2D(ke)
-
       PROG_VARS(:,ke_xy,ke_z,DENS_VID) = DDENS0_(:,ke)
       PROG_VARS(:,ke_xy,ke_z,MOMX_VID) = MOMX0_ (:,ke)
       PROG_VARS(:,ke_xy,ke_z,MOMY_VID) = MOMY0_ (:,ke)
       PROG_VARS(:,ke_xy,ke_z,MOMZ_VID) = MOMZ0_ (:,ke)
       PROG_VARS(:,ke_xy,ke_z,RHOT_VID) = DRHOT0_(:,ke)
-
-      do p=1, elem%Np
-        GsqrtV(p,ke)  = lmesh%Gsqrt(p,ke) / lmesh%GsqrtH(elem%IndexH2Dto3D(p),ke2D)
-      end do
     end do
     end do
-    !$omp end do
-    !$omp workshare
-    PROG_VARS0 (:,:,:,:) = PROG_VARS(:,:,:,:)
-    !$omp end workshare
-    !$omp end parallel
     call PROF_rapend( 'hevi_cal_vi_prep', 3)
 
     !--
@@ -884,44 +418,39 @@ contains
       ! dG/dq^n+1 del[q] = - G(q^n*)
       do itr_nlin = 1, 1
         call PROF_rapstart( 'hevi_cal_vi_ax_uv', 3)
-        call vi_eval_Ax_uv( &
-          MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
-          PROG_VARS, PROG_VARS0,                        & ! (in)
-          DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,          & ! (in)
-          DENS_hyd, PRES_hyd,                           & ! (in)
-          Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
-          impl_fac, dt,                                 & ! (in) 
-          lmesh, elem, vmapM, vmapP,                    & ! (in)
-          element3D_operation,                          & ! (in)
-          im, jm,                                       & ! (in)
-          b_uv                                          ) ! (out)
+        call vi_eval_Ax_uv( MOMX_dt, MOMY_dt,             & ! (out)
+          PROG_VARS, PROG_VARS, MOMX_, MOMY_,             & ! (in)
+          DENS_hyd, THERM_hyd,                            & ! (in)
+          Rtot, CPtot, CVtot, GsqrtV,                     & ! (in)
+          impl_fac, store%alph,                           & ! (in), (inout)
+          lmesh, elem, vmapM, vmapP, element3D_operation, & ! (in)
+          im, jm,                                         & ! (in)
+          b_uv                                            ) ! (out)
         call PROF_rapend( 'hevi_cal_vi_ax_uv', 3)
 
-        call vi_solve_uv( PROG_VARS,        & ! (inout)
-          b_uv, alph,                       & ! (in)
-          GsqrtV,                           & ! (in)
-          impl_fac, dt,                     & ! (in)
-          vmapM, vmapP, lmesh, elem, im, jm ) ! (in)
+        call vi_solve_uv( PROG_VARS,    & ! (inout)
+          b_uv, alph, GsqrtV,           & ! (in)
+          impl_fac, store%uv,           & ! (in), (inout)
+          lmesh, elem, im, jm           ) ! (in)
 
         !----
 
         call PROF_rapstart( 'hevi_cal_vi_ax', 3)
-        call vi_eval_Ax( &
-          DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out) 
-          alph(:,:),                                                   & ! (in)
-          PROG_VARS, PROG_VARS0, DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,  & ! (in)
-          DENS_hyd, PRES_hyd, Rtot, CPtot, CVtot, GsqrtV,              & ! (in)
-          impl_fac, dt, lmesh, elem, vmapM, vmapP,                     & ! (in)
-          element3D_operation,                                         & ! (in)
+        ! If the stored LU factors are used in vi_solve, the matrix inputs are not needed
+        call vi_eval_Ax( DENS_dt, MOMZ_dt, RHOT_dt,                    & ! (out) 
+          alph, PROG_VARS, DDENS_, MOMZ_, DRHOT_,                      & ! (in)
+          DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
+          impl_fac, lmesh, elem, vmapM, vmapP, element3D_operation,    & ! (in)
           im, jm,                                                      & ! (in)
-          b, DENS, W, WT, POT, DPDRHOT                                 ) ! (out)
+          b, WT, POT, DPDRHOT,                                         & ! (out)
+          cal_mat=.not. store%var3%reusable( impl_fac )                ) ! (in)
         call PROF_rapend( 'hevi_cal_vi_ax', 3)
 
         call vi_solve( PROG_VARS,                                      & ! (inout)
-          b, DENS, W, WT, POT, DPDRHOT, alph,                          & ! (in)
+          b, WT, POT, DPDRHOT, alph,                                   & ! (in)
           GsqrtV, IntrpMat_VPOrdM1,                                    & ! (in)
-          impl_fac, dt,                                                & ! (in)
-          vmapM, vmapP, lmesh, elem, im, jm                            ) ! (in)
+          impl_fac, store%var3,                                        & ! (in), (inout)
+          lmesh, elem, im, jm                                          ) ! (in)
       end do ! itr nlin
 
       call PROF_rapend( 'hevi_cal_vi_itr', 3)
@@ -941,27 +470,51 @@ contains
       end do
       end do
     else
-      call vi_eval_Ax_uv( &
-        MOMX_dt(:,:), MOMY_dt(:,:), alph(:,:),        & ! (out)
-        PROG_VARS, PROG_VARS0,                        & ! (in)
-        DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,          & ! (in)
-        DENS_hyd, PRES_hyd,                           & ! (in)
+      call vi_eval_Ax_uv( MOMX_dt, MOMY_dt,           & ! (out)
+        PROG_VARS, PROG_VARS, MOMX_, MOMY_,           & ! (in)
+        DENS_hyd, THERM_hyd,                          & ! (in)
         Rtot, CPtot, CVtot, GsqrtV,                   & ! (in)
-        impl_fac, dt,                                 & ! (in) 
+        impl_fac, store%alph,                         & ! (in), (inout)
         lmesh, elem, vmapM, vmapP,                    & ! (in)
         element3D_operation, im, jm                   ) ! (in)
 
-      call vi_eval_Ax( &
-        DENS_dt(:,:), MOMZ_dt(:,:), RHOT_dt(:,:),                    & ! (out, dummy) 
-        alph(:,:),                                                   & ! (in)
-        PROG_VARS, PROG_VARS0, DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,  & ! (in)
-        DENS_hyd, PRES_hyd, Rtot, CPtot, CVtot, GsqrtV,              & ! (in)
-        impl_fac, dt, lmesh, elem, vmapM, vmapP,                     & ! (in)
+      call vi_eval_Ax( DENS_dt, MOMZ_dt, RHOT_dt,                    & ! (out, dummy) 
+        alph, PROG_VARS, DDENS_, MOMZ_, DRHOT_,                      & ! (in)
+        DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot, GsqrtV,   & ! (in)
+        impl_fac, lmesh, elem, vmapM, vmapP,                         & ! (in)
         element3D_operation, im, jm                                  ) ! (in)
     end if
     call PROF_rapend( 'hevi_cal_vi_retrun_var', 3)
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi  
+
+  !> Calculate time-independent geometric quantities GsqrtV for cal_vi of the local mesh lmesh
+  !! The arrays and vmapM, vmapP are set in vi_store%Init. 
+  !! GsqrtV is computed here at the first call, after the metrics of the mesh are set.
+  function get_vi_geom( vi_store, lmesh, elem ) result(geom)
+    implicit none
+    class(AtmDynDGM_HEVI_vi_store), intent(inout), target :: vi_store
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    type(vi_geom_lc), pointer :: geom
+
+    integer :: ke, ke2D, p
+    !-----------------------------------------------------------------
+
+    geom => vi_store%Get_geom_lc( lmesh%lcdomID )
+
+    if ( .not. geom%initialized ) then
+      !$omp parallel do private( ke, ke2D, p )
+      do ke=lmesh%NeS, lmesh%NeE
+        ke2D = lmesh%EMap3Dto2D(ke)
+        do p=1, elem%Np
+          geom%GsqrtV(p,ke) = lmesh%Gsqrt(p,ke) / lmesh%GsqrtH(elem%IndexH2Dto3D(p),ke2D)
+        end do
+      end do
+      geom%initialized = .true.
+    end if
+    return
+  end function get_vi_geom
 
 end module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi

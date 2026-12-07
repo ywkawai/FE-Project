@@ -51,11 +51,9 @@ For more animations, see the [FE-project gallery](https://www.youtube.com/channe
 - Poisson equation in a cubic domain with a multigrid method
 - Poisson equation in a cubed-sphere domain with a multigrid method
 
-## Building the FE library
+## Building the FE library and models
 See [INSTALL.md](INSTALL.md).
 
-GPU execution with OpenACC is available for selected programs and components (experimental).
-Build settings and job script templates for the GPU nodes of Miyabi (Miyabi-G) are provided in [sysdep/](sysdep/).
 
 ## Contributors
 - Yuta Kawai
