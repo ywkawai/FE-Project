@@ -30,6 +30,7 @@ module scale_atm_dyn_dgm_hevi_common_linalgebra
   !
   !++ Public procedures
   !
+  public :: atm_dyn_dgm_hevi_common_linalgebra_is_supported
   public :: atm_dyn_dgm_hevi_common_linalgebra_get_param
   public :: atm_dyn_dgm_hevi_common_linalgebra_solve_uv
   public :: atm_dyn_dgm_hevi_common_linalgebra_solve_var3
@@ -74,6 +75,16 @@ module scale_atm_dyn_dgm_hevi_common_linalgebra
   integer    :: diag_veclen      = 0
 
 contains
+  !> Whether the kernels of this module support the element with Nnode_h1D (see get_param)
+  function atm_dyn_dgm_hevi_common_linalgebra_is_supported( Nnode_h1D ) result(flag)
+    implicit none
+    integer, intent(in) :: Nnode_h1D
+    logical :: flag
+    !-----------------------------------------------------------
+    flag = ( Nnode_h1D >= 2 .and. Nnode_h1D <= 16 )
+    return
+  end function atm_dyn_dgm_hevi_common_linalgebra_is_supported
+
 !OCL SERIAL
   subroutine atm_dyn_dgm_hevi_common_linalgebra_get_param( im, jm, Nnode_h1D )
     implicit none
@@ -112,6 +123,9 @@ contains
       im = 15
     case( 16 )
       im = 16
+    case default
+      LOG_ERROR("atm_dyn_dgm_hevi_common_linalgebra_get_param",*) 'Unsupported Nnode_h1D: ', Nnode_h1D
+      call PRC_abort
     end select
     jm = Nnode_h1D**2/im
 

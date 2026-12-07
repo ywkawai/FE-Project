@@ -130,6 +130,7 @@ module scale_atm_dyn_dgm_hevi_vi_store
 contains
   subroutine AtmDynDGM_HEVI_vi_store_Init( this, mesh )
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
+      linkernel_is_supported => atm_dyn_dgm_hevi_common_linalgebra_is_supported,   &
       linkernel_get_param => atm_dyn_dgm_hevi_common_linalgebra_get_param,         &
       linkernel_use_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_use_block_var3, &
       linkernel_use_block_uv => atm_dyn_dgm_hevi_common_linalgebra_use_block_uv
@@ -174,15 +175,23 @@ contains
     endif
     LOG_NML(PARAM_ATMOS_DYN_HEVI_VI_SOLVER)
 
-    ! The LU factors are kept only by the kernels supporting it
-    call linkernel_get_param( im, jm, mesh%refElem3D%Nnode_h1D )
-    reuse_var3 = VI_reuse_lu_flag .and. linkernel_use_block_var3( mesh%refElem3D%Nnode_v, im )
-    reuse_uv   = VI_reuse_lu_flag .and. linkernel_use_block_uv( mesh%refElem3D%Nnode_v, im )
-    if ( VI_reuse_lu_flag .and. .not. reuse_var3 ) then
-      LOG_WARN("AtmDynDGM_HEVI_vi_store_Init",*) 'LU factors of var3: not reused (unsupported kernel)'
-    end if
-    if ( VI_reuse_lu_flag .and. .not. reuse_uv ) then
-      LOG_WARN("AtmDynDGM_HEVI_vi_store_Init",*) 'LU factors of uv: not reused (unsupported kernel)'
+    ! The LU factors are kept only by the kernels supporting it. The kernel parameters are
+    ! looked up only if the reuse is requested and the element is supported by the kernels
+    ! (this store is also used by the HEVI solvers without the kernels, e.g., ETOT).
+    reuse_var3 = .false.
+    reuse_uv   = .false.
+    if ( VI_reuse_lu_flag ) then
+      if ( linkernel_is_supported( mesh%refElem3D%Nnode_h1D ) ) then
+        call linkernel_get_param( im, jm, mesh%refElem3D%Nnode_h1D )
+        reuse_var3 = linkernel_use_block_var3( mesh%refElem3D%Nnode_v, im )
+        reuse_uv   = linkernel_use_block_uv( mesh%refElem3D%Nnode_v, im )
+      end if
+      if ( .not. reuse_var3 ) then
+        LOG_WARN("AtmDynDGM_HEVI_vi_store_Init",*) 'LU factors of var3: not reused (unsupported kernel)'
+      end if
+      if ( .not. reuse_uv ) then
+        LOG_WARN("AtmDynDGM_HEVI_vi_store_Init",*) 'LU factors of uv: not reused (unsupported kernel)'
+      end if
     end if
 
     allocate( this%step_store_list(mesh%LOCAL_MESH_NUM) )
