@@ -15,7 +15,7 @@
 !!      One store of each kind is kept for each local mesh (indexed by lcdomID); the lists
 !!      are allocated at the initialization (Init).
 !!      Whether the quantities are reused within a step is set by VI_reuse_lu_flag in the
-!!      namelist PARAM_ATMOS_DYN_HEVI_VI_SOLVER (read in Init). The LU factors are reused only
+!!      namelist PARAM_ATMOS_DYN_HEVI_VI_SOLVER (read in Init; default: .true.). The LU factors are reused only
 !!      with the kernels supporting it (atm_dyn_dgm_hevi_common_linalgebra_use_block_var3/uv).
 !!
 !! @author Yuta Kawai, Team SCALE
@@ -153,7 +153,7 @@ contains
     !! is also computed only once per step (atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv).
     !! Used only with the fused solver (atm_dyn_dgm_hevi_common_linalgebra_use_block_var3)
     !! and the specialized uv kernel (atm_dyn_dgm_hevi_common_linalgebra_use_block_uv).
-    logical :: VI_reuse_lu_flag = .false.
+    logical :: VI_reuse_lu_flag = .true.
 
     namelist / PARAM_ATMOS_DYN_HEVI_VI_SOLVER / &
       VI_reuse_lu_flag
