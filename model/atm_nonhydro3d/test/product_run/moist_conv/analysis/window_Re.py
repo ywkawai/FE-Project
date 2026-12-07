@@ -26,11 +26,11 @@ Step 2 (fast): split the time axis into consecutive windows of ``--window`` days
 The R_e of each window is the mean of the (2,0) and (0,2) modes (they are taken in the
 same window, so their correlation is included in SE); the modes are also given separately.
 
-Usage (in Eh8Ez4P7/analysis/)::
+Usage (in moist_conv/<EXP>/analysis/, e.g. Eh8Ez4P7/analysis/)::
 
-    python3 window_Re.py ../asis ../PostPR2p7                  # -> window_Re.txt / .json
-    python3 window_Re.py ../asis ../PostPR2p7 --window 30 60   # several window lengths
-    python3 window_Re.py ../asis --recompute                   # re-read the history
+    python3 ../../analysis/window_Re.py ../asis ../PostPR2p7                  # -> window_Re.txt / .json
+    python3 ../../analysis/window_Re.py ../asis ../PostPR2p7 --window 30 60   # several window lengths
+    python3 ../../analysis/window_Re.py ../asis --recompute                   # re-read the history
 """
 from __future__ import annotations
 
@@ -44,8 +44,7 @@ import time
 import numpy as np
 import xarray as xr
 
-HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+import mc_paths as MCP  # noqa: E402  (puts lib/ on sys.path; WORK = moist_conv/<EXP>/analysis)
 import make_report as mr  # noqa: E402  (LIB path, VARIABLES, LAYERS, constants)
 from analysis import io_common as io  # noqa: E402
 from analysis import DG_common as dgc  # noqa: E402
@@ -181,19 +180,25 @@ def main(argv=None):
     p.add_argument("--window", type=float, nargs="+", default=[30.0], help="window lengths [day]")
     p.add_argument("--tslice", type=mr.parse_tslice, default=slice(1, None))
     p.add_argument("--recompute", action="store_true", help="re-read the history even if coeffs_<case>.nc exists")
-    p.add_argument("-o", "--output", default="window_Re", help="basename of the .txt / .json output")
+    p.add_argument("--tsub", type=mr.parse_tslice, default=None,
+                   help="time index slice of the coefficient series (after --tslice / the cached coeffs_<case>.nc), "
+                        "e.g. :133 to compare with a shorter case over the same period")
+    p.add_argument("-o", "--output", default="window_Re", help="basename of the .txt / .json output (in window_Re/)")
     args = p.parse_args(argv)
 
     results, lines = {}, []
     for cdir in args.cases:
         case = os.path.basename(os.path.normpath(cdir))
-        nc = HERE / f"coeffs_{case}.nc"
+        nc = MCP.coeffs_nc(case)
+        nc.parent.mkdir(exist_ok=True)
         if nc.exists() and not args.recompute:
             print(f"{case}: reading {nc.name}", flush=True)
             ds = xr.open_dataset(nc).load()
         else:
             print(f"{case}: extracting coefficients from the history", flush=True)
             ds = extract_coeffs(cdir, args.tslice, nc)
+        if args.tsub is not None:
+            ds = ds.isel(time=args.tsub)
         days = _days(ds["time"])
         results[case] = {"period": [str(ds["time"].values[0]), str(ds["time"].values[-1])],
                          "nsamples": int(ds.sizes["time"]), "vars": {}}
@@ -218,8 +223,8 @@ def main(argv=None):
             ""]
     txt = "\n".join(head + lines)
     print(txt)
-    (HERE / f"{args.output}.txt").write_text(txt + "\n")
-    with open(HERE / f"{args.output}.json", "w") as f:
+    (MCP.out("window_Re") / f"{args.output}.txt").write_text(txt + "\n")
+    with open(MCP.out("window_Re") / f"{args.output}.json", "w") as f:
         json.dump(results, f, indent=1)
 
 
