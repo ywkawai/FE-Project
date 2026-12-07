@@ -398,6 +398,7 @@ contains
     real(RP) :: grad_normal
     !-----------------------------------------------
 
+    !$omp parallel do private(i_, iM, iP, grad_normal)
     do i=1, elem%NfpTot*lmesh%Ne
       iP = vmapP(i)
       i_ = iP - elem%Np*lmesh%NeE
@@ -470,6 +471,7 @@ contains
     real(RP) :: grad_normal
     !-----------------------------------------------
 
+    !$omp parallel do private(i_, iM, iP, grad_normal)
     do i=1, elem%NfpTot*lmesh%Ne
       iP = vmapP(i)
       i_ = iP - elem%Np*lmesh%NeE

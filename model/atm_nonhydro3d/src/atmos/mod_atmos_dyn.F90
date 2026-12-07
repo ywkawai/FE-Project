@@ -344,8 +344,9 @@ contains
       call PROF_rapstart( 'ATM_DYN_numfilter', 2)
       call this%numdiff%Apply( prgvars_list, &
         auxvars_list, this%dyncore_driver%boundary_cond, &
-        model_mesh%DOptrMat(1), model_mesh%DOptrMat(2), model_mesh%DOptrMat(3),    & ! (in)
-        model_mesh%LiftOptrMat, mesh3D                                             ) ! (in)
+        model_mesh%element3D_operation, mesh3D,                                    & ! (in)
+        TRC_VARS=trcvars_list,                                                   & ! (inout)
+        is_therm_rhot=this%dyncore_driver%Is_THERMVAR_RHOT()                       ) ! (in)
       call PROF_rapend( 'ATM_DYN_numfilter', 2)
     end if
 
