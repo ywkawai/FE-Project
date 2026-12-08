@@ -66,7 +66,6 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
   use scale_atm_dyn_dgm_nonhydro3d_rhot_heve, only: &
     atm_dyn_dgm_nonhydro3d_rhot_heve_Init,          &
     atm_dyn_dgm_nonhydro3d_rhot_heve_Final,         &
-    atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_asis, &
     atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend,      &
     atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_cco
   use scale_atm_dyn_dgm_nonhydro3d_rhot_heve_gpu, only: &
@@ -437,12 +436,6 @@ contains
       this%cal_vi => null()
       this%dynsolver_final => atm_dyn_dgm_none_Final
     !-- HEVE ------------------
-    case("NONHYDRO3D_HEVE_ASIS", "NONHYDRO3D_RHOT_HEVE_ASIS")
-      this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVE
-      call atm_dyn_dgm_nonhydro3d_rhot_heve_Init( mesh3D )
-      this%cal_tend_ex => atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_asis
-      this%cal_vi => null()
-      this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_heve_Final
     case("NONHYDRO3D_HEVE", "NONHYDRO3D_RHOT_HEVE")
       this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVE
       call atm_dyn_dgm_nonhydro3d_rhot_heve_Init( mesh3D )
