@@ -72,11 +72,14 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_heve
 
 contains
   subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_Init( mesh )
+    use scale_atm_dyn_dgm_nonhydro3d_rhot_heve_numflux, only: &
+      atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_check_facenormal
     implicit none
     class(MeshBase3D), intent(in) :: mesh
     !--------------------------------------------
 
     call atm_dyn_dgm_nonhydro3d_common_Init( mesh )
+    call atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_check_facenormal( mesh )
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_Init
 
