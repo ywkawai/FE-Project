@@ -201,6 +201,7 @@ contains
     this%bufsize_per_field = bufsize_per_field
 
     this%use_vmap_wide_flag = use_vmap_wide_flag
+    this%call_wait_flag_sub_get = .false.
     !$acc update device(this%sfield_num, this%hvfield_num, this%htensorfield_num, this%field_num_tot, this%nfaces_comm, this%bufsize_per_field)
     !$acc update device(this%use_vmap_wide_flag)
     !$acc enter data attach(this%mesh)
@@ -549,11 +550,11 @@ contains
         var_id = varid_s + i - 1
 
         if (dim==1) then
-          call set_bounddata( field_list(var_id)%field1d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
+          call set_bounddata( field_list(i)%field1d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
         else if (dim==2) then
-          call set_bounddata( field_list(var_id)%field2d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
+          call set_bounddata( field_list(i)%field2d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
         else if (dim==3) then
-          call set_bounddata( field_list(var_id)%field3d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
+          call set_bounddata( field_list(i)%field3d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
         end if
       end do ! end loop for face
       end do

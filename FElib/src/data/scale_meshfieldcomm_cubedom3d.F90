@@ -22,11 +22,6 @@ module scale_meshfieldcomm_cubedom3d
   use scale_meshfieldcomm_base, only: &
     MeshFieldCommBase,                               &
     MeshFieldCommBase_Init, MeshFieldCommBase_Final, &
-    MeshFieldCommBase_extract_bounddata,             &
-    MeshFieldCommBase_extract_bounddata_2,           &
-    MeshFieldCommBase_extract_bounddata_3,           &
-    MeshFieldCommBase_set_bounddata,                 &
-    MeshFieldCommBase_set_bounddata_3,               &
     MeshFieldContainer
   use scale_localmesh_3d, only: Localmesh3d
   use scale_prof
@@ -62,7 +57,6 @@ module scale_meshfieldcomm_cubedom3d
   !
   !++ Private procedure
   !
-  private :: push_localsendbuf
 
   !-----------------------------------------------------------------------------
   !
@@ -166,73 +160,98 @@ contains
     return
   end subroutine MeshFieldCommCubeDom3D_Final
 
-!> Put field data into temporary buffers
+!> Put field data into the sending buffers
+!!
+!! Halo data are gathered directly into the sending buffer of each LocalMeshCommData object.
+!! Put, Exchange, and Get must be called in this order.
   subroutine MeshFieldCommCubeDom3D_put(this, field_list, varid_s)
+    use scale_prc, only: PRC_abort
     implicit none
     class(MeshFieldCommCubeDom3D), intent(inout) :: this
     type(MeshFieldContainer), intent(in) :: field_list(:)  !< Array of objects with 3D mesh field
     integer, intent(in) :: varid_s                         !< Start index with variables when field_list(1) is written to buffers for data communication
 
-    integer :: i, n
+    integer :: n, f, i
+    integer :: var_size
     type(Localmesh3d), pointer :: lcmesh
-    integer :: field_num
     !-----------------------------------------------------------------------------
 
-!    call PROF_rapstart( 'comm_put', 2)    
-!    call PROF_rapstart( 'meshfiled_comm_put', 3)
-    if ( this%use_vmap_wide_flag ) then
-      call MeshFieldCommBase_extract_bounddata_3( field_list, 3, varid_s, this%mesh3d%lcmesh_list, this%VMapB2, this%VMapB_size(1), & ! (in)
-        this%send_buf ) ! (out)
-    else    
-      call MeshFieldCommBase_extract_bounddata_2( &
-        field_list, 3, varid_s, this%mesh3d%lcmesh_list, size(this%mesh3d%lcmesh_list(1)%VMapB), & !(in)
-        this%send_buf ) ! (out)
+    if ( this%call_wait_flag_sub_get ) then
+      LOG_ERROR("MeshFieldCommCubeDom3D_put",*) "Get has not been called after the previous Exchange. Check!"
+      call PRC_abort
     end if
-!    call PROF_rapend( 'meshfiled_comm_put', 3)
+
+!    call PROF_rapstart( 'comm_put', 2)
+    do n=1, this%mesh3d%LOCAL_MESH_NUM
+      lcmesh => this%mesh3d%lcmesh_list(n)
+      var_size = lcmesh%refElem3D%Np * lcmesh%NeA
+
+      !$omp parallel do collapse(2) private(f, i)
+      !$acc parallel loop gang collapse(2) present(this, field_list, lcmesh) async(1)
+      do f=1, this%nfaces_comm
+      do i=1, size(field_list)
+        if ( this%use_vmap_wide_flag ) then
+          call gather_bounddata( this%commdata_list(f,n)%send_buf(:,varid_s+i-1),        & ! (out)
+            field_list(i)%field3d%local(n)%val, this%VMapB2(this%is_f(f,n):),            & ! (in)
+            this%commdata_list(f,n)%Nnode_LCMeshFace, var_size                           ) ! (in)
+        else
+          call gather_bounddata( this%commdata_list(f,n)%send_buf(:,varid_s+i-1),        & ! (out)
+            field_list(i)%field3d%local(n)%val, lcmesh%VMapB(this%is_f(f,n):),           & ! (in)
+            this%commdata_list(f,n)%Nnode_LCMeshFace, var_size                           ) ! (in)
+        end if
+      end do
+      end do
+    end do
+    !$acc wait(1)
 !    call PROF_rapend( 'comm_put', 2)
 
     return
+  contains
+!OCL SERIAL
+    subroutine gather_bounddata( buf, var, vmapB, Nnode, var_size_ )
+      implicit none
+      integer, intent(in) :: Nnode
+      integer, intent(in) :: var_size_
+      real(RP), intent(out) :: buf(Nnode)
+      real(RP), intent(in) :: var(var_size_)
+      integer, intent(in) :: vmapB(Nnode)
+
+      integer :: ii
+      !-----------------------------
+      !$acc routine vector
+
+      !$acc loop vector
+      do ii=1, Nnode
+        buf(ii) = var(vmapB(ii))
+      end do
+      return
+    end subroutine gather_bounddata
   end subroutine MeshFieldCommCubeDom3D_put
 
-!> Extract field data from temporary buffers
+!> Get field data from the receiving buffers
+!!
+!! The completion of the data communication started in Exchange is waited here, and
+!! halo data are copied directly from the receiving buffer of each LocalMeshCommData object into the fields.
   subroutine MeshFieldCommCubeDom3D_get(this, field_list, varid_s)
     use scale_meshfieldcomm_base, only: &
       MeshFieldCommBase_wait_core
+    use scale_prc, only: PRC_abort
     implicit none
     
     class(MeshFieldCommCubeDom3D), intent(inout) :: this
     type(MeshFieldContainer), intent(inout) :: field_list(:)  !< Array of objects with 3D mesh field
     integer, intent(in) :: varid_s                            !< Start index with variables when field_list(1) is written to buffers for data communication
-
-    integer :: i
-    integer :: n
-    type(Localmesh3d), pointer :: lcmesh
     !-----------------------------------------------------------------------------
-!    call PROF_rapstart( 'comm_get', 2)
 
-    if ( this%call_wait_flag_sub_get ) then
-      ! call PROF_rapstart( 'meshfiled_comm_wait_get', 2)
-      call MeshFieldCommBase_wait_core( this, this%commdata_list, &
-        field_list, 3, varid_s, this%mesh3d%lcmesh_list )
-      ! call PROF_rapend( 'meshfiled_comm_wait_get', 2)
-    else
-      ! call PROF_rapstart( 'meshfiled_comm_get', 2)
-      do i=1, size(field_list) 
-      do n=1, this%mesh3d%LOCAL_MESH_NUM
-        lcmesh => this%mesh3d%lcmesh_list(n)
-        if ( this%use_vmap_wide_flag ) then
-          call MeshFieldCommBase_set_bounddata_3( this%recv_buf(:,varid_s+i-1,n), lcmesh%refElem, lcmesh, & ! (in)
-            this%VMapB2, this%VMapB_size(1),                                                              & ! (in)          
-            field_list(i)%field3d%local(n)%val )                                                            !(out)
-        else
-          call MeshFieldCommBase_set_bounddata( this%recv_buf(:,varid_s+i-1,n), lcmesh%refElem, lcmesh, & !(in)
-            field_list(i)%field3d%local(n)%val )                                                          !(out)
-        end if
-      end do
-      end do
-      !$acc wait(1)
-      ! call PROF_rapend( 'meshfiled_comm_get', 2)
+    if ( .not. this%call_wait_flag_sub_get ) then
+      LOG_ERROR("MeshFieldCommCubeDom3D_get",*) "Exchange has not been called before Get. Check!"
+      call PRC_abort
     end if
+
+!    call PROF_rapstart( 'comm_get', 2)
+    call MeshFieldCommBase_wait_core( this, this%commdata_list, &
+      field_list, 3, varid_s, this%mesh3d%lcmesh_list )
+    this%call_wait_flag_sub_get = .false.
 !    call PROF_rapend( 'comm_get', 2)
 
     return
@@ -240,83 +259,31 @@ contains
 
 !> Exchange field data between neighboring MPI processes
 !!
-!! @param do_wait Flag whether MPI_waitall is called and move tmp data of LocalMeshCommData object to a recv buffer
+!! The data communication is only started here. Its completion is waited in Get, which must be called after Exchange.
+!!
+!! @param do_wait Not used (kept for the common interface). The completion of the data communication is always waited in Get.
 !OCL SERIAL
   subroutine MeshFieldCommCubeDom3D_exchange( this, do_wait )
     use scale_meshfieldcomm_base, only: &
-      MeshFieldCommBase_exchange_core,  &
-      LocalMeshCommData
-    use scale_prof
+      MeshFieldCommBase_exchange_core
+    use scale_prc, only: PRC_abort
     implicit none
   
     class(MeshFieldCommCubeDom3D), intent(inout), target :: this
     logical, intent(in), optional :: do_wait
-
-    integer :: n, f
-    type(LocalMesh3D), pointer :: lcmesh
-    type(LocalMeshCommData), pointer :: commdata
     !-----------------------------------------------------------------------------
-    
-!    call PROF_rapstart( 'comm_exchange_1', 2)
 
-!    call PROF_rapstart( 'meshfiled_comm_ex_push_buf', 3)
-    do n=1, this%mesh%LOCAL_MESH_NUM
-      lcmesh => this%mesh3d%lcmesh_list(n)
-      do f=1, this%nfaces_comm
-        commdata => this%commdata_list(f,n)
-        call push_localsendbuf( commdata%send_buf,                  &  ! (inout)
-          this%send_buf(:,:,n), commdata%s_faceID, this%is_f(f,n),  &  ! (in)
-          commdata%Nnode_LCMeshFace, this%bufsize_per_field,        &  ! (in)
-          this%field_num_tot, lcmesh, this%haloSize_h1D )              ! (in)
-      end do
-    end do
-    !$acc wait(1)
-!    call PROF_rapend( 'meshfiled_comm_ex_push_buf', 3)
-!    call PROF_rapend( 'comm_exchange_1', 2)
+    if ( this%call_wait_flag_sub_get ) then
+      LOG_ERROR("MeshFieldCommCubeDom3D_exchange",*) "Get has not been called after the previous Exchange. Check!"
+      call PRC_abort
+    end if
 
-    !-----------------------
-!    call PROF_rapstart( 'comm_exchange_2', 2)
-
-    call MeshFieldCommBase_exchange_core(this, this%commdata_list, do_wait )
-!    call PROF_rapend( 'comm_exchange_2', 2)
+!    call PROF_rapstart( 'comm_exchange', 2)
+    ! (call_wait_flag_sub_get is set to .true. in exchange_core)
+    call MeshFieldCommBase_exchange_core( this, this%commdata_list, do_wait=.false. )
+!    call PROF_rapend( 'comm_exchange', 2)
 
     return
   end subroutine MeshFieldCommCubeDom3D_exchange
 
-!----------------------------
-
-!OCL SERIAL
-  subroutine push_localsendbuf( lc_send_buf, &
-    send_buf, s_faceID, is, Nnode_LCMeshFace, bufsize_per_field, var_num, &
-    lcmesh, haloSize_h1D )
-    use scale_prc, only: PRC_abort
-    implicit none
-    integer, intent(in) ::  Nnode_LCMeshFace
-    integer, intent(in) :: bufsize_per_field
-    integer, intent(in) :: var_num
-    real(RP), intent(out) :: lc_send_buf(Nnode_LCMeshFace,var_num)
-    real(RP), intent(in) :: send_buf(bufsize_per_field,var_num)  
-    integer, intent(in) :: s_faceID, is
-    type(LocalMesh3D), intent(in) :: lcmesh
-    integer, intent(in) :: haloSize_h1D
-  
-    integer :: ie
-    integer :: vid, i
-    class(ElementBase3D), pointer :: e3D
-    !-----------------------------------------------------------------------------
-
-    if ( s_faceID > 0 ) then
-      !$omp parallel do
-      !$acc parallel loop collapse(2) present(lc_send_buf, send_buf) async(1)
-      do vid=1, var_num
-      do i=1, Nnode_LCMeshFace
-        lc_send_buf(i,vid) = send_buf(is+i-1,vid)
-      end do
-      end do
-    else
-      LOG_INFO("MeshFieldCommCubeDom3D",'(a,i0)') "Encountered s_faceID <= 0 in push_localsendbuf. Check! s_faceID=", s_faceID
-      call PRC_abort
-    end if 
-    return
-  end subroutine push_localsendbuf
 end module scale_meshfieldcomm_cubedom3d
