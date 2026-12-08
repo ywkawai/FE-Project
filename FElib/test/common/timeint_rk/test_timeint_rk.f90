@@ -7,7 +7,7 @@ program test_timeint_rk
     PI => CONST_PI
 
   use scale_timeint_rk, only: &
-    timeint_rk
+    timeint_rk, timeint_rk_var
   use scale_unittest_util, only: UNITTEST_init, UNITTEST_final
   use scale_unittest_assert, only: UNITTEST_assert_true
   
@@ -39,6 +39,15 @@ program test_timeint_rk
   call check_tscheme_ex( 'ERK_SSP_5s3o_2N2*', 2.98_RP )
   call check_tscheme_ex( 'ERK_SSP_10s4o_2N', 3.98_RP )
 
+  ! Advance_varlist (1D, 2D, 3D) gives the same result as Advance
+  call check_varlist( 'ERK_1s1o' )
+  call check_varlist( 'ERK_4s4o' )
+  call check_varlist( 'ERK_SSP_2s2o' )
+  call check_varlist( 'ERK_SSP_3s3o' )
+  call check_varlist( 'ERK_SSP_4s3o' )
+  call check_varlist( 'ERK_SSP_5s3o_2N2*' )
+  call check_varlist( 'ERK_SSP_10s4o_2N' )
+
   ! IMEX schemes
   call check_tscheme_imex( 'IMEX_ARK232', 1.98_RP )
   call check_tscheme_imex( 'IMEX_ARK324', 2.98_RP )
@@ -49,6 +58,107 @@ program test_timeint_rk
   call final()
 
 contains
+  !> Check that the results of Advance_varlist for 1D, 2D, and 3D arrays are the same as those of Advance
+  !! (three variables are used so that the case where the number of variables is odd is also tested)
+  subroutine check_varlist( tint_type_name )
+    implicit none
+    character(*), intent(in) :: tint_type_name
+
+    integer, parameter :: IA = 4, JA = 3, KA = 2
+    integer, parameter :: NV = 3
+    integer, parameter :: NSTEP = 5
+    real(RP), parameter :: dt = 0.05_RP
+
+    type(timeint_rk) :: tint_ref, tint1, tint2, tint3
+    type(timeint_rk_var) :: vl1(NV), vl2(NV), vl3(NV)
+    integer :: varIDs(NV)
+
+    real(RP), target :: q_ref(IA,JA*KA,NV)
+    real(RP), target :: q1(IA*JA*KA,NV)
+    real(RP), target :: q2(IA,JA*KA,NV)
+    real(RP), target :: q3(IA,JA,KA,NV)
+    real(RP) :: omg(IA,JA*KA)
+    real(RP) :: tend(IA,JA*KA,NV)
+
+    integer :: i, j, iv, n, rkstage, ind
+    real(RP) :: err
+    !------------------------------------------
+
+    do j=1, JA*KA
+    do i=1, IA
+      omg(i,j) = 2.0_RP * PI * ( 1.0_RP + 0.1_RP * real(i + IA*(j-1), RP) )
+      q_ref(i,j,1) = 1.0_RP
+      q_ref(i,j,2) = 0.0_RP
+      q_ref(i,j,3) = 0.5_RP + 0.01_RP * real(i*j, RP)
+    end do
+    end do
+    q1(:,:)     = reshape( q_ref, (/ IA*JA*KA, NV /) )
+    q2(:,:,:)   = q_ref(:,:,:)
+    q3(:,:,:,:) = reshape( q_ref, (/ IA, JA, KA, NV /) )
+    varIDs(:) = (/ 3, 1, 2 /)
+
+    call tint_ref%Init( tint_type_name, dt, NV, 2, (/ IA, JA*KA /) )
+    call tint1%Init( tint_type_name, dt, NV, 1, (/ IA*JA*KA /) )
+    call tint2%Init( tint_type_name, dt, NV, 2, (/ IA, JA*KA /) )
+    call tint3%Init( tint_type_name, dt, NV, 3, (/ IA, JA, KA /) )
+    do iv=1, NV
+      vl1(iv)%var1D => q1(:,varIDs(iv))
+      vl2(iv)%var2D => q2(:,:,varIDs(iv))
+      vl3(iv)%var3D => q3(:,:,:,varIDs(iv))
+    end do
+
+    !$acc data copy( q_ref, q1, q2, q3 )
+    do n=1, NSTEP
+      do rkstage=1, tint_ref%nstage
+        ind = tint_ref%tend_buf_indmap(rkstage)
+
+        !$acc update host( q_ref )
+        call check_varlist_cal_tend( tend, q_ref, omg, IA, JA*KA )
+        tint_ref%tend_buf2D_ex(:,:,:,ind) = tend(:,:,:)
+        !$acc update device( tint_ref%tend_buf2D_ex )
+        do iv=1, NV
+          call tint_ref%Advance( rkstage, q_ref(:,:,iv), iv, 1, IA, 1, JA*KA )
+        end do
+
+        !$acc update host( q1, q2, q3 )
+        call check_varlist_cal_tend( tend, reshape( q1, (/ IA, JA*KA, NV /) ), omg, IA, JA*KA )
+        tint1%tend_buf1D_ex(:,:,ind) = reshape( tend, (/ IA*JA*KA, NV /) )
+        call check_varlist_cal_tend( tend, q2, omg, IA, JA*KA )
+        tint2%tend_buf2D_ex(:,:,:,ind) = tend(:,:,:)
+        call check_varlist_cal_tend( tend, reshape( q3, (/ IA, JA*KA, NV /) ), omg, IA, JA*KA )
+        tint3%tend_buf3D_ex(:,:,:,:,ind) = reshape( tend, (/ IA, JA, KA, NV /) )
+        !$acc update device( tint1%tend_buf1D_ex, tint2%tend_buf2D_ex, tint3%tend_buf3D_ex )
+
+        call tint1%Advance_varlist( rkstage, vl1, varIDs, 1, IA*JA*KA )
+        call tint2%Advance_varlist( rkstage, vl2, varIDs, 1, IA, 1, JA*KA )
+        call tint3%Advance_varlist( rkstage, vl3, varIDs, 1, IA, 1, JA, 1, KA )
+      end do
+    end do
+    !$acc end data
+
+    err = maxval( abs( reshape( q1, (/ IA, JA*KA, NV /) ) - q_ref ) )
+    err = max( err, maxval( abs( q2 - q_ref ) ) )
+    err = max( err, maxval( abs( reshape( q3, (/ IA, JA*KA, NV /) ) - q_ref ) ) )
+    LOG_INFO("check_varlist",*) trim(tint_type_name), ": max difference from Advance = ", err
+    call UNITTEST_assert_true( err <= 1.0E-14_RP * maxval( abs( q_ref ) ), &
+      trim(tint_type_name)//': Advance_varlist', 'The results of Advance_varlist differ from those of Advance.' )
+
+    call tint_ref%Final(); call tint1%Final(); call tint2%Final(); call tint3%Final()
+    return
+  end subroutine check_varlist
+
+  !> Tendencies used in check_varlist (rotation of variables 1 and 2, and decay of variable 3)
+  subroutine check_varlist_cal_tend( tend_, q_, omg, IA, JA )
+    implicit none
+    integer, intent(in) :: IA, JA
+    real(RP), intent(out) :: tend_(IA,JA,3)
+    real(RP), intent(in) :: q_(IA,JA,3)
+    real(RP), intent(in) :: omg(IA,JA)
+    tend_(:,:,1) = + omg(:,:) * q_(:,:,2)
+    tend_(:,:,2) = - omg(:,:) * q_(:,:,1)
+    tend_(:,:,3) = - q_(:,:,3)**2
+  end subroutine check_varlist_cal_tend
+
   subroutine check_tscheme_ex( temporal_scheme_name, check_ord )
     character(len=*), intent(in) :: temporal_scheme_name
     real(RP), intent(in) :: check_ord

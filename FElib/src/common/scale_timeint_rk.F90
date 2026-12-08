@@ -117,6 +117,18 @@ module scale_timeint_rk
   !
   !-----------------------------------------------------------------------------
   !
+  !++ Private parameters & variables
+  !
+  ! Types of a stage in the low-storage RK scheme (see rk_advance_low_storage*D_varlist)
+  integer, parameter :: RK_LS_STAGE_STEP      = 0 !< q = q + gam_ss*tend (sig_ss = 1)
+  integer, parameter :: RK_LS_STAGE_PLAIN     = 1 !< q = (1-sig_ss)*var0 + sig_ss*q + gam_ss*tend
+  integer, parameter :: RK_LS_STAGE_TMP       = 2 !< PLAIN with the update of varTmp
+  integer, parameter :: RK_LS_STAGE_FIRST     = 3 !< PLAIN with the saving of var0 (and the reset of varTmp)
+  integer, parameter :: RK_LS_STAGE_FIRST_TMP = 4 !< FIRST with the update of varTmp
+  integer, parameter :: RK_LS_STAGE_LAST      = 5 !< q = varTmp + sig_ss*q + gam_ss*tend
+
+  !-----------------------------------------------------------------------------
+  !
   !++ Private procedures
   !
   !-------------------
@@ -373,6 +385,9 @@ contains
 
     if (this%low_storage_flag) then
       call PROF_rapstart( 'rk_advance_varlist_low_storage1D', 3) 
+#ifndef _OPENACC
+      call rk_advance_low_storage1D_varlist( this, nowstage, var_list, varIDs, is, ie , this%size_each_var(1) )
+#else
       i = 1
       do while(i <= n)
          if ( i+1 <= n ) then
@@ -386,6 +401,7 @@ contains
         end if
       end do
       !$acc wait(1)
+#endif
       call PROF_rapend( 'rk_advance_varlist_low_storage1D', 3) 
     else
       do i=1, n
@@ -549,6 +565,9 @@ contains
 
     if (this%low_storage_flag) then
       call PROF_rapstart( 'rk_advance_varlist_low_storage2D', 3) 
+#ifndef _OPENACC
+      call rk_advance_low_storage2D_varlist( this, nowstage, var_list, varIDs, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2) )
+#else
       i = 1
       do while(i <= n)
          if ( i+1 <= n ) then
@@ -562,6 +581,7 @@ contains
         end if
       end do
       !$acc wait(1)
+#endif
       call PROF_rapend( 'rk_advance_varlist_low_storage2D', 3) 
     else
       do i=1, n
@@ -737,6 +757,9 @@ contains
 
     if (this%low_storage_flag) then
       call PROF_rapstart( 'rk_advance_varlist_low_storage3D', 3) 
+#ifndef _OPENACC
+      call rk_advance_low_storage3D_varlist( this, nowstage, var_list, varIDs, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3) )
+#else
       i = 1
       do while(i <= n)
          if ( i+1 <= n ) then
@@ -750,6 +773,7 @@ contains
         end if
       end do
       !$acc wait(1)
+#endif
       call PROF_rapend( 'rk_advance_varlist_low_storage3D', 3) 
     else
       do i=1, n
@@ -1054,6 +1078,143 @@ contains
 
     return
   end subroutine rk_advance_low_storage1D_var2
+
+!> Advance variables in var_list at the current stage with explicit RK part (low-storage case)
+!!
+!! All the variables are advanced within one parallel region, and each variable is updated with a single loop
+!! (the saving of the initial value, the update of the accumulated value varTmp, and the update of the variable).
+!! The arithmetic at each point is the same as that in rk_advance_low_storage1D(_var2),
+!! except that the term of var0 is skipped when its coefficient (1 - sig_ss) vanishes.
+!!
+!! @param nowstage Current stage
+!! @param var_list Array of timeint_rk_var object which saves pointer to variable data
+!! @param varIDs Indices of the targeting variables
+!! @param is Index at which begins the loop for the corresponding direction
+!! @param ie Index at which finishes the loop for the corresponding direction
+!OCL SERIAL
+  subroutine rk_advance_low_storage1D_varlist( this, nowstage, var_list, varIDs, is, ie , IA )
+    use scale_const, only: &
+      EPS => CONST_EPS
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage
+    integer, intent(in) :: varIDs(:)
+    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs))
+    integer, intent(in) :: is, ie 
+    integer, intent(in) :: IA
+
+    integer :: iv
+    integer :: stage_type
+    real(RP) :: sig_ss, gam_ss, one_Minus_sig_ss, sig_Ns, gam_Ns
+    logical :: do_tmp
+    real(RP), pointer, contiguous :: q(:)
+    !----------------------------------------
+
+    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
+    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
+    one_Minus_sig_ss = 1.0_RP - sig_ss
+    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
+    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
+    do_tmp = ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS )
+
+    if ( nowstage == this%nstage ) then
+      stage_type = RK_LS_STAGE_LAST
+    else if ( nowstage == 1 ) then
+      if ( do_tmp ) then
+        stage_type = RK_LS_STAGE_FIRST_TMP
+      else
+        stage_type = RK_LS_STAGE_FIRST
+      end if
+    else if ( do_tmp ) then
+      stage_type = RK_LS_STAGE_TMP
+    else if ( one_Minus_sig_ss == 0.0_RP ) then
+      stage_type = RK_LS_STAGE_STEP
+    else
+      stage_type = RK_LS_STAGE_PLAIN
+    end if
+
+    !$omp parallel private( iv, q )
+    do iv=1, size(varIDs)
+      q => var_list(iv)%var1D
+      call rk_advance_low_storage1D_var( q,                                                                 & ! (inout)
+        this%var0_1D(:,varIDs(iv)), this%varTmp_1D(:,varIDs(iv)),                & ! (inout)
+        this%tend_buf1D_ex(:,varIDs(iv),1),                                                    & ! (in)
+        stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie , IA ) ! (in)
+    end do
+    !$omp end parallel
+
+    return
+  end subroutine rk_advance_low_storage1D_varlist
+
+!> Advance a variable at the current stage with explicit RK part (low-storage case)
+!! Note: This subroutine is called within a parallel region.
+!OCL SERIAL
+  subroutine rk_advance_low_storage1D_var( q, var0, varTmp, tend, &
+    stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie , IA )
+    implicit none
+    integer, intent(in) :: IA
+    real(RP), intent(inout) :: q(IA)
+    real(RP), intent(inout) :: var0(IA)
+    real(RP), intent(inout) :: varTmp(IA)
+    real(RP), intent(in) :: tend(IA)
+    integer, intent(in) :: stage_type
+    real(RP), intent(in) :: sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns
+    integer, intent(in) :: is, ie 
+
+    integer :: i
+    real(RP) :: q_, vt
+    !----------------------------------------
+
+    select case( stage_type )
+    case( RK_LS_STAGE_STEP )
+      !$omp do
+      do i=is, ie
+        q(i) = q(i) + gam_ss * tend(i)
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_PLAIN )
+      !$omp do
+      do i=is, ie
+        q(i) = one_Minus_sig_ss * var0(i) + sig_ss * q(i) + gam_ss * tend(i)
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_TMP )
+      !$omp do
+      do i=is, ie
+        q_ = q(i)
+        varTmp(i) = varTmp(i) + sig_Ns * q_ + gam_Ns * tend(i)
+        q(i) = one_Minus_sig_ss * var0(i) + sig_ss * q_ + gam_ss * tend(i)
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_FIRST )
+      !$omp do
+      do i=is, ie
+        q_ = q(i)
+        var0(i) = q_
+        varTmp(i) = 0.0_RP
+        q(i) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i)
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_FIRST_TMP )
+      !$omp do
+      do i=is, ie
+        q_ = q(i)
+        var0(i) = q_
+        vt = 0.0_RP
+        varTmp(i) = vt + sig_Ns * q_ + gam_Ns * tend(i)
+        q(i) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i)
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_LAST )
+      !$omp do
+      do i=is, ie
+        q(i) = varTmp(i) + sig_ss * q(i) + gam_ss * tend(i)
+      end do
+      !$omp end do nowait
+    end select
+
+    return
+  end subroutine rk_advance_low_storage1D_var
 
 !> Advance tracer variable data at the current stage with explicit RK part (low-storage case)
 !!
@@ -1373,6 +1534,157 @@ contains
 
     return
   end subroutine rk_advance_low_storage2D_var2
+
+!> Advance variables in var_list at the current stage with explicit RK part (low-storage case)
+!!
+!! All the variables are advanced within one parallel region, and each variable is updated with a single loop
+!! (the saving of the initial value, the update of the accumulated value varTmp, and the update of the variable).
+!! The arithmetic at each point is the same as that in rk_advance_low_storage2D(_var2),
+!! except that the term of var0 is skipped when its coefficient (1 - sig_ss) vanishes.
+!!
+!! @param nowstage Current stage
+!! @param var_list Array of timeint_rk_var object which saves pointer to variable data
+!! @param varIDs Indices of the targeting variables
+!! @param is Index at which begins the loop for the corresponding direction
+!! @param ie Index at which finishes the loop for the corresponding direction
+!! @param js Index at which begins the loop for the corresponding direction
+!! @param je Index at which finishes the loop for the corresponding direction
+!OCL SERIAL
+  subroutine rk_advance_low_storage2D_varlist( this, nowstage, var_list, varIDs, is, ie ,js, je , IA,JA )
+    use scale_const, only: &
+      EPS => CONST_EPS
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage
+    integer, intent(in) :: varIDs(:)
+    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs))
+    integer, intent(in) :: is, ie ,js, je 
+    integer, intent(in) :: IA,JA
+
+    integer :: iv
+    integer :: stage_type
+    real(RP) :: sig_ss, gam_ss, one_Minus_sig_ss, sig_Ns, gam_Ns
+    logical :: do_tmp
+    real(RP), pointer, contiguous :: q(:,:)
+    !----------------------------------------
+
+    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
+    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
+    one_Minus_sig_ss = 1.0_RP - sig_ss
+    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
+    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
+    do_tmp = ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS )
+
+    if ( nowstage == this%nstage ) then
+      stage_type = RK_LS_STAGE_LAST
+    else if ( nowstage == 1 ) then
+      if ( do_tmp ) then
+        stage_type = RK_LS_STAGE_FIRST_TMP
+      else
+        stage_type = RK_LS_STAGE_FIRST
+      end if
+    else if ( do_tmp ) then
+      stage_type = RK_LS_STAGE_TMP
+    else if ( one_Minus_sig_ss == 0.0_RP ) then
+      stage_type = RK_LS_STAGE_STEP
+    else
+      stage_type = RK_LS_STAGE_PLAIN
+    end if
+
+    !$omp parallel private( iv, q )
+    do iv=1, size(varIDs)
+      q => var_list(iv)%var2D
+      call rk_advance_low_storage2D_var( q,                                                                 & ! (inout)
+        this%var0_2D(:,:,varIDs(iv)), this%varTmp_2D(:,:,varIDs(iv)),                & ! (inout)
+        this%tend_buf2D_ex(:,:,varIDs(iv),1),                                                    & ! (in)
+        stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie ,js, je , IA,JA ) ! (in)
+    end do
+    !$omp end parallel
+
+    return
+  end subroutine rk_advance_low_storage2D_varlist
+
+!> Advance a variable at the current stage with explicit RK part (low-storage case)
+!! Note: This subroutine is called within a parallel region.
+!OCL SERIAL
+  subroutine rk_advance_low_storage2D_var( q, var0, varTmp, tend, &
+    stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie ,js, je , IA,JA )
+    implicit none
+    integer, intent(in) :: IA,JA
+    real(RP), intent(inout) :: q(IA,JA)
+    real(RP), intent(inout) :: var0(IA,JA)
+    real(RP), intent(inout) :: varTmp(IA,JA)
+    real(RP), intent(in) :: tend(IA,JA)
+    integer, intent(in) :: stage_type
+    real(RP), intent(in) :: sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns
+    integer, intent(in) :: is, ie ,js, je 
+
+    integer :: i,j
+    real(RP) :: q_, vt
+    !----------------------------------------
+
+    select case( stage_type )
+    case( RK_LS_STAGE_STEP )
+      !$omp do
+      do j=js, je
+      do i=is, ie
+        q(i,j) = q(i,j) + gam_ss * tend(i,j)
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_PLAIN )
+      !$omp do
+      do j=js, je
+      do i=is, ie
+        q(i,j) = one_Minus_sig_ss * var0(i,j) + sig_ss * q(i,j) + gam_ss * tend(i,j)
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_TMP )
+      !$omp do
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j)
+        varTmp(i,j) = varTmp(i,j) + sig_Ns * q_ + gam_Ns * tend(i,j)
+        q(i,j) = one_Minus_sig_ss * var0(i,j) + sig_ss * q_ + gam_ss * tend(i,j)
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_FIRST )
+      !$omp do
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j)
+        var0(i,j) = q_
+        varTmp(i,j) = 0.0_RP
+        q(i,j) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i,j)
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_FIRST_TMP )
+      !$omp do
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j)
+        var0(i,j) = q_
+        vt = 0.0_RP
+        varTmp(i,j) = vt + sig_Ns * q_ + gam_Ns * tend(i,j)
+        q(i,j) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i,j)
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_LAST )
+      !$omp do
+      do j=js, je
+      do i=is, ie
+        q(i,j) = varTmp(i,j) + sig_ss * q(i,j) + gam_ss * tend(i,j)
+      end do
+      end do
+      !$omp end do nowait
+    end select
+
+    return
+  end subroutine rk_advance_low_storage2D_var
 
 !> Advance tracer variable data at the current stage with explicit RK part (low-storage case)
 !!
@@ -1722,6 +2034,171 @@ contains
 
     return
   end subroutine rk_advance_low_storage3D_var2
+
+!> Advance variables in var_list at the current stage with explicit RK part (low-storage case)
+!!
+!! All the variables are advanced within one parallel region, and each variable is updated with a single loop
+!! (the saving of the initial value, the update of the accumulated value varTmp, and the update of the variable).
+!! The arithmetic at each point is the same as that in rk_advance_low_storage3D(_var2),
+!! except that the term of var0 is skipped when its coefficient (1 - sig_ss) vanishes.
+!!
+!! @param nowstage Current stage
+!! @param var_list Array of timeint_rk_var object which saves pointer to variable data
+!! @param varIDs Indices of the targeting variables
+!! @param is Index at which begins the loop for the corresponding direction
+!! @param ie Index at which finishes the loop for the corresponding direction
+!! @param js Index at which begins the loop for the corresponding direction
+!! @param je Index at which finishes the loop for the corresponding direction
+!! @param ks Index at which begins the loop for the corresponding direction
+!! @param ke Index at which finishes the loop for the corresponding direction
+!OCL SERIAL
+  subroutine rk_advance_low_storage3D_varlist( this, nowstage, var_list, varIDs, is, ie ,js, je ,ks, ke , IA,JA,KA )
+    use scale_const, only: &
+      EPS => CONST_EPS
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage
+    integer, intent(in) :: varIDs(:)
+    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs))
+    integer, intent(in) :: is, ie ,js, je ,ks, ke 
+    integer, intent(in) :: IA,JA,KA
+
+    integer :: iv
+    integer :: stage_type
+    real(RP) :: sig_ss, gam_ss, one_Minus_sig_ss, sig_Ns, gam_Ns
+    logical :: do_tmp
+    real(RP), pointer, contiguous :: q(:,:,:)
+    !----------------------------------------
+
+    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
+    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
+    one_Minus_sig_ss = 1.0_RP - sig_ss
+    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
+    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
+    do_tmp = ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS )
+
+    if ( nowstage == this%nstage ) then
+      stage_type = RK_LS_STAGE_LAST
+    else if ( nowstage == 1 ) then
+      if ( do_tmp ) then
+        stage_type = RK_LS_STAGE_FIRST_TMP
+      else
+        stage_type = RK_LS_STAGE_FIRST
+      end if
+    else if ( do_tmp ) then
+      stage_type = RK_LS_STAGE_TMP
+    else if ( one_Minus_sig_ss == 0.0_RP ) then
+      stage_type = RK_LS_STAGE_STEP
+    else
+      stage_type = RK_LS_STAGE_PLAIN
+    end if
+
+    !$omp parallel private( iv, q )
+    do iv=1, size(varIDs)
+      q => var_list(iv)%var3D
+      call rk_advance_low_storage3D_var( q,                                                                 & ! (inout)
+        this%var0_3D(:,:,:,varIDs(iv)), this%varTmp_3D(:,:,:,varIDs(iv)),                & ! (inout)
+        this%tend_buf3D_ex(:,:,:,varIDs(iv),1),                                                    & ! (in)
+        stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie ,js, je ,ks, ke , IA,JA,KA ) ! (in)
+    end do
+    !$omp end parallel
+
+    return
+  end subroutine rk_advance_low_storage3D_varlist
+
+!> Advance a variable at the current stage with explicit RK part (low-storage case)
+!! Note: This subroutine is called within a parallel region.
+!OCL SERIAL
+  subroutine rk_advance_low_storage3D_var( q, var0, varTmp, tend, &
+    stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie ,js, je ,ks, ke , IA,JA,KA )
+    implicit none
+    integer, intent(in) :: IA,JA,KA
+    real(RP), intent(inout) :: q(IA,JA,KA)
+    real(RP), intent(inout) :: var0(IA,JA,KA)
+    real(RP), intent(inout) :: varTmp(IA,JA,KA)
+    real(RP), intent(in) :: tend(IA,JA,KA)
+    integer, intent(in) :: stage_type
+    real(RP), intent(in) :: sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns
+    integer, intent(in) :: is, ie ,js, je ,ks, ke 
+
+    integer :: i,j,k
+    real(RP) :: q_, vt
+    !----------------------------------------
+
+    select case( stage_type )
+    case( RK_LS_STAGE_STEP )
+      !$omp do collapse(2)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q(i,j,k) = q(i,j,k) + gam_ss * tend(i,j,k)
+      end do
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_PLAIN )
+      !$omp do collapse(2)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q(i,j,k) = one_Minus_sig_ss * var0(i,j,k) + sig_ss * q(i,j,k) + gam_ss * tend(i,j,k)
+      end do
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_TMP )
+      !$omp do collapse(2)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j,k)
+        varTmp(i,j,k) = varTmp(i,j,k) + sig_Ns * q_ + gam_Ns * tend(i,j,k)
+        q(i,j,k) = one_Minus_sig_ss * var0(i,j,k) + sig_ss * q_ + gam_ss * tend(i,j,k)
+      end do
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_FIRST )
+      !$omp do collapse(2)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j,k)
+        var0(i,j,k) = q_
+        varTmp(i,j,k) = 0.0_RP
+        q(i,j,k) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i,j,k)
+      end do
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_FIRST_TMP )
+      !$omp do collapse(2)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j,k)
+        var0(i,j,k) = q_
+        vt = 0.0_RP
+        varTmp(i,j,k) = vt + sig_Ns * q_ + gam_Ns * tend(i,j,k)
+        q(i,j,k) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i,j,k)
+      end do
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_LS_STAGE_LAST )
+      !$omp do collapse(2)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q(i,j,k) = varTmp(i,j,k) + sig_ss * q(i,j,k) + gam_ss * tend(i,j,k)
+      end do
+      end do
+      end do
+      !$omp end do nowait
+    end select
+
+    return
+  end subroutine rk_advance_low_storage3D_var
 
 !> Advance tracer variable data at the current stage with explicit RK part (low-storage case)
 !!
