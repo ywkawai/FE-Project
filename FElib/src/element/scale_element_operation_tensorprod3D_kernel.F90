@@ -351,6 +351,9 @@ contains
     real(RP), intent(out) :: vec_out_z(2,2**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -363,6 +366,24 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 2 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 2 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 2
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      do k=1, 2
+      jk = j + (k-1)*2
+      do i=1, 2
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2
+      end do
+      end do
+    end do
+#else
     do k=1, 2
     do j=1, 2
       jk = j + (k-1)*2
@@ -372,8 +393,24 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 2 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 2
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      do j=1, 2
+      jk = j + (k-1)*2
+      do i=1, 2
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2
+      end do
+      end do
+    end do
+#else
     do k=1, 2
     do j=1, 2
       jk = j + (k-1)*2
@@ -383,6 +420,7 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P1
 
@@ -691,6 +729,9 @@ contains
     real(RP), intent(out) :: vec_out_z(3,3**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -704,6 +745,26 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 3 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 3 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 3
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      do k=1, 3
+      jk = j + (k-1)*3
+      do i=1, 3
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3
+      end do
+      end do
+    end do
+#else
     do k=1, 3
     do j=1, 3
       jk = j + (k-1)*3
@@ -714,8 +775,26 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 3 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 3
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      do j=1, 3
+      jk = j + (k-1)*3
+      do i=1, 3
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3
+      end do
+      end do
+    end do
+#else
     do k=1, 3
     do j=1, 3
       jk = j + (k-1)*3
@@ -726,6 +805,7 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P2
 
@@ -1046,6 +1126,9 @@ contains
     real(RP), intent(out) :: vec_out_z(4,4**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3, c4
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -1060,6 +1143,28 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 4 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 4 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 4
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      c4 = Mat_tr(4,j)
+      do k=1, 4
+      jk = j + (k-1)*4
+      do i=1, 4
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3 &
+                        + vec_in_y(i,4,k) * c4
+      end do
+      end do
+    end do
+#else
     do k=1, 4
     do j=1, 4
       jk = j + (k-1)*4
@@ -1071,8 +1176,28 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 4 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 4
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      c4 = Mat_tr(4,k)
+      do j=1, 4
+      jk = j + (k-1)*4
+      do i=1, 4
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3 &
+                        + vec_in_z(i,j,4) * c4
+      end do
+      end do
+    end do
+#else
     do k=1, 4
     do j=1, 4
       jk = j + (k-1)*4
@@ -1084,6 +1209,7 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P3
 
@@ -1416,6 +1542,9 @@ contains
     real(RP), intent(out) :: vec_out_z(5,5**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3, c4, c5
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -1431,6 +1560,30 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 5 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 5 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 5
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      c4 = Mat_tr(4,j)
+      c5 = Mat_tr(5,j)
+      do k=1, 5
+      jk = j + (k-1)*5
+      do i=1, 5
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3 &
+                        + vec_in_y(i,4,k) * c4 &
+                        + vec_in_y(i,5,k) * c5
+      end do
+      end do
+    end do
+#else
     do k=1, 5
     do j=1, 5
       jk = j + (k-1)*5
@@ -1443,8 +1596,30 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 5 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 5
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      c4 = Mat_tr(4,k)
+      c5 = Mat_tr(5,k)
+      do j=1, 5
+      jk = j + (k-1)*5
+      do i=1, 5
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3 &
+                        + vec_in_z(i,j,4) * c4 &
+                        + vec_in_z(i,j,5) * c5
+      end do
+      end do
+    end do
+#else
     do k=1, 5
     do j=1, 5
       jk = j + (k-1)*5
@@ -1457,6 +1632,7 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P4
 
@@ -1801,6 +1977,9 @@ contains
     real(RP), intent(out) :: vec_out_z(6,6**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3, c4, c5, c6
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -1817,6 +1996,32 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 6 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 6 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 6
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      c4 = Mat_tr(4,j)
+      c5 = Mat_tr(5,j)
+      c6 = Mat_tr(6,j)
+      do k=1, 6
+      jk = j + (k-1)*6
+      do i=1, 6
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3 &
+                        + vec_in_y(i,4,k) * c4 &
+                        + vec_in_y(i,5,k) * c5 &
+                        + vec_in_y(i,6,k) * c6
+      end do
+      end do
+    end do
+#else
     do k=1, 6
     do j=1, 6
       jk = j + (k-1)*6
@@ -1830,8 +2035,32 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 6 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 6
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      c4 = Mat_tr(4,k)
+      c5 = Mat_tr(5,k)
+      c6 = Mat_tr(6,k)
+      do j=1, 6
+      jk = j + (k-1)*6
+      do i=1, 6
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3 &
+                        + vec_in_z(i,j,4) * c4 &
+                        + vec_in_z(i,j,5) * c5 &
+                        + vec_in_z(i,j,6) * c6
+      end do
+      end do
+    end do
+#else
     do k=1, 6
     do j=1, 6
       jk = j + (k-1)*6
@@ -1845,6 +2074,7 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P5
 
@@ -2201,6 +2431,9 @@ contains
     real(RP), intent(out) :: vec_out_z(7,7**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3, c4, c5, c6, c7
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -2218,6 +2451,34 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 7 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 7 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 7
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      c4 = Mat_tr(4,j)
+      c5 = Mat_tr(5,j)
+      c6 = Mat_tr(6,j)
+      c7 = Mat_tr(7,j)
+      do k=1, 7
+      jk = j + (k-1)*7
+      do i=1, 7
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3 &
+                        + vec_in_y(i,4,k) * c4 &
+                        + vec_in_y(i,5,k) * c5 &
+                        + vec_in_y(i,6,k) * c6 &
+                        + vec_in_y(i,7,k) * c7
+      end do
+      end do
+    end do
+#else
     do k=1, 7
     do j=1, 7
       jk = j + (k-1)*7
@@ -2232,8 +2493,34 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 7 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 7
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      c4 = Mat_tr(4,k)
+      c5 = Mat_tr(5,k)
+      c6 = Mat_tr(6,k)
+      c7 = Mat_tr(7,k)
+      do j=1, 7
+      jk = j + (k-1)*7
+      do i=1, 7
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3 &
+                        + vec_in_z(i,j,4) * c4 &
+                        + vec_in_z(i,j,5) * c5 &
+                        + vec_in_z(i,j,6) * c6 &
+                        + vec_in_z(i,j,7) * c7
+      end do
+      end do
+    end do
+#else
     do k=1, 7
     do j=1, 7
       jk = j + (k-1)*7
@@ -2248,6 +2535,7 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P6
 
@@ -2616,6 +2904,9 @@ contains
     real(RP), intent(out) :: vec_out_z(8,8**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3, c4, c5, c6, c7, c8
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -2634,6 +2925,36 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 8 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 8 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 8
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      c4 = Mat_tr(4,j)
+      c5 = Mat_tr(5,j)
+      c6 = Mat_tr(6,j)
+      c7 = Mat_tr(7,j)
+      c8 = Mat_tr(8,j)
+      do k=1, 8
+      jk = j + (k-1)*8
+      do i=1, 8
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3 &
+                        + vec_in_y(i,4,k) * c4 &
+                        + vec_in_y(i,5,k) * c5 &
+                        + vec_in_y(i,6,k) * c6 &
+                        + vec_in_y(i,7,k) * c7 &
+                        + vec_in_y(i,8,k) * c8
+      end do
+      end do
+    end do
+#else
     do k=1, 8
     do j=1, 8
       jk = j + (k-1)*8
@@ -2649,8 +2970,36 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 8 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 8
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      c4 = Mat_tr(4,k)
+      c5 = Mat_tr(5,k)
+      c6 = Mat_tr(6,k)
+      c7 = Mat_tr(7,k)
+      c8 = Mat_tr(8,k)
+      do j=1, 8
+      jk = j + (k-1)*8
+      do i=1, 8
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3 &
+                        + vec_in_z(i,j,4) * c4 &
+                        + vec_in_z(i,j,5) * c5 &
+                        + vec_in_z(i,j,6) * c6 &
+                        + vec_in_z(i,j,7) * c7 &
+                        + vec_in_z(i,j,8) * c8
+      end do
+      end do
+    end do
+#else
     do k=1, 8
     do j=1, 8
       jk = j + (k-1)*8
@@ -2666,6 +3015,7 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P7
 
