@@ -30,12 +30,20 @@ module scale_mesh_bndinfo
     integer, allocatable :: list(:)
     real(RP), allocatable :: val(:)
     character(len=H_SHORT) :: tag
+
+    ! List of face nodes whose boundary type is one of the selected types (optional; see Set_facenode_list).
+    ! A face node is given by the node index in an element (fnode_p) and the element index (fnode_ke).
+    integer :: fnode_num = 0                 !< Number of the face nodes in the list
+    integer, allocatable :: fnode_p(:)       !< Node index in an element (1:NfpTot)
+    integer, allocatable :: fnode_ke(:)      !< Element index
+    integer, allocatable :: fnode_type(:)    !< Boundary type ID
   contains
     procedure :: Init => MeshBndInfo_Init
     procedure :: Final => MeshBndInfo_Final
     procedure, private :: Set_by_ID => MeshBndInfo_set_by_ID
     procedure, private :: Set_by_name => MeshBndInfo_set_by_name
     generic :: Set => Set_by_ID, Set_by_name
+    procedure :: Set_facenode_list => MeshBndInfo_set_facenode_list
   end type MeshBndInfo
   
   public :: BndType_NameToID
@@ -92,6 +100,8 @@ contains
     else
       this%tag = ''
     end if
+
+    this%fnode_num = 0
     
     return
   end subroutine MeshBndInfo_Init
@@ -111,6 +121,11 @@ contains
       !$acc exit data delete(this%val)
       deallocate(this%val)
     end if
+    if (allocated(this%fnode_p)) then
+      !$acc exit data delete(this%fnode_p, this%fnode_ke, this%fnode_type)
+      deallocate(this%fnode_p, this%fnode_ke, this%fnode_type)
+    end if
+    this%fnode_num = 0
     return
   end subroutine MeshBndInfo_Final  
 
@@ -150,6 +165,55 @@ contains
 
     return
   end subroutine MeshBndInfo_set_by_name
+
+!> Make the list of face nodes whose boundary type is one of bnd_type_ids
+!!
+!! A face node i = p + (ke-1)*NfpTot is on the boundary when vmapP(i) points to a boundary (halo) node,
+!! i.e., vmapP(i) > Np_interior; its boundary type is list(vmapP(i) - Np_interior).
+!OCL SERIAL
+  subroutine MeshBndInfo_set_facenode_list(this, bnd_type_ids, vmapP, NfpTot, Ne, Np_interior)
+    implicit none
+    class(MeshBndInfo), intent(inout) :: this
+    integer, intent(in) :: bnd_type_ids(:)  !< Boundary type IDs to be selected
+    integer, intent(in) :: NfpTot           !< Number of face nodes in an element
+    integer, intent(in) :: Ne               !< Number of elements
+    integer, intent(in) :: vmapP(NfpTot,Ne) !< Map from face nodes to exterior nodes
+    integer, intent(in) :: Np_interior      !< Number of nodes in the interior elements (Np * NeE)
+
+    integer :: p, ke, ib, pass, btype
+    !------------------------------------------------------
+
+    if (allocated(this%fnode_p)) then
+      !$acc exit data delete(this%fnode_p, this%fnode_ke, this%fnode_type)
+      deallocate(this%fnode_p, this%fnode_ke, this%fnode_type)
+    end if
+
+    ! 1st pass: count the face nodes; 2nd pass: store them
+    do pass=1, 2
+      this%fnode_num = 0
+      do ke=1, Ne
+      do p=1, NfpTot
+        ib = vmapP(p,ke) - Np_interior
+        if ( ib > 0 ) then
+          btype = this%list(ib)
+          if ( any( bnd_type_ids(:) == btype ) ) then
+            this%fnode_num = this%fnode_num + 1
+            if ( pass == 2 ) then
+              this%fnode_p   (this%fnode_num) = p
+              this%fnode_ke  (this%fnode_num) = ke
+              this%fnode_type(this%fnode_num) = btype
+            end if
+          end if
+        end if
+      end do
+      end do
+      if ( pass == 1 ) &
+        allocate( this%fnode_p(this%fnode_num), this%fnode_ke(this%fnode_num), this%fnode_type(this%fnode_num) )
+    end do
+    !$acc enter data copyin(this%fnode_p, this%fnode_ke, this%fnode_type)
+
+    return
+  end subroutine MeshBndInfo_set_facenode_list
 
 !OCL SERIAL
   function BndType_NameToID(bnd_type_name) result(bnd_type_id)
