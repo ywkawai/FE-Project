@@ -134,25 +134,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=<%=p%>
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P<%=p%>( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P<%=p%>( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(<%=np%>,<%=np%>,<%=np%>,6)
+    real(RP), intent(in) :: Lift1D(<%=np%>,6)
     real(RP), intent(in) :: vec_in(<%=np%>,<%=np%>,6)
     real(RP), intent(out) :: vec_out(<%=np%>,<%=np%>,<%=np%>)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, <%=np%>
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, <%=np%>
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, <%=np%>
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
