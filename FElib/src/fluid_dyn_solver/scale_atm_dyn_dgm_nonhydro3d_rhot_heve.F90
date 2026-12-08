@@ -291,12 +291,16 @@ contains
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_asis
 
 
+!> Calculate the tendencies of the prognostic variables with the HEVE scheme
+!! The contribution of the numerical flux at element boundaries is also added (through Lift).
+!! The tendencies due to physical processes (DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, and RHOH_p) are also added.
 !OCL SERIAL
   subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend( &
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (out)
     DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_,         & ! (in)
     DENS_hyd, PRES_hyd, PRES_hyd_ref, THERM_hyd,         & ! (in)
     CORIOLIS, Rtot, CVtot, CPtot, DPhydDx, DPhydDy,      & ! (in)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
     element3D_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,   & ! (in)
     lmesh, elem, lmesh2D, elem2D )                         ! (in)
 
@@ -332,6 +336,12 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA) !< Tendency of density due to physical processes
+    real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA) !< Tendency of x-momentum due to physical processes
+    real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA) !< Tendency of y-momentum due to physical processes
+    real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA) !< Tendency of z-momentum due to physical processes
+    real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA) !< Tendency of RHOT due to physical processes
+    real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA) !< Heating rate due to physical processes
 
     real(RP) :: Flux(elem%Np,3,5), DFlux(elem%Np,4,5)
     real(RP) :: del_flux(elem%NfpTot,PRGVAR_NUM,lmesh%Ne)
@@ -339,6 +349,7 @@ contains
     real(RP) :: cor
     real(RP) :: drho(elem%Np)
     real(RP) :: RDENS_(elem%Np), GsqrtV(elem%Np), RGsqrtV(elem%Np), RGsqrt(elem%Np)
+    real(RP) :: RHOT_tp_(elem%Np)
     real(RP) :: Gsqrt_, GsqrtDPRES_, E11, E22, E33
 
     integer :: ke, ke2d
@@ -371,6 +382,7 @@ contains
     !$omp u_, v_, w_, pt_,                                       &
     !$omp drho,                                                  &
     !$omp RDENS_, RGsqrt, GsqrtV, RGsqrtV, Gsqrt_, GsqrtDPRES_,  &
+    !$omp RHOT_tp_,                                             &
     !$omp E11, E22, E33, DFlux, Flux    )
     do ke = lmesh%NeS, lmesh%NeE
       !--
@@ -381,6 +393,15 @@ contains
         RGsqrtV(p) = 1.0_RP / GsqrtV(p)
         RGsqrt(p) = 1.0_RP / lmesh%Gsqrt(p,ke)
         RDENS_(p) = 1.0_RP / (DDENS_(p,ke) + DENS_hyd(p,ke))
+      end do
+
+      ! Tendency of RHOT due to physical processes: RHOT_tp + RHOH_p / (CPtot * EXNER),
+      ! where EXNER = PRES / (Rtot * RHOT) (because CPtot - CVtot = Rtot).
+      ! It is computed in a separate loop so that the loops are software-pipelined.
+      do p=1, elem%Np
+        RHOT_tp_(p) = RHOT_tp(p,ke) &
+          + RHOH_p(p,ke) * Rtot(p,ke) * ( THERM_hyd(p,ke) + DRHOT_(p,ke) ) &
+            / ( CPtot(p,ke) * ( PRES_hyd(p,ke) + DPRES_(p,ke) ) )
       end do
 
       !--
@@ -433,13 +454,15 @@ contains
               E11 * DFlux(p,1,DENS_VID)    &
             + E22 * DFlux(p,2,DENS_VID)    &
             + E33 * DFlux(p,3,DENS_VID)    &
-            + DFlux(p,4,DENS_VID) ) * RGsqrt(p)
+            + DFlux(p,4,DENS_VID) ) * RGsqrt(p) &
+            + DENS_tp(p,ke)
           
         RHOT_dt(p,ke) = - ( &
               E11 * DFlux(p,1,RHOT_VID)    &
             + E22 * DFlux(p,2,RHOT_VID)    &
             + E33 * DFlux(p,3,RHOT_VID)    &
-            + DFlux(p,4,RHOT_VID) ) * RGsqrt(p)
+            + DFlux(p,4,RHOT_VID) ) * RGsqrt(p) &
+            + RHOT_tp_(p)
       end do
 
       call element3D_operation%VFilterPM1( DDENS_(:,ke), & ! (in)
@@ -455,7 +478,8 @@ contains
             + E22 * DFlux(p,2,MOMZ_VID)     &
             + E33 * DFlux(p,3,MOMZ_VID)     &
             + DFlux(p,4,MOMZ_VID) ) * RGsqrt(p) &
-            - Grav * drho(p)            
+            - Grav * drho(p)            &
+            + MOMZ_tp(p,ke)
       end do
 
       !--
@@ -476,13 +500,15 @@ contains
               E11 * DFlux(p,1,MOMX_VID)    &
             + E22 * DFlux(p,2,MOMX_VID)    &
             + E33 * DFlux(p,3,MOMX_VID)    &
-            + DFlux(p,4,MOMX_VID) ) * RGsqrt(p)
+            + DFlux(p,4,MOMX_VID) ) * RGsqrt(p) &
+            + MOMX_tp(p,ke)
         
         MOMY_dt(p,ke) = MOMY_dt(p,ke) - ( &
               E11 * DFlux(p,1,MOMY_VID)    &
             + E22 * DFlux(p,2,MOMY_VID)    &
             + E33 * DFlux(p,3,MOMY_VID)    &
-            + DFlux(p,4,MOMY_VID) ) * RGsqrt(p)
+            + DFlux(p,4,MOMY_VID) ) * RGsqrt(p) &
+            + MOMY_tp(p,ke)
       end do
     end do
 
@@ -492,12 +518,16 @@ contains
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend
 
 
+!> Calculate the tendencies of the prognostic variables with the HEVE scheme
+!! The contribution of the numerical flux at element boundaries is added later (atm_dyn_dgm_nonhydro3d_rhot_heve_add_bnd_contrib_generalvc).
+!! The tendencies due to physical processes (DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, and RHOH_p) are also added.
 !OCL SERIAL
   subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_cco( &
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (out)
     DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_,         & ! (in)
     DENS_hyd, PRES_hyd, PRES_hyd_ref, THERM_hyd,         & ! (in)
     CORIOLIS, Rtot, CVtot, CPtot, DPhydDx, DPhydDy,      & ! (in)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
     element3D_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,   & ! (in)
     lmesh, elem, lmesh2D, elem2D )                         ! (in)
 
@@ -533,12 +563,19 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA) !< Tendency of density due to physical processes
+    real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA) !< Tendency of x-momentum due to physical processes
+    real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA) !< Tendency of y-momentum due to physical processes
+    real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA) !< Tendency of z-momentum due to physical processes
+    real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA) !< Tendency of RHOT due to physical processes
+    real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA) !< Heating rate due to physical processes
 
     real(RP) :: Flux(elem%Np,3,5), DFlux(elem%Np,3,5)
     real(RP) :: u_, v_, w_, pt_
     real(RP) :: cor
     real(RP) :: drho(elem%Np)
     real(RP) :: RDENS_(elem%Np), GsqrtV(elem%Np), RGsqrtV(elem%Np), RGsqrt(elem%Np)
+    real(RP) :: RHOT_tp_(elem%Np)
     real(RP) :: Gsqrt_, GsqrtDPRES_, E11, E22, E33
 
     integer :: ke, ke2d
@@ -560,6 +597,7 @@ contains
     !$omp u_, v_, w_, pt_,                                       &
     !$omp drho,                                                  &
     !$omp RDENS_, RGsqrt, GsqrtV, RGsqrtV, Gsqrt_, GsqrtDPRES_,  &
+    !$omp RHOT_tp_,                                             &
     !$omp E11, E22, E33, DFlux, Flux    )
     do ke = lmesh%NeS, lmesh%NeE
       !--
@@ -570,6 +608,15 @@ contains
         RGsqrtV(p) = 1.0_RP / GsqrtV(p)
         RGsqrt(p) = 1.0_RP / lmesh%Gsqrt(p,ke)
         RDENS_(p) = 1.0_RP / (DDENS_(p,ke) + DENS_hyd(p,ke))
+      end do
+
+      ! Tendency of RHOT due to physical processes: RHOT_tp + RHOH_p / (CPtot * EXNER),
+      ! where EXNER = PRES / (Rtot * RHOT) (because CPtot - CVtot = Rtot).
+      ! It is computed in a separate loop so that the loops are software-pipelined.
+      do p=1, elem%Np
+        RHOT_tp_(p) = RHOT_tp(p,ke) &
+          + RHOH_p(p,ke) * Rtot(p,ke) * ( THERM_hyd(p,ke) + DRHOT_(p,ke) ) &
+            / ( CPtot(p,ke) * ( PRES_hyd(p,ke) + DPRES_(p,ke) ) )
       end do
 
       !--
@@ -622,13 +669,15 @@ contains
               E11 * DFlux(p,1,DENS_VID)    &
             + E22 * DFlux(p,2,DENS_VID)    &
             + E33 * DFlux(p,3,DENS_VID)    &
-            ) * RGsqrt(p)
+            ) * RGsqrt(p)                  &
+            + DENS_tp(p,ke)
           
         RHOT_dt(p,ke) = - ( &
               E11 * DFlux(p,1,RHOT_VID)    &
             + E22 * DFlux(p,2,RHOT_VID)    &
             + E33 * DFlux(p,3,RHOT_VID)    &
-            ) * RGsqrt(p)
+            ) * RGsqrt(p) &
+            + RHOT_tp_(p)
       end do
 
       call element3D_operation%VFilterPM1( DDENS_(:,ke), & ! (in)
@@ -644,7 +693,8 @@ contains
             + E22 * DFlux(p,2,MOMZ_VID)     &
             + E33 * DFlux(p,3,MOMZ_VID)     &
             ) * RGsqrt(p) &
-            - Grav * drho(p)            
+            - Grav * drho(p)            &
+            + MOMZ_tp(p,ke)
       end do
 
       !--
@@ -665,13 +715,15 @@ contains
               E11 * DFlux(p,1,MOMX_VID)    &
             + E22 * DFlux(p,2,MOMX_VID)    &
             + E33 * DFlux(p,3,MOMX_VID)    &
-            ) * RGsqrt(p)
+            ) * RGsqrt(p)                 &
+            + MOMX_tp(p,ke)
         
         MOMY_dt(p,ke) = MOMY_dt(p,ke) - ( &
               E11 * DFlux(p,1,MOMY_VID)    &
             + E22 * DFlux(p,2,MOMY_VID)    &
             + E33 * DFlux(p,3,MOMY_VID)    &
-            ) * RGsqrt(p)
+            ) * RGsqrt(p)                 &
+            + MOMY_tp(p,ke)
       end do
     end do
 

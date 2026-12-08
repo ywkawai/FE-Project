@@ -212,6 +212,62 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
       real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
       real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
     end subroutine atm_dyn_nonhydro3d_cal_tend_ex
+
+    !> Same as atm_dyn_nonhydro3d_cal_tend_ex, but the tendencies due to physical processes are also added
+    !! (for the RHOT scheme: RHOT_tp + RHOH_p / (CPtot * EXNER))
+    subroutine atm_dyn_nonhydro3d_cal_tend_ex_phytend( &
+      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,           & ! (out)
+      DDENS_, MOMX_, MOMY_, MOMZ_, THERM_, DPRES_,           & ! (in) 
+      DENS_hyd, PRES_hyd, PRES_hyd_ref, THERM_hyd, CORIOLIS, & ! (in)
+      Rtot, CVtot, CPtot,                                    & ! (in)
+      DPhydDx, DPhydDy,                                      & ! (in)
+      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p,   & ! (in)
+      element3D_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,     & ! (in)
+      lmesh, elem, lmesh2D, elem2D ) ! (in)
+
+      import RP
+      import LocalMesh3D
+      import ElementBase3D
+      import LocalMesh2D
+      import ElementBase2D
+      import ElementOperationBase3D
+      import SparseMat
+      implicit none
+
+      class(LocalMesh3D), intent(in) :: lmesh
+      class(ElementBase3D), intent(in) :: elem
+      class(LocalMesh2D), intent(in) :: lmesh2D
+      class(ElementBase2D), intent(in) :: elem2D
+      class(ElementOperationBase3D), intent(in) :: element3D_operation
+      type(SparseMat), intent(in) :: Dx, Dy, Dz, Sx, Sy, Sz, Lift
+      real(RP), intent(out) :: DENS_dt(elem%Np,lmesh%NeA)
+      real(RP), intent(out) :: MOMX_dt(elem%Np,lmesh%NeA)
+      real(RP), intent(out) :: MOMY_dt(elem%Np,lmesh%NeA)
+      real(RP), intent(out) :: MOMZ_dt(elem%Np,lmesh%NeA)
+      real(RP), intent(out) :: RHOT_dt(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: DDENS_(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: MOMX_(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: MOMY_(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: MOMZ_(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: THERM_(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: DPRES_(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: PRES_hyd_ref(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: CORIOLIS(elem2D%Np,lmesh2D%NeA)
+      real(RP), intent(in)  :: Rtot(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: CVtot(elem%Np,lmesh%NeA)
+      real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
+    end subroutine atm_dyn_nonhydro3d_cal_tend_ex_phytend
   end interface
 
   abstract interface    
@@ -312,6 +368,7 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
 
     procedure (atm_dyn_nonhydro3d_cal_vi), pointer, nopass :: cal_vi => null()
     procedure (atm_dyn_nonhydro3d_cal_tend_ex), pointer, nopass :: cal_tend_ex => null()
+    procedure (atm_dyn_nonhydro3d_cal_tend_ex_phytend), pointer, nopass :: cal_tend_ex_phytend => null() !< If associated, used instead of cal_tend_ex
     procedure (atm_dyn_nonhydro3d_final), pointer, nopass :: dynsolver_final => null()
   contains
     procedure :: Init => AtmDynDGMDriver_nonhydro3d_Init
@@ -439,7 +496,7 @@ contains
     case("NONHYDRO3D_HEVE", "NONHYDRO3D_RHOT_HEVE")
       this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVE
       call atm_dyn_dgm_nonhydro3d_rhot_heve_Init( mesh3D )
-      this%cal_tend_ex => atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend
+      this%cal_tend_ex_phytend => atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend
       this%cal_vi => null()
       this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_heve_Final
     case("NONHYDRO3D_HEVE_GPU")
@@ -457,7 +514,7 @@ contains
     case("NONHYDRO3D_HEVE_CCO")
       this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVE
       call atm_dyn_dgm_nonhydro3d_rhot_heve_Init( mesh3D )
-      this%cal_tend_ex => atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_cco
+      this%cal_tend_ex_phytend => atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_cco
       this%cal_vi => null()
       this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_heve_Final
     case("NONHYDRO3D_ETOT_HEVE")
@@ -849,20 +906,39 @@ contains
 
         call PROF_rapstart( 'ATM_DYN_update_caltend_ex', 2)
         tintbuf_ind = this%tint(n)%tend_buf_indmap(rkstage)
-        call this%cal_tend_ex( &
-          this%tint(n)%tend_buf2D_ex(:,:,DENS_VID,tintbuf_ind),                             & ! (out)
-          this%tint(n)%tend_buf2D_ex(:,:,MOMX_VID ,tintbuf_ind),                            & ! (out)
-          this%tint(n)%tend_buf2D_ex(:,:,MOMY_VID ,tintbuf_ind),                            & ! (out)
-          this%tint(n)%tend_buf2D_ex(:,:,MOMZ_VID ,tintbuf_ind),                            & ! (out)
-          this%tint(n)%tend_buf2D_ex(:,:,THERM_VID,tintbuf_ind),                            & ! (out)
-          DDENS%local(n)%val, MOMX%local(n)%val, MOMY%local(n)%val, MOMZ%local(n)%val,      & ! (in)
-          THERM%local(n)%val, DPRES%local(n)%val,                                           & ! (in)
-          DENS_hyd%local(n)%val, PRES_hyd%local(n)%val, PRES_hyd_ref%local(n)%val,          & ! (in)
-          THERM_hyd%local(n)%val,                                                           & ! (in)
-          Coriolis%local(n)%val, Rtot%local(n)%val, CVtot%local(n)%val, CPtot%local(n)%val, & ! (in)
-          DPhydDx%local(n)%val, DPhydDy%local(n)%val,                                       & ! (in)
-          element_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,                                  & ! (in)
-          lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D      ) ! (in)
+        if ( associated(this%cal_tend_ex_phytend) ) then
+          call this%cal_tend_ex_phytend( &
+            this%tint(n)%tend_buf2D_ex(:,:,DENS_VID,tintbuf_ind),                             & ! (out)
+            this%tint(n)%tend_buf2D_ex(:,:,MOMX_VID ,tintbuf_ind),                            & ! (out)
+            this%tint(n)%tend_buf2D_ex(:,:,MOMY_VID ,tintbuf_ind),                            & ! (out)
+            this%tint(n)%tend_buf2D_ex(:,:,MOMZ_VID ,tintbuf_ind),                            & ! (out)
+            this%tint(n)%tend_buf2D_ex(:,:,THERM_VID,tintbuf_ind),                            & ! (out)
+            DDENS%local(n)%val, MOMX%local(n)%val, MOMY%local(n)%val, MOMZ%local(n)%val,      & ! (in)
+            THERM%local(n)%val, DPRES%local(n)%val,                                           & ! (in)
+            DENS_hyd%local(n)%val, PRES_hyd%local(n)%val, PRES_hyd_ref%local(n)%val,          & ! (in)
+            THERM_hyd%local(n)%val,                                                           & ! (in)
+            Coriolis%local(n)%val, Rtot%local(n)%val, CVtot%local(n)%val, CPtot%local(n)%val, & ! (in)
+            DPhydDx%local(n)%val, DPhydDy%local(n)%val,                                       & ! (in)
+            DENS_tp%local(n)%val, MOMX_tp%local(n)%val, MOMY_tp%local(n)%val,                 & ! (in)
+            MOMZ_tp%local(n)%val, RHOT_tp%local(n)%val, RHOH_p%local(n)%val,                  & ! (in)
+            element_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,                                  & ! (in)
+            lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D      ) ! (in)
+        else
+          call this%cal_tend_ex( &
+            this%tint(n)%tend_buf2D_ex(:,:,DENS_VID,tintbuf_ind),                             & ! (out)
+            this%tint(n)%tend_buf2D_ex(:,:,MOMX_VID ,tintbuf_ind),                            & ! (out)
+            this%tint(n)%tend_buf2D_ex(:,:,MOMY_VID ,tintbuf_ind),                            & ! (out)
+            this%tint(n)%tend_buf2D_ex(:,:,MOMZ_VID ,tintbuf_ind),                            & ! (out)
+            this%tint(n)%tend_buf2D_ex(:,:,THERM_VID,tintbuf_ind),                            & ! (out)
+            DDENS%local(n)%val, MOMX%local(n)%val, MOMY%local(n)%val, MOMZ%local(n)%val,      & ! (in)
+            THERM%local(n)%val, DPRES%local(n)%val,                                           & ! (in)
+            DENS_hyd%local(n)%val, PRES_hyd%local(n)%val, PRES_hyd_ref%local(n)%val,          & ! (in)
+            THERM_hyd%local(n)%val,                                                           & ! (in)
+            Coriolis%local(n)%val, Rtot%local(n)%val, CVtot%local(n)%val, CPtot%local(n)%val, & ! (in)
+            DPhydDx%local(n)%val, DPhydDy%local(n)%val,                                       & ! (in)
+            element_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,                                  & ! (in)
+            lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D      ) ! (in)
+        end if
         call PROF_rapend( 'ATM_DYN_update_caltend_ex', 2)
 
         !- Sponge layer
@@ -879,17 +955,20 @@ contains
       end do
       
       call PROF_rapstart( 'ATM_DYN_update_add_tp', 2)
-      do n=1, mesh3D%LOCAL_MESH_NUM
-        lcmesh3D => mesh3D%lcmesh_list(n)
+      ! The physical tendencies are added here unless they are added within cal_tend_ex_phytend
+      if ( .not. associated(this%cal_tend_ex_phytend) ) then
+        do n=1, mesh3D%LOCAL_MESH_NUM
+          lcmesh3D => mesh3D%lcmesh_list(n)
         
-        tintbuf_ind = this%tint(n)%tend_buf_indmap(rkstage)
-        call add_phy_tend( &
-          this, this%tint(n)%tend_buf2D_ex(:,:,:,tintbuf_ind),              & ! (inout)
-          DENS_tp%local(n)%val, MOMX_tp%local(n)%val, MOMY_tp%local(n)%val, & ! (in)
-          MOMZ_tp%local(n)%val, RHOT_tp%local(n)%val, RHOH_p %local(n)%val, & ! (in)
-          PRES%local(n)%val, Rtot%local(n)%val, CPtot%local(n)%val,         & ! (in)
-          n, lcmesh3D, lcmesh3D%refElem3D                                   ) ! (in)
-      end do
+          tintbuf_ind = this%tint(n)%tend_buf_indmap(rkstage)
+          call add_phy_tend( &
+            this, this%tint(n)%tend_buf2D_ex(:,:,:,tintbuf_ind),              & ! (inout)
+            DENS_tp%local(n)%val, MOMX_tp%local(n)%val, MOMY_tp%local(n)%val, & ! (in)
+            MOMZ_tp%local(n)%val, RHOT_tp%local(n)%val, RHOH_p %local(n)%val, & ! (in)
+            PRES%local(n)%val, Rtot%local(n)%val, CPtot%local(n)%val,         & ! (in)
+            n, lcmesh3D, lcmesh3D%refElem3D                                   ) ! (in)
+        end do
+      end if
       call PROF_rapend( 'ATM_DYN_update_add_tp', 2)
 
 
