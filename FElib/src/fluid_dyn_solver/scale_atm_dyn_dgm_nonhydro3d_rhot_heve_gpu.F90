@@ -97,6 +97,7 @@ contains
     DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_,         & ! (in)
     DENS_hyd, PRES_hyd, PRES_hyd_ref, THERM_hyd,         & ! (in)
     CORIOLIS, Rtot, CVtot, CPtot, DPhydDx, DPhydDy,      & ! (in)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
     element3D_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,   & ! (in)
     lmesh, elem, lmesh2D, elem2D )                         ! (in)
 
@@ -108,6 +109,8 @@ contains
       DivVar5_kplane => ElementOperationGPU_DivVar5_kplane, &
       DivVar5_z_lift => ElementOperationGPU_DivVar5_z_lift, &
       VFilterPM1 => ElementOperationGPU_VFilterPM1
+    use scale_atm_dyn_dgm_nonhydro3d_common, only: &
+      add_phytend => atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -137,6 +140,12 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
 
     real(RP) :: Flux2D(elem%Nnode_h1D**2,5,2,lmesh%Ne)
     real(RP) :: Flux2D_(elem%Nnode_h1D**2,2,elem%Nnode_v,lmesh%Ne)   
@@ -373,6 +382,13 @@ contains
     !$acc end data
 
     call element3D_operation_driver%Final()
+
+    !- Add the tendencies due to physical processes
+    call add_phytend( &
+      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (inout)
+      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
+      DPRES_, PRES_hyd, Rtot, CPtot, lmesh, elem           ) ! (in)
+
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu
 
@@ -382,6 +398,7 @@ contains
     DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_,         & ! (in)
     DENS_hyd, PRES_hyd, PRES_hyd_ref, THERM_hyd,         & ! (in)
     CORIOLIS, Rtot, CVtot, CPtot, DPhydDx, DPhydDy,      & ! (in)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
     element3D_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,   & ! (in)
     lmesh, elem, lmesh2D, elem2D )                         ! (in)
 
@@ -389,6 +406,8 @@ contains
       get_ebnd_flux => atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalvc_gpu
     use scale_element_operation_gpu_driver, only: &
       ElementOperationGPUDriver
+    use scale_atm_dyn_dgm_nonhydro3d_common, only: &
+      add_phytend => atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -418,6 +437,12 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
 
     type(ElementOperationGPUDriver) :: element3D_operation_driver
     real(RP) :: tend_tmp(elem%Nnode_h1D**2,5,elem%Nnode_v,lmesh%Ne)
@@ -471,6 +496,13 @@ contains
     !$acc end data
 
     call element3D_operation_driver%Final()
+
+    !- Add the tendencies due to physical processes
+    call add_phytend( &
+      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (inout)
+      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
+      DPRES_, PRES_hyd, Rtot, CPtot, lmesh, elem           ) ! (in)
+
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu2
 

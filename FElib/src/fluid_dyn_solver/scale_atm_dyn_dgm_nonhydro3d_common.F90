@@ -58,6 +58,8 @@ module scale_atm_dyn_dgm_nonhydro3d_common
   public :: atm_dyn_dgm_nonhydro3d_common_DRHOT2EnTot
   public :: atm_dyn_dgm_nonhydro3d_common_calc_RHOT_hyd
   public :: atm_dyn_dgm_nonhydro3d_common_calc_phyd_hgrad_lc
+  public :: atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot
+  public :: atm_dyn_dgm_nonhydro3d_common_add_phytend_entot
 
   !-----------------------------------------------------------------------------
   !
@@ -617,6 +619,132 @@ contains
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_common_calc_RHOT_hyd
+
+!> Add the tendencies due to physical processes to the tendencies of the prognostic variables (RHOT scheme)
+!! The tendency of RHOT is RHOT_tp + RHOH_p / (CPtot * EXNER), where EXNER = (PRES/PRES00)^(Rtot/CPtot)
+!! and PRES = PRES_hyd + DPRES.
+!! Note: This subroutine is called at the end of the tendency calculation of the dynamical core
+!!       when the physical tendencies are not added within the calculation.
+!OCL SERIAL
+  subroutine atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot( &
+    DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (inout)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
+    DPRES, PRES_hyd, Rtot, CPtot,                        & ! (in)
+    lmesh, elem                                          ) ! (in)
+    implicit none
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    real(RP), intent(inout) :: DENS_dt(elem%Np,lmesh%NeA)
+    real(RP), intent(inout) :: MOMX_dt(elem%Np,lmesh%NeA)
+    real(RP), intent(inout) :: MOMY_dt(elem%Np,lmesh%NeA)
+    real(RP), intent(inout) :: MOMZ_dt(elem%Np,lmesh%NeA)
+    real(RP), intent(inout) :: RHOT_dt(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DPRES(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: PRES_hyd(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: Rtot(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: CPtot(elem%Np,lmesh%NeA)
+
+    integer :: ke, p
+    real(RP) :: EXNER(elem%Np), EXNER_
+    real(RP) :: rP0
+    !---------------------------------------------------------------------------------
+
+    rP0 = 1.0_RP / PRES00
+
+#ifdef _OPENACC
+    !$acc parallel loop gang present( DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt, DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, DPRES, PRES_hyd, Rtot, CPtot, lmesh, elem )
+    do ke=lmesh%NeS, lmesh%NeE
+      !$acc loop vector
+      do p=1, elem%Np
+        EXNER_ = ( ( PRES_hyd(p,ke) + DPRES(p,ke) ) * rP0 )**( Rtot(p,ke) / CPtot(p,ke) )
+
+        DENS_dt(p,ke) = DENS_dt(p,ke) + DENS_tp(p,ke)
+        MOMX_dt(p,ke) = MOMX_dt(p,ke) + MOMX_tp(p,ke)
+        MOMY_dt(p,ke) = MOMY_dt(p,ke) + MOMY_tp(p,ke)
+        MOMZ_dt(p,ke) = MOMZ_dt(p,ke) + MOMZ_tp(p,ke)
+        RHOT_dt(p,ke) = RHOT_dt(p,ke) + RHOT_tp(p,ke) + RHOH_p(p,ke) / ( CPtot(p,ke) * EXNER_ )
+      end do
+    end do
+#else
+    !$omp parallel do private( ke, p, EXNER )
+    do ke=lmesh%NeS, lmesh%NeE
+      do p=1, elem%Np
+        DENS_dt(p,ke) = DENS_dt(p,ke) + DENS_tp(p,ke)
+        MOMX_dt(p,ke) = MOMX_dt(p,ke) + MOMX_tp(p,ke)
+        MOMY_dt(p,ke) = MOMY_dt(p,ke) + MOMY_tp(p,ke)
+        MOMZ_dt(p,ke) = MOMZ_dt(p,ke) + MOMZ_tp(p,ke)
+      end do
+      do p=1, elem%Np
+        EXNER(p) = ( ( PRES_hyd(p,ke) + DPRES(p,ke) ) * rP0 )**( Rtot(p,ke) / CPtot(p,ke) )
+      end do
+      do p=1, elem%Np
+        RHOT_dt(p,ke) = RHOT_dt(p,ke) + RHOT_tp(p,ke) + RHOH_p(p,ke) / ( CPtot(p,ke) * EXNER(p) )
+      end do
+    end do
+#endif
+
+    return
+  end subroutine atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot
+
+!> Add the tendencies due to physical processes to the tendencies of the prognostic variables (total energy scheme)
+!! The tendency of the total energy is RHOH_p + CPtot * EXNER * RHOT_tp, where EXNER = (PRES/PRES00)^(Rtot/CPtot)
+!! and PRES = PRES_hyd + DPRES.
+!OCL SERIAL
+  subroutine atm_dyn_dgm_nonhydro3d_common_add_phytend_entot( &
+    DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, EnTot_dt,        & ! (inout)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
+    DPRES, PRES_hyd, Rtot, CPtot,                        & ! (in)
+    lmesh, elem                                          ) ! (in)
+    implicit none
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    real(RP), intent(inout) :: DENS_dt(elem%Np,lmesh%NeA)
+    real(RP), intent(inout) :: MOMX_dt(elem%Np,lmesh%NeA)
+    real(RP), intent(inout) :: MOMY_dt(elem%Np,lmesh%NeA)
+    real(RP), intent(inout) :: MOMZ_dt(elem%Np,lmesh%NeA)
+    real(RP), intent(inout) :: EnTot_dt(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DPRES(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: PRES_hyd(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: Rtot(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: CPtot(elem%Np,lmesh%NeA)
+
+    integer :: ke, p
+    real(RP) :: EXNER(elem%Np)
+    real(RP) :: rP0
+    !---------------------------------------------------------------------------------
+
+    rP0 = 1.0_RP / PRES00
+
+    !$omp parallel do private( ke, p, EXNER )
+    do ke=lmesh%NeS, lmesh%NeE
+      do p=1, elem%Np
+        DENS_dt(p,ke) = DENS_dt(p,ke) + DENS_tp(p,ke)
+        MOMX_dt(p,ke) = MOMX_dt(p,ke) + MOMX_tp(p,ke)
+        MOMY_dt(p,ke) = MOMY_dt(p,ke) + MOMY_tp(p,ke)
+        MOMZ_dt(p,ke) = MOMZ_dt(p,ke) + MOMZ_tp(p,ke)
+      end do
+      do p=1, elem%Np
+        EXNER(p) = ( ( PRES_hyd(p,ke) + DPRES(p,ke) ) * rP0 )**( Rtot(p,ke) / CPtot(p,ke) )
+      end do
+      do p=1, elem%Np
+        EnTot_dt(p,ke) = EnTot_dt(p,ke) + RHOH_p(p,ke) + ( CPtot(p,ke) * EXNER(p) ) * RHOT_tp(p,ke)
+      end do
+    end do
+
+    return
+  end subroutine atm_dyn_dgm_nonhydro3d_common_add_phytend_entot
 
 !> Calculate horizontal graidient of hydrostatic pressure 
 !! In this calculation, we assume that PRES_hyd_ref is continuous at element boundaries.
