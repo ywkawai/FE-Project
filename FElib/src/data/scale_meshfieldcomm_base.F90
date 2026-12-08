@@ -97,6 +97,10 @@ module scale_meshfieldcomm_base
   public :: MeshFieldCommBase_Init, MeshFieldCommBase_Final
   public :: MeshFieldCommBase_exchange_core
   public :: MeshFieldCommBase_wait_core
+  public :: MeshFieldCommBase_put_facebuf
+  public :: MeshFieldCommBase_exchange_start
+  public :: MeshFieldCommBase_get_facebuf
+  private :: check_call_order
   public :: MeshFieldCommBase_extract_bounddata
   public :: MeshFieldCommBase_extract_bounddata2
   public :: MeshFieldCommBase_extract_bounddata_2
@@ -609,6 +613,152 @@ contains
     end subroutine set_bounddata
   end subroutine MeshFieldCommBase_wait_core
 
+!> Put field data directly into the sending buffers of LocalMeshCommData objects
+!!
+!! This is the first step of the data communication with put_facebuf, exchange_start, and get_facebuf,
+!! which must be called in this order.
+!OCL SERIAL
+  subroutine MeshFieldCommBase_put_facebuf( this, field_list, dim, varid_s, lcmesh_list )
+    implicit none
+    class(MeshFieldCommBase), intent(inout) :: this
+    type(MeshFieldContainer), intent(in) :: field_list(:)    !< Array of objects with mesh field
+    integer, intent(in) :: dim                               !< Number of dimensions of the fields (1, 2, or 3)
+    integer, intent(in) :: varid_s                           !< Start index with variables when field_list(1) is written to buffers for data communication
+    class(LocalMeshBase), intent(in), target :: lcmesh_list(:) !< Array of local meshes
+
+    integer :: n, f, i
+    integer :: var_size
+    class(LocalMeshBase), pointer :: lcmesh
+    !-----------------------------------------------------------------------------
+
+    call check_call_order( this, .false., "MeshFieldCommBase_put_facebuf" )
+
+    do n=1, this%mesh%LOCAL_MESH_NUM
+      lcmesh => lcmesh_list(n)
+      var_size = lcmesh%refElem%Np * lcmesh%NeA
+
+      !$omp parallel do collapse(2) private(f, i)
+      !$acc parallel loop gang collapse(2) present(this, field_list, lcmesh) async(1)
+      do f=1, this%nfaces_comm
+      do i=1, size(field_list)
+        if ( this%use_vmap_wide_flag ) then
+          call gather_field( this%commdata_list(f,n)%send_buf(:,varid_s+i-1),                    & ! (out)
+            field_list(i), dim, n, this%VMapB2(this%is_f(f,n):),                                 & ! (in)
+            this%commdata_list(f,n)%Nnode_LCMeshFace, var_size                                   ) ! (in)
+        else
+          call gather_field( this%commdata_list(f,n)%send_buf(:,varid_s+i-1),                    & ! (out)
+            field_list(i), dim, n, lcmesh%VMapB(this%is_f(f,n):),                                & ! (in)
+            this%commdata_list(f,n)%Nnode_LCMeshFace, var_size                                   ) ! (in)
+        end if
+      end do
+      end do
+    end do
+    !$acc wait(1)
+
+    return
+  contains
+!OCL SERIAL
+    subroutine gather_field( buf, field, dim_, n_, vmapB, Nnode, var_size_ )
+      implicit none
+      integer, intent(in) :: Nnode
+      real(RP), intent(out) :: buf(Nnode)
+      type(MeshFieldContainer), intent(in) :: field
+      integer, intent(in) :: dim_
+      integer, intent(in) :: n_
+      integer, intent(in) :: vmapB(Nnode)
+      integer, intent(in) :: var_size_
+      !-----------------------------
+      !$acc routine vector
+
+      select case( dim_ )
+      case (1)
+        call gather( buf, field%field1d%local(n_)%val, vmapB, Nnode, var_size_ )
+      case (2)
+        call gather( buf, field%field2d%local(n_)%val, vmapB, Nnode, var_size_ )
+      case (3)
+        call gather( buf, field%field3d%local(n_)%val, vmapB, Nnode, var_size_ )
+      end select
+      return
+    end subroutine gather_field
+!OCL SERIAL
+    subroutine gather( buf, var, vmapB, Nnode, var_size_ )
+      implicit none
+      integer, intent(in) :: Nnode
+      integer, intent(in) :: var_size_
+      real(RP), intent(out) :: buf(Nnode)
+      real(RP), intent(in) :: var(var_size_)
+      integer, intent(in) :: vmapB(Nnode)
+
+      integer :: ii
+      !-----------------------------
+      !$acc routine vector
+
+      !$acc loop vector
+      do ii=1, Nnode
+        buf(ii) = var(vmapB(ii))
+      end do
+      return
+    end subroutine gather
+  end subroutine MeshFieldCommBase_put_facebuf
+
+!> Start the data communication of the sending buffers filled by put_facebuf
+!!
+!! Its completion is waited in get_facebuf, which must be called after this.
+!OCL SERIAL
+  subroutine MeshFieldCommBase_exchange_start( this )
+    implicit none
+    class(MeshFieldCommBase), intent(inout) :: this
+    !-----------------------------------------------------------------------------
+
+    call check_call_order( this, .false., "MeshFieldCommBase_exchange_start" )
+
+    ! (call_wait_flag_sub_get is set to .true. in exchange_core)
+    call MeshFieldCommBase_exchange_core( this, this%commdata_list, do_wait=.false. )
+
+    return
+  end subroutine MeshFieldCommBase_exchange_start
+
+!> Wait for the data communication started in exchange_start, and copy halo data 
+!! directly from the receiving buffers of LocalMeshCommData objects into the fields
+!OCL SERIAL
+  subroutine MeshFieldCommBase_get_facebuf( this, field_list, dim, varid_s, lcmesh_list )
+    implicit none
+    class(MeshFieldCommBase), intent(inout) :: this
+    type(MeshFieldContainer), intent(inout) :: field_list(:)   !< Array of objects with mesh field
+    integer, intent(in) :: dim                                 !< Number of dimensions of the fields (1, 2, or 3)
+    integer, intent(in) :: varid_s                             !< Start index with variables when field_list(1) is written to buffers for data communication
+    class(LocalMeshBase), intent(in), target :: lcmesh_list(:) !< Array of local meshes
+    !-----------------------------------------------------------------------------
+
+    call check_call_order( this, .true., "MeshFieldCommBase_get_facebuf" )
+
+    call MeshFieldCommBase_wait_core( this, this%commdata_list, &
+      field_list, dim, varid_s, lcmesh_list )
+    this%call_wait_flag_sub_get = .false.
+
+    return
+  end subroutine MeshFieldCommBase_get_facebuf
+
+!> Check the order of calls in the data communication (put_facebuf, exchange_start, and get_facebuf)
+!OCL SERIAL
+  subroutine check_call_order( this, wait_pending, proc_name )
+    implicit none
+    class(MeshFieldCommBase), intent(in) :: this
+    logical, intent(in) :: wait_pending      !< Whether the completion of a data communication should be pending
+    character(*), intent(in) :: proc_name
+    !-----------------------------------------------------------------------------
+
+    if ( this%call_wait_flag_sub_get .neqv. wait_pending ) then
+      if ( wait_pending ) then
+        LOG_ERROR(proc_name,*) "Exchange has not been called before Get. Check!"
+      else
+        LOG_ERROR(proc_name,*) "Get has not been called after the previous Exchange. Check!"
+      end if
+      call PRC_abort
+    end if
+    return
+  end subroutine check_call_order
+
   !> Extract halo data from data array with MeshField object and set it to the receiving buffer
 !OCL SERIAL
   subroutine MeshFieldCommBase_extract_bounddata(var, refElem, mesh, buf)
@@ -664,7 +814,7 @@ contains
     integer, intent(in) :: dim                                                   !< Number of dimensions of the field (1, 2, or 3)
     class(LocalMeshBase), intent(in), target :: lcmesh_list(:)                   !< Array of local mesh objects to extract halo data
     integer, intent(in) :: vmapB_size                                            !< Size of VmapB (we assume that the size of VmapB is the same for all local meshes)
-    real(RP), intent(out) :: buf(vmapB_size,size(field_list),size(lcmesh_list))
+    real(RP), intent(inout) :: buf(:,:,:)                                         !< Buffers (bufsize_per_field, field_num_tot, LOCAL_MESH_NUM)
 
     class(LocalMeshBase), pointer :: lcmesh
     integer :: varid
@@ -682,20 +832,20 @@ contains
         varid = varid_s + i - 1
         if ( i+1 <= field_num ) then
           if (dim==1) then
-            call extract_bounddata_var2( buf(:,varid,n), buf(:,varid+1,n), field_list(varid)%field1d%local(n)%val, field_list(varid+1)%field1d%local(n)%val, lcmesh, lcmesh%refElem )
+            call extract_bounddata_var2( buf(:,varid,n), buf(:,varid+1,n), field_list(i)%field1d%local(n)%val, field_list(i+1)%field1d%local(n)%val, lcmesh, lcmesh%refElem )
           else if(dim==2) then
-            call extract_bounddata_var2( buf(:,varid,n), buf(:,varid+1,n), field_list(varid)%field2d%local(n)%val, field_list(varid+1)%field2d%local(n)%val, lcmesh, lcmesh%refElem )
+            call extract_bounddata_var2( buf(:,varid,n), buf(:,varid+1,n), field_list(i)%field2d%local(n)%val, field_list(i+1)%field2d%local(n)%val, lcmesh, lcmesh%refElem )
           else if(dim==3) then
-            call extract_bounddata_var2( buf(:,varid,n), buf(:,varid+1,n), field_list(varid)%field3d%local(n)%val, field_list(varid+1)%field3d%local(n)%val, lcmesh, lcmesh%refElem )
+            call extract_bounddata_var2( buf(:,varid,n), buf(:,varid+1,n), field_list(i)%field3d%local(n)%val, field_list(i+1)%field3d%local(n)%val, lcmesh, lcmesh%refElem )
           end if
           i = i + 2
         else
           if (dim==1) then
-            call MeshFieldCommBase_extract_bounddata2( field_list(varid)%field1d%local(n)%val, lcmesh%VMapB, size(lcmesh%VMapB), lcmesh%refElem%Np*lcmesh%NeA,  buf(:,varid,n) )
+            call MeshFieldCommBase_extract_bounddata2( field_list(i)%field1d%local(n)%val, lcmesh%VMapB, size(lcmesh%VMapB), lcmesh%refElem%Np*lcmesh%NeA,  buf(:,varid,n) )
           else if(dim==2) then
-            call MeshFieldCommBase_extract_bounddata2( field_list(varid)%field2d%local(n)%val, lcmesh%VMapB, size(lcmesh%VMapB), lcmesh%refElem%Np*lcmesh%NeA,  buf(:,varid,n) )
+            call MeshFieldCommBase_extract_bounddata2( field_list(i)%field2d%local(n)%val, lcmesh%VMapB, size(lcmesh%VMapB), lcmesh%refElem%Np*lcmesh%NeA,  buf(:,varid,n) )
           else if(dim==3) then
-            call MeshFieldCommBase_extract_bounddata2( field_list(varid)%field3d%local(n)%val, lcmesh%VMapB, size(lcmesh%VMapB), lcmesh%refElem%Np*lcmesh%NeA,  buf(:,varid,n) )
+            call MeshFieldCommBase_extract_bounddata2( field_list(i)%field3d%local(n)%val, lcmesh%VMapB, size(lcmesh%VMapB), lcmesh%refElem%Np*lcmesh%NeA,  buf(:,varid,n) )
           end if
           i = i + 1
         end if
@@ -740,7 +890,7 @@ contains
     class(LocalMeshBase), intent(in), target :: lcmesh_list(:)
     integer, intent(in) :: VMapB2_size
     integer, intent(in) :: VMapB2(VMapB2_size)
-    real(RP), intent(out) :: buf(VMapB2_size,size(field_list),size(lcmesh_list))
+    real(RP), intent(inout) :: buf(:,:,:)  !< Buffers (bufsize_per_field, field_num_tot, LOCAL_MESH_NUM)
 
     class(LocalMeshBase), pointer :: lcmesh
     integer :: varid
@@ -759,24 +909,24 @@ contains
         if ( i+1 <= field_num ) then
           if (dim==1) then
             call extract_bounddata_var2( buf(:,varid,n), buf(:,varid+1,n), &
-              VMapB2, VMapB2_size, field_list(varid)%field1d%local(n)%val, field_list(varid+1)%field1d%local(n)%val, lcmesh%refElem%Np * lcmesh%NeA )
+              VMapB2, VMapB2_size, field_list(i)%field1d%local(n)%val, field_list(i+1)%field1d%local(n)%val, lcmesh%refElem%Np * lcmesh%NeA )
           else if(dim==2) then
             call extract_bounddata_var2( buf(:,varid,n), buf(:,varid+1,n), &
-              VMapB2, VMapB2_size, field_list(varid)%field2d%local(n)%val, field_list(varid+1)%field2d%local(n)%val, lcmesh%refElem%Np * lcmesh%NeA )
+              VMapB2, VMapB2_size, field_list(i)%field2d%local(n)%val, field_list(i+1)%field2d%local(n)%val, lcmesh%refElem%Np * lcmesh%NeA )
           else if(dim==3) then
             call extract_bounddata_var2( buf(:,varid,n), buf(:,varid+1,n), &
-              VMapB2, VMapB2_size, field_list(varid)%field3d%local(n)%val, field_list(varid+1)%field3d%local(n)%val, lcmesh%refElem%Np * lcmesh%NeA )
+              VMapB2, VMapB2_size, field_list(i)%field3d%local(n)%val, field_list(i+1)%field3d%local(n)%val, lcmesh%refElem%Np * lcmesh%NeA )
           end if
           i = i + 2
         else
           if (dim==1) then
-            call MeshFieldCommBase_extract_bounddata2( field_list(varid)%field1d%local(n)%val, VMapB2, VMapB2_size, lcmesh%refElem%Np*lcmesh%NeA,  &
+            call MeshFieldCommBase_extract_bounddata2( field_list(i)%field1d%local(n)%val, VMapB2, VMapB2_size, lcmesh%refElem%Np*lcmesh%NeA,  &
               buf(:,varid,n) )
           else if(dim==2) then
-            call MeshFieldCommBase_extract_bounddata2( field_list(varid)%field2d%local(n)%val, VMapB2, VMapB2_size, lcmesh%refElem%Np*lcmesh%NeA,  &
+            call MeshFieldCommBase_extract_bounddata2( field_list(i)%field2d%local(n)%val, VMapB2, VMapB2_size, lcmesh%refElem%Np*lcmesh%NeA,  &
               buf(:,varid,n) )
           else if(dim==3) then
-            call MeshFieldCommBase_extract_bounddata2( field_list(varid)%field3d%local(n)%val, VMapB2, VMapB2_size, lcmesh%refElem%Np*lcmesh%NeA,  &
+            call MeshFieldCommBase_extract_bounddata2( field_list(i)%field3d%local(n)%val, VMapB2, VMapB2_size, lcmesh%refElem%Np*lcmesh%NeA,  &
               buf(:,varid,n) )
           end if
           i = i + 1

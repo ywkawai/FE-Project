@@ -24,11 +24,6 @@ module scale_meshfieldcomm_rectdom2d
   use scale_meshfieldcomm_base, only: &
     MeshFieldCommBase,                               &
     MeshFieldCommBase_Init, MeshFieldCommBase_Final, &
-    MeshFieldCommBase_extract_bounddata,             &
-    MeshFieldCommBase_extract_bounddata_2,           &
-    MeshFieldCommBase_extract_bounddata_3,           &
-    MeshFieldCommBase_set_bounddata,                 &
-    MeshFieldCommBase_set_bounddata_3,               &
     MeshFieldContainer
   use scale_localmesh_2d, only: Localmesh2d
    
@@ -63,7 +58,6 @@ module scale_meshfieldcomm_rectdom2d
   !
   !++ Private procedure
   !
-  private :: push_localsendbuf
   
   !-----------------------------------------------------------------------------
   !
@@ -158,149 +152,56 @@ contains
     return
   end subroutine MeshFieldCommRectDom2D_Final
 
-!> Put field data into temporary buffers  
+!> Put field data into the sending buffers
+!!
+!! Halo data are gathered directly into the sending buffer of each LocalMeshCommData object.
+!! Put, Exchange, and Get must be called in this order.
   subroutine MeshFieldCommRectDom2D_put(this, field_list, varid_s)
+    use scale_meshfieldcomm_base, only: MeshFieldCommBase_put_facebuf
     implicit none
     class(MeshFieldCommRectDom2D), intent(inout) :: this
-    type(MeshFieldContainer), intent(in) :: field_list(:)
-    integer, intent(in) :: varid_s  
+    type(MeshFieldContainer), intent(in) :: field_list(:)  !< Array of objects with 2D mesh field
+    integer, intent(in) :: varid_s                         !< Start index with variables when field_list(1) is written to buffers for data communication
     !-----------------------------------------------------------------------------
-
     call PROF_rapstart( 'comm_put', 1)
-    if ( this%use_vmap_wide_flag ) then
-       call MeshFieldCommBase_extract_bounddata_3( field_list, 2, varid_s, this%mesh2d%lcmesh_list, this%VMapB2, this%VMapB_size(1), this%send_buf )
-    else
-      call MeshFieldCommBase_extract_bounddata_2( &
-        field_list, 2, varid_s, this%mesh2d%lcmesh_list, size(this%mesh2d%lcmesh_list(1)%VMapB), & !(in)
-        this%send_buf ) ! (out)
-    end if
+    call MeshFieldCommBase_put_facebuf( this, field_list, 2, varid_s, this%mesh2d%lcmesh_list )
     call PROF_rapend( 'comm_put', 1)
     return
   end subroutine MeshFieldCommRectDom2D_put
 
- !> Extract field data from temporary buffers 
+!> Get field data from the receiving buffers
+!!
+!! The completion of the data communication started in Exchange is waited here, and
+!! halo data are copied directly from the receiving buffer of each LocalMeshCommData object into the fields.
   subroutine MeshFieldCommRectDom2D_get(this, field_list, varid_s)
-    use scale_meshfieldcomm_base, only: &
-      MeshFieldCommBase_wait_core
+    use scale_meshfieldcomm_base, only: MeshFieldCommBase_get_facebuf
     implicit none
-    
     class(MeshFieldCommRectDom2D), intent(inout) :: this
-    type(MeshFieldContainer), intent(inout) :: field_list(:)
-    integer, intent(in) :: varid_s
-
-    integer :: i
-    integer :: n
-    type(LocalMesh2D), pointer :: lcmesh
+    type(MeshFieldContainer), intent(inout) :: field_list(:)  !< Array of objects with 2D mesh field
+    integer, intent(in) :: varid_s                            !< Start index with variables when field_list(1) is written to buffers for data communication
     !-----------------------------------------------------------------------------
     call PROF_rapstart( 'comm_get', 1)
-
-    !--
-    if ( this%call_wait_flag_sub_get ) then
-      call MeshFieldCommBase_wait_core( this, this%commdata_list, &
-        field_list, 2, varid_s, this%mesh2d%lcmesh_list )
-    else
-      do i=1, size(field_list) 
-      do n=1, this%mesh2d%LOCAL_MESH_NUM
-        lcmesh => this%mesh2d%lcmesh_list(n)
-        if ( this%use_vmap_wide_flag ) then
-          call MeshFieldCommBase_set_bounddata_3( this%recv_buf(:,varid_s+i-1,n), lcmesh%refElem, lcmesh, & ! (in)
-            this%VMapB2, this%VMapB_size(1),                                                              & ! (in)
-            field_list(i)%field2d%local(n)%val )                                                            ! (inout)
-        else        
-          call MeshFieldCommBase_set_bounddata( this%recv_buf(:,varid_s+i-1,n), lcmesh%refElem, lcmesh, & !(in)
-            field_list(i)%field2d%local(n)%val )                                                         !(out)
-        end if
-      end do
-      end do
-      !$acc wait(1)
-    end if
+    call MeshFieldCommBase_get_facebuf( this, field_list, 2, varid_s, this%mesh2d%lcmesh_list )
     call PROF_rapend( 'comm_get', 1)
-
     return
   end subroutine MeshFieldCommRectDom2D_get
 
 !> Exchange field data between neighboring MPI processes
 !!
+!! The data communication is only started here. Its completion is waited in Get, which must be called after Exchange.
+!!
+!! @param do_wait Not used (kept for the common interface). The completion of the data communication is always waited in Get.
 !OCL SERIAL
   subroutine MeshFieldCommRectDom2D_exchange( this, do_wait )
-    use scale_meshfieldcomm_base, only: &
-      MeshFieldCommBase_exchange_core,  &
-      LocalMeshCommData
-
+    use scale_meshfieldcomm_base, only: MeshFieldCommBase_exchange_start
     implicit none
-  
     class(MeshFieldCommRectDom2D), intent(inout), target :: this
     logical, intent(in), optional :: do_wait
-
-    integer :: n, f
-    type(LocalMesh2D), pointer :: lcmesh
-    type(LocalMeshCommData), pointer :: commdata
     !-----------------------------------------------------------------------------
-
-    call PROF_rapstart( 'comm_exchange_1', 1)
-
-    do n=1, this%mesh%LOCAL_MESH_NUM
-      lcmesh => this%mesh2d%lcmesh_list(n)
-      do f=1, this%nfaces_comm
-        commdata => this%commdata_list(f,n)
-        call push_localsendbuf( commdata%send_buf,                  &  ! (inout)
-          this%send_buf(:,:,n), commdata%s_faceID, this%is_f(f,n),  &  ! (in)
-          commdata%Nnode_LCMeshFace, this%bufsize_per_field,        &  ! (in)
-          this%field_num_tot, lcmesh, this%HaloSize_1D )               ! (in)
-      end do
-    end do
-    !$acc wait(1)
-
-    call PROF_rapend( 'comm_exchange_1', 1)
-    !-----------------------
-
-    call PROF_rapstart( 'comm_exchange_2', 1)
-
-    call MeshFieldCommBase_exchange_core( this, this%commdata_list, do_wait )
-
-    !---------------------
-    call PROF_rapend( 'comm_exchange_2', 1)
-
+    call PROF_rapstart( 'comm_exchange', 1)
+    call MeshFieldCommBase_exchange_start( this )
+    call PROF_rapend( 'comm_exchange', 1)
     return
   end subroutine MeshFieldCommRectDom2D_exchange
-
-!----------------------------
-
-  !> Push temporary buffer of the local send data to the communication buffer
-!OCL SERIAL
-  subroutine push_localsendbuf( lc_send_buf, &
-    send_buf, s_faceID, is, Nnode_LCMeshFace, bufsize_per_field, var_num, &
-    lcmesh, haloSize_1D )
-    use scale_prc, only: PRC_abort
-    implicit none
-
-    integer, intent(in) :: var_num
-    integer, intent(in) :: Nnode_LCMeshFace
-    integer, intent(in) :: bufsize_per_field
-    real(RP), intent(inout) :: lc_send_buf(Nnode_LCMeshFace,var_num)
-    real(RP), intent(in) :: send_buf(bufsize_per_field,var_num)
-    integer, intent(in) :: s_faceID, is
-    type(LocalMesh2D), intent(in) :: lcmesh
-    integer, intent(in) :: haloSize_1D
-
-    integer :: i, v
-    integer :: Ne_h1D
-    integer :: Nfp
-    !-----------------------------------------------------------------------------
-
-    if ( s_faceID > 0 ) then
-      !$omp parallel do
-      !$acc parallel loop collapse(2) present(lc_send_buf, send_buf) async(1)
-      do v=1, var_num
-      do i=1, Nnode_LCMeshFace
-        lc_send_buf(i,v) = send_buf(is+i-1,v)
-      end do
-      end do
-    else if ( s_faceID < 0 ) then
-      LOG_INFO("MeshFieldCommRectDom2D",'(a,i0)') "Encountered s_faceID <= 0 in push_localsendbuf. Check! s_faceID=", s_faceID
-      call PRC_abort
-    end if
-    return
-  end subroutine push_localsendbuf
 
 end module scale_meshfieldcomm_rectdom2d
