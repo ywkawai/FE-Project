@@ -103,7 +103,7 @@ contains
 
     else
 
-      !$omp parallel do private( tmp, work, kk )
+      !$omp parallel do private( tmp, tmp_out, work, kk )
       do ke=lmesh%NeS, lmesh%NeE
 
         do kk=1, elem%Np
@@ -117,11 +117,11 @@ contains
         call elem_operation%ModalFilter_var5( tmp, work, &
           tmp_out )
 
-        DDENS_(:,ke) = tmp(:,1)
-        MOMX_ (:,ke) = tmp(:,2)
-        MOMY_ (:,ke) = tmp(:,3)
-        MOMZ_ (:,ke) = tmp(:,4)
-        DRHOT_(:,ke) = tmp(:,5)
+        DDENS_(:,ke) = tmp_out(:,1)
+        MOMX_ (:,ke) = tmp_out(:,2)
+        MOMY_ (:,ke) = tmp_out(:,3)
+        MOMZ_ (:,ke) = tmp_out(:,4)
+        DRHOT_(:,ke) = tmp_out(:,5)
       end do
 
     end if

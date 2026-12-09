@@ -227,7 +227,8 @@ contains
 
 !OCL SERIAL
   subroutine ATMOS_dyn_bnd_setBCInfo( this, mesh )
-
+    use scale_mesh_bndinfo, only: &
+      BND_TYPE_SLIP_ID, BND_TYPE_NOSLIP_ID
     implicit none
 
     class(AtmDynBnd), intent(inout) :: this
@@ -258,7 +259,11 @@ contains
         this%velBC_ids(:), this%thermalBC_ids(:),          & ! (in)
         this%thermal_fixval(:),                            & ! (in)
         lcmesh3D%VMapB, mesh, lcmesh3D, lcmesh3D%refElem3D ) ! (in)
-      
+
+      ! List of the face nodes with a velocity boundary condition (used in applyBC_prgvars_lc)
+      call this%VelBC_list(n)%Set_facenode_list( (/ BND_TYPE_SLIP_ID, BND_TYPE_NOSLIP_ID /), & ! (in)
+        lcmesh3D%VMapP, lcmesh3D%refElem3D%NfpTot, lcmesh3D%Ne,                              & ! (in)
+        lcmesh3D%refElem3D%Np * lcmesh3D%NeE                                                 ) ! (in)
     end do
 
     return
@@ -307,8 +312,8 @@ contains
     integer, intent(in) :: vmapP(elem%NfpTot*lmesh%Ne)
     integer, intent(in) :: vmapB(:)
 
-    integer :: p, ke, ke2D
-    integer :: i, i_, iM, iP
+    integer :: ib, p, ke, ke2D
+    integer :: i, iM, iP
     real(RP) :: mom_normal
 
     real(RP) :: MOMW
@@ -320,47 +325,41 @@ contains
         
     IndexH2Dto3D_bnd(:) = elem%IndexH2Dto3D_bnd(:)
 
-    !$omp parallel do collapse(2) private( &
-    !$omp ke, p, ke2D, i, i_, iM, iP,      &
+    ! Only the face nodes with a slip or noslip condition are visited
+    !$omp parallel do private( &
+    !$omp ib, ke, p, ke2D, i, iM, iP,                     &
     !$omp mom_normal, MOMW, GsqrtV, G11_, G12_, G22_, fac )
-    !$acc parallel loop gang &
+    !$acc parallel loop &
     !$acc  present( DDENS, MOMX, MOMY, MOMZ, THERM, DENS_hyd, PRES_hyd,                                 &
     !$acc           Gsqrt, GsqrtH, G11, G12, G22, G13, G23, nx, ny, nz, vmapM, vmapP, vmapB, lmesh,elem )
-    do ke=lmesh%NeS, lmesh%NeE
-    !$acc loop vector
-    do p=1, elem%NfpTot
-      i = p + (ke-1)*elem%NfpTot
-      iP = vmapP(i)
-      i_ = iP - elem%Np*lmesh%NeE
-      
-      if (i_ > 0) then
-        iM = vmapM(i)
+    do ib=1, this%VelBC_list(domID)%fnode_num
+      p  = this%VelBC_list(domID)%fnode_p(ib)
+      ke = this%VelBC_list(domID)%fnode_ke(ib)
+      i  = p + (ke-1)*elem%NfpTot
+      iM = vmapM(i); iP = vmapP(i)
 
-        select case( this%VelBC_list(domID)%list(i_) )
-        case ( BND_TYPE_SLIP_ID)
-          ke2D = lmesh%EMap3Dto2D(ke)
+      select case( this%VelBC_list(domID)%fnode_type(ib) )
+      case ( BND_TYPE_SLIP_ID)
+        ke2D = lmesh%EMap3Dto2D(ke)
 
-          GsqrtV = Gsqrt(iM) / GsqrtH(IndexH2Dto3D_bnd(p),ke2D) 
-          G11_ = G11(IndexH2Dto3D_bnd(p),ke2D)
-          G12_ = G12(IndexH2Dto3D_bnd(p),ke2D)
-          G22_ = G22(IndexH2Dto3D_bnd(p),ke2D)
+        GsqrtV = Gsqrt(iM) / GsqrtH(IndexH2Dto3D_bnd(p),ke2D) 
+        G11_ = G11(IndexH2Dto3D_bnd(p),ke2D)
+        G12_ = G12(IndexH2Dto3D_bnd(p),ke2D)
+        G22_ = G22(IndexH2Dto3D_bnd(p),ke2D)
 
-          MOMW = MOMZ(iM) / GsqrtV &
-             + G13(iM) * MOMX(iM) + G23(iM) * MOMY(iM)
-          fac = nz(i) * GsqrtV**2 / ( 1.0_RP + G11_ * ( GsqrtV * G13(iM) )**2 + 2.0_RP * G12_ * ( GsqrtV**2 * G13(iM) * G23(iM) ) + G22_ * ( GsqrtV * G23(iM) )**2 )
+        MOMW = MOMZ(iM) / GsqrtV &
+           + G13(iM) * MOMX(iM) + G23(iM) * MOMY(iM)
+        fac = nz(i) * GsqrtV**2 / ( 1.0_RP + G11_ * ( GsqrtV * G13(iM) )**2 + 2.0_RP * G12_ * ( GsqrtV**2 * G13(iM) * G23(iM) ) + G22_ * ( GsqrtV * G23(iM) )**2 )
 
-          mom_normal = MOMX(iM) * nx(i) + MOMY(iM) * ny(i) + MOMW * nz(i)
-          MOMX(iP) = MOMX(iM) - 2.0_RP * mom_normal * ( nx(i) + fac * ( G11_ * G13(iM) + G12_ * G23(iM) ) )
-          MOMY(iP) = MOMY(iM) - 2.0_RP * mom_normal * ( ny(i) + fac * ( G12_ * G13(iM) + G22_ * G23(iM) ) )
-          MOMZ(iP) = MOMZ(iM) - 2.0_RP * mom_normal * fac / GsqrtV
-        case ( BND_TYPE_NOSLIP_ID )
-          MOMX(iP) = - MOMX(iM)
-          MOMY(iP) = - MOMY(iM)
-          MOMZ(iP) = - MOMZ(iM)          
-        end select
-      end if
-
-    end do
+        mom_normal = MOMX(iM) * nx(i) + MOMY(iM) * ny(i) + MOMW * nz(i)
+        MOMX(iP) = MOMX(iM) - 2.0_RP * mom_normal * ( nx(i) + fac * ( G11_ * G13(iM) + G12_ * G23(iM) ) )
+        MOMY(iP) = MOMY(iM) - 2.0_RP * mom_normal * ( ny(i) + fac * ( G12_ * G13(iM) + G22_ * G23(iM) ) )
+        MOMZ(iP) = MOMZ(iM) - 2.0_RP * mom_normal * fac / GsqrtV
+      case ( BND_TYPE_NOSLIP_ID )
+        MOMX(iP) = - MOMX(iM)
+        MOMY(iP) = - MOMY(iM)
+        MOMZ(iP) = - MOMZ(iM)          
+      end select
     end do
     
     return

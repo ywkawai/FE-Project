@@ -66,7 +66,6 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
   use scale_atm_dyn_dgm_nonhydro3d_rhot_heve, only: &
     atm_dyn_dgm_nonhydro3d_rhot_heve_Init,          &
     atm_dyn_dgm_nonhydro3d_rhot_heve_Final,         &
-    atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_asis, &
     atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend,      &
     atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_cco
   use scale_atm_dyn_dgm_nonhydro3d_rhot_heve_gpu, only: &
@@ -166,12 +165,15 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
   !
 
   abstract interface    
+    !> Calculate the tendencies of the prognostic variables with the explicit part,
+    !! including the tendencies due to physical processes (DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, and RHOH_p)
     subroutine atm_dyn_nonhydro3d_cal_tend_ex( &
       DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,           & ! (out)
       DDENS_, MOMX_, MOMY_, MOMZ_, THERM_, DPRES_,           & ! (in) 
       DENS_hyd, PRES_hyd, PRES_hyd_ref, THERM_hyd, CORIOLIS, & ! (in)
       Rtot, CVtot, CPtot,                                    & ! (in)
       DPhydDx, DPhydDy,                                      & ! (in)
+      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p,   & ! (in)
       element3D_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,     & ! (in)
       lmesh, elem, lmesh2D, elem2D ) ! (in)
 
@@ -211,6 +213,12 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
       real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
       real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
       real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
+      real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
     end subroutine atm_dyn_nonhydro3d_cal_tend_ex
   end interface
 
@@ -364,8 +372,6 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
   !
   !-------------------
 
-  private :: add_phy_tend
-  private :: add_phy_tend_new
   private :: setup_modalfilter
   
 contains
@@ -430,12 +436,6 @@ contains
       this%cal_vi => null()
       this%dynsolver_final => atm_dyn_dgm_none_Final
     !-- HEVE ------------------
-    case("NONHYDRO3D_HEVE_ASIS", "NONHYDRO3D_RHOT_HEVE_ASIS")
-      this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVE
-      call atm_dyn_dgm_nonhydro3d_rhot_heve_Init( mesh3D )
-      this%cal_tend_ex => atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_asis
-      this%cal_vi => null()
-      this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_heve_Final
     case("NONHYDRO3D_HEVE", "NONHYDRO3D_RHOT_HEVE")
       this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVE
       call atm_dyn_dgm_nonhydro3d_rhot_heve_Init( mesh3D )
@@ -861,6 +861,8 @@ contains
           THERM_hyd%local(n)%val,                                                           & ! (in)
           Coriolis%local(n)%val, Rtot%local(n)%val, CVtot%local(n)%val, CPtot%local(n)%val, & ! (in)
           DPhydDx%local(n)%val, DPhydDy%local(n)%val,                                       & ! (in)
+          DENS_tp%local(n)%val, MOMX_tp%local(n)%val, MOMY_tp%local(n)%val,                 & ! (in)
+          MOMZ_tp%local(n)%val, RHOT_tp%local(n)%val, RHOH_p%local(n)%val,                  & ! (in)
           element_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,                                  & ! (in)
           lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D      ) ! (in)
         call PROF_rapend( 'ATM_DYN_update_caltend_ex', 2)
@@ -878,19 +880,6 @@ contains
         end if
       end do
       
-      call PROF_rapstart( 'ATM_DYN_update_add_tp', 2)
-      do n=1, mesh3D%LOCAL_MESH_NUM
-        lcmesh3D => mesh3D%lcmesh_list(n)
-        
-        tintbuf_ind = this%tint(n)%tend_buf_indmap(rkstage)
-        call add_phy_tend( &
-          this, this%tint(n)%tend_buf2D_ex(:,:,:,tintbuf_ind),              & ! (inout)
-          DENS_tp%local(n)%val, MOMX_tp%local(n)%val, MOMY_tp%local(n)%val, & ! (in)
-          MOMZ_tp%local(n)%val, RHOT_tp%local(n)%val, RHOH_p %local(n)%val, & ! (in)
-          PRES%local(n)%val, Rtot%local(n)%val, CPtot%local(n)%val,         & ! (in)
-          n, lcmesh3D, lcmesh3D%refElem3D                                   ) ! (in)
-      end do
-      call PROF_rapend( 'ATM_DYN_update_add_tp', 2)
 
 
       if ( this%hide_mpi_comm_flag ) then
@@ -1141,156 +1130,6 @@ contains
   end subroutine AtmDynDGMDriver_nonhydro3d_update_phyd_hgrad
 
 !----- private --------------------------------------
-
-!OCL SERIAL
-  subroutine add_phy_tend( this, & ! (in)
-    dyn_tends,                                           & ! (inout)
-    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & !(in)
-    PRES, Rtot, CPtot,                                   & ! (in)
-    domID, lcmesh, elem3D                                ) ! (in)
-
-    implicit none
-
-    class(AtmDynDGMDriver_nonhydro3d), intent(inout) :: this
-    class(LocalMesh3D), intent(in) :: lcmesh
-    class(ElementBase3D), intent(in) :: elem3D
-    real(RP), intent(inout) :: dyn_tends(elem3D%Np,lcmesh%NeA,PRGVAR_NUM)
-    real(RP), intent(in) :: DENS_tp(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: MOMX_tp(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: MOMY_tp(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: MOMZ_tp(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: RHOT_tp(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: RHOH_p (elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: PRES(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: Rtot(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: CPtot(elem3D%Np,lcmesh%NeA)
-    integer, intent(in) :: domID
-
-    integer :: ke, p
-    real(RP) :: EXNER(elem3D%Np)
-    real(RP) :: EXNER_
-    real(RP) :: rP0
-    !---------------------------------------------------------------------------------
-
-    rP0   = 1.0_RP / PRES00
-
-    !$omp parallel private( EXNER, ke )
-    !$acc parallel loop gang present( dyn_tends, DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, lcmesh,elem3D)
-    !$omp do
-    do ke=lcmesh%NeS, lcmesh%NeE
-      !$acc loop vector
-      do p=1, elem3D%Np
-        dyn_tends(p,ke,DENS_VID) = dyn_tends(p,ke,DENS_VID) + DENS_tp(p,ke)
-        dyn_tends(p,ke,MOMZ_VID) = dyn_tends(p,ke,MOMZ_VID) + MOMZ_tp(p,ke)
-        dyn_tends(p,ke,MOMX_VID) = dyn_tends(p,ke,MOMX_VID) + MOMX_tp(p,ke)
-        dyn_tends(p,ke,MOMY_VID) = dyn_tends(p,ke,MOMY_VID) + MOMY_tp(p,ke)
-      end do
-    end do
-    !$omp end do
-
-    if ( this%ENTOT_CONSERVE_SCHEME_FLAG ) then
-      !$omp do
-      do ke=lcmesh%NeS, lcmesh%NeE
-        EXNER(:) = ( PRES(:,ke) * rP0 )**( Rtot(:,ke) / CPtot(:,ke) )
-
-        dyn_tends(:,ke,THERM_VID) = dyn_tends(:,ke,THERM_VID) &
-                                        + RHOH_p(:,ke)                             &
-                                        + ( CPtot(:,ke) * EXNER(:) ) * RHOT_tp(:,ke)
-      end do
-      !$omp end do
-    else
-      !$omp do
-      !$acc parallel loop gang present( dyn_tends, RHOT_tp, RHOH_p, PRES, Rtot, CPtot, lcmesh,elem3D)
-      do ke=lcmesh%NeS, lcmesh%NeE
-#ifdef _OPENACC
-        !$acc loop vector
-        do p=1, elem3D%Np
-          EXNER_ = ( PRES(p,ke) * rP0 )**( Rtot(p,ke) / CPtot(p,ke) )
-
-          dyn_tends(p,ke,THERM_VID) = dyn_tends(p,ke,THERM_VID) &
-                                        + RHOT_tp(p,ke)                           &
-                                        + RHOH_p  (p,ke) / ( CPtot(p,ke) * EXNER_ )
-        end do
-#else        
-        EXNER(:) = ( PRES(:,ke) * rP0 )**( Rtot(:,ke) / CPtot(:,ke) )
-
-        dyn_tends(:,ke,THERM_VID) = dyn_tends(:,ke,THERM_VID) &
-                                       + RHOT_tp(:,ke)                             &
-                                       + RHOH_p  (:,ke) / ( CPtot(:,ke) * EXNER(:) )
-#endif
-      end do
-      !$omp end do
-    end if
-    !$omp end parallel
-    return
-  end subroutine add_phy_tend
-
-!OCL SERIAL
-  subroutine add_phy_tend_new( this, & ! (in)
-    dyn_tends,                                           & ! (inout)
-    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & !(in)
-    PRES, Rtot, CPtot,                                   & ! (in)
-    domID, lcmesh, elem3D                                ) ! (in)
-
-    implicit none
-
-    class(AtmDynDGMDriver_nonhydro3d), intent(inout) :: this
-    class(LocalMesh3D), intent(in) :: lcmesh
-    class(ElementBase3D), intent(in) :: elem3D
-    real(RP), intent(inout) :: dyn_tends(elem3D%Np,lcmesh%NeA,PRGVAR_NUM)
-    real(RP), intent(in) :: DENS_tp(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: MOMX_tp(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: MOMY_tp(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: MOMZ_tp(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: RHOT_tp(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: RHOH_p (elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: PRES(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: Rtot(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: CPtot(elem3D%Np,lcmesh%NeA)
-    integer, intent(in) :: domID
-
-    integer :: ke
-    real(RP) :: EXNER(elem3D%Np)
-    real(RP) :: rP0
-    !---------------------------------------------------------------------------------
-
-    rP0   = 1.0_RP / PRES00
-
-    !$omp parallel private( EXNER, ke )
-    
-    !$omp do
-    do ke=lcmesh%NeS, lcmesh%NeE
-      dyn_tends(:,ke,DENS_VID) = dyn_tends(:,ke,DENS_VID) + DENS_tp(:,ke)
-      dyn_tends(:,ke,MOMZ_VID) = dyn_tends(:,ke,MOMZ_VID) + MOMZ_tp(:,ke)
-      dyn_tends(:,ke,MOMX_VID) = dyn_tends(:,ke,MOMX_VID) + MOMX_tp(:,ke)
-      dyn_tends(:,ke,MOMY_VID) = dyn_tends(:,ke,MOMY_VID) + MOMY_tp(:,ke)
-    end do
-    !$omp end do
-
-    if ( this%ENTOT_CONSERVE_SCHEME_FLAG ) then
-      !$omp do
-      do ke=lcmesh%NeS, lcmesh%NeE
-        EXNER(:) = ( PRES(:,ke) * rP0 )**( Rtot(:,ke) / CPtot(:,ke) )
-
-        dyn_tends(:,ke,THERM_VID) = dyn_tends(:,ke,THERM_VID) &
-                                        + RHOH_p(:,ke)                             &
-                                        + ( CPtot(:,ke) * EXNER(:) ) * RHOT_tp(:,ke)
-      end do
-      !$omp end do
-    else
-      !$omp do
-      do ke=lcmesh%NeS, lcmesh%NeE
-        EXNER(:) = ( PRES(:,ke) * rP0 )**( Rtot(:,ke) / CPtot(:,ke) )
-
-        dyn_tends(:,ke,THERM_VID) = dyn_tends(:,ke,THERM_VID) &
-                                       + RHOT_tp(:,ke)                             &
-                                       + RHOH_p  (:,ke) / ( CPtot(:,ke) * EXNER(:) )
-      end do
-      !$omp end do
-    end if
-    !$omp end parallel
-    return
-  end subroutine add_phy_tend_new
 
   !-- Setup modal filter
 !OCL SERIAL

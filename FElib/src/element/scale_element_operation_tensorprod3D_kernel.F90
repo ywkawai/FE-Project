@@ -230,25 +230,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=1
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P1( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P1( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(2,2,2,6)
+    real(RP), intent(in) :: Lift1D(2,6)
     real(RP), intent(in) :: vec_in(2,2,6)
     real(RP), intent(out) :: vec_out(2,2,2)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 2
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 2
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 2
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -351,6 +355,9 @@ contains
     real(RP), intent(out) :: vec_out_z(2,2**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -363,6 +370,24 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 2 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 2 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 2
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      do k=1, 2
+      jk = j + (k-1)*2
+      do i=1, 2
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2
+      end do
+      end do
+    end do
+#else
     do k=1, 2
     do j=1, 2
       jk = j + (k-1)*2
@@ -372,8 +397,24 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 2 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 2
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      do j=1, 2
+      jk = j + (k-1)*2
+      do i=1, 2
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2
+      end do
+      end do
+    end do
+#else
     do k=1, 2
     do j=1, 2
       jk = j + (k-1)*2
@@ -383,60 +424,9 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P1
-
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P1( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(2,2)
-    real(RP), intent(in) :: Mat_tr(2,2)
-    real(RP), intent(in) :: vec_in_x(2,2**2*5)
-    real(RP), intent(in) :: vec_in_y(2,2,2*5)
-    real(RP), intent(in) :: vec_in_z(2,2,2,5)
-    real(RP), intent(out) :: vec_out_x(2,2**2*5)
-    real(RP), intent(out) :: vec_out_y(2,2**2*5)
-    real(RP), intent(out) :: vec_out_z(2,2**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 2**2*5
-    do i=1, 2
-      vec_out_x(i,jkv) = Mat(i,1) * vec_in_x(1,jkv) &
-                      + Mat(i,2) * vec_in_x(2,jkv)
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 2*5
-    do j=1, 2
-      jkv = j + (kv-1)*10
-      do i=1, 2
-        vec_out_y(i,jkv) = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-                        + vec_in_y(i,2,kv) * Mat_tr(2,j) 
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 2
-    do j=1, 2
-      jk = j + (k-1)*2
-      do i=1, 2
-        vec_out_z(i,jk,v) = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-                        + vec_in_z(i,j,2,v) * Mat_tr(2,k) 
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P1
 
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=1
 !!
@@ -567,25 +557,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=2
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P2( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P2( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(3,3,3,6)
+    real(RP), intent(in) :: Lift1D(3,6)
     real(RP), intent(in) :: vec_in(3,3,6)
     real(RP), intent(out) :: vec_out(3,3,3)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 3
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 3
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 3
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -691,6 +685,9 @@ contains
     real(RP), intent(out) :: vec_out_z(3,3**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -704,6 +701,26 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 3 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 3 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 3
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      do k=1, 3
+      jk = j + (k-1)*3
+      do i=1, 3
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3
+      end do
+      end do
+    end do
+#else
     do k=1, 3
     do j=1, 3
       jk = j + (k-1)*3
@@ -714,8 +731,26 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 3 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 3
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      do j=1, 3
+      jk = j + (k-1)*3
+      do i=1, 3
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3
+      end do
+      end do
+    end do
+#else
     do k=1, 3
     do j=1, 3
       jk = j + (k-1)*3
@@ -726,63 +761,9 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P2
-
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P2( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(3,3)
-    real(RP), intent(in) :: Mat_tr(3,3)
-    real(RP), intent(in) :: vec_in_x(3,3**2*5)
-    real(RP), intent(in) :: vec_in_y(3,3,3*5)
-    real(RP), intent(in) :: vec_in_z(3,3,3,5)
-    real(RP), intent(out) :: vec_out_x(3,3**2*5)
-    real(RP), intent(out) :: vec_out_y(3,3**2*5)
-    real(RP), intent(out) :: vec_out_z(3,3**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 3**2*5
-    do i=1, 3
-      vec_out_x(i,jkv) = Mat(i,1) * vec_in_x(1,jkv) &
-                      + Mat(i,2) * vec_in_x(2,jkv) &
-                      + Mat(i,3) * vec_in_x(3,jkv)
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 3*5
-    do j=1, 3
-      jkv = j + (kv-1)*15
-      do i=1, 3
-        vec_out_y(i,jkv) = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-                        + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-                        + vec_in_y(i,3,kv) * Mat_tr(3,j) 
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 3
-    do j=1, 3
-      jk = j + (k-1)*3
-      do i=1, 3
-        vec_out_z(i,jk,v) = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-                        + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-                        + vec_in_z(i,j,3,v) * Mat_tr(3,k) 
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P2
 
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=2
 !!
@@ -919,25 +900,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=3
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P3( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P3( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(4,4,4,6)
+    real(RP), intent(in) :: Lift1D(4,6)
     real(RP), intent(in) :: vec_in(4,4,6)
     real(RP), intent(out) :: vec_out(4,4,4)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 4
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 4
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 4
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -1046,6 +1031,9 @@ contains
     real(RP), intent(out) :: vec_out_z(4,4**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3, c4
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -1060,6 +1048,28 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 4 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 4 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 4
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      c4 = Mat_tr(4,j)
+      do k=1, 4
+      jk = j + (k-1)*4
+      do i=1, 4
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3 &
+                        + vec_in_y(i,4,k) * c4
+      end do
+      end do
+    end do
+#else
     do k=1, 4
     do j=1, 4
       jk = j + (k-1)*4
@@ -1071,8 +1081,28 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 4 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 4
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      c4 = Mat_tr(4,k)
+      do j=1, 4
+      jk = j + (k-1)*4
+      do i=1, 4
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3 &
+                        + vec_in_z(i,j,4) * c4
+      end do
+      end do
+    end do
+#else
     do k=1, 4
     do j=1, 4
       jk = j + (k-1)*4
@@ -1084,66 +1114,9 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P3
-
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P3( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(4,4)
-    real(RP), intent(in) :: Mat_tr(4,4)
-    real(RP), intent(in) :: vec_in_x(4,4**2*5)
-    real(RP), intent(in) :: vec_in_y(4,4,4*5)
-    real(RP), intent(in) :: vec_in_z(4,4,4,5)
-    real(RP), intent(out) :: vec_out_x(4,4**2*5)
-    real(RP), intent(out) :: vec_out_y(4,4**2*5)
-    real(RP), intent(out) :: vec_out_z(4,4**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 4**2*5
-    do i=1, 4
-      vec_out_x(i,jkv) = Mat(i,1) * vec_in_x(1,jkv) &
-                      + Mat(i,2) * vec_in_x(2,jkv) &
-                      + Mat(i,3) * vec_in_x(3,jkv) &
-                      + Mat(i,4) * vec_in_x(4,jkv)
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 4*5
-    do j=1, 4
-      jkv = j + (kv-1)*20
-      do i=1, 4
-        vec_out_y(i,jkv) = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-                        + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-                        + vec_in_y(i,3,kv) * Mat_tr(3,j) &
-                        + vec_in_y(i,4,kv) * Mat_tr(4,j) 
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 4
-    do j=1, 4
-      jk = j + (k-1)*4
-      do i=1, 4
-        vec_out_z(i,jk,v) = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-                        + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-                        + vec_in_z(i,j,3,v) * Mat_tr(3,k) &
-                        + vec_in_z(i,j,4,v) * Mat_tr(4,k) 
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P3
 
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=3
 !!
@@ -1286,25 +1259,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=4
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P4( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P4( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(5,5,5,6)
+    real(RP), intent(in) :: Lift1D(5,6)
     real(RP), intent(in) :: vec_in(5,5,6)
     real(RP), intent(out) :: vec_out(5,5,5)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 5
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 5
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 5
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -1416,6 +1393,9 @@ contains
     real(RP), intent(out) :: vec_out_z(5,5**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3, c4, c5
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -1431,6 +1411,30 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 5 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 5 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 5
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      c4 = Mat_tr(4,j)
+      c5 = Mat_tr(5,j)
+      do k=1, 5
+      jk = j + (k-1)*5
+      do i=1, 5
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3 &
+                        + vec_in_y(i,4,k) * c4 &
+                        + vec_in_y(i,5,k) * c5
+      end do
+      end do
+    end do
+#else
     do k=1, 5
     do j=1, 5
       jk = j + (k-1)*5
@@ -1443,8 +1447,30 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 5 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 5
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      c4 = Mat_tr(4,k)
+      c5 = Mat_tr(5,k)
+      do j=1, 5
+      jk = j + (k-1)*5
+      do i=1, 5
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3 &
+                        + vec_in_z(i,j,4) * c4 &
+                        + vec_in_z(i,j,5) * c5
+      end do
+      end do
+    end do
+#else
     do k=1, 5
     do j=1, 5
       jk = j + (k-1)*5
@@ -1457,69 +1483,9 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P4
-
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P4( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(5,5)
-    real(RP), intent(in) :: Mat_tr(5,5)
-    real(RP), intent(in) :: vec_in_x(5,5**2*5)
-    real(RP), intent(in) :: vec_in_y(5,5,5*5)
-    real(RP), intent(in) :: vec_in_z(5,5,5,5)
-    real(RP), intent(out) :: vec_out_x(5,5**2*5)
-    real(RP), intent(out) :: vec_out_y(5,5**2*5)
-    real(RP), intent(out) :: vec_out_z(5,5**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 5**2*5
-    do i=1, 5
-      vec_out_x(i,jkv) = Mat(i,1) * vec_in_x(1,jkv) &
-                      + Mat(i,2) * vec_in_x(2,jkv) &
-                      + Mat(i,3) * vec_in_x(3,jkv) &
-                      + Mat(i,4) * vec_in_x(4,jkv) &
-                      + Mat(i,5) * vec_in_x(5,jkv)
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 5*5
-    do j=1, 5
-      jkv = j + (kv-1)*25
-      do i=1, 5
-        vec_out_y(i,jkv) = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-                        + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-                        + vec_in_y(i,3,kv) * Mat_tr(3,j) &
-                        + vec_in_y(i,4,kv) * Mat_tr(4,j) &
-                        + vec_in_y(i,5,kv) * Mat_tr(5,j) 
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 5
-    do j=1, 5
-      jk = j + (k-1)*5
-      do i=1, 5
-        vec_out_z(i,jk,v) = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-                        + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-                        + vec_in_z(i,j,3,v) * Mat_tr(3,k) &
-                        + vec_in_z(i,j,4,v) * Mat_tr(4,k) &
-                        + vec_in_z(i,j,5,v) * Mat_tr(5,k) 
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P4
 
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=4
 !!
@@ -1668,25 +1634,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=5
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P5( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P5( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(6,6,6,6)
+    real(RP), intent(in) :: Lift1D(6,6)
     real(RP), intent(in) :: vec_in(6,6,6)
     real(RP), intent(out) :: vec_out(6,6,6)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 6
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 6
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 6
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -1801,6 +1771,9 @@ contains
     real(RP), intent(out) :: vec_out_z(6,6**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3, c4, c5, c6
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -1817,6 +1790,32 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 6 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 6 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 6
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      c4 = Mat_tr(4,j)
+      c5 = Mat_tr(5,j)
+      c6 = Mat_tr(6,j)
+      do k=1, 6
+      jk = j + (k-1)*6
+      do i=1, 6
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3 &
+                        + vec_in_y(i,4,k) * c4 &
+                        + vec_in_y(i,5,k) * c5 &
+                        + vec_in_y(i,6,k) * c6
+      end do
+      end do
+    end do
+#else
     do k=1, 6
     do j=1, 6
       jk = j + (k-1)*6
@@ -1830,8 +1829,32 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 6 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 6
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      c4 = Mat_tr(4,k)
+      c5 = Mat_tr(5,k)
+      c6 = Mat_tr(6,k)
+      do j=1, 6
+      jk = j + (k-1)*6
+      do i=1, 6
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3 &
+                        + vec_in_z(i,j,4) * c4 &
+                        + vec_in_z(i,j,5) * c5 &
+                        + vec_in_z(i,j,6) * c6
+      end do
+      end do
+    end do
+#else
     do k=1, 6
     do j=1, 6
       jk = j + (k-1)*6
@@ -1845,72 +1868,9 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P5
-
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P5( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(6,6)
-    real(RP), intent(in) :: Mat_tr(6,6)
-    real(RP), intent(in) :: vec_in_x(6,6**2*5)
-    real(RP), intent(in) :: vec_in_y(6,6,6*5)
-    real(RP), intent(in) :: vec_in_z(6,6,6,5)
-    real(RP), intent(out) :: vec_out_x(6,6**2*5)
-    real(RP), intent(out) :: vec_out_y(6,6**2*5)
-    real(RP), intent(out) :: vec_out_z(6,6**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 6**2*5
-    do i=1, 6
-      vec_out_x(i,jkv) = Mat(i,1) * vec_in_x(1,jkv) &
-                      + Mat(i,2) * vec_in_x(2,jkv) &
-                      + Mat(i,3) * vec_in_x(3,jkv) &
-                      + Mat(i,4) * vec_in_x(4,jkv) &
-                      + Mat(i,5) * vec_in_x(5,jkv) &
-                      + Mat(i,6) * vec_in_x(6,jkv)
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 6*5
-    do j=1, 6
-      jkv = j + (kv-1)*30
-      do i=1, 6
-        vec_out_y(i,jkv) = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-                        + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-                        + vec_in_y(i,3,kv) * Mat_tr(3,j) &
-                        + vec_in_y(i,4,kv) * Mat_tr(4,j) &
-                        + vec_in_y(i,5,kv) * Mat_tr(5,j) &
-                        + vec_in_y(i,6,kv) * Mat_tr(6,j) 
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 6
-    do j=1, 6
-      jk = j + (k-1)*6
-      do i=1, 6
-        vec_out_z(i,jk,v) = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-                        + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-                        + vec_in_z(i,j,3,v) * Mat_tr(3,k) &
-                        + vec_in_z(i,j,4,v) * Mat_tr(4,k) &
-                        + vec_in_z(i,j,5,v) * Mat_tr(5,k) &
-                        + vec_in_z(i,j,6,v) * Mat_tr(6,k) 
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P5
 
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=5
 !!
@@ -2065,25 +2025,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=6
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P6( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P6( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(7,7,7,6)
+    real(RP), intent(in) :: Lift1D(7,6)
     real(RP), intent(in) :: vec_in(7,7,6)
     real(RP), intent(out) :: vec_out(7,7,7)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 7
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 7
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 7
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -2201,6 +2165,9 @@ contains
     real(RP), intent(out) :: vec_out_z(7,7**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3, c4, c5, c6, c7
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -2218,6 +2185,34 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 7 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 7 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 7
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      c4 = Mat_tr(4,j)
+      c5 = Mat_tr(5,j)
+      c6 = Mat_tr(6,j)
+      c7 = Mat_tr(7,j)
+      do k=1, 7
+      jk = j + (k-1)*7
+      do i=1, 7
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3 &
+                        + vec_in_y(i,4,k) * c4 &
+                        + vec_in_y(i,5,k) * c5 &
+                        + vec_in_y(i,6,k) * c6 &
+                        + vec_in_y(i,7,k) * c7
+      end do
+      end do
+    end do
+#else
     do k=1, 7
     do j=1, 7
       jk = j + (k-1)*7
@@ -2232,8 +2227,34 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 7 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 7
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      c4 = Mat_tr(4,k)
+      c5 = Mat_tr(5,k)
+      c6 = Mat_tr(6,k)
+      c7 = Mat_tr(7,k)
+      do j=1, 7
+      jk = j + (k-1)*7
+      do i=1, 7
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3 &
+                        + vec_in_z(i,j,4) * c4 &
+                        + vec_in_z(i,j,5) * c5 &
+                        + vec_in_z(i,j,6) * c6 &
+                        + vec_in_z(i,j,7) * c7
+      end do
+      end do
+    end do
+#else
     do k=1, 7
     do j=1, 7
       jk = j + (k-1)*7
@@ -2248,75 +2269,9 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P6
-
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P6( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(7,7)
-    real(RP), intent(in) :: Mat_tr(7,7)
-    real(RP), intent(in) :: vec_in_x(7,7**2*5)
-    real(RP), intent(in) :: vec_in_y(7,7,7*5)
-    real(RP), intent(in) :: vec_in_z(7,7,7,5)
-    real(RP), intent(out) :: vec_out_x(7,7**2*5)
-    real(RP), intent(out) :: vec_out_y(7,7**2*5)
-    real(RP), intent(out) :: vec_out_z(7,7**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 7**2*5
-    do i=1, 7
-      vec_out_x(i,jkv) = Mat(i,1) * vec_in_x(1,jkv) &
-                      + Mat(i,2) * vec_in_x(2,jkv) &
-                      + Mat(i,3) * vec_in_x(3,jkv) &
-                      + Mat(i,4) * vec_in_x(4,jkv) &
-                      + Mat(i,5) * vec_in_x(5,jkv) &
-                      + Mat(i,6) * vec_in_x(6,jkv) &
-                      + Mat(i,7) * vec_in_x(7,jkv)
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 7*5
-    do j=1, 7
-      jkv = j + (kv-1)*35
-      do i=1, 7
-        vec_out_y(i,jkv) = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-                        + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-                        + vec_in_y(i,3,kv) * Mat_tr(3,j) &
-                        + vec_in_y(i,4,kv) * Mat_tr(4,j) &
-                        + vec_in_y(i,5,kv) * Mat_tr(5,j) &
-                        + vec_in_y(i,6,kv) * Mat_tr(6,j) &
-                        + vec_in_y(i,7,kv) * Mat_tr(7,j) 
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 7
-    do j=1, 7
-      jk = j + (k-1)*7
-      do i=1, 7
-        vec_out_z(i,jk,v) = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-                        + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-                        + vec_in_z(i,j,3,v) * Mat_tr(3,k) &
-                        + vec_in_z(i,j,4,v) * Mat_tr(4,k) &
-                        + vec_in_z(i,j,5,v) * Mat_tr(5,k) &
-                        + vec_in_z(i,j,6,v) * Mat_tr(6,k) &
-                        + vec_in_z(i,j,7,v) * Mat_tr(7,k) 
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P6
 
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=6
 !!
@@ -2477,25 +2432,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=7
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P7( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P7( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(8,8,8,6)
+    real(RP), intent(in) :: Lift1D(8,6)
     real(RP), intent(in) :: vec_in(8,8,6)
     real(RP), intent(out) :: vec_out(8,8,8)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 8
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 8
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 8
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -2616,6 +2575,9 @@ contains
     real(RP), intent(out) :: vec_out_z(8,8**2)
 
     integer :: i, j, k, jk
+#if defined(__FUJITSU)
+    real(RP) :: c1, c2, c3, c4, c5, c6, c7, c8
+#endif
     !----------------------------------------------------------
 
     ! X-dir
@@ -2634,6 +2596,36 @@ contains
     end do
 
     ! Y-dir
+#if defined(__FUJITSU)
+    ! The 8 coefficients Mat_tr(:,j) are held in registers while k runs, so that one broadcast
+    ! serves 8 output vectors. Without NOUNROLL, the (j,k) loops are fully unrolled and
+    ! the broadcast coefficients spill out of the vector registers.
+    ! This form is used only with the Fujitsu compiler (A64FX); it was not faster on x86 CPUs.
+!OCL NOUNROLL
+    do j=1, 8
+      c1 = Mat_tr(1,j)
+      c2 = Mat_tr(2,j)
+      c3 = Mat_tr(3,j)
+      c4 = Mat_tr(4,j)
+      c5 = Mat_tr(5,j)
+      c6 = Mat_tr(6,j)
+      c7 = Mat_tr(7,j)
+      c8 = Mat_tr(8,j)
+      do k=1, 8
+      jk = j + (k-1)*8
+      do i=1, 8
+        vec_out_y(i,jk) = vec_in_y(i,1,k) * c1 &
+                        + vec_in_y(i,2,k) * c2 &
+                        + vec_in_y(i,3,k) * c3 &
+                        + vec_in_y(i,4,k) * c4 &
+                        + vec_in_y(i,5,k) * c5 &
+                        + vec_in_y(i,6,k) * c6 &
+                        + vec_in_y(i,7,k) * c7 &
+                        + vec_in_y(i,8,k) * c8
+      end do
+      end do
+    end do
+#else
     do k=1, 8
     do j=1, 8
       jk = j + (k-1)*8
@@ -2649,8 +2641,36 @@ contains
       end do
     end do
     end do
+#endif
     
     ! Z-dir
+#if defined(__FUJITSU)
+    ! The 8 coefficients Mat_tr(:,k) are held in registers while j runs (see Y-dir).
+!OCL NOUNROLL
+    do k=1, 8
+      c1 = Mat_tr(1,k)
+      c2 = Mat_tr(2,k)
+      c3 = Mat_tr(3,k)
+      c4 = Mat_tr(4,k)
+      c5 = Mat_tr(5,k)
+      c6 = Mat_tr(6,k)
+      c7 = Mat_tr(7,k)
+      c8 = Mat_tr(8,k)
+      do j=1, 8
+      jk = j + (k-1)*8
+      do i=1, 8
+        vec_out_z(i,jk) = vec_in_z(i,j,1) * c1 &
+                        + vec_in_z(i,j,2) * c2 &
+                        + vec_in_z(i,j,3) * c3 &
+                        + vec_in_z(i,j,4) * c4 &
+                        + vec_in_z(i,j,5) * c5 &
+                        + vec_in_z(i,j,6) * c6 &
+                        + vec_in_z(i,j,7) * c7 &
+                        + vec_in_z(i,j,8) * c8
+      end do
+      end do
+    end do
+#else
     do k=1, 8
     do j=1, 8
       jk = j + (k-1)*8
@@ -2666,78 +2686,9 @@ contains
       end do
     end do
     end do
+#endif
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P7
-
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P7( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(8,8)
-    real(RP), intent(in) :: Mat_tr(8,8)
-    real(RP), intent(in) :: vec_in_x(8,8**2*5)
-    real(RP), intent(in) :: vec_in_y(8,8,8*5)
-    real(RP), intent(in) :: vec_in_z(8,8,8,5)
-    real(RP), intent(out) :: vec_out_x(8,8**2*5)
-    real(RP), intent(out) :: vec_out_y(8,8**2*5)
-    real(RP), intent(out) :: vec_out_z(8,8**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 8**2*5
-    do i=1, 8
-      vec_out_x(i,jkv) = Mat(i,1) * vec_in_x(1,jkv) &
-                      + Mat(i,2) * vec_in_x(2,jkv) &
-                      + Mat(i,3) * vec_in_x(3,jkv) &
-                      + Mat(i,4) * vec_in_x(4,jkv) &
-                      + Mat(i,5) * vec_in_x(5,jkv) &
-                      + Mat(i,6) * vec_in_x(6,jkv) &
-                      + Mat(i,7) * vec_in_x(7,jkv) &
-                      + Mat(i,8) * vec_in_x(8,jkv)
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 8*5
-    do j=1, 8
-      jkv = j + (kv-1)*40
-      do i=1, 8
-        vec_out_y(i,jkv) = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-                        + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-                        + vec_in_y(i,3,kv) * Mat_tr(3,j) &
-                        + vec_in_y(i,4,kv) * Mat_tr(4,j) &
-                        + vec_in_y(i,5,kv) * Mat_tr(5,j) &
-                        + vec_in_y(i,6,kv) * Mat_tr(6,j) &
-                        + vec_in_y(i,7,kv) * Mat_tr(7,j) &
-                        + vec_in_y(i,8,kv) * Mat_tr(8,j) 
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 8
-    do j=1, 8
-      jk = j + (k-1)*8
-      do i=1, 8
-        vec_out_z(i,jk,v) = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-                        + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-                        + vec_in_z(i,j,3,v) * Mat_tr(3,k) &
-                        + vec_in_z(i,j,4,v) * Mat_tr(4,k) &
-                        + vec_in_z(i,j,5,v) * Mat_tr(5,k) &
-                        + vec_in_z(i,j,6,v) * Mat_tr(6,k) &
-                        + vec_in_z(i,j,7,v) * Mat_tr(7,k) &
-                        + vec_in_z(i,j,8,v) * Mat_tr(8,k) 
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P7
 
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=7
 !!
@@ -2904,25 +2855,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=8
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P8( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P8( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(9,9,9,6)
+    real(RP), intent(in) :: Lift1D(9,6)
     real(RP), intent(in) :: vec_in(9,9,6)
     real(RP), intent(out) :: vec_out(9,9,9)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 9
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 9
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 9
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -3106,83 +3061,6 @@ contains
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P8
 
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P8( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(9,9)
-    real(RP), intent(in) :: Mat_tr(9,9)
-    real(RP), intent(in) :: vec_in_x(9,9**2*5)
-    real(RP), intent(in) :: vec_in_y(9,9,9*5)
-    real(RP), intent(in) :: vec_in_z(9,9,9,5)
-    real(RP), intent(out) :: vec_out_x(9,9**2*5)
-    real(RP), intent(out) :: vec_out_y(9,9**2*5)
-    real(RP), intent(out) :: vec_out_z(9,9**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    real(RP) :: tmp1, tmp2, tmp3
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 9**2*5
-    do i=1, 9
-      tmp1 = Mat(i,1) * vec_in_x(1,jkv) &
-           + Mat(i,2) * vec_in_x(2,jkv) &
-           + Mat(i,3) * vec_in_x(3,jkv)
-      tmp2 = Mat(i,4) * vec_in_x(4,jkv) &
-           + Mat(i,5) * vec_in_x(5,jkv) &
-           + Mat(i,6) * vec_in_x(6,jkv)
-      tmp3 = Mat(i,7) * vec_in_x(7,jkv) &
-           + Mat(i,8) * vec_in_x(8,jkv) &
-           + Mat(i,9) * vec_in_x(9,jkv)
-      vec_out_x(i,jkv) = tmp1 + tmp2 + tmp3
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 9*5
-    do j=1, 9
-      jkv = j + (kv-1)*45
-      do i=1, 9
-        tmp1 = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-             + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-             + vec_in_y(i,3,kv) * Mat_tr(3,j) 
-        tmp2 = vec_in_y(i,4,kv) * Mat_tr(4,j) &
-             + vec_in_y(i,5,kv) * Mat_tr(5,j) &
-             + vec_in_y(i,6,kv) * Mat_tr(6,j) 
-        tmp3 = vec_in_y(i,7,kv) * Mat_tr(7,j) &
-             + vec_in_y(i,8,kv) * Mat_tr(8,j) &
-             + vec_in_y(i,9,kv) * Mat_tr(9,j) 
-      vec_out_y(i,jkv) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 9
-    do j=1, 9
-      jk = j + (k-1)*9
-      do i=1, 9
-        tmp1 = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-             + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-             + vec_in_z(i,j,3,v) * Mat_tr(3,k) 
-        tmp2 = vec_in_z(i,j,4,v) * Mat_tr(4,k) &
-             + vec_in_z(i,j,5,v) * Mat_tr(5,k) &
-             + vec_in_z(i,j,6,v) * Mat_tr(6,k) 
-        tmp3 = vec_in_z(i,j,7,v) * Mat_tr(7,k) &
-             + vec_in_z(i,j,8,v) * Mat_tr(8,k) &
-             + vec_in_z(i,j,9,v) * Mat_tr(9,k) 
-      vec_out_z(i,jk,v) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P8
-
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=8
 !!
 !OCL SERIAL
@@ -3358,25 +3236,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=9
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P9( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P9( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(10,10,10,6)
+    real(RP), intent(in) :: Lift1D(10,6)
     real(RP), intent(in) :: vec_in(10,10,6)
     real(RP), intent(out) :: vec_out(10,10,10)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 10
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 10
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 10
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -3566,86 +3448,6 @@ contains
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P9
 
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P9( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(10,10)
-    real(RP), intent(in) :: Mat_tr(10,10)
-    real(RP), intent(in) :: vec_in_x(10,10**2*5)
-    real(RP), intent(in) :: vec_in_y(10,10,10*5)
-    real(RP), intent(in) :: vec_in_z(10,10,10,5)
-    real(RP), intent(out) :: vec_out_x(10,10**2*5)
-    real(RP), intent(out) :: vec_out_y(10,10**2*5)
-    real(RP), intent(out) :: vec_out_z(10,10**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    real(RP) :: tmp1, tmp2, tmp3
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 10**2*5
-    do i=1, 10
-      tmp1 = Mat(i,1) * vec_in_x(1,jkv) &
-           + Mat(i,2) * vec_in_x(2,jkv) &
-           + Mat(i,3) * vec_in_x(3,jkv)
-      tmp2 = Mat(i,4) * vec_in_x(4,jkv) &
-           + Mat(i,5) * vec_in_x(5,jkv) &
-           + Mat(i,6) * vec_in_x(6,jkv)
-      tmp3 = Mat(i,7) * vec_in_x(7,jkv) &
-           + Mat(i,8) * vec_in_x(8,jkv) &
-           + Mat(i,9) * vec_in_x(9,jkv) &
-           + Mat(i,10) * vec_in_x(10,jkv)
-      vec_out_x(i,jkv) = tmp1 + tmp2 + tmp3
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 10*5
-    do j=1, 10
-      jkv = j + (kv-1)*50
-      do i=1, 10
-        tmp1 = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-             + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-             + vec_in_y(i,3,kv) * Mat_tr(3,j) 
-        tmp2 = vec_in_y(i,4,kv) * Mat_tr(4,j) &
-             + vec_in_y(i,5,kv) * Mat_tr(5,j) &
-             + vec_in_y(i,6,kv) * Mat_tr(6,j) 
-        tmp3 = vec_in_y(i,7,kv) * Mat_tr(7,j) &
-             + vec_in_y(i,8,kv) * Mat_tr(8,j) &
-             + vec_in_y(i,9,kv) * Mat_tr(9,j) &
-             + vec_in_y(i,10,kv) * Mat_tr(10,j) 
-      vec_out_y(i,jkv) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 10
-    do j=1, 10
-      jk = j + (k-1)*10
-      do i=1, 10
-        tmp1 = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-             + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-             + vec_in_z(i,j,3,v) * Mat_tr(3,k) 
-        tmp2 = vec_in_z(i,j,4,v) * Mat_tr(4,k) &
-             + vec_in_z(i,j,5,v) * Mat_tr(5,k) &
-             + vec_in_z(i,j,6,v) * Mat_tr(6,k) 
-        tmp3 = vec_in_z(i,j,7,v) * Mat_tr(7,k) &
-             + vec_in_z(i,j,8,v) * Mat_tr(8,k) &
-             + vec_in_z(i,j,9,v) * Mat_tr(9,k) &
-             + vec_in_z(i,j,10,v) * Mat_tr(10,k) 
-      vec_out_z(i,jk,v) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P9
-
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=9
 !!
 !OCL SERIAL
@@ -3827,25 +3629,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=10
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P10( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P10( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(11,11,11,6)
+    real(RP), intent(in) :: Lift1D(11,6)
     real(RP), intent(in) :: vec_in(11,11,6)
     real(RP), intent(out) :: vec_out(11,11,11)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 11
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 11
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 11
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -4041,89 +3847,6 @@ contains
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P10
 
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P10( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(11,11)
-    real(RP), intent(in) :: Mat_tr(11,11)
-    real(RP), intent(in) :: vec_in_x(11,11**2*5)
-    real(RP), intent(in) :: vec_in_y(11,11,11*5)
-    real(RP), intent(in) :: vec_in_z(11,11,11,5)
-    real(RP), intent(out) :: vec_out_x(11,11**2*5)
-    real(RP), intent(out) :: vec_out_y(11,11**2*5)
-    real(RP), intent(out) :: vec_out_z(11,11**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    real(RP) :: tmp1, tmp2, tmp3
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 11**2*5
-    do i=1, 11
-      tmp1 = Mat(i,1) * vec_in_x(1,jkv) &
-           + Mat(i,2) * vec_in_x(2,jkv) &
-           + Mat(i,3) * vec_in_x(3,jkv) &
-           + Mat(i,4) * vec_in_x(4,jkv)
-      tmp2 = Mat(i,5) * vec_in_x(5,jkv) &
-           + Mat(i,6) * vec_in_x(6,jkv) &
-           + Mat(i,7) * vec_in_x(7,jkv) &
-           + Mat(i,8) * vec_in_x(8,jkv)
-      tmp3 = Mat(i,9) * vec_in_x(9,jkv) &
-           + Mat(i,10) * vec_in_x(10,jkv) &
-           + Mat(i,11) * vec_in_x(11,jkv)
-      vec_out_x(i,jkv) = tmp1 + tmp2 + tmp3
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 11*5
-    do j=1, 11
-      jkv = j + (kv-1)*55
-      do i=1, 11
-        tmp1 = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-             + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-             + vec_in_y(i,3,kv) * Mat_tr(3,j) &
-             + vec_in_y(i,4,kv) * Mat_tr(4,j) 
-        tmp2 = vec_in_y(i,5,kv) * Mat_tr(5,j) &
-             + vec_in_y(i,6,kv) * Mat_tr(6,j) &
-             + vec_in_y(i,7,kv) * Mat_tr(7,j) &
-             + vec_in_y(i,8,kv) * Mat_tr(8,j) 
-        tmp3 = vec_in_y(i,9,kv) * Mat_tr(9,j) &
-             + vec_in_y(i,10,kv) * Mat_tr(10,j) &
-             + vec_in_y(i,11,kv) * Mat_tr(11,j) 
-      vec_out_y(i,jkv) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 11
-    do j=1, 11
-      jk = j + (k-1)*11
-      do i=1, 11
-        tmp1 = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-             + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-             + vec_in_z(i,j,3,v) * Mat_tr(3,k) &
-             + vec_in_z(i,j,4,v) * Mat_tr(4,k) 
-        tmp2 = vec_in_z(i,j,5,v) * Mat_tr(5,k) &
-             + vec_in_z(i,j,6,v) * Mat_tr(6,k) &
-             + vec_in_z(i,j,7,v) * Mat_tr(7,k) &
-             + vec_in_z(i,j,8,v) * Mat_tr(8,k) 
-        tmp3 = vec_in_z(i,j,9,v) * Mat_tr(9,k) &
-             + vec_in_z(i,j,10,v) * Mat_tr(10,k) &
-             + vec_in_z(i,j,11,v) * Mat_tr(11,k) 
-      vec_out_z(i,jk,v) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P10
-
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=10
 !!
 !OCL SERIAL
@@ -4311,25 +4034,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=11
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P11( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P11( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(12,12,12,6)
+    real(RP), intent(in) :: Lift1D(12,6)
     real(RP), intent(in) :: vec_in(12,12,6)
     real(RP), intent(out) :: vec_out(12,12,12)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 12
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 12
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 12
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -4531,92 +4258,6 @@ contains
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P11
 
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P11( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(12,12)
-    real(RP), intent(in) :: Mat_tr(12,12)
-    real(RP), intent(in) :: vec_in_x(12,12**2*5)
-    real(RP), intent(in) :: vec_in_y(12,12,12*5)
-    real(RP), intent(in) :: vec_in_z(12,12,12,5)
-    real(RP), intent(out) :: vec_out_x(12,12**2*5)
-    real(RP), intent(out) :: vec_out_y(12,12**2*5)
-    real(RP), intent(out) :: vec_out_z(12,12**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    real(RP) :: tmp1, tmp2, tmp3
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 12**2*5
-    do i=1, 12
-      tmp1 = Mat(i,1) * vec_in_x(1,jkv) &
-           + Mat(i,2) * vec_in_x(2,jkv) &
-           + Mat(i,3) * vec_in_x(3,jkv) &
-           + Mat(i,4) * vec_in_x(4,jkv)
-      tmp2 = Mat(i,5) * vec_in_x(5,jkv) &
-           + Mat(i,6) * vec_in_x(6,jkv) &
-           + Mat(i,7) * vec_in_x(7,jkv) &
-           + Mat(i,8) * vec_in_x(8,jkv)
-      tmp3 = Mat(i,9) * vec_in_x(9,jkv) &
-           + Mat(i,10) * vec_in_x(10,jkv) &
-           + Mat(i,11) * vec_in_x(11,jkv) &
-           + Mat(i,12) * vec_in_x(12,jkv)
-      vec_out_x(i,jkv) = tmp1 + tmp2 + tmp3
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 12*5
-    do j=1, 12
-      jkv = j + (kv-1)*60
-      do i=1, 12
-        tmp1 = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-             + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-             + vec_in_y(i,3,kv) * Mat_tr(3,j) &
-             + vec_in_y(i,4,kv) * Mat_tr(4,j) 
-        tmp2 = vec_in_y(i,5,kv) * Mat_tr(5,j) &
-             + vec_in_y(i,6,kv) * Mat_tr(6,j) &
-             + vec_in_y(i,7,kv) * Mat_tr(7,j) &
-             + vec_in_y(i,8,kv) * Mat_tr(8,j) 
-        tmp3 = vec_in_y(i,9,kv) * Mat_tr(9,j) &
-             + vec_in_y(i,10,kv) * Mat_tr(10,j) &
-             + vec_in_y(i,11,kv) * Mat_tr(11,j) &
-             + vec_in_y(i,12,kv) * Mat_tr(12,j) 
-      vec_out_y(i,jkv) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 12
-    do j=1, 12
-      jk = j + (k-1)*12
-      do i=1, 12
-        tmp1 = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-             + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-             + vec_in_z(i,j,3,v) * Mat_tr(3,k) &
-             + vec_in_z(i,j,4,v) * Mat_tr(4,k) 
-        tmp2 = vec_in_z(i,j,5,v) * Mat_tr(5,k) &
-             + vec_in_z(i,j,6,v) * Mat_tr(6,k) &
-             + vec_in_z(i,j,7,v) * Mat_tr(7,k) &
-             + vec_in_z(i,j,8,v) * Mat_tr(8,k) 
-        tmp3 = vec_in_z(i,j,9,v) * Mat_tr(9,k) &
-             + vec_in_z(i,j,10,v) * Mat_tr(10,k) &
-             + vec_in_z(i,j,11,v) * Mat_tr(11,k) &
-             + vec_in_z(i,j,12,v) * Mat_tr(12,k) 
-      vec_out_z(i,jk,v) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P11
-
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=11
 !!
 !OCL SERIAL
@@ -4810,25 +4451,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=12
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P12( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P12( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(13,13,13,6)
+    real(RP), intent(in) :: Lift1D(13,6)
     real(RP), intent(in) :: vec_in(13,13,6)
     real(RP), intent(out) :: vec_out(13,13,13)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 13
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 13
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 13
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -5036,95 +4681,6 @@ contains
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P12
 
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P12( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(13,13)
-    real(RP), intent(in) :: Mat_tr(13,13)
-    real(RP), intent(in) :: vec_in_x(13,13**2*5)
-    real(RP), intent(in) :: vec_in_y(13,13,13*5)
-    real(RP), intent(in) :: vec_in_z(13,13,13,5)
-    real(RP), intent(out) :: vec_out_x(13,13**2*5)
-    real(RP), intent(out) :: vec_out_y(13,13**2*5)
-    real(RP), intent(out) :: vec_out_z(13,13**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    real(RP) :: tmp1, tmp2, tmp3
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 13**2*5
-    do i=1, 13
-      tmp1 = Mat(i,1) * vec_in_x(1,jkv) &
-           + Mat(i,2) * vec_in_x(2,jkv) &
-           + Mat(i,3) * vec_in_x(3,jkv) &
-           + Mat(i,4) * vec_in_x(4,jkv)
-      tmp2 = Mat(i,5) * vec_in_x(5,jkv) &
-           + Mat(i,6) * vec_in_x(6,jkv) &
-           + Mat(i,7) * vec_in_x(7,jkv) &
-           + Mat(i,8) * vec_in_x(8,jkv)
-      tmp3 = Mat(i,9) * vec_in_x(9,jkv) &
-           + Mat(i,10) * vec_in_x(10,jkv) &
-           + Mat(i,11) * vec_in_x(11,jkv) &
-           + Mat(i,12) * vec_in_x(12,jkv) &
-           + Mat(i,13) * vec_in_x(13,jkv)
-      vec_out_x(i,jkv) = tmp1 + tmp2 + tmp3
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 13*5
-    do j=1, 13
-      jkv = j + (kv-1)*65
-      do i=1, 13
-        tmp1 = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-             + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-             + vec_in_y(i,3,kv) * Mat_tr(3,j) &
-             + vec_in_y(i,4,kv) * Mat_tr(4,j) 
-        tmp2 = vec_in_y(i,5,kv) * Mat_tr(5,j) &
-             + vec_in_y(i,6,kv) * Mat_tr(6,j) &
-             + vec_in_y(i,7,kv) * Mat_tr(7,j) &
-             + vec_in_y(i,8,kv) * Mat_tr(8,j) 
-        tmp3 = vec_in_y(i,9,kv) * Mat_tr(9,j) &
-             + vec_in_y(i,10,kv) * Mat_tr(10,j) &
-             + vec_in_y(i,11,kv) * Mat_tr(11,j) &
-             + vec_in_y(i,12,kv) * Mat_tr(12,j) &
-             + vec_in_y(i,13,kv) * Mat_tr(13,j) 
-      vec_out_y(i,jkv) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 13
-    do j=1, 13
-      jk = j + (k-1)*13
-      do i=1, 13
-        tmp1 = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-             + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-             + vec_in_z(i,j,3,v) * Mat_tr(3,k) &
-             + vec_in_z(i,j,4,v) * Mat_tr(4,k) 
-        tmp2 = vec_in_z(i,j,5,v) * Mat_tr(5,k) &
-             + vec_in_z(i,j,6,v) * Mat_tr(6,k) &
-             + vec_in_z(i,j,7,v) * Mat_tr(7,k) &
-             + vec_in_z(i,j,8,v) * Mat_tr(8,k) 
-        tmp3 = vec_in_z(i,j,9,v) * Mat_tr(9,k) &
-             + vec_in_z(i,j,10,v) * Mat_tr(10,k) &
-             + vec_in_z(i,j,11,v) * Mat_tr(11,k) &
-             + vec_in_z(i,j,12,v) * Mat_tr(12,k) &
-             + vec_in_z(i,j,13,v) * Mat_tr(13,k) 
-      vec_out_z(i,jk,v) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P12
-
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=12
 !!
 !OCL SERIAL
@@ -5324,25 +4880,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=13
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P13( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P13( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(14,14,14,6)
+    real(RP), intent(in) :: Lift1D(14,6)
     real(RP), intent(in) :: vec_in(14,14,6)
     real(RP), intent(out) :: vec_out(14,14,14)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 14
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 14
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 14
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -5556,98 +5116,6 @@ contains
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P13
 
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P13( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(14,14)
-    real(RP), intent(in) :: Mat_tr(14,14)
-    real(RP), intent(in) :: vec_in_x(14,14**2*5)
-    real(RP), intent(in) :: vec_in_y(14,14,14*5)
-    real(RP), intent(in) :: vec_in_z(14,14,14,5)
-    real(RP), intent(out) :: vec_out_x(14,14**2*5)
-    real(RP), intent(out) :: vec_out_y(14,14**2*5)
-    real(RP), intent(out) :: vec_out_z(14,14**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    real(RP) :: tmp1, tmp2, tmp3
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 14**2*5
-    do i=1, 14
-      tmp1 = Mat(i,1) * vec_in_x(1,jkv) &
-           + Mat(i,2) * vec_in_x(2,jkv) &
-           + Mat(i,3) * vec_in_x(3,jkv) &
-           + Mat(i,4) * vec_in_x(4,jkv) &
-           + Mat(i,5) * vec_in_x(5,jkv)
-      tmp2 = Mat(i,6) * vec_in_x(6,jkv) &
-           + Mat(i,7) * vec_in_x(7,jkv) &
-           + Mat(i,8) * vec_in_x(8,jkv) &
-           + Mat(i,9) * vec_in_x(9,jkv) &
-           + Mat(i,10) * vec_in_x(10,jkv)
-      tmp3 = Mat(i,11) * vec_in_x(11,jkv) &
-           + Mat(i,12) * vec_in_x(12,jkv) &
-           + Mat(i,13) * vec_in_x(13,jkv) &
-           + Mat(i,14) * vec_in_x(14,jkv)
-      vec_out_x(i,jkv) = tmp1 + tmp2 + tmp3
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 14*5
-    do j=1, 14
-      jkv = j + (kv-1)*70
-      do i=1, 14
-        tmp1 = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-             + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-             + vec_in_y(i,3,kv) * Mat_tr(3,j) &
-             + vec_in_y(i,4,kv) * Mat_tr(4,j) &
-             + vec_in_y(i,5,kv) * Mat_tr(5,j) 
-        tmp2 = vec_in_y(i,6,kv) * Mat_tr(6,j) &
-             + vec_in_y(i,7,kv) * Mat_tr(7,j) &
-             + vec_in_y(i,8,kv) * Mat_tr(8,j) &
-             + vec_in_y(i,9,kv) * Mat_tr(9,j) &
-             + vec_in_y(i,10,kv) * Mat_tr(10,j) 
-        tmp3 = vec_in_y(i,11,kv) * Mat_tr(11,j) &
-             + vec_in_y(i,12,kv) * Mat_tr(12,j) &
-             + vec_in_y(i,13,kv) * Mat_tr(13,j) &
-             + vec_in_y(i,14,kv) * Mat_tr(14,j) 
-      vec_out_y(i,jkv) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 14
-    do j=1, 14
-      jk = j + (k-1)*14
-      do i=1, 14
-        tmp1 = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-             + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-             + vec_in_z(i,j,3,v) * Mat_tr(3,k) &
-             + vec_in_z(i,j,4,v) * Mat_tr(4,k) &
-             + vec_in_z(i,j,5,v) * Mat_tr(5,k) 
-        tmp2 = vec_in_z(i,j,6,v) * Mat_tr(6,k) &
-             + vec_in_z(i,j,7,v) * Mat_tr(7,k) &
-             + vec_in_z(i,j,8,v) * Mat_tr(8,k) &
-             + vec_in_z(i,j,9,v) * Mat_tr(9,k) &
-             + vec_in_z(i,j,10,v) * Mat_tr(10,k) 
-        tmp3 = vec_in_z(i,j,11,v) * Mat_tr(11,k) &
-             + vec_in_z(i,j,12,v) * Mat_tr(12,k) &
-             + vec_in_z(i,j,13,v) * Mat_tr(13,k) &
-             + vec_in_z(i,j,14,v) * Mat_tr(14,k) 
-      vec_out_z(i,jk,v) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P13
-
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=13
 !!
 !OCL SERIAL
@@ -5853,25 +5321,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=14
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P14( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P14( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(15,15,15,6)
+    real(RP), intent(in) :: Lift1D(15,6)
     real(RP), intent(in) :: vec_in(15,15,6)
     real(RP), intent(out) :: vec_out(15,15,15)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 15
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 15
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 15
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -6091,101 +5563,6 @@ contains
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P14
 
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P14( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(15,15)
-    real(RP), intent(in) :: Mat_tr(15,15)
-    real(RP), intent(in) :: vec_in_x(15,15**2*5)
-    real(RP), intent(in) :: vec_in_y(15,15,15*5)
-    real(RP), intent(in) :: vec_in_z(15,15,15,5)
-    real(RP), intent(out) :: vec_out_x(15,15**2*5)
-    real(RP), intent(out) :: vec_out_y(15,15**2*5)
-    real(RP), intent(out) :: vec_out_z(15,15**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    real(RP) :: tmp1, tmp2, tmp3
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 15**2*5
-    do i=1, 15
-      tmp1 = Mat(i,1) * vec_in_x(1,jkv) &
-           + Mat(i,2) * vec_in_x(2,jkv) &
-           + Mat(i,3) * vec_in_x(3,jkv) &
-           + Mat(i,4) * vec_in_x(4,jkv) &
-           + Mat(i,5) * vec_in_x(5,jkv)
-      tmp2 = Mat(i,6) * vec_in_x(6,jkv) &
-           + Mat(i,7) * vec_in_x(7,jkv) &
-           + Mat(i,8) * vec_in_x(8,jkv) &
-           + Mat(i,9) * vec_in_x(9,jkv) &
-           + Mat(i,10) * vec_in_x(10,jkv)
-      tmp3 = Mat(i,11) * vec_in_x(11,jkv) &
-           + Mat(i,12) * vec_in_x(12,jkv) &
-           + Mat(i,13) * vec_in_x(13,jkv) &
-           + Mat(i,14) * vec_in_x(14,jkv) &
-           + Mat(i,15) * vec_in_x(15,jkv)
-      vec_out_x(i,jkv) = tmp1 + tmp2 + tmp3
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 15*5
-    do j=1, 15
-      jkv = j + (kv-1)*75
-      do i=1, 15
-        tmp1 = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-             + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-             + vec_in_y(i,3,kv) * Mat_tr(3,j) &
-             + vec_in_y(i,4,kv) * Mat_tr(4,j) &
-             + vec_in_y(i,5,kv) * Mat_tr(5,j) 
-        tmp2 = vec_in_y(i,6,kv) * Mat_tr(6,j) &
-             + vec_in_y(i,7,kv) * Mat_tr(7,j) &
-             + vec_in_y(i,8,kv) * Mat_tr(8,j) &
-             + vec_in_y(i,9,kv) * Mat_tr(9,j) &
-             + vec_in_y(i,10,kv) * Mat_tr(10,j) 
-        tmp3 = vec_in_y(i,11,kv) * Mat_tr(11,j) &
-             + vec_in_y(i,12,kv) * Mat_tr(12,j) &
-             + vec_in_y(i,13,kv) * Mat_tr(13,j) &
-             + vec_in_y(i,14,kv) * Mat_tr(14,j) &
-             + vec_in_y(i,15,kv) * Mat_tr(15,j) 
-      vec_out_y(i,jkv) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 15
-    do j=1, 15
-      jk = j + (k-1)*15
-      do i=1, 15
-        tmp1 = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-             + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-             + vec_in_z(i,j,3,v) * Mat_tr(3,k) &
-             + vec_in_z(i,j,4,v) * Mat_tr(4,k) &
-             + vec_in_z(i,j,5,v) * Mat_tr(5,k) 
-        tmp2 = vec_in_z(i,j,6,v) * Mat_tr(6,k) &
-             + vec_in_z(i,j,7,v) * Mat_tr(7,k) &
-             + vec_in_z(i,j,8,v) * Mat_tr(8,k) &
-             + vec_in_z(i,j,9,v) * Mat_tr(9,k) &
-             + vec_in_z(i,j,10,v) * Mat_tr(10,k) 
-        tmp3 = vec_in_z(i,j,11,v) * Mat_tr(11,k) &
-             + vec_in_z(i,j,12,v) * Mat_tr(12,k) &
-             + vec_in_z(i,j,13,v) * Mat_tr(13,k) &
-             + vec_in_z(i,j,14,v) * Mat_tr(14,k) &
-             + vec_in_z(i,j,15,v) * Mat_tr(15,k) 
-      vec_out_z(i,jk,v) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P14
-
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=14
 !!
 !OCL SERIAL
@@ -6397,25 +5774,29 @@ contains
 
 !> Calculate a matrix-vector multiplication with lifting operations for a hexahedral element of order p=15
 !!
+!! For a tensor-product element, the lifting matrix is nonzero only between a face node and the nodes on the
+!! line normal to the face through it, and the coefficient depends only on the position along that line.
+!! Lift1D(:,f) stores the coefficients for face f along the normal direction (y for f=1,3; x for f=2,4; z for f=5,6).
+!!
 !OCL SERIAL
-  subroutine element_operation_kernel_matvec_Lift_hexahedral_P15( Lift, vec_in, vec_out )
+  subroutine element_operation_kernel_matvec_Lift_hexahedral_P15( Lift1D, vec_in, vec_out )
     implicit none
-    real(RP), intent(in) :: Lift(16,16,16,6)
+    real(RP), intent(in) :: Lift1D(16,6)
     real(RP), intent(in) :: vec_in(16,16,6)
     real(RP), intent(out) :: vec_out(16,16,16)
 
     integer :: i, j, k
+    real(RP) :: c1, c3, c5, c6
     !----------------------------------------------------------
 
     do k=1, 16
+    c5 = Lift1D(k,5); c6 = Lift1D(k,6)
     do j=1, 16
+    c1 = Lift1D(j,1); c3 = Lift1D(j,3)
     do i=1, 16
-        vec_out(i,j,k) = Lift(i,j,k,1) * vec_in(i,k,1) &
-                       + Lift(i,j,k,2) * vec_in(j,k,2) &
-                       + Lift(i,j,k,3) * vec_in(i,k,3) &
-                       + Lift(i,j,k,4) * vec_in(j,k,4) &
-                       + Lift(i,j,k,5) * vec_in(i,j,5) &
-                       + Lift(i,j,k,6) * vec_in(i,j,6)
+        vec_out(i,j,k) = c1 * vec_in(i,k,1) + Lift1D(i,2) * vec_in(j,k,2) &
+                       + c3 * vec_in(i,k,3) + Lift1D(i,4) * vec_in(j,k,4) &
+                       + c5 * vec_in(i,j,5) + c6 * vec_in(i,j,6)
     end do
     end do
     end do
@@ -6640,104 +6021,6 @@ contains
     end do
     return
   end subroutine element_operation_kernel_matvec_divlike_dirXYZ_P15
-
-!OCL SERIAL
-  subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P15( &
-    Mat, Mat_tr, vec_in_x, vec_in_y, vec_in_z, &
-    vec_out_x, vec_out_y, vec_out_z  )
-    implicit none
-    real(RP), intent(in) :: Mat(16,16)
-    real(RP), intent(in) :: Mat_tr(16,16)
-    real(RP), intent(in) :: vec_in_x(16,16**2*5)
-    real(RP), intent(in) :: vec_in_y(16,16,16*5)
-    real(RP), intent(in) :: vec_in_z(16,16,16,5)
-    real(RP), intent(out) :: vec_out_x(16,16**2*5)
-    real(RP), intent(out) :: vec_out_y(16,16**2*5)
-    real(RP), intent(out) :: vec_out_z(16,16**2,5)
-
-    integer :: i, j, k, jkv, jk, v, kv
-    real(RP) :: tmp1, tmp2, tmp3
-    !----------------------------------------------------------
-
-    ! X-dir
-
-    do jkv=1, 16**2*5
-    do i=1, 16
-      tmp1 = Mat(i,1) * vec_in_x(1,jkv) &
-           + Mat(i,2) * vec_in_x(2,jkv) &
-           + Mat(i,3) * vec_in_x(3,jkv) &
-           + Mat(i,4) * vec_in_x(4,jkv) &
-           + Mat(i,5) * vec_in_x(5,jkv)
-      tmp2 = Mat(i,6) * vec_in_x(6,jkv) &
-           + Mat(i,7) * vec_in_x(7,jkv) &
-           + Mat(i,8) * vec_in_x(8,jkv) &
-           + Mat(i,9) * vec_in_x(9,jkv) &
-           + Mat(i,10) * vec_in_x(10,jkv)
-      tmp3 = Mat(i,11) * vec_in_x(11,jkv) &
-           + Mat(i,12) * vec_in_x(12,jkv) &
-           + Mat(i,13) * vec_in_x(13,jkv) &
-           + Mat(i,14) * vec_in_x(14,jkv) &
-           + Mat(i,15) * vec_in_x(15,jkv) &
-           + Mat(i,16) * vec_in_x(16,jkv)
-      vec_out_x(i,jkv) = tmp1 + tmp2 + tmp3
-    end do
-    end do
-
-    ! Y-dir
-    do kv=1, 16*5
-    do j=1, 16
-      jkv = j + (kv-1)*80
-      do i=1, 16
-        tmp1 = vec_in_y(i,1,kv) * Mat_tr(1,j) &
-             + vec_in_y(i,2,kv) * Mat_tr(2,j) &
-             + vec_in_y(i,3,kv) * Mat_tr(3,j) &
-             + vec_in_y(i,4,kv) * Mat_tr(4,j) &
-             + vec_in_y(i,5,kv) * Mat_tr(5,j) 
-        tmp2 = vec_in_y(i,6,kv) * Mat_tr(6,j) &
-             + vec_in_y(i,7,kv) * Mat_tr(7,j) &
-             + vec_in_y(i,8,kv) * Mat_tr(8,j) &
-             + vec_in_y(i,9,kv) * Mat_tr(9,j) &
-             + vec_in_y(i,10,kv) * Mat_tr(10,j) 
-        tmp3 = vec_in_y(i,11,kv) * Mat_tr(11,j) &
-             + vec_in_y(i,12,kv) * Mat_tr(12,j) &
-             + vec_in_y(i,13,kv) * Mat_tr(13,j) &
-             + vec_in_y(i,14,kv) * Mat_tr(14,j) &
-             + vec_in_y(i,15,kv) * Mat_tr(15,j) &
-             + vec_in_y(i,16,kv) * Mat_tr(16,j) 
-      vec_out_y(i,jkv) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    
-    ! Z-dir
-    do v=1, 5
-    do k=1, 16
-    do j=1, 16
-      jk = j + (k-1)*16
-      do i=1, 16
-        tmp1 = vec_in_z(i,j,1,v) * Mat_tr(1,k) &
-             + vec_in_z(i,j,2,v) * Mat_tr(2,k) &
-             + vec_in_z(i,j,3,v) * Mat_tr(3,k) &
-             + vec_in_z(i,j,4,v) * Mat_tr(4,k) &
-             + vec_in_z(i,j,5,v) * Mat_tr(5,k) 
-        tmp2 = vec_in_z(i,j,6,v) * Mat_tr(6,k) &
-             + vec_in_z(i,j,7,v) * Mat_tr(7,k) &
-             + vec_in_z(i,j,8,v) * Mat_tr(8,k) &
-             + vec_in_z(i,j,9,v) * Mat_tr(9,k) &
-             + vec_in_z(i,j,10,v) * Mat_tr(10,k) 
-        tmp3 = vec_in_z(i,j,11,v) * Mat_tr(11,k) &
-             + vec_in_z(i,j,12,v) * Mat_tr(12,k) &
-             + vec_in_z(i,j,13,v) * Mat_tr(13,k) &
-             + vec_in_z(i,j,14,v) * Mat_tr(14,k) &
-             + vec_in_z(i,j,15,v) * Mat_tr(15,k) &
-             + vec_in_z(i,j,16,v) * Mat_tr(16,k) 
-      vec_out_z(i,jk,v) = tmp1 + tmp2 + tmp3
-      end do
-    end do
-    end do
-    end do
-    return
-  end subroutine element_operation_kernel_matvec_divlike_dirXYZ_var5_P15
 
 !> Calculate a matrix-vector multiplication associated with 3D modal filtering with p=15
 !!

@@ -18,12 +18,13 @@ program test_element_operation_hexahedral
   implicit none
 
   integer :: p
-  integer, parameter :: Pmax=7
+  integer, parameter :: Pmax=10
   !-------------------------------------------------
 
   call init()
   do p=1, Pmax
     call check_operation( p, .false. )
+    call check_operation( p, .true. )
   end do
   call final()
 
@@ -43,7 +44,7 @@ contains
     character(len=H_SHORT) :: SpMV_StorageFormat = 'ELL'
     !-----------------------------------------------
 
-    LOG_INFO("check_operation",*)  'Initialize HexahedralElement .. porder=', porder
+    LOG_INFO("check_operation",*)  'Initialize HexahedralElement .. porder=', porder, ', LumpedMassMatFlag=', LumpedMassMatFlag
 
     call refElem%Init( porder, porder, LumpedMassMatFlag )
     
@@ -57,12 +58,12 @@ contains
     call Lift%Init( refElem%Lift, storage_format=SpMV_StorageFormat )
 
     call elem_oper_general%Init( refElem, Dx, Dy, Dz, Lift )
-    call check_operation_p( elem_oper_general, refElem, 'general' )
+    call check_operation_p( elem_oper_general, refElem, 'general', LumpedMassMatFlag )
 
     LOG_INFO("check_operation",*)  'Elementwise operations using low computational cost kernels assuming tensor product elements .. porder=', porder
 
     call ElementOperationTensorprod3D_create( refElem, elem_oper_tensorprod )
-    call check_operation_p( elem_oper_tensorprod, refElem, 'tensorprod3D' )
+    call check_operation_p( elem_oper_tensorprod, refElem, 'tensorprod3D', LumpedMassMatFlag )
 
     !---------------------
     call elem_oper_general%Final()
@@ -72,11 +73,12 @@ contains
     return
   end subroutine check_operation
 
-  subroutine check_operation_p( elem_oper, elem, oper_name )
+  subroutine check_operation_p( elem_oper, elem, oper_name, LumpedMassMatFlag )
     implicit none
     class(ElementOperationBase3D), intent(in) :: elem_oper
     class(ElementBase3D), intent(in) :: elem
     character(len=*), intent(in) :: oper_name
+    logical, intent(in) :: LumpedMassMatFlag
 
     character(len=H_MID) :: lbl
 
@@ -96,7 +98,15 @@ contains
     real(RP) :: Gsqrt(elem%Np)
     real(RP) :: Escale(3,elem%Np)
 
+    real(RP) :: dat_in_vec5(elem%Np,3,5)
+    real(RP) :: dat_in_f5(elem%NfpTot,5)
+    real(RP) :: dat_out_lift5(elem%Np,5)
+    real(RP) :: dat_out_div5(elem%Np,4,5)
+    real(RP) :: dat_out_div5_2(elem%Np,3,5)
+
     integer :: f, fp, fps
+    integer :: iv
+    character(len=H_SHORT) :: lbl_iv
     !----------------------------------------------------------
 
     call gen_dat( elem, dat_in, 1.0_RP )
@@ -125,7 +135,7 @@ contains
     call gen_dat( elem, dat_in_vec(:,3), 3.0_RP )
     call gen_div( elem, dat_out_lift_ans, Escale, Gsqrt, dat_out_div_ans )
 
-    write(lbl,'(a,a,i0,a)') trim(oper_name), ' (porder=', elem%PolyOrder_h, '): '
+    write(lbl,'(a,a,i0,a,l1,a)') trim(oper_name), ' (porder=', elem%PolyOrder_h, ', lumped=', LumpedMassMatFlag, '): '
 
     !--
     call elem_oper%Dx( dat_in, dat_out_grad(:,1) )
@@ -149,6 +159,32 @@ contains
                      + Escale(3,:) * dat_out_grad(:,3) &
                      + dat_out_grad(:,4) ) / Gsqrt(:)
     call assert( dat_out_div, dat_out_div_ans(:), trim(lbl)//' Div' )
+
+    !-- Operations for five variables (the iv-th variable is the data above multiplied by iv)
+    do iv=1, 5
+      dat_in_vec5(:,:,iv) = real(iv,kind=RP) * dat_in_vec(:,:)
+      dat_in_f5(:,iv) = real(iv,kind=RP) * dat_in_f(:)
+    end do
+
+    call elem_oper%Lift_var5( dat_in_f5, dat_out_lift5 )
+    call elem_oper%Div_var5( dat_in_vec5, dat_in_f5, dat_out_div5 )
+    call elem_oper%Div_var5_2( dat_in_vec5, dat_out_div5_2 )
+    do iv=1, 5
+      write(lbl_iv,'(a,i0,a)') ' (iv=', iv, ')'
+      call assert( dat_out_lift5(:,iv), real(iv,kind=RP) * dat_out_lift_ans(:), trim(lbl)//' Lift_var5'//trim(lbl_iv) )
+
+      dat_out_div(:) = ( Escale(1,:) * dat_out_div5(:,1,iv) &
+                       + Escale(2,:) * dat_out_div5(:,2,iv) &
+                       + Escale(3,:) * dat_out_div5(:,3,iv) &
+                       + dat_out_div5(:,4,iv) ) / Gsqrt(:)
+      call assert( dat_out_div, real(iv,kind=RP) * dat_out_div_ans(:), trim(lbl)//' Div_var5'//trim(lbl_iv) )
+
+      dat_out_div(:) = ( Escale(1,:) * dat_out_div5_2(:,1,iv) &
+                       + Escale(2,:) * dat_out_div5_2(:,2,iv) &
+                       + Escale(3,:) * dat_out_div5_2(:,3,iv) &
+                       + real(iv,kind=RP) * dat_out_lift_ans(:) ) / Gsqrt(:)
+      call assert( dat_out_div, real(iv,kind=RP) * dat_out_div_ans(:), trim(lbl)//' Div_var5_2'//trim(lbl_iv) )
+    end do
 
     return
   end subroutine check_operation_p

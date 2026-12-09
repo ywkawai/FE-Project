@@ -38,10 +38,21 @@ module scale_model_var_manager
   !
   !++ Public type & procedures
   !
+  !> Pointers to a registered field, used for a fast lookup by keyID in Get2D / Get3D
+  type :: ModelVarManager_FieldPtr
+    class(MeshField2D), pointer :: ptr2D => null()
+    class(MeshField3D), pointer :: ptr3D => null()
+  end type ModelVarManager_FieldPtr
+
   type, public :: ModelVarManager
     type(LinkedList) :: list
     class(MeshFieldCommBase), pointer :: ptr_comm
     type(MeshFieldContainer), allocatable :: comm_list(:)  
+    ! Note: Looking up the linked list (with class(*) and select type) is expensive with Fujitsu compiler
+    !       in a large program. Get2D / Get3D use this array indexed by keyID instead.
+    !       It is a cache of the linked list: fields are added to both of them only in Regist1D/2D/3D
+    !       (via fptr_regist), and there is no procedure to remove a field.
+    type(ModelVarManager_FieldPtr), allocatable :: fptr(:)
   contains
     procedure, public :: Init => ModelVarManager_Init
     procedure, public :: Final => ModelVarManager_Final
@@ -84,6 +95,7 @@ contains
 
     call this%list%Init()
     nullify( this%ptr_comm )
+    if ( allocated(this%fptr) ) deallocate(this%fptr)
 
     return
   end subroutine ModelVarManager_Init
@@ -100,6 +112,7 @@ contains
 
     nullify( this%ptr_comm )
     if ( allocated(this%comm_list) ) deallocate(this%comm_list)
+    if ( allocated(this%fptr) ) deallocate(this%fptr)
 
     return
   end subroutine ModelVarManager_Final
@@ -166,6 +179,7 @@ contains
      
     ptr_field => field
     call this%list%AddByPointer( varinfo%keyID, ptr_field )
+    call fptr_regist( this, varinfo%keyID, ptr_field )
 
     if ( fill_zero_ ) then
       do domID=1, mesh%LOCAL_MESH_NUM
@@ -220,6 +234,7 @@ contains
 
     ptr_field => field
     call this%list%AddByPointer( varinfo%keyID, ptr_field )
+    call fptr_regist( this, varinfo%keyID, ptr_field )
 
     if ( fill_zero_ ) then
       do domID=1, mesh%LOCAL_MESH_NUM
@@ -275,6 +290,7 @@ contains
 
     ptr_field => field
     call this%list%AddByPointer( varinfo%keyID, ptr_field )
+    call fptr_regist( this, varinfo%keyID, ptr_field )
 
     if ( fill_zero_ ) then
       do domID=1, mesh%LOCAL_MESH_NUM
@@ -287,6 +303,42 @@ contains
         
     return
   end subroutine ModelVarManager_Regist3D
+
+!> Register a field in the pointer array fptr (extending the array if needed)
+!!
+!! The entry of keyID is reset, and a pointer is set only when the dynamic type of the field is
+!! exactly MeshField2D or MeshField3D, as Get2D / Get3D return a field only in that case.
+!OCL SERIAL
+  subroutine fptr_regist( this, keyID, field )
+    implicit none
+    class(ModelVarManager), intent(inout) :: this
+    integer, intent(in) :: keyID
+    class(*), pointer, intent(in) :: field
+
+    type(ModelVarManager_FieldPtr), allocatable :: tmp(:)
+    integer :: n
+    !------------------------------------------------
+
+    if ( keyID < 1 ) return
+
+    if ( .not. allocated(this%fptr) ) allocate( this%fptr(max(keyID,16)) )
+    n = size(this%fptr)
+    if ( keyID > n ) then
+      allocate( tmp(max(keyID,2*n)) )
+      tmp(1:n) = this%fptr(:)
+      call move_alloc( tmp, this%fptr )
+    end if
+
+    nullify( this%fptr(keyID)%ptr2D, this%fptr(keyID)%ptr3D )
+    select type( field )
+    type is (MeshField2D)
+      this%fptr(keyID)%ptr2D => field
+    type is (MeshField3D)
+      this%fptr(keyID)%ptr3D => field
+    end select
+
+    return
+  end subroutine fptr_regist
 
 !OCL SERIAL
   subroutine ModelVarManager_Get( this, keyID, pField )
@@ -327,6 +379,13 @@ contains
     class(*), pointer :: ptr_field    
     !------------------------------------------------
 
+    if ( allocated(this%fptr) ) then
+      if ( keyID >= 1 .and. keyID <= size(this%fptr) ) then
+        pField => this%fptr(keyID)%ptr2D
+        return
+      end if
+    end if
+
     call this%list%Get(keyID, ptr_field)
     
     nullify( pField )
@@ -349,6 +408,13 @@ contains
 
     class(*), pointer :: ptr_field    
     !------------------------------------------------
+
+    if ( allocated(this%fptr) ) then
+      if ( keyID >= 1 .and. keyID <= size(this%fptr) ) then
+        pField => this%fptr(keyID)%ptr3D
+        return
+      end if
+    end if
 
     call this%list%Get(keyID, ptr_field)
 
