@@ -211,6 +211,7 @@ contains
         allocate( this%fnode_p(this%fnode_num), this%fnode_ke(this%fnode_num), this%fnode_type(this%fnode_num) )
     end do
     !$acc enter data copyin(this%fnode_p, this%fnode_ke, this%fnode_type)
+    !$acc update device(this%fnode_num)
 
     return
   end subroutine MeshBndInfo_set_facenode_list
