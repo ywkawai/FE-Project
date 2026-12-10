@@ -72,6 +72,7 @@ program test_field_cubedspheredom3d
     
     write(*,*) "Check interior & halo data.."
     write(*,*) "tileID=", lcmesh%tileID
+    !$acc update host(q%local(n)%val)
     call check_interior_data(n, mesh%lcmesh_list(n), q%local(n)%val, q%local(n)%val)
     call check_halo_data(n, mesh%lcmesh_list(n), q%local(n)%val, q%local(n)%val)
   end do
@@ -120,6 +121,7 @@ contains
         q%local(n)%val(p,k) = TEST_field_val(lcmesh%tileID, k, p)
       end do
       end do
+      !$acc update device(q%local(n)%val)
     end do
 
     call FILE_HISTORY_meshfield_put(HST_ID(1), q)

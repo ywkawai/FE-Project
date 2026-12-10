@@ -69,6 +69,10 @@ contains
     call elem_oper_general%Final()
     call elem_oper_tensorprod%Final()
 
+    ! The sparse matrices must be finalized explicitly; otherwise, their data remains on the device
+    ! after the host memory is released, which causes a conflict in the present table of OpenACC
+    call Dx%Final(); call Dy%Final(); call Dz%Final(); call Lift%Final()
+
     call refElem%Final()
     return
   end subroutine check_operation
