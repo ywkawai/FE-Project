@@ -38,8 +38,17 @@ ELAPSE=${AQUARIUS_ELAPSE:-00:10:00}
 PROCS_PER_NODE_MAX=${AQUARIUS_PROCS_PER_NODE:-8}
 MODULES=${AQUARIUS_MODULES:-"nvidia/24.11 nvmpi/24.11 cuda/12.2"}
 
-NNODE=$(( (TPROC + PROCS_PER_NODE_MAX - 1) / PROCS_PER_NODE_MAX ))
-NPERNODE=$(( (TPROC + NNODE - 1) / NNODE ))
+# Number of MPI processes to be allocated: the maximum among the main programs and the postprocesses
+NPROC_ALLOC=${TPROC}
+if [ ! ${POSTCONF} = "NONE" ]; then
+   for n in ${PROCLIST_POST[@]}
+   do
+      (( n > NPROC_ALLOC )) && NPROC_ALLOC=${n}
+   done
+fi
+
+NNODE=$(( (NPROC_ALLOC + PROCS_PER_NODE_MAX - 1) / PROCS_PER_NODE_MAX ))
+NPERNODE=$(( (NPROC_ALLOC + NNODE - 1) / NNODE ))
 if [ -n "${AQUARIUS_NGPU}" ]; then
    NGPU=${AQUARIUS_NGPU}
 else
@@ -55,7 +64,10 @@ fi
 GPU_LIST=$(seq -s, 0 $(( NGPU - 1 )))
 RANKS_PER_GPU=$(( (NPERNODE + NGPU - 1) / NGPU ))
 if [ ${USE_MPS} = "T" ] && [ ${NNODE} -gt 1 ]; then
-   echo "Warning: CUDA MPS is started only on the first node in this script (NNODE=${NNODE})."
+   echo "Error: CUDA MPS with multiple nodes is not supported (the MPS daemon would be started only on the first node)." >&2
+   echo "       NNODE=${NNODE}, processes per node=${NPERNODE}, GPUs per node=${NGPU}." >&2
+   echo "       Set AQUARIUS_NGPU (>= processes per node) or AQUARIUS_PROCS_PER_NODE so that MPS is not needed, or use one node." >&2
+   exit 1
 fi
 
 # Processes are launched through ./select_gpu.sh, which selects the GPU used by OpenACC
@@ -101,7 +113,7 @@ if [ ! ${RUNCONF} = "NONE" ]; then
    done
 elif [ ! ${BINNAME} = "NONE" ]; then
    FILES_LLIO=`echo -e ${FILES_LLIO} ${BINDIR}/${BINNAME}`
-   RUN_MAIN=`echo -e "${RUN_MAIN}\n"${MPIEXEC} ${TPROC} ${GPUBIND} ${BINDIR}/${BINNAME}"|| exit 1"`
+   RUN_MAIN=`echo -e "${RUN_MAIN}\n"${MPIEXEC} ${TPROC} ${GPUBIND} ${BINDIR}/${BINNAME} "|| exit 1"`
 fi
 
 if [ ! ${POSTCONF} = "NONE" ]; then
@@ -151,13 +163,13 @@ cat << EOF1 > ./run.sh
 ################################################################################
 #
 # ------ For Wisteria/BDEC-01 Aquarius
-#  (${TPROC} MPI processes on ${NNODE} node(s): ${NPERNODE} processes and ${NGPU} GPU(s) per node, MPS=${USE_MPS})
+#  (${NPROC_ALLOC} MPI processes on ${NNODE} node(s): ${NPERNODE} processes and ${NGPU} GPU(s) per node, MPS=${USE_MPS})
 #
 ################################################################################
 #PJM -g ${AQUARIUS_GROUP}
 #PJM -L rscgrp=${RSCGRP}
 #PJM -L node=${NNODE}
-#PJM --mpi proc=${TPROC}
+#PJM --mpi proc=${NPROC_ALLOC}
 #PJM -L elapse=${ELAPSE}
 #PJM -N scale-dg
 #PJM -j
