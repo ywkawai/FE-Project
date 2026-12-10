@@ -350,6 +350,8 @@ contains
 
     call VFilterPM1( element3D_operation_driver, DDENS_, lmesh%NeA, lmesh%Ne, &
       drho )
+    ! VFilterPM1 is executed in the async queue 1, while the following kernel is synchronous.
+    !$acc wait(1)
 
     !$acc parallel loop gang collapse(2)
     do ke = NeS, NeE
