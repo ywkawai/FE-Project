@@ -396,7 +396,8 @@ contains
         VmapB => lcmesh%VMapB
       end if
 
-      !$acc data create(fpos3D) copyin(VmapB)
+      ! Unstructured data in the async queue 1 (deleted after the kernels in the queue complete without blocking the host)
+      !$acc enter data create(fpos3D) copyin(VmapB) async(1)
 
       call MeshFieldCommBase_extract_bounddata2( lcmesh%pos_en(:,:,1), VMapB, size(VMapB), elem%Np*lcmesh%Ne, fpos3D(:,1) )
       call MeshFieldCommBase_extract_bounddata2( lcmesh%pos_en(:,:,2), VMapB, size(VMapB), elem%Np*lcmesh%Ne, fpos3D(:,2) )
@@ -496,7 +497,7 @@ contains
         end if
 
       end do
-      !$acc end data
+      !$acc exit data delete(fpos3D, VmapB) async(1)
       deallocate( fpos3D )
     end do
     !$acc wait(1)
@@ -555,7 +556,8 @@ contains
       else
         VmapB => lcmesh%VMapB
       end if
-      !$acc data create(fpos3D) copyin(VMapB)
+      ! Unstructured data in the async queue 1 (deleted after the kernels in the queue complete without blocking the host)
+      !$acc enter data create(fpos3D) copyin(VMapB) async(1)
 
       call MeshFieldCommBase_extract_bounddata2( lcmesh%pos_en(:,:,1), VMapB, size(VMapB), elem%Np*lcmesh%Ne, fpos3D(:,1) )
       call MeshFieldCommBase_extract_bounddata2( lcmesh%pos_en(:,:,2), VMapB, size(VMapB), elem%Np*lcmesh%Ne, fpos3D(:,2) )
@@ -632,7 +634,7 @@ contains
         end if
       end do
 
-      !$acc end data
+      !$acc exit data delete(fpos3D, VMapB) async(1)
       deallocate( fpos3D )
     end do 
     !$acc wait(1)
@@ -743,7 +745,8 @@ contains
 
 #ifdef _OPENACC
     iis = elem%Np*mesh%NeE
-    !$acc parallel loop present(buf_U, buf_V, G_ij, u1, u2, VMapB)
+    ! Executed in the async queue 1, since VMapB (and G_ij) are transferred (computed) asynchronously in the queue by the caller
+    !$acc parallel loop present(buf_U, buf_V, G_ij, u1, u2, VMapB) async(1)
     do ii=1, bufsize_per_field
       vmap_b = VMapB(ii)
       u1(iis+ii) = G_ij(vmap_b,1,1) * buf_U(ii) + G_ij(vmap_b,1,2) * buf_V(ii)
