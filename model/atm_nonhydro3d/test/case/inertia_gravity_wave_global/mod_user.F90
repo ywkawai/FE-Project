@@ -195,11 +195,11 @@ contains
     integer, parameter :: IntrpPolyOrder_h = 8
     integer, parameter :: IntrpPolyOrder_v = 8
     real(RP), allocatable :: PT_purtub(:,:)
-    real(RP) :: EXNER(elem%Np)
-  
+    real(RP) :: EXNER
+
     real(RP) :: RovCp
 
-    integer :: ke
+    integer :: ke, p
     integer :: ierr
     !-----------------------------------------------------------------------------
 
@@ -219,6 +219,8 @@ contains
     !---
 
     allocate( PT_purtub(elem%Np,lcmesh%NeA) )
+    !$acc data create(PT_purtub)
+
     call mkinitutil_calc_cosinebell_global( PT_purtub,    & ! (out)
       DTHETA, rh, lonc, latc, RPlanet,                    & ! (in)
       x, y, z, lcmesh, elem,                              & ! (in)
@@ -233,13 +235,18 @@ contains
     RovCp = Rdry / CPdry
     Zt = dom_zmax - dom_zmin
 
-    !$omp parallel do private(EXNER)
+    !$omp parallel do private(p, EXNER)
+    !$acc parallel loop gang present(DDENS, PRES_hyd, DENS_hyd, PT_purtub)
     do ke=lcmesh%NeS, lcmesh%NeE
-      EXNER(:) = ( PRES_hyd(:,ke) / PRES00 )**(RovCp)
-      DDENS(:,ke) = PRES_hyd(:,ke) / ( Rdry * ( PRES_hyd(:,ke) / ( Rdry * DENS_hyd(:,ke) ) +  PT_purtub(:,ke) * EXNER(:) ) ) &
-                  - DENS_hyd(:,ke)
+      !$acc loop vector private(EXNER)
+      do p=1, elem%Np
+        EXNER = ( PRES_hyd(p,ke) / PRES00 )**(RovCp)
+        DDENS(p,ke) = PRES_hyd(p,ke) / ( Rdry * ( PRES_hyd(p,ke) / ( Rdry * DENS_hyd(p,ke) ) +  PT_purtub(p,ke) * EXNER ) ) &
+                    - DENS_hyd(p,ke)
+      end do
     end do
 
+    !$acc end data
     return
   end subroutine exp_SetInitCond_inertia_gravity_wave
 

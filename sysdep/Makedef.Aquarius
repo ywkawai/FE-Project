@@ -1,0 +1,109 @@
+################################################################################
+#
+# ------ For Wisteria/BDEC-01 Aquarius (Intel Xeon Ice Lake + NVIDIA A100 x 8 per node)
+#
+# Assumed environment (NVIDIA HPC SDK + NVIDIA HPC-X MPI):
+#   module load nvidia/24.11 nvmpi/24.11 cuda/12.2
+#   export SCALE_FE_SYS=Aquarius
+#   export SCALE_ENABLE_OPENACC=T
+#   # NetCDF built by yourself (nc-config/nf-config in PATH, or set SCALE_NETCDF_INCLUDE/SCALE_NETCDF_LIBS below)
+#   export PATH=<prefix>/netcdf/bin:<prefix>/netcdf-fortran/bin:${PATH}
+# Variables used in the job script (see Mkjobshell.Aquarius.sh for the others):
+#   export AQUARIUS_GROUP=<your group name>
+#   export AQUARIUS_NETCDF_PREFIX=<prefix>     # added to LD_LIBRARY_PATH in the job script
+#
+################################################################################
+
+##### Fortran setting
+#FFLAGS is set in Mkinclude. FFLAGS_DEBUG is used if SCALE_DEBUG=T
+
+FC  = mpif90
+SFC = nvfortran
+MODDIROPT = -module
+
+FFLAGS_FAST  = -Mpreprocess -m64 -fast                \
+               -Mbyteswapio                           \
+               -Mflushz -Mfprelaxed -Mfpapprox -Kieee \
+               -Mvect=assoc                           
+                
+#FFLAGS_FAST  = -Mpreprocess -m64                      \
+#	       -O1 -Mlre -Mcache_align                \
+#	       -Mbyteswapio                           \
+#	       -Mflushz -Mfprelaxed -Mfpapprox -Kieee \
+
+FFLAGS_AGGRESSIVE = -gpu=safecache
+
+#FFLAGS_QUICKDEBUG = -Ktrap=fp -Mbounds -gopt -g -traceback
+FFLAGS_QUICKDEBUG = -Mbounds -gopt -g -traceback
+
+FFLAGS_DYN   = $(FFLAGS)
+
+FFLAGS_DEBUG = -Mpreprocess -m64 -O0  \
+               -Mbyteswapio -Mneginfo \
+               -Mflushz -Ktrap=fp     \
+#               -Mbounds -Mstandard    \
+               -Mbounds \
+               -g -traceback
+
+
+
+##### C setting
+#CFLAGS is set in Mkinclude. CFLAGS_DEBUG is used if SCALE_DEBUG=T
+
+CC  = mpicc
+
+CFLAGS_FAST  = -fast
+CFLAGS_DEBUG = -O0
+
+
+##### Special setting
+
+FFLAGS_OPENMP = -mp -llapack -lblas
+
+NVIDIA_GPU_COMPATIBILITY ?= 80
+FFLAGS_OPENACC = -gpu=lineinfo -gpu=cc$(NVIDIA_GPU_COMPATIBILITY) -acc -cuda -Minfo=accel -cudalib=cusparse,nvtx -DUSE_CUDALIB -DGPU_AWARE_MPI -llapack -lblas
+#FFLAGS_OPENACC = -acc -ta=tesla,cuda8.0,cc60 -Mcuda -Minfo=accel
+
+FFLAGS_SYSDEPEND = -DNVIDIA
+CFLAGS_SYSDEPEND = -DNVIDIA
+
+##### Linker setting
+
+LD      = $(FC)
+LDFLAGS = $(FFLAGS)
+
+
+
+##### Execute command
+
+MPIEXEC = "mpiexec -np"
+
+
+
+################################################################################
+
+###### NetCDF library
+# Settings are inquired by using nf-config & nc-config command (see scale/Mkinclude)
+# Or, please set environment variable
+# example:
+# export SCALE_NETCDF_INCLUDE="-I/opt/netcdf4-nvidia/netcdf4/include -DNDEBUG -DpgiFortran -fPIC /opt/netcdf4-nvidia/netcdf4/include"
+# export SCALE_NETCDF_LIBS="-L/opt/netcdf4-nvidia/netcdf4/lib -lnetcdff -lnetcdf"
+SCALE_ENABLE_PNETCDF ?= T
+
+###### Math library
+# Please set environment variable
+# example:
+# export SCALE_MATHLIB_LIBS="-lacml"
+#
+# export SCALE_MATHLIB_LIBS="-llapack -lblas"
+
+##### SCALE
+# SCALEORI_INCLUDE  ?= -I$(SCALE)/include -I$(SCALE)/scalelib/include
+# SCALEORI_LIBS     ?= -L$(SCALE)/lib -lscale -ldcutils
+
+##### for frontend
+INSTALL = install
+AR      = ar
+ARFLAGS = r
+RANLIB  = ranlib
+JOBSUB  = pjsub

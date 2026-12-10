@@ -505,6 +505,7 @@ contains
 
     class(LocalMeshBase), pointer :: lcmesh
     integer :: val_size(this%mesh%LOCAL_MESH_NUM)
+    integer :: ofs
     !----------------------------
 
 !   call PROF_rapstart( 'meshfiled_comm_wait_core', 2)
@@ -539,15 +540,36 @@ contains
       do n=1, this%mesh%LOCAL_MESH_NUM
         lcmesh => lcmesh_list(n)
         val_size(n) = lcmesh%refElem%Np * lcmesh%NeA
-        irs(1,n) = lcmesh%refElem%Np * lcmesh%Ne + 1
+        ofs = lcmesh%refElem%Np * lcmesh%Ne + 1
         do f=1, this%nfaces_comm
-          ire(f,n) = irs(f,n) + commdata_list(f,n)%Nnode_LCMeshFace - 1
-          if (f<this%nfaces_comm) irs(f+1,n) = ire(f,n) + 1
+          irs(f,n) = ofs
+          ire(f,n) = ofs + commdata_list(f,n)%Nnode_LCMeshFace - 1
+          ofs = ire(f,n) + 1
         end do
       end do
-      
+
+#ifdef _OPENACC
+      ! field_list and MeshField objects themselves are not present on the device
+      ! (only local(n) and their val arrays are). Thus, the val array of each field
+      ! is passed from the host to a kernel as an actual argument.
+      !$acc data copyin(irs, ire)
+      do n=1, this%mesh%LOCAL_MESH_NUM
+      do i=1, size(field_list)
+        var_id = varid_s + i - 1
+        select case( dim )
+        case (1)
+          call scatter_faces_gpu( field_list(i)%field1d%local(n)%val, val_size(n), n, var_id )
+        case (2)
+          call scatter_faces_gpu( field_list(i)%field2d%local(n)%val, val_size(n), n, var_id )
+        case (3)
+          call scatter_faces_gpu( field_list(i)%field3d%local(n)%val, val_size(n), n, var_id )
+        end select
+      end do
+      end do
+      !$acc wait(1)
+      !$acc end data
+#else
       !$omp parallel do private(var_id,n,i,f) collapse(3)
-      !$acc parallel loop gang collapse(3) present(field_list, commdata_list) copyin(irs, ire, val_size) async(1)
       do n=1, this%mesh%LOCAL_MESH_NUM
       do i=1, size(field_list)
       do f=1, this%nfaces_comm
@@ -563,14 +585,16 @@ contains
       end do ! end loop for face
       end do
       end do
+#endif
 
     else
       
       do n=1, this%mesh%LOCAL_MESH_NUM
-        irs(1,n) = 1
+        ofs = 1
         do f=1, this%nfaces_comm
-          ire(f,n) = irs(f,n) + commdata_list(f,n)%Nnode_LCMeshFace - 1
-          if (f<this%nfaces_comm) irs(f+1,n) = ire(f,n) + 1
+          irs(f,n) = ofs
+          ire(f,n) = ofs + commdata_list(f,n)%Nnode_LCMeshFace - 1
+          ofs = ire(f,n) + 1
         end do
       end do
 
@@ -593,6 +617,46 @@ contains
 !   call PROF_rapend( 'meshfiled_comm_wait_post', 2)
     return
   contains
+#ifdef _OPENACC
+    subroutine scatter_faces_gpu( var, IA, n_, varid )
+      implicit none
+      integer, intent(in) :: IA
+      real(RP), intent(inout) :: var(IA)
+      integer, intent(in) :: n_
+      integer, intent(in) :: varid
+      !-----------------------------
+      call scatter_faces_gpu_core( commdata_list, this%nfaces_comm, this%mesh%LOCAL_MESH_NUM, n_, varid, &
+        var, IA, irs, ire )
+      return
+    end subroutine scatter_faces_gpu
+    !> GPU version of the loop with set_bounddata (the same irs and ire as the CPU version are used)
+    !!
+    !! To expose enough parallelism, the halo nodes of all the faces (irs(1,n_):ire(nf,n_), which are contiguous)
+    !! are processed in a single loop, and the face to which each node belongs is found from irs.
+    subroutine scatter_faces_gpu_core( commdata_list_, nf, nl, n_, varid, var, IA, irs_, ire_ )
+      implicit none
+      integer, intent(in) :: nf, nl, n_, varid
+      type(LocalMeshCommData), intent(in) :: commdata_list_(nf,nl)
+      integer, intent(in) :: IA
+      real(RP), intent(inout) :: var(IA)
+      integer, intent(in) :: irs_(nf,nl), ire_(nf,nl)
+
+      integer :: k, f, ff
+      integer :: ks, ke
+      !-----------------------------
+      ks = irs_(1,n_); ke = ire_(nf,n_)
+      !$acc parallel loop gang vector present(commdata_list_, var, irs_) private(f) async(1)
+      do k=ks, ke
+        f = 1
+        !$acc loop seq
+        do ff=2, nf
+          if ( k >= irs_(ff,n_) ) f = ff
+        end do
+        var(k) = commdata_list_(f,n_)%recv_buf(k-irs_(f,n_)+1,varid)
+      end do
+      return
+    end subroutine scatter_faces_gpu_core
+#endif
 !OCL SERIAL
     subroutine set_bounddata( var, IA, irs_, ire_, recv_buf )
       implicit none
@@ -633,6 +697,26 @@ contains
 
     call check_call_order( this, .false., "MeshFieldCommBase_put_facebuf" )
 
+#ifdef _OPENACC
+    ! field_list and MeshField objects themselves are not present on the device
+    ! (only local(n) and their val arrays are). Thus, the val array of each field
+    ! is passed from the host to a kernel as an actual argument.
+    do n=1, this%mesh%LOCAL_MESH_NUM
+      lcmesh => lcmesh_list(n)
+      var_size = lcmesh%refElem%Np * lcmesh%NeA
+      do i=1, size(field_list)
+        select case( dim )
+        case (1)
+          call put_facebuf_core_gpu( field_list(i)%field1d%local(n)%val, var_size, lcmesh, n, varid_s+i-1 )
+        case (2)
+          call put_facebuf_core_gpu( field_list(i)%field2d%local(n)%val, var_size, lcmesh, n, varid_s+i-1 )
+        case (3)
+          call put_facebuf_core_gpu( field_list(i)%field3d%local(n)%val, var_size, lcmesh, n, varid_s+i-1 )
+        end select
+      end do
+    end do
+    !$acc wait(1)
+#else
     do n=1, this%mesh%LOCAL_MESH_NUM
       lcmesh => lcmesh_list(n)
       var_size = lcmesh%refElem%Np * lcmesh%NeA
@@ -653,10 +737,58 @@ contains
       end do
       end do
     end do
-    !$acc wait(1)
+#endif
 
     return
   contains
+#ifdef _OPENACC
+    subroutine put_facebuf_core_gpu( var, var_size_, lcmesh_, n_, varid )
+      implicit none
+      integer, intent(in) :: var_size_
+      real(RP), intent(in) :: var(var_size_)
+      class(LocalMeshBase), intent(in) :: lcmesh_
+      integer, intent(in) :: n_
+      integer, intent(in) :: varid
+      !-----------------------------
+      if ( this%use_vmap_wide_flag ) then
+        call gather_faces_gpu( this%commdata_list, this%nfaces_comm, this%mesh%LOCAL_MESH_NUM, n_, varid, &
+          var, var_size_, this%VMapB2, size(this%VMapB2), this%is_f, this%Nnode_LCMeshAllFace(n_) )
+      else
+        call gather_faces_gpu( this%commdata_list, this%nfaces_comm, this%mesh%LOCAL_MESH_NUM, n_, varid, &
+          var, var_size_, lcmesh_%VMapB, size(lcmesh_%VMapB), this%is_f, this%Nnode_LCMeshAllFace(n_) )
+      end if
+      return
+    end subroutine put_facebuf_core_gpu
+    !> GPU version of the loop with gather_field (the same is_f as the CPU version is used)
+    !!
+    !! To expose enough parallelism, the boundary nodes of all the faces (1:Nnode_all, where the nodes of
+    !! the f-th face start at is_f(f,n_)) are processed in a single loop, and the face to which each node
+    !! belongs is found from is_f. Note that vmapB(is_f(f,n_)+ii-1) in the CPU version is vmapB(j) here.
+    subroutine gather_faces_gpu( commdata_list, nf, nl, n_, varid, var, var_size_, vmapB, vmapB_size, is_f, Nnode_all )
+      implicit none
+      integer, intent(in) :: nf, nl, n_, varid
+      type(LocalMeshCommData), intent(inout) :: commdata_list(nf,nl)
+      integer, intent(in) :: var_size_
+      real(RP), intent(in) :: var(var_size_)
+      integer, intent(in) :: vmapB_size
+      integer, intent(in) :: vmapB(vmapB_size)
+      integer, intent(in) :: is_f(nf,nl)
+      integer, intent(in) :: Nnode_all
+
+      integer :: j, f, ff
+      !-----------------------------
+      !$acc parallel loop gang vector present(commdata_list, var, vmapB, is_f) private(f) async(1)
+      do j=1, Nnode_all
+        f = 1
+        !$acc loop seq
+        do ff=2, nf
+          if ( j >= is_f(ff,n_) ) f = ff
+        end do
+        commdata_list(f,n_)%send_buf(j-is_f(f,n_)+1,varid) = var(vmapB(j))
+      end do
+      return
+    end subroutine gather_faces_gpu
+#endif
 !OCL SERIAL
     subroutine gather_field( buf, field, dim_, n_, vmapB, Nnode, var_size_ )
       implicit none
