@@ -80,6 +80,7 @@ module scale_atm_dyn_dgm_bnd
   !-------------------
 
   private :: bnd_Init_lc
+  private :: applyBC_prgvars_core
 
   integer, parameter :: domBnd_South_ID = 1
   integer, parameter :: domBnd_East_ID  = 2
@@ -279,10 +280,6 @@ contains
     Gsqrt, GsqrtH, G11, G12, G22, G13, G23, nx, ny, nz, & ! (in)
     vmapM, vmapP, vmapB, lmesh, elem, lmesh2D, elem2D   ) ! (in)
 
-    use scale_mesh_bndinfo, only: &
-      BND_TYPE_SLIP_ID, BND_TYPE_NOSLIP_ID, &
-      BND_TYPE_ADIABAT_ID
-    use scale_prc
     implicit none
 
     class(AtmDynBnd), intent(in) :: this    
@@ -312,6 +309,57 @@ contains
     integer, intent(in) :: vmapP(elem%NfpTot*lmesh%Ne)
     integer, intent(in) :: vmapB(:)
 
+    !-----------------------------------------------
+
+    if ( this%VelBC_list(domID)%fnode_num == 0 ) return
+    
+    call applyBC_prgvars_core( &
+      MOMX, MOMY, MOMZ,                                                   & ! (inout)
+      Gsqrt, GsqrtH, G11, G12, G22, G13, G23, nx, ny, nz,                 & ! (in)
+      vmapM, vmapP,                                                       & ! (in)
+      this%VelBC_list(domID)%fnode_num, this%VelBC_list(domID)%fnode_p,   & ! (in)
+      this%VelBC_list(domID)%fnode_ke, this%VelBC_list(domID)%fnode_type, & ! (in)
+      lmesh%EMap3Dto2D, elem%IndexH2Dto3D_bnd,                            & ! (in)
+      elem%Np, elem%NfpTot, lmesh%Ne, lmesh%NeA, elem2D%Np, lmesh2D%Ne    ) ! (in)
+
+    return
+  end  subroutine ATMOS_dyn_bnd_applyBC_prgvars_lc
+
+  !> Kernel of ATMOS_dyn_bnd_applyBC_prgvars_lc
+!OCL SERIAL
+  subroutine applyBC_prgvars_core( &
+    MOMX, MOMY, MOMZ,                                         & ! (inout)
+    Gsqrt, GsqrtH, G11, G12, G22, G13, G23, nx, ny, nz,       & ! (in)
+    vmapM, vmapP,                                             & ! (in)
+    fnode_num, fnode_p, fnode_ke, fnode_type,                 & ! (in)
+    EMap3Dto2D, IndexH2Dto3D_bnd,                             & ! (in)
+    Np, NfpTot, Ne, NeA, Np2D, Ne2D                           ) ! (in)
+    use scale_mesh_bndinfo, only: &
+      BND_TYPE_SLIP_ID, BND_TYPE_NOSLIP_ID
+    implicit none
+    integer, intent(in) :: Np, NfpTot, Ne, NeA, Np2D, Ne2D
+    real(RP), intent(inout) :: MOMX(Np*NeA)
+    real(RP), intent(inout) :: MOMY(Np*NeA)
+    real(RP), intent(inout) :: MOMZ(Np*NeA)
+    real(RP), intent(in) :: Gsqrt(Np*NeA)
+    real(RP), intent(in) :: GsqrtH(Np2D,Ne2D)
+    real(RP), intent(in) ::  G11(Np2D,Ne2D)
+    real(RP), intent(in) ::  G12(Np2D,Ne2D)
+    real(RP), intent(in) ::  G22(Np2D,Ne2D)
+    real(RP), intent(in) ::  G13(Np*NeA)
+    real(RP), intent(in) ::  G23(Np*NeA)
+    real(RP), intent(in) :: nx(NfpTot*Ne)
+    real(RP), intent(in) :: ny(NfpTot*Ne)
+    real(RP), intent(in) :: nz(NfpTot*Ne)
+    integer, intent(in) :: vmapM(NfpTot*Ne)
+    integer, intent(in) :: vmapP(NfpTot*Ne)
+    integer, intent(in) :: fnode_num
+    integer, intent(in) :: fnode_p(fnode_num)
+    integer, intent(in) :: fnode_ke(fnode_num)
+    integer, intent(in) :: fnode_type(fnode_num)
+    integer, intent(in) :: EMap3Dto2D(Ne)
+    integer, intent(in) :: IndexH2Dto3D_bnd(NfpTot)
+
     integer :: ib, p, ke, ke2D
     integer :: i, iM, iP
     real(RP) :: mom_normal
@@ -320,27 +368,24 @@ contains
     real(RP) :: GsqrtV, G11_, G12_, G22_
     real(RP) :: fac
 
-    integer :: IndexH2Dto3D_bnd(elem%NfpTot)
     !-----------------------------------------------
-        
-    IndexH2Dto3D_bnd(:) = elem%IndexH2Dto3D_bnd(:)
 
     ! Only the face nodes with a slip or noslip condition are visited
     !$omp parallel do private( &
     !$omp ib, ke, p, ke2D, i, iM, iP,                     &
     !$omp mom_normal, MOMW, GsqrtV, G11_, G12_, G22_, fac )
     !$acc parallel loop &
-    !$acc  present( DDENS, MOMX, MOMY, MOMZ, THERM, DENS_hyd, PRES_hyd,                                 &
-    !$acc           Gsqrt, GsqrtH, G11, G12, G22, G13, G23, nx, ny, nz, vmapM, vmapP, vmapB, lmesh,elem )
-    do ib=1, this%VelBC_list(domID)%fnode_num
-      p  = this%VelBC_list(domID)%fnode_p(ib)
-      ke = this%VelBC_list(domID)%fnode_ke(ib)
-      i  = p + (ke-1)*elem%NfpTot
+    !$acc  present( MOMX, MOMY, MOMZ, Gsqrt, GsqrtH, G11, G12, G22, G13, G23, nx, ny, nz, vmapM, vmapP, &
+    !$acc           fnode_p, fnode_ke, fnode_type, EMap3Dto2D, IndexH2Dto3D_bnd )
+    do ib=1, fnode_num
+      p  = fnode_p(ib)
+      ke = fnode_ke(ib)
+      i  = p + (ke-1)*NfpTot
       iM = vmapM(i); iP = vmapP(i)
 
-      select case( this%VelBC_list(domID)%fnode_type(ib) )
+      select case( fnode_type(ib) )
       case ( BND_TYPE_SLIP_ID)
-        ke2D = lmesh%EMap3Dto2D(ke)
+        ke2D = EMap3Dto2D(ke)
 
         GsqrtV = Gsqrt(iM) / GsqrtH(IndexH2Dto3D_bnd(p),ke2D) 
         G11_ = G11(IndexH2Dto3D_bnd(p),ke2D)
@@ -363,7 +408,7 @@ contains
     end do
     
     return
-  end  subroutine ATMOS_dyn_bnd_applyBC_prgvars_lc
+  end  subroutine applyBC_prgvars_core
   
 !OCL SERIAL
   subroutine ATMOS_dyn_bnd_applyBC_numdiff_odd_lc(  this, & ! (in)
