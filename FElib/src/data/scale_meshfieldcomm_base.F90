@@ -322,11 +322,17 @@ contains
 !OCL SERIAL
   subroutine MeshFieldCommBase_prepare_PC( this, &
     use_mpi_pc_fujitsu_ext )
+    use mpi, only: &
+      MPI_COMM_WORLD, MPI_ADDRESS_KIND, MPI_TAG_UB
     implicit none    
     class(MeshFieldCommBase), intent(inout) :: this
     logical, intent(in), optional :: use_mpi_pc_fujitsu_ext
 
     integer :: n, f
+    integer :: tag
+    integer :: ierr
+    integer(kind=MPI_ADDRESS_KIND) :: tag_ub
+    logical :: flag
     !-----------------------------------------------------------------------------
 
     this%MPI_pc_flag = .true.
@@ -350,24 +356,60 @@ contains
       allocate( this%request_pc(2*this%nfaces_comm*this%mesh%LOCAL_MESH_NUM) )
     end if
 
+    ! The receiver uses its own (n,f), and the sender uses (s_tilelocalID, abs(s_faceID)) of the destination
+    ! face to make the tag (see get_pc_tag). The largest tag is checked against MPI_TAG_UB
+    ! (the attribute is defined on MPI_COMM_WORLD; 32767 is the lower bound guaranteed by the MPI standard).
+    call MPI_Comm_get_attr( MPI_COMM_WORLD, MPI_TAG_UB, tag_ub, flag, ierr )
+    if ( .not. flag ) tag_ub = 32767
+    tag = get_pc_tag( this, this%mesh%LOCAL_MESH_NUM, this%nfaces_comm )
+    if ( tag > tag_ub ) then
+      LOG_ERROR("MeshFieldCommBase_prepare_PC",*) 'The tag for persistent communication exceeds MPI_TAG_UB. Check!', &
+        tag, tag_ub
+      call PRC_abort
+    end if
+
     this%req_counter = 0
     do n=1, this%mesh%LOCAL_MESH_NUM
     do f=1, this%nfaces_comm
+      tag = get_pc_tag( this, n, f )
       call this%commdata_list(f,n)%PC_Init_recv( &
         this%req_counter, this%request_pc(:),     & ! (inout)
-        this%obj_ind, this%use_mpi_pc_fujitsu_ext ) ! (in)
+        tag, this%use_mpi_pc_fujitsu_ext          ) ! (in)
     end do
     end do    
     do n=1, this%mesh%LOCAL_MESH_NUM
     do f=1, this%nfaces_comm
+      tag = get_pc_tag( this, this%commdata_list(f,n)%s_tilelocalID, abs(this%commdata_list(f,n)%s_faceID) )
       call this%commdata_list(f,n)%PC_Init_send( &
         this%req_counter, this%request_pc(:),     & ! (inout)
-        this%obj_ind, this%use_mpi_pc_fujitsu_ext ) ! (in)
+        tag, this%use_mpi_pc_fujitsu_ext          ) ! (in)
     end do
     end do
 
     return
   end subroutine MeshFieldCommBase_prepare_PC
+
+  !> Get the tag of a message in persistent communication
+  !!
+  !! The tag identifies the communication object and the face which receives the message
+  !! (local mesh ID and face ID on the receiving process), because several faces can be exchanged between
+  !! the same pair of processes and the order of starting the requests in MPI_Startall is not specified.
+  !! LOCAL_MESH_NUM is the same among the processes.
+  !!
+  !! @param lcmesh_id Local mesh ID on the receiving process
+  !! @param face_id Face ID on the receiving process
+!OCL SERIAL
+  function get_pc_tag( this, lcmesh_id, face_id ) result( tag )
+    implicit none
+    class(MeshFieldCommBase), intent(in) :: this
+    integer, intent(in) :: lcmesh_id
+    integer, intent(in) :: face_id
+    integer :: tag
+    !-----------------------------------------------------------------------------
+
+    tag = ( ( this%obj_ind - 1 ) * this%mesh%LOCAL_MESH_NUM + lcmesh_id - 1 ) * this%nfaces_comm + face_id
+    return
+  end function get_pc_tag
 
 !> Exchange halo data
 !!
@@ -1247,7 +1289,7 @@ contains
   !> Initialize persistent communication for sending halo data
 !OCL SERIAL
   subroutine LocalMeshCommData_pc_init_send( this, &
-    req_counter, req, obj_ind_ ,      &
+    req_counter, req, tag,            &
     use_mpi_pc_fujisu_ext             )
     
     use scale_prc, only: &
@@ -1264,10 +1306,9 @@ contains
     class(LocalMeshCommData), intent(inout) :: this
     integer, intent(inout) :: req_counter
     integer, intent(inout) :: req(:)
-    integer, intent(in) :: obj_ind_
+    integer, intent(in) :: tag !< Tag of the message (see get_pc_tag)
     logical, intent(in) :: use_mpi_pc_fujisu_ext
 
-    integer :: tag
     integer :: bufsize
     integer :: ierr
     !-------------------------------------------
@@ -1276,8 +1317,6 @@ contains
       req_counter = req_counter + 1
 
       bufsize = size(this%send_buf)
-!      tag = 1000 * this%s_tileID + 10 * obj_ind_ + abs(this%s_faceID)
-      tag = obj_ind_
 
       if ( use_mpi_pc_fujisu_ext ) then
 #ifdef __FUJITSU
@@ -1304,7 +1343,7 @@ contains
   !> Initialize persistent communication for receiving halo data
 !OCL SERIAL
   subroutine LocalMeshCommData_pc_init_recv( this, &
-    req_counter, req, obj_ind_,       &
+    req_counter, req, tag,            &
     use_mpi_pc_fujisu_ext             )
     
     use scale_prc, only: &
@@ -1321,10 +1360,9 @@ contains
     class(LocalMeshCommData), intent(inout) :: this
     integer, intent(inout) :: req_counter
     integer, intent(inout) :: req(:)
-    integer, intent(in) :: obj_ind_
+    integer, intent(in) :: tag !< Tag of the message (see get_pc_tag)
     logical, intent(in) :: use_mpi_pc_fujisu_ext
   
-    integer :: tag
     integer :: bufsize
     integer :: ierr
     !-------------------------------------------
@@ -1333,8 +1371,6 @@ contains
       req_counter = req_counter + 1
 
       bufsize = size(this%recv_buf)
-!      tag = 1000 * this%lcmesh%tileID + 10 * obj_ind_ + this%faceID
-      tag = obj_ind_
 
       if ( use_mpi_pc_fujisu_ext ) then
 #ifdef __FUJITSU
