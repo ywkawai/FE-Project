@@ -432,9 +432,6 @@ contains
     lcmesh, elem3D                                                  )
 
     use scale_const, only: &
-      Rdry => CONST_Rdry,   &
-      CPdry => CONST_CPdry, &
-      CVdry => CONST_CVdry, &
       PRES00 => CONST_PRE00
         
     implicit none
@@ -453,18 +450,24 @@ contains
     real(RP) :: RHOT(elem3D%Np)
     real(RP) :: RHOT_
     real(RP) :: rP0
+    integer :: NeS, NeE, Np
     !---------------------------------------------------------------
 
     rP0 = 1.0_RP / PRES00
-    !$omp parallel do private( RHOT )
-    !$acc parallel loop gang present( PRES, DPRES, DRHOT, PRES_hyd, THERM_hyd, Rtot, CVtot, CPtot, lcmesh,elem3D )
-    do ke=lcmesh%NeS, lcmesh%NeE
-!      RHOT(:) = PRES00 / Rdry * ( PRES_hyd(:,ke) / PRES00 )**(CvDry/CpDry) + DRHOT(:,ke)
 
+    ! The loop bounds are copied to local variables so that the polymorphic objects lcmesh and elem3D
+    ! are not referred to in the kernel (otherwise their descriptors would be uploaded at every call).
+    NeS = lcmesh%NeS; NeE = lcmesh%NeE
+    Np = elem3D%Np
+
+    !$omp parallel do private( RHOT )
+    !$acc parallel loop gang present( PRES, DPRES, DRHOT, PRES_hyd, THERM_hyd, Rtot, CVtot, CPtot )
+    do ke=NeS, NeE
 #ifdef _OPENACC
+      ! RHOT is obtained from THERM_hyd as in the CPU version
       !$acc loop vector
-      do p=1, elem3D%Np
-        RHOT_ = PRES00 / Rdry * ( PRES_hyd(p,ke) / PRES00 )**(CVdry/CPdry) + DRHOT(p,ke)
+      do p=1, Np
+        RHOT_ = THERM_hyd(p,ke) + DRHOT(p,ke)
 
         PRES(p,ke) = PRES00 * ( Rtot(p,ke) * rP0 * RHOT_ )**( CPtot(p,ke) / CVtot(p,ke) )
         DPRES(p,ke) = PRES(p,ke) - PRES_hyd(p,ke)
