@@ -36,6 +36,8 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_heve_gpu
   use scale_mesh_base3d, only: MeshBase3D
   use scale_localmeshfield_base, only: LocalMeshField3D
   use scale_meshfield_base, only: MeshField3D
+  use scale_element_operation_gpu_driver, only: &
+    ElementOperationGPUDriver
 
   use scale_atm_dyn_dgm_nonhydro3d_common, only: &
     atm_dyn_dgm_nonhydro3d_common_Init,                       &
@@ -69,6 +71,14 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_heve_gpu
   !
   !-------------------
 
+  !> GPU driver for element operations used by cal_tend_gpu2.
+  !! It is initialized at the first call of cal_tend_gpu2 and kept until the module is finalized,
+  !! so that the device data of the driver are not created and updated at every call.
+  !! It is assumed that cal_tend_gpu2 is always called with the same element3D_operation object,
+  !! because the driver keeps a pointer to the object given at the first call.
+  type(ElementOperationGPUDriver), save :: elemop_drv
+  logical, save :: elemop_drv_ready = .false.
+
 contains
   !> Initialize the module for HEVE scheme on GPU
   subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Init( mesh )
@@ -84,7 +94,13 @@ contains
   subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Final()
     implicit none
     !--------------------------------------------
-    
+
+    if ( elemop_drv_ready ) then
+      !$acc wait
+      call elemop_drv%Final()
+      elemop_drv_ready = .false.
+    end if
+
     call atm_dyn_dgm_nonhydro3d_common_Final()
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Final
@@ -408,8 +424,6 @@ contains
 
     use scale_atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_gpu, only: &
       get_ebnd_flux => atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalvc_gpu
-    use scale_element_operation_gpu_driver, only: &
-      ElementOperationGPUDriver
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -446,30 +460,28 @@ contains
     real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
 
-    type(ElementOperationGPUDriver) :: element3D_operation_driver
     real(RP) :: tend_tmp(elem%Nnode_h1D**2,5,elem%Nnode_v,lmesh%Ne)
     real(RP) :: Flux2D(elem%Nnode_h1D**2,5,elem%Nnode_v,lmesh%Ne,2)
     real(RP) :: FluxZ_store(elem%Nnode_h1D**2,5,elem%Nnode_v,lmesh%Ne)
     real(RP) :: del_flux(elem%NfpTot,PRGVAR_NUM,lmesh%Ne)
     real(RP) :: drho(elem%Np,lmesh%Ne)
 
-    integer :: IndexH2Dto3D(elem%Np)
-
     integer :: NeS, NeE, Nnode_h1D, Nnode_v
     !------------------------------------------------------------------------
 
-    IndexH2Dto3D(:) = elem%IndexH2Dto3D(:)
-    call element3D_operation_driver%Init( element3D_operation )
+    if ( .not. elemop_drv_ready ) then
+      call elemop_drv%Init( element3D_operation )
+      elemop_drv_ready = .true.
+    end if
     NeS = lmesh%NeS
     NeE = lmesh%NeE
     Nnode_h1D = elem%Nnode_h1D
     Nnode_v = elem%Nnode_v
 
-    !$acc data present(DDENS_,MOMX_,MOMY_,MOMZ_,DRHOT_,DPRES_,    &
-    !$acc              DENS_hyd,PRES_hyd,THERM_hyd,               &
-    !$acc              CORIOLIS,Rtot,CVtot,CPtot,DPhydDx,DPhydDy, &
-    !$acc              DENS_dt,MOMX_dt,MOMY_dt,MOMZ_dt,RHOT_dt, lmesh,elem) &
-    !$acc      create(del_flux,Flux2D,FluxZ_store,tend_tmp,drho) copyin(IndexH2Dto3D)
+    ! Only the work arrays are placed on the device here: every kernel in the called routines checks
+    ! the presence of its arrays, and putting the polymorphic dummies (lmesh, elem) in a data clause
+    ! would upload their descriptors at every call.
+    !$acc data create(del_flux, Flux2D, FluxZ_store, tend_tmp, drho)
 
     call PROF_rapstart('cal_dyn_tend_bndflux', 3)
     call get_ebnd_flux( &
@@ -492,14 +504,12 @@ contains
       PRES_hyd, Rtot, CPtot,                                        & ! (in)
       lmesh%Gsqrt,lmesh%GsqrtH,lmesh%GI3(:,:,1),lmesh%GI3(:,:,2),          &
       lmesh%Escale(:,:,1,1), lmesh%Escale(:,:,2,2), lmesh%Escale(:,:,3,3), & ! (in)
-      Flux2D, FluxZ_store, tend_tmp, drho, & ! (in)
-      element3D_operation_driver, & ! (in)
+      Flux2D, FluxZ_store, tend_tmp, drho, & ! (work)
+      elemop_drv, & ! (in)
       lmesh%EMap3Dto2D, lmesh,elem, lmesh%NeS, lmesh%NeE, lmesh%NeA, lmesh%Ne2DA, elem%Nnode_h1D, elem%Nnode_v )                         ! (in)    
     !$acc wait(1)
     call PROF_rapend('cal_dyn_tend_interior', 3)
     !$acc end data
-
-    call element3D_operation_driver%Final()
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu2
@@ -511,7 +521,7 @@ contains
     DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p,          & ! (in)
     PRES_hyd, Rtot, CPtot,                                        & ! (in)
     Gsqrt,GsqrtH,G13,G23, E11,E22,E33,                            & ! (in)
-    Flux2D, FluxZ_store, tend_tmp, drho,                          & ! (in)
+    Flux2D, FluxZ_store, tend_tmp, drho,                          & ! (work)
     element3D_operation_driver,                                   & ! (in)
     EMap3Dto2D, lmesh,elem, NeS, NeE, NeA, Ne2DA, Nnode_h1D, Nnode_v )                         ! (in)
     use scale_element_operation_gpu_driver, only: &
