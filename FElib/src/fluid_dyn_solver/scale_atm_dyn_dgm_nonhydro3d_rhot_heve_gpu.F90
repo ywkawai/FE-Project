@@ -59,6 +59,7 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_heve_gpu
   public :: atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Final
   public :: atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu
   public :: atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu2
+  public :: atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work
 
   !-----------------------------------------------------------------------------
   !
@@ -79,6 +80,21 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_heve_gpu
   type(ElementOperationGPUDriver), save :: elemop_drv
   logical, save :: elemop_drv_ready = .false.
 
+  !> Work arrays used by cal_tend_gpu2 for a local mesh
+  type :: heve_gpu2_work_lc
+    real(RP), allocatable :: tend_tmp(:,:,:,:)     !< (Nnode_h1D**2,5,Nnode_v,Ne)
+    real(RP), allocatable :: Flux2D(:,:,:,:,:)     !< (Nnode_h1D**2,5,Nnode_v,Ne,2)
+    real(RP), allocatable :: FluxZ_store(:,:,:,:)  !< (Nnode_h1D**2,5,Nnode_v,Ne)
+    real(RP), allocatable :: del_flux(:,:,:)       !< (NfpTot,PRGVAR_NUM,Ne)
+    real(RP), allocatable :: drho(:,:)             !< (Np,Ne)
+  end type heve_gpu2_work_lc
+
+  !> Work arrays of cal_tend_gpu2 for each local mesh (indexed by lcdomID).
+  !! They are allocated on the host and the device at the first call of cal_tend_gpu2 in a time step
+  !! of the dynamics, kept within the step, and deallocated at the end of the step
+  !! (atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work, called by the dynamical core driver).
+  type(heve_gpu2_work_lc), allocatable, save :: work_list(:)
+
 contains
   !> Initialize the module for HEVE scheme on GPU
   subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Init( mesh )
@@ -87,6 +103,7 @@ contains
     !--------------------------------------------
 
     call atm_dyn_dgm_nonhydro3d_common_Init( mesh )
+    allocate( work_list(mesh%LOCAL_MESH_NUM) )
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Init
 
@@ -100,10 +117,35 @@ contains
       call elemop_drv%Final()
       elemop_drv_ready = .false.
     end if
+    if ( allocated(work_list) ) then
+      call atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work()
+      deallocate( work_list )
+    end if
 
     call atm_dyn_dgm_nonhydro3d_common_Final()
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Final
+
+  !> Deallocate the work arrays of cal_tend_gpu2 kept within a time step of the dynamics
+  subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work()
+    implicit none
+
+    integer :: n
+    !--------------------------------------------
+
+    if ( .not. allocated(work_list) ) return
+
+    ! Wait for the kernels which may still use the work arrays
+    !$acc wait
+    do n=1, size(work_list)
+      if ( .not. allocated(work_list(n)%tend_tmp) ) cycle
+      !$acc exit data delete(work_list(n)%tend_tmp, work_list(n)%Flux2D, work_list(n)%FluxZ_store, &
+      !$acc                  work_list(n)%del_flux, work_list(n)%drho)
+      deallocate( work_list(n)%tend_tmp, work_list(n)%Flux2D, work_list(n)%FluxZ_store, &
+                  work_list(n)%del_flux, work_list(n)%drho )
+    end do
+    return
+  end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work
 
   !-------------------------------
 
@@ -460,13 +502,8 @@ contains
     real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
 
-    real(RP) :: tend_tmp(elem%Nnode_h1D**2,5,elem%Nnode_v,lmesh%Ne)
-    real(RP) :: Flux2D(elem%Nnode_h1D**2,5,elem%Nnode_v,lmesh%Ne,2)
-    real(RP) :: FluxZ_store(elem%Nnode_h1D**2,5,elem%Nnode_v,lmesh%Ne)
-    real(RP) :: del_flux(elem%NfpTot,PRGVAR_NUM,lmesh%Ne)
-    real(RP) :: drho(elem%Np,lmesh%Ne)
-
     integer :: NeS, NeE, Nnode_h1D, Nnode_v
+    integer :: n
     !------------------------------------------------------------------------
 
     if ( .not. elemop_drv_ready ) then
@@ -478,14 +515,24 @@ contains
     Nnode_h1D = elem%Nnode_h1D
     Nnode_v = elem%Nnode_v
 
-    ! Only the work arrays are placed on the device here: every kernel in the called routines checks
-    ! the presence of its arrays, and putting the polymorphic dummies (lmesh, elem) in a data clause
-    ! would upload their descriptors at every call.
-    !$acc data create(del_flux, Flux2D, FluxZ_store, tend_tmp, drho)
+    ! The work arrays are allocated at the first call in a time step and kept within the step.
+    ! No data region is opened here: every kernel in the called routines checks the presence of its arrays,
+    ! and putting the polymorphic dummies (lmesh, elem) in a data clause would upload their descriptors
+    ! at every call.
+    n = lmesh%lcdomID
+    if ( .not. allocated(work_list(n)%tend_tmp) ) then
+      allocate( work_list(n)%tend_tmp   (Nnode_h1D**2,5,Nnode_v,lmesh%Ne)   )
+      allocate( work_list(n)%Flux2D     (Nnode_h1D**2,5,Nnode_v,lmesh%Ne,2) )
+      allocate( work_list(n)%FluxZ_store(Nnode_h1D**2,5,Nnode_v,lmesh%Ne)   )
+      allocate( work_list(n)%del_flux   (elem%NfpTot,PRGVAR_NUM,lmesh%Ne)   )
+      allocate( work_list(n)%drho       (elem%Np,lmesh%Ne)                  )
+      !$acc enter data create(work_list(n)%tend_tmp, work_list(n)%Flux2D, work_list(n)%FluxZ_store, &
+      !$acc                   work_list(n)%del_flux, work_list(n)%drho)
+    end if
 
     call PROF_rapstart('cal_dyn_tend_bndflux', 3)
     call get_ebnd_flux( &
-      del_flux,                                                                   & ! (out)
+      work_list(n)%del_flux,                                                      & ! (out)
       DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_, DENS_hyd, PRES_hyd, THERM_hyd, & ! (in)
       Rtot, CVtot, CPtot,                                                         & ! (in)
       lmesh%Gsqrt, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                            & ! (in)    
@@ -498,18 +545,17 @@ contains
     call PROF_rapstart('cal_dyn_tend_interior', 3)
     call atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_interior_gpu( &
       DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,                  & ! (out)
-      DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_, del_flux,        & ! (in)
+      DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_, work_list(n)%del_flux, & ! (in)
       DENS_hyd, THERM_hyd, CORIOLIS, DPhydDx, DPhydDy,              & ! (in)
       DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p,          & ! (in)
       PRES_hyd, Rtot, CPtot,                                        & ! (in)
       lmesh%Gsqrt,lmesh%GsqrtH,lmesh%GI3(:,:,1),lmesh%GI3(:,:,2),          &
       lmesh%Escale(:,:,1,1), lmesh%Escale(:,:,2,2), lmesh%Escale(:,:,3,3), & ! (in)
-      Flux2D, FluxZ_store, tend_tmp, drho, & ! (work)
+      work_list(n)%Flux2D, work_list(n)%FluxZ_store, work_list(n)%tend_tmp, work_list(n)%drho, & ! (work)
       elemop_drv, & ! (in)
       lmesh%EMap3Dto2D, lmesh,elem, lmesh%NeS, lmesh%NeE, lmesh%NeA, lmesh%Ne2DA, elem%Nnode_h1D, elem%Nnode_v )                         ! (in)    
     !$acc wait(1)
     call PROF_rapend('cal_dyn_tend_interior', 3)
-    !$acc end data
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu2
