@@ -87,6 +87,15 @@ module scale_meshfieldcomm_base
     logical :: use_vmap_wide_flag          !< Flag whether to use wide VMapB
     integer, allocatable :: VMapB_size(:)  !< Array to store the size of VMapB for each local mesh
     integer, allocatable :: VMapB2(:)      !< Array to store the mapping of VMapB for each local mesh
+
+    !- Device-resident copies of the halo index ranges used by MeshFieldCommBase_wait_core (GPU only)
+    integer, allocatable :: irs_fld(:,:)   !< Start index of halo data for each face (field_list case)
+    integer, allocatable :: ire_fld(:,:)   !< End index of halo data for each face (field_list case)
+
+    !- List of faces whose destination is on the same process (GPU only)
+    integer :: nloc_comm = 0               !< Number of such faces (with Nnode_LCMeshFace > 0)
+    integer, allocatable :: loc_list(:,:)  !< (1:2) source face and local mesh, (3:4) destination face and local mesh, (5) Nnode_LCMeshFace
+    integer, allocatable :: loc_ofs(:)     !< Offset (0-based) of each face in the flattened index of (node, field); loc_ofs(nloc_comm+1) is the total size
   contains
     procedure(MeshFieldCommBase_put), public, deferred :: Put   
     procedure(MeshFieldCommBase_get), public, deferred :: Get
@@ -244,6 +253,7 @@ contains
         call LocalMeshCommData_SetupForGPU( this%commdata_list(f,n) )
       end do
       end do
+      call setup_local_face_list( this )
 #endif
 
       if ( this%use_vmap_wide_flag ) then
@@ -311,6 +321,15 @@ contains
       !$acc exit data delete(this%VMapB2)
       deallocate( this%VMapB2 )
     end if
+    if ( allocated(this%irs_fld) ) then
+      !$acc exit data delete(this%irs_fld, this%ire_fld)
+      deallocate( this%irs_fld, this%ire_fld )
+    end if
+    if ( allocated(this%loc_list) ) then
+      !$acc exit data delete(this%loc_list, this%loc_ofs)
+      deallocate( this%loc_list, this%loc_ofs )
+    end if
+    this%nloc_comm = 0
 
     return
   end subroutine MeshFieldCommBase_Final
@@ -471,23 +490,24 @@ contains
       else
         call MPI_startall( this%req_counter, this%request_pc(1:this%req_counter), ierr )
       end if
+#ifdef _OPENACC
+      ! The faces whose destination is on the same process are copied by a single kernel
+      call copy_local_faces_gpu( this, commdata_list )
+#endif
       !$omp end master
       
+#ifndef _OPENACC
       !$omp do collapse(2) private(lcommdata)
       do n=1, this%mesh%LOCAL_MESH_NUM      
       do f=1, this%nfaces_comm
         lcommdata => commdata_list(f,n)
         if ( lcommdata%s_rank == lcommdata%lcmesh%PRC_myrank ) then
-#ifdef _OPENACC
-          call set_recvbuf_from_sendbuf_lc( commdata_list(abs(lcommdata%s_faceID), lcommdata%s_tilelocalID)%recv_buf, &
-                  lcommdata%send_buf, size(lcommdata%send_buf) )          
-#else
           commdata_list(abs(lcommdata%s_faceID), lcommdata%s_tilelocalID)%recv_buf(:,:) &
             = lcommdata%send_buf(:,:)
-#endif
         end if
       end do 
       end do
+#endif
       !$acc wait(1)
       !$omp end parallel
     else
@@ -503,6 +523,10 @@ contains
           commdata_list                                           ) ! (inout) 
       end do
       end do
+#ifdef _OPENACC
+      ! The faces whose destination is on the same process are copied by a single kernel
+      call copy_local_faces_gpu( this, commdata_list )
+#endif
     end if
 
 !    call PROF_rapend( 'meshfiled_comm_ex_core', 3)
@@ -594,7 +618,16 @@ contains
       ! field_list and MeshField objects themselves are not present on the device
       ! (only local(n) and their val arrays are). Thus, the val array of each field
       ! is passed from the host to a kernel as an actual argument.
-      !$acc data copyin(irs, ire)
+      ! irs and ire depend only on the mesh, so they are kept on the device and sent again only when they change.
+      if ( .not. allocated(this%irs_fld) ) then
+        allocate( this%irs_fld(this%nfaces_comm,this%mesh%LOCAL_MESH_NUM) )
+        allocate( this%ire_fld(this%nfaces_comm,this%mesh%LOCAL_MESH_NUM) )
+        this%irs_fld(:,:) = irs(:,:); this%ire_fld(:,:) = ire(:,:)
+        !$acc enter data copyin(this%irs_fld, this%ire_fld)
+      else if ( any(this%irs_fld(:,:) /= irs(:,:)) .or. any(this%ire_fld(:,:) /= ire(:,:)) ) then
+        this%irs_fld(:,:) = irs(:,:); this%ire_fld(:,:) = ire(:,:)
+        !$acc update device(this%irs_fld, this%ire_fld)
+      end if
       do n=1, this%mesh%LOCAL_MESH_NUM
       do i=1, size(field_list)
         var_id = varid_s + i - 1
@@ -608,8 +641,6 @@ contains
         end select
       end do
       end do
-      !$acc wait(1)
-      !$acc end data
 #else
       !$omp parallel do private(var_id,n,i,f) collapse(3)
       do n=1, this%mesh%LOCAL_MESH_NUM
@@ -668,7 +699,7 @@ contains
       integer, intent(in) :: varid
       !-----------------------------
       call scatter_faces_gpu_core( commdata_list, this%nfaces_comm, this%mesh%LOCAL_MESH_NUM, n_, varid, &
-        var, IA, irs, ire )
+        var, IA, this%irs_fld, this%ire_fld )
       return
     end subroutine scatter_faces_gpu
     !> GPU version of the loop with set_bounddata (the same irs and ire as the CPU version are used)
@@ -1258,10 +1289,8 @@ contains
 #endif
       
     else if ( this%s_rank == this%lcmesh%PRC_myrank ) then
-#ifdef _OPENACC
-      call set_recvbuf_from_sendbuf_lc( lccommdat_list(abs(this%s_faceID), this%s_tilelocalID)%recv_buf, &
-        this%send_buf, size(this%send_buf) )
-#else      
+#ifndef _OPENACC
+      ! In the GPU version, these faces are copied together by copy_local_faces_gpu
       lccommdat_list(abs(this%s_faceID), this%s_tilelocalID)%recv_buf(:,:) &
         = this%send_buf(:,:)
 #endif
@@ -1270,20 +1299,85 @@ contains
     return
   end subroutine LocalMeshCommData_SendRecv
 #ifdef _OPENACC
-  subroutine set_recvbuf_from_sendbuf_lc( recv_buf, send_buf, buf_size )
-      implicit none
-      integer, intent(in) :: buf_size
-      real(RP), intent(out) :: recv_buf(buf_size)
-      real(RP), intent(in) :: send_buf(buf_size)
+  !> Make the list of faces whose destination is on the same process, used by copy_local_faces_gpu (GPU only)
+  subroutine setup_local_face_list( this )
+    implicit none
+    class(MeshFieldCommBase), intent(inout) :: this
 
-      integer :: i
-      !-----------------------------
-      !$acc parallel loop present(recv_buf, send_buf) async(1)
-      do i=1, buf_size
-        recv_buf(i) = send_buf(i)
+    integer :: n, f, l
+    !-----------------------------------------------------------------------------
+
+    this%nloc_comm = 0
+    do n=1, this%mesh%LOCAL_MESH_NUM
+    do f=1, this%nfaces_comm
+      if ( is_local_face(f,n) ) this%nloc_comm = this%nloc_comm + 1
+    end do
+    end do
+    if ( this%nloc_comm == 0 ) return
+
+    allocate( this%loc_list(5,this%nloc_comm), this%loc_ofs(this%nloc_comm+1) )
+    l = 0
+    this%loc_ofs(1) = 0
+    do n=1, this%mesh%LOCAL_MESH_NUM
+    do f=1, this%nfaces_comm
+      if ( is_local_face(f,n) ) then
+        l = l + 1
+        associate( cd => this%commdata_list(f,n) )
+        this%loc_list(:,l) = (/ f, n, abs(cd%s_faceID), cd%s_tilelocalID, cd%Nnode_LCMeshFace /)
+        this%loc_ofs(l+1) = this%loc_ofs(l) + cd%Nnode_LCMeshFace * this%field_num_tot
+        end associate
+      end if
+    end do
+    end do
+    !$acc enter data copyin(this%loc_list, this%loc_ofs)
+    return
+  contains
+    logical function is_local_face( f_, n_ )
+      integer, intent(in) :: f_, n_
+      is_local_face = ( this%commdata_list(f_,n_)%s_rank == this%commdata_list(f_,n_)%lcmesh%PRC_myrank ) &
+                .and. ( this%commdata_list(f_,n_)%Nnode_LCMeshFace > 0 )
+    end function is_local_face
+  end subroutine setup_local_face_list
+
+  !> Copy send_buf to recv_buf of the destination face for all the faces whose destination is on the same process
+  subroutine copy_local_faces_gpu( this, commdata_list )
+    implicit none
+    class(MeshFieldCommBase), intent(in) :: this
+    type(LocalMeshCommData), intent(inout) :: commdata_list(this%nfaces_comm, this%mesh%LOCAL_MESH_NUM)
+    !-----------------------------------------------------------------------------
+    if ( this%nloc_comm == 0 ) return
+    call copy_local_faces_gpu_core( commdata_list, this%nfaces_comm, this%mesh%LOCAL_MESH_NUM, &
+      this%nloc_comm, this%loc_list, this%loc_ofs )
+    return
+  end subroutine copy_local_faces_gpu
+
+  !> Kernel of copy_local_faces_gpu: the (node, field) indices of all the faces are processed in a single loop
+  subroutine copy_local_faces_gpu_core( commdata_list_, nf, nl, nloc, loc_list, loc_ofs )
+    implicit none
+    integer, intent(in) :: nf, nl, nloc
+    type(LocalMeshCommData), intent(inout) :: commdata_list_(nf,nl)
+    integer, intent(in) :: loc_list(5,nloc)
+    integer, intent(in) :: loc_ofs(nloc+1)
+
+    integer :: k, kk, l, ll, i, v, nn
+    integer :: ntot
+    !-----------------------------
+    ntot = loc_ofs(nloc+1)
+    !$acc parallel loop gang vector present(commdata_list_, loc_list, loc_ofs) private(l, kk, i, v, nn) async(1)
+    do k=0, ntot-1
+      l = 1
+      !$acc loop seq
+      do ll=2, nloc
+        if ( k >= loc_ofs(ll) ) l = ll
       end do
-      return
-  end subroutine set_recvbuf_from_sendbuf_lc
+      nn = loc_list(5,l)
+      kk = k - loc_ofs(l)
+      i = mod(kk, nn) + 1
+      v = kk / nn + 1
+      commdata_list_(loc_list(3,l),loc_list(4,l))%recv_buf(i,v) = commdata_list_(loc_list(1,l),loc_list(2,l))%send_buf(i,v)
+    end do
+    return
+  end subroutine copy_local_faces_gpu_core
 #endif
 
   !> Initialize persistent communication for sending halo data
