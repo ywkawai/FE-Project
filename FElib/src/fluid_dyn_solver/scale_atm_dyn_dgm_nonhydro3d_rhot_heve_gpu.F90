@@ -109,8 +109,6 @@ contains
       DivVar5_kplane => ElementOperationGPU_DivVar5_kplane, &
       DivVar5_z_lift => ElementOperationGPU_DivVar5_z_lift, &
       VFilterPM1 => ElementOperationGPU_VFilterPM1
-    use scale_atm_dyn_dgm_nonhydro3d_common, only: &
-      add_phytend => atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -353,7 +351,11 @@ contains
     ! VFilterPM1 is executed in the async queue 1, while the following kernel is synchronous.
     !$acc wait(1)
 
-    !$acc parallel loop gang collapse(2)
+    ! The tendencies due to physical processes are also added here, as in the CPU version (cal_tend).
+    ! The RHOT tendency is RHOT_tp + RHOH_p / (CPtot * EXNER) = RHOT_tp + RHOH_p * Rtot * RHOT / (CPtot * PRES),
+    ! so that no power function is needed.
+    !$acc parallel loop gang collapse(2) &
+    !$acc   present(DENS_tp,MOMX_tp,MOMY_tp,MOMZ_tp,RHOT_tp,RHOH_p,PRES_hyd,THERM_hyd,DRHOT_,DPRES_,Rtot,CPtot)
     do ke = NeS, NeE
       !--
       do pz=1, Nnode_v
@@ -363,20 +365,26 @@ contains
         do ph=1, Nnode_h1D**2
           p = ph + (pz-1) * Nnode_h1D**2
 
-          DENS_dt(p,ke) = - tend_tmp(ph,DENS_VID,pz,ke)
-          RHOT_dt(p,ke) = - tend_tmp(ph,RHOT_VID,pz,ke)
-
+          DENS_dt(p,ke) = - tend_tmp(ph,DENS_VID,pz,ke) &
+                          + DENS_tp(p,ke)
+          RHOT_dt(p,ke) = - tend_tmp(ph,RHOT_VID,pz,ke) &
+                          + RHOT_tp(p,ke)                                                &
+                          + RHOH_p(p,ke) * Rtot(p,ke) * ( THERM_hyd(p,ke) + DRHOT_(p,ke) ) &
+                            / ( CPtot(p,ke) * ( PRES_hyd(p,ke) + DPRES_(p,ke) ) )
 
           MOMZ_dt(p,ke) = - tend_tmp(ph,MOMZ_VID,pz,ke) &
-                          - Grav * drho(p,ke)
+                          - Grav * drho(p,ke)           &
+                          + MOMZ_tp(p,ke)
           
           cor = CORIOLIS(ph,ke2d)
           MOMX_dt(p,ke) = - tend_tmp(ph,MOMX_VID,pz,ke) &
                           - DPhydDx(p,ke) &
-                          + cor * MOMY_(p,ke)
+                          + cor * MOMY_(p,ke) &
+                          + MOMX_tp(p,ke)
           MOMY_dt(p,ke) = - tend_tmp(ph,MOMY_VID,pz,ke) &
                           - DPhydDy(p,ke) &
-                          - cor * MOMX_(p,ke)
+                          - cor * MOMX_(p,ke) &
+                          + MOMY_tp(p,ke)
         end do
       end do
     end do
@@ -384,12 +392,6 @@ contains
     !$acc end data
 
     call element3D_operation_driver%Final()
-
-    !- Add the tendencies due to physical processes
-    call add_phytend( &
-      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (inout)
-      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
-      DPRES_, PRES_hyd, Rtot, CPtot, lmesh, elem           ) ! (in)
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu
@@ -408,8 +410,6 @@ contains
       get_ebnd_flux => atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalvc_gpu
     use scale_element_operation_gpu_driver, only: &
       ElementOperationGPUDriver
-    use scale_atm_dyn_dgm_nonhydro3d_common, only: &
-      add_phytend => atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -488,6 +488,8 @@ contains
       DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,                  & ! (out)
       DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_, del_flux,        & ! (in)
       DENS_hyd, THERM_hyd, CORIOLIS, DPhydDx, DPhydDy,              & ! (in)
+      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p,          & ! (in)
+      PRES_hyd, Rtot, CPtot,                                        & ! (in)
       lmesh%Gsqrt,lmesh%GsqrtH,lmesh%GI3(:,:,1),lmesh%GI3(:,:,2),          &
       lmesh%Escale(:,:,1,1), lmesh%Escale(:,:,2,2), lmesh%Escale(:,:,3,3), & ! (in)
       Flux2D, FluxZ_store, tend_tmp, drho, & ! (in)
@@ -499,12 +501,6 @@ contains
 
     call element3D_operation_driver%Final()
 
-    !- Add the tendencies due to physical processes
-    call add_phytend( &
-      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (inout)
-      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
-      DPRES_, PRES_hyd, Rtot, CPtot, lmesh, elem           ) ! (in)
-
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu2
 
@@ -512,6 +508,8 @@ contains
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,                  & ! (out)
     DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_, del_flux,        & ! (in)
     DENS_hyd, THERM_hyd, Coriolis, DPhydDx, DphydDy,              & ! (in)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p,          & ! (in)
+    PRES_hyd, Rtot, CPtot,                                        & ! (in)
     Gsqrt,GsqrtH,G13,G23, E11,E22,E33,                            & ! (in)
     Flux2D, FluxZ_store, tend_tmp, drho,                          & ! (in)
     element3D_operation_driver,                                   & ! (in)
@@ -545,6 +543,15 @@ contains
     real(RP), intent(in)  :: Coriolis(Nnode_h1D**2,Ne2DA)
     real(RP), intent(in)  :: DPhydDx(Nnode_h1D**2,Nnode_v,NeA)
     real(RP), intent(in)  :: DPhydDy(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: DENS_tp(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: MOMX_tp(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: MOMY_tp(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: MOMZ_tp(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: RHOT_tp(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: RHOH_p (Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: PRES_hyd(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: Rtot(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: CPtot(Nnode_h1D**2,Nnode_v,NeA)
     real(RP), intent(in)  :: Gsqrt(Nnode_h1D**2,Nnode_v,NeA)
     real(RP), intent(in)  :: GsqrtH(Nnode_h1D**2,lmesh%Ne2D)
     real(RP), intent(in) :: G13(Nnode_h1D**2,Nnode_v,NeA)
@@ -632,27 +639,37 @@ contains
       drho )
 
 
+    ! The tendencies due to physical processes are also added here, as in the CPU version (cal_tend).
+    ! The RHOT tendency is RHOT_tp + RHOH_p / (CPtot * EXNER) = RHOT_tp + RHOH_p * Rtot * RHOT / (CPtot * PRES),
+    ! so that no power function is needed.
     !$acc parallel loop gang collapse(2) &
-    !$acc   present(DENS_dt,MOMX_dt,MOMY_dt,MOMZ_dt,RHOT_dt, DPhydDx,DPhydDy,Coriolis, tend_tmp, drho, EMap3Dto2D) async(1)
+    !$acc   present(DENS_dt,MOMX_dt,MOMY_dt,MOMZ_dt,RHOT_dt, DPhydDx,DPhydDy,Coriolis, tend_tmp, drho, EMap3Dto2D, &
+    !$acc           DENS_tp,MOMX_tp,MOMY_tp,MOMZ_tp,RHOT_tp,RHOH_p,PRES_hyd,THERM_hyd,DRHOT_,DPRES_,Rtot,CPtot) async(1)
     do ke = NeS, NeE
     do pz=1, Nnode_v
       ke2d = EMap3Dto2D(ke)
       !$acc loop vector
       do ph=1, Nnode_h1D**2
-        DENS_dt(ph,pz,ke) = - tend_tmp(ph,DENS_VID,pz,ke)
-        RHOT_dt(ph,pz,ke) = - tend_tmp(ph,RHOT_VID,pz,ke)
-
+        DENS_dt(ph,pz,ke) = - tend_tmp(ph,DENS_VID,pz,ke) &
+                            + DENS_tp(ph,pz,ke)
+        RHOT_dt(ph,pz,ke) = - tend_tmp(ph,RHOT_VID,pz,ke) &
+                            + RHOT_tp(ph,pz,ke)                                                      &
+                            + RHOH_p(ph,pz,ke) * Rtot(ph,pz,ke) * ( THERM_hyd(ph,pz,ke) + DRHOT_(ph,pz,ke) ) &
+                              / ( CPtot(ph,pz,ke) * ( PRES_hyd(ph,pz,ke) + DPRES_(ph,pz,ke) ) )
 
         MOMZ_dt(ph,pz,ke) = - tend_tmp(ph,MOMZ_VID,pz,ke) &
-                        - Grav * drho(ph,pz,ke)
+                        - Grav * drho(ph,pz,ke) &
+                        + MOMZ_tp(ph,pz,ke)
         
         cor = CORIOLIS(ph,ke2d)
         MOMX_dt(ph,pz,ke) = - tend_tmp(ph,MOMX_VID,pz,ke) &
                         - DPhydDx(ph,pz,ke) &
-                        + cor * MOMY_(ph,pz,ke)
+                        + cor * MOMY_(ph,pz,ke) &
+                        + MOMX_tp(ph,pz,ke)
         MOMY_dt(ph,pz,ke) = - tend_tmp(ph,MOMY_VID,pz,ke) &
                         - DPhydDy(ph,pz,ke) &
-                        - cor * MOMX_(ph,pz,ke)
+                        - cor * MOMX_(ph,pz,ke) &
+                        + MOMY_tp(ph,pz,ke)
       end do
     end do
     end do
