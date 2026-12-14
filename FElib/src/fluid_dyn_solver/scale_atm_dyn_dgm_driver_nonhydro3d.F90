@@ -72,7 +72,8 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Init,          &
     atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Final,         &
     atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu,      &
-    atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu2
+    atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu2,     &
+    atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work
   use scale_atm_dyn_dgm_nonhydro3d_rhot_heve_numflux, only: &
     atm_dyn_dgm_nonhydro3d_rhot_heve_add_bnd_contrib_generalvc
 
@@ -321,6 +322,7 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     procedure (atm_dyn_nonhydro3d_cal_vi), pointer, nopass :: cal_vi => null()
     procedure (atm_dyn_nonhydro3d_cal_tend_ex), pointer, nopass :: cal_tend_ex => null()
     procedure (atm_dyn_nonhydro3d_final), pointer, nopass :: dynsolver_final => null()
+    procedure (atm_dyn_nonhydro3d_final), pointer, nopass :: dynsolver_end_step => null() !< Called at the end of each step (if associated)
   contains
     procedure :: Init => AtmDynDGMDriver_nonhydro3d_Init
     procedure :: Final => AtmDynDGMDriver_nonhydro3d_Final
@@ -454,6 +456,7 @@ contains
       this%cal_tend_ex => atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu2
       this%cal_vi => null()
       this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Final
+      this%dynsolver_end_step => atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work
     case("NONHYDRO3D_HEVE_CCO")
       this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVE
       call atm_dyn_dgm_nonhydro3d_rhot_heve_Init( mesh3D )
@@ -951,6 +954,8 @@ contains
 
     ! Release the LU factors of the vertical implicit solver kept within this step (if any)
     if ( this%hevi_flag ) call this%vi_store%Release()
+    ! Release the work arrays of the dynamical solver kept within this step (if any)
+    if ( associated(this%dynsolver_end_step) ) call this%dynsolver_end_step()
 
     call PROF_rapstart( 'ATM_DYN_update_post', 2)
     if ( QA > 0 ) then

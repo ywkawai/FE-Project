@@ -49,6 +49,7 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_gpu
   !
   public :: atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalvc_gpu
   public :: atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalhvc_gpu
+  private :: get_generalvc_gpu_core
 
   !-----------------------------------------------------------------------------
   !
@@ -97,8 +98,55 @@ contains
     integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
     
+    !------------------------------------------------------------------------
+
+    ! The kernel is in a separate routine which receives the mesh data as plain arrays and integers:
+    ! referring to the polymorphic objects lmesh and elem in the kernel would upload their descriptors
+    ! to the device at every call.
+    call get_generalvc_gpu_core( &
+      del_flux,                                                        & ! (out)
+      DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES,                      & ! (in)
+      DENS_hyd, PRES_hyd, THERM_hyd,                                   & ! (in)
+      Gsqrt, G13, G23, nx, ny, nz, vmapM, vmapP,                       & ! (in)
+      lmesh%Fscale,                                                    & ! (in)
+      elem%Np, elem%NfpTot, lmesh%NeS, lmesh%NeE, lmesh%Ne, lmesh%NeA  ) ! (in)
+
+    return
+  end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalvc_gpu
+
+  !> Kernel of atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalvc_gpu
+  subroutine get_generalvc_gpu_core( &
+    del_flux,                                                        & ! (out)
+    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES,                      & ! (in)
+    DENS_hyd, PRES_hyd, THERM_hyd,                                   & ! (in)
+    Gsqrt, G13, G23, nx, ny, nz, vmapM, vmapP,                       & ! (in)
+    Fscale,                                                          & ! (in)
+    Np, NfpTot, NeS, NeE, Ne, NeA                                    ) ! (in)
+
+    implicit none
+
+    integer, intent(in) :: Np, NfpTot, NeS, NeE, Ne, NeA
+    real(RP), intent(out) ::  del_flux(NfpTot,PRGVAR_NUM,Ne)
+    real(RP), intent(in) ::  DDENS_(Np*NeA)
+    real(RP), intent(in) ::  MOMX_(Np*NeA)
+    real(RP), intent(in) ::  MOMY_(Np*NeA)
+    real(RP), intent(in) ::  MOMZ_(Np*NeA)
+    real(RP), intent(in) ::  DRHOT_(Np*NeA)
+    real(RP), intent(in) ::  DPRES(Np*NeA)
+    real(RP), intent(in) ::  DENS_hyd(Np*NeA)
+    real(RP), intent(in) ::  PRES_hyd(Np*NeA)
+    real(RP), intent(in) ::  THERM_hyd(Np*NeA)
+    real(RP), intent(in) ::  Gsqrt(Np*NeA)
+    real(RP), intent(in) ::  G13(Np*NeA)
+    real(RP), intent(in) ::  G23(Np*NeA)
+    real(RP), intent(in) :: nx(NfpTot,Ne)
+    real(RP), intent(in) :: ny(NfpTot,Ne)
+    real(RP), intent(in) :: nz(NfpTot,Ne)
+    integer, intent(in) :: vmapM(NfpTot,Ne)
+    integer, intent(in) :: vmapP(NfpTot,Ne)
+    real(RP), intent(in) :: Fscale(NfpTot,Ne)
+
     integer :: ke, fp, i, iP, iM
-    integer :: ke2D
     real(RP) :: Vel_M, Vel_P, alpha
     real(RP) :: DPRES_M, DPRES_P
     real(RP) :: GsqrtDens_M, GsqrtDens_P
@@ -115,38 +163,27 @@ contains
     real(RP) :: G23_M, G23_P
     real(RP) :: Gnn_M, Gnn_P
 
-    real(RP) :: gamm, rgamm    
-    real(RP) :: rP0
-    real(RP) :: RovP0, P0ovR
+    real(RP) :: gamm
     
     real(RP) :: tmp1
     real(RP) :: del_flux_tmp_momz, del_flux_tmp_momx, del_flux_tmp_momy
     real(RP) :: GsqrtDPres_M, GsqrtDPres_P
     real(RP) :: nx_, ny_, nz_, fscale_
 
-    integer :: NeS, NeE, NfpTot
     !------------------------------------------------------------------------
 
     gamm  = CPDry / CvDry
-    rgamm = CvDry / CpDry
-    rP0   = 1.0_RP / PRES00
-    RovP0 = Rdry * rP0
-    P0ovR = PRES00 / Rdry
-
-    NeS = lmesh%NeS; NeE = lmesh%NeE
-    NfpTot = elem%NfpTot
 
     !$acc parallel present( DDENS_,MOMX_,MOMY_,MOMZ_,DRHOT_,DPRES, &
     !$acc                             DENS_hyd,PRES_hyd,THERM_hyd,           &
     !$acc                             Gsqrt,G13,G23,nx,ny,nz,vmapM,vmapP,    &
-    !$acc                             del_flux, lmesh, elem )
+    !$acc                             del_flux, Fscale )
     !$acc loop gang 
     do ke=NeS, NeE
       !$acc loop vector
       do fp=1, NfpTot
 
         iM = vmapM(fp,ke); iP = vmapP(fp,ke)
-        ke2D = lmesh%EMap3Dto2D(ke)
 
         nx_ = nx(fp,ke); ny_ = ny(fp,ke); nz_ = nz(fp,ke)
 
@@ -211,7 +248,7 @@ contains
         !-
 
         !---------------------------------------
-        fscale_ = 0.5_RP * lmesh%Fscale(fp,ke)
+        fscale_ = 0.5_RP * Fscale(fp,ke)
 
         !- density and potential temperature
       
@@ -249,7 +286,7 @@ contains
     !$acc end parallel
 
     return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalvc_gpu  
+  end subroutine get_generalvc_gpu_core
 
   subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalhvc_gpu( &
     del_flux,                                                        & ! (out)

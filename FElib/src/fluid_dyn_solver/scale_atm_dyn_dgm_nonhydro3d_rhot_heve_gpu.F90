@@ -36,6 +36,8 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_heve_gpu
   use scale_mesh_base3d, only: MeshBase3D
   use scale_localmeshfield_base, only: LocalMeshField3D
   use scale_meshfield_base, only: MeshField3D
+  use scale_element_operation_gpu_driver, only: &
+    ElementOperationGPUDriver
 
   use scale_atm_dyn_dgm_nonhydro3d_common, only: &
     atm_dyn_dgm_nonhydro3d_common_Init,                       &
@@ -57,6 +59,7 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_heve_gpu
   public :: atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Final
   public :: atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu
   public :: atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu2
+  public :: atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work
 
   !-----------------------------------------------------------------------------
   !
@@ -69,6 +72,29 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_heve_gpu
   !
   !-------------------
 
+  !> GPU driver for element operations used by cal_tend_gpu2.
+  !! It is initialized at the first call of cal_tend_gpu2 and kept until the module is finalized,
+  !! so that the device data of the driver are not created and updated at every call.
+  !! It is assumed that cal_tend_gpu2 is always called with the same element3D_operation object,
+  !! because the driver keeps a pointer to the object given at the first call.
+  type(ElementOperationGPUDriver), save :: elemop_drv
+  logical, save :: elemop_drv_ready = .false.
+
+  !> Work arrays used by cal_tend_gpu2 for a local mesh
+  type :: heve_gpu2_work_lc
+    real(RP), allocatable :: tend_tmp(:,:,:,:)     !< (Nnode_h1D**2,5,Nnode_v,Ne)
+    real(RP), allocatable :: Flux2D(:,:,:,:,:)     !< (Nnode_h1D**2,5,Nnode_v,Ne,2)
+    real(RP), allocatable :: FluxZ_store(:,:,:,:)  !< (Nnode_h1D**2,5,Nnode_v,Ne)
+    real(RP), allocatable :: del_flux(:,:,:)       !< (NfpTot,PRGVAR_NUM,Ne)
+    real(RP), allocatable :: drho(:,:)             !< (Np,Ne)
+  end type heve_gpu2_work_lc
+
+  !> Work arrays of cal_tend_gpu2 for each local mesh (indexed by lcdomID).
+  !! They are allocated on the host and the device at the first call of cal_tend_gpu2 in a time step
+  !! of the dynamics, kept within the step, and deallocated at the end of the step
+  !! (atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work, called by the dynamical core driver).
+  type(heve_gpu2_work_lc), allocatable, save :: work_list(:)
+
 contains
   !> Initialize the module for HEVE scheme on GPU
   subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Init( mesh )
@@ -77,6 +103,7 @@ contains
     !--------------------------------------------
 
     call atm_dyn_dgm_nonhydro3d_common_Init( mesh )
+    allocate( work_list(mesh%LOCAL_MESH_NUM) )
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Init
 
@@ -84,10 +111,41 @@ contains
   subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Final()
     implicit none
     !--------------------------------------------
-    
+
+    if ( elemop_drv_ready ) then
+      !$acc wait
+      call elemop_drv%Final()
+      elemop_drv_ready = .false.
+    end if
+    if ( allocated(work_list) ) then
+      call atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work()
+      deallocate( work_list )
+    end if
+
     call atm_dyn_dgm_nonhydro3d_common_Final()
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Final
+
+  !> Deallocate the work arrays of cal_tend_gpu2 kept within a time step of the dynamics
+  subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work()
+    implicit none
+
+    integer :: n
+    !--------------------------------------------
+
+    if ( .not. allocated(work_list) ) return
+
+    ! Wait for the kernels which may still use the work arrays
+    !$acc wait
+    do n=1, size(work_list)
+      if ( .not. allocated(work_list(n)%tend_tmp) ) cycle
+      !$acc exit data delete(work_list(n)%tend_tmp, work_list(n)%Flux2D, work_list(n)%FluxZ_store, &
+      !$acc                  work_list(n)%del_flux, work_list(n)%drho)
+      deallocate( work_list(n)%tend_tmp, work_list(n)%Flux2D, work_list(n)%FluxZ_store, &
+                  work_list(n)%del_flux, work_list(n)%drho )
+    end do
+    return
+  end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work
 
   !-------------------------------
 
@@ -109,8 +167,6 @@ contains
       DivVar5_kplane => ElementOperationGPU_DivVar5_kplane, &
       DivVar5_z_lift => ElementOperationGPU_DivVar5_z_lift, &
       VFilterPM1 => ElementOperationGPU_VFilterPM1
-    use scale_atm_dyn_dgm_nonhydro3d_common, only: &
-      add_phytend => atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -353,7 +409,11 @@ contains
     ! VFilterPM1 is executed in the async queue 1, while the following kernel is synchronous.
     !$acc wait(1)
 
-    !$acc parallel loop gang collapse(2)
+    ! The tendencies due to physical processes are also added here, as in the CPU version (cal_tend).
+    ! The RHOT tendency is RHOT_tp + RHOH_p / (CPtot * EXNER) = RHOT_tp + RHOH_p * Rtot * RHOT / (CPtot * PRES),
+    ! so that no power function is needed.
+    !$acc parallel loop gang collapse(2) &
+    !$acc   present(DENS_tp,MOMX_tp,MOMY_tp,MOMZ_tp,RHOT_tp,RHOH_p,PRES_hyd,THERM_hyd,DRHOT_,DPRES_,Rtot,CPtot)
     do ke = NeS, NeE
       !--
       do pz=1, Nnode_v
@@ -363,20 +423,26 @@ contains
         do ph=1, Nnode_h1D**2
           p = ph + (pz-1) * Nnode_h1D**2
 
-          DENS_dt(p,ke) = - tend_tmp(ph,DENS_VID,pz,ke)
-          RHOT_dt(p,ke) = - tend_tmp(ph,RHOT_VID,pz,ke)
-
+          DENS_dt(p,ke) = - tend_tmp(ph,DENS_VID,pz,ke) &
+                          + DENS_tp(p,ke)
+          RHOT_dt(p,ke) = - tend_tmp(ph,RHOT_VID,pz,ke) &
+                          + RHOT_tp(p,ke)                                                &
+                          + RHOH_p(p,ke) * Rtot(p,ke) * ( THERM_hyd(p,ke) + DRHOT_(p,ke) ) &
+                            / ( CPtot(p,ke) * ( PRES_hyd(p,ke) + DPRES_(p,ke) ) )
 
           MOMZ_dt(p,ke) = - tend_tmp(ph,MOMZ_VID,pz,ke) &
-                          - Grav * drho(p,ke)
+                          - Grav * drho(p,ke)           &
+                          + MOMZ_tp(p,ke)
           
           cor = CORIOLIS(ph,ke2d)
           MOMX_dt(p,ke) = - tend_tmp(ph,MOMX_VID,pz,ke) &
                           - DPhydDx(p,ke) &
-                          + cor * MOMY_(p,ke)
+                          + cor * MOMY_(p,ke) &
+                          + MOMX_tp(p,ke)
           MOMY_dt(p,ke) = - tend_tmp(ph,MOMY_VID,pz,ke) &
                           - DPhydDy(p,ke) &
-                          - cor * MOMX_(p,ke)
+                          - cor * MOMX_(p,ke) &
+                          + MOMY_tp(p,ke)
         end do
       end do
     end do
@@ -384,12 +450,6 @@ contains
     !$acc end data
 
     call element3D_operation_driver%Final()
-
-    !- Add the tendencies due to physical processes
-    call add_phytend( &
-      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (inout)
-      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
-      DPRES_, PRES_hyd, Rtot, CPtot, lmesh, elem           ) ! (in)
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu
@@ -406,10 +466,6 @@ contains
 
     use scale_atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_gpu, only: &
       get_ebnd_flux => atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalvc_gpu
-    use scale_element_operation_gpu_driver, only: &
-      ElementOperationGPUDriver
-    use scale_atm_dyn_dgm_nonhydro3d_common, only: &
-      add_phytend => atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -446,34 +502,37 @@ contains
     real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
 
-    type(ElementOperationGPUDriver) :: element3D_operation_driver
-    real(RP) :: tend_tmp(elem%Nnode_h1D**2,5,elem%Nnode_v,lmesh%Ne)
-    real(RP) :: Flux2D(elem%Nnode_h1D**2,5,elem%Nnode_v,lmesh%Ne,2)
-    real(RP) :: FluxZ_store(elem%Nnode_h1D**2,5,elem%Nnode_v,lmesh%Ne)
-    real(RP) :: del_flux(elem%NfpTot,PRGVAR_NUM,lmesh%Ne)
-    real(RP) :: drho(elem%Np,lmesh%Ne)
-
-    integer :: IndexH2Dto3D(elem%Np)
-
     integer :: NeS, NeE, Nnode_h1D, Nnode_v
+    integer :: n
     !------------------------------------------------------------------------
 
-    IndexH2Dto3D(:) = elem%IndexH2Dto3D(:)
-    call element3D_operation_driver%Init( element3D_operation )
+    if ( .not. elemop_drv_ready ) then
+      call elemop_drv%Init( element3D_operation )
+      elemop_drv_ready = .true.
+    end if
     NeS = lmesh%NeS
     NeE = lmesh%NeE
     Nnode_h1D = elem%Nnode_h1D
     Nnode_v = elem%Nnode_v
 
-    !$acc data present(DDENS_,MOMX_,MOMY_,MOMZ_,DRHOT_,DPRES_,    &
-    !$acc              DENS_hyd,PRES_hyd,THERM_hyd,               &
-    !$acc              CORIOLIS,Rtot,CVtot,CPtot,DPhydDx,DPhydDy, &
-    !$acc              DENS_dt,MOMX_dt,MOMY_dt,MOMZ_dt,RHOT_dt, lmesh,elem) &
-    !$acc      create(del_flux,Flux2D,FluxZ_store,tend_tmp,drho) copyin(IndexH2Dto3D)
+    ! The work arrays are allocated at the first call in a time step and kept within the step.
+    ! No data region is opened here: every kernel in the called routines checks the presence of its arrays,
+    ! and putting the polymorphic dummies (lmesh, elem) in a data clause would upload their descriptors
+    ! at every call.
+    n = lmesh%lcdomID
+    if ( .not. allocated(work_list(n)%tend_tmp) ) then
+      allocate( work_list(n)%tend_tmp   (Nnode_h1D**2,5,Nnode_v,lmesh%Ne)   )
+      allocate( work_list(n)%Flux2D     (Nnode_h1D**2,5,Nnode_v,lmesh%Ne,2) )
+      allocate( work_list(n)%FluxZ_store(Nnode_h1D**2,5,Nnode_v,lmesh%Ne)   )
+      allocate( work_list(n)%del_flux   (elem%NfpTot,PRGVAR_NUM,lmesh%Ne)   )
+      allocate( work_list(n)%drho       (elem%Np,lmesh%Ne)                  )
+      !$acc enter data create(work_list(n)%tend_tmp, work_list(n)%Flux2D, work_list(n)%FluxZ_store, &
+      !$acc                   work_list(n)%del_flux, work_list(n)%drho)
+    end if
 
     call PROF_rapstart('cal_dyn_tend_bndflux', 3)
     call get_ebnd_flux( &
-      del_flux,                                                                   & ! (out)
+      work_list(n)%del_flux,                                                      & ! (out)
       DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_, DENS_hyd, PRES_hyd, THERM_hyd, & ! (in)
       Rtot, CVtot, CPtot,                                                         & ! (in)
       lmesh%Gsqrt, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                            & ! (in)    
@@ -486,24 +545,17 @@ contains
     call PROF_rapstart('cal_dyn_tend_interior', 3)
     call atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_interior_gpu( &
       DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,                  & ! (out)
-      DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_, del_flux,        & ! (in)
+      DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_, work_list(n)%del_flux, & ! (in)
       DENS_hyd, THERM_hyd, CORIOLIS, DPhydDx, DPhydDy,              & ! (in)
+      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p,          & ! (in)
+      PRES_hyd, Rtot, CPtot,                                        & ! (in)
       lmesh%Gsqrt,lmesh%GsqrtH,lmesh%GI3(:,:,1),lmesh%GI3(:,:,2),          &
       lmesh%Escale(:,:,1,1), lmesh%Escale(:,:,2,2), lmesh%Escale(:,:,3,3), & ! (in)
-      Flux2D, FluxZ_store, tend_tmp, drho, & ! (in)
-      element3D_operation_driver, & ! (in)
+      work_list(n)%Flux2D, work_list(n)%FluxZ_store, work_list(n)%tend_tmp, work_list(n)%drho, & ! (work)
+      elemop_drv, & ! (in)
       lmesh%EMap3Dto2D, lmesh,elem, lmesh%NeS, lmesh%NeE, lmesh%NeA, lmesh%Ne2DA, elem%Nnode_h1D, elem%Nnode_v )                         ! (in)    
     !$acc wait(1)
     call PROF_rapend('cal_dyn_tend_interior', 3)
-    !$acc end data
-
-    call element3D_operation_driver%Final()
-
-    !- Add the tendencies due to physical processes
-    call add_phytend( &
-      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (inout)
-      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
-      DPRES_, PRES_hyd, Rtot, CPtot, lmesh, elem           ) ! (in)
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu2
@@ -512,8 +564,10 @@ contains
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,                  & ! (out)
     DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_, del_flux,        & ! (in)
     DENS_hyd, THERM_hyd, Coriolis, DPhydDx, DphydDy,              & ! (in)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p,          & ! (in)
+    PRES_hyd, Rtot, CPtot,                                        & ! (in)
     Gsqrt,GsqrtH,G13,G23, E11,E22,E33,                            & ! (in)
-    Flux2D, FluxZ_store, tend_tmp, drho,                          & ! (in)
+    Flux2D, FluxZ_store, tend_tmp, drho,                          & ! (work)
     element3D_operation_driver,                                   & ! (in)
     EMap3Dto2D, lmesh,elem, NeS, NeE, NeA, Ne2DA, Nnode_h1D, Nnode_v )                         ! (in)
     use scale_element_operation_gpu_driver, only: &
@@ -545,6 +599,15 @@ contains
     real(RP), intent(in)  :: Coriolis(Nnode_h1D**2,Ne2DA)
     real(RP), intent(in)  :: DPhydDx(Nnode_h1D**2,Nnode_v,NeA)
     real(RP), intent(in)  :: DPhydDy(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: DENS_tp(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: MOMX_tp(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: MOMY_tp(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: MOMZ_tp(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: RHOT_tp(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: RHOH_p (Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: PRES_hyd(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: Rtot(Nnode_h1D**2,Nnode_v,NeA)
+    real(RP), intent(in)  :: CPtot(Nnode_h1D**2,Nnode_v,NeA)
     real(RP), intent(in)  :: Gsqrt(Nnode_h1D**2,Nnode_v,NeA)
     real(RP), intent(in)  :: GsqrtH(Nnode_h1D**2,lmesh%Ne2D)
     real(RP), intent(in) :: G13(Nnode_h1D**2,Nnode_v,NeA)
@@ -632,27 +695,37 @@ contains
       drho )
 
 
+    ! The tendencies due to physical processes are also added here, as in the CPU version (cal_tend).
+    ! The RHOT tendency is RHOT_tp + RHOH_p / (CPtot * EXNER) = RHOT_tp + RHOH_p * Rtot * RHOT / (CPtot * PRES),
+    ! so that no power function is needed.
     !$acc parallel loop gang collapse(2) &
-    !$acc   present(DENS_dt,MOMX_dt,MOMY_dt,MOMZ_dt,RHOT_dt, DPhydDx,DPhydDy,Coriolis, tend_tmp, drho, EMap3Dto2D) async(1)
+    !$acc   present(DENS_dt,MOMX_dt,MOMY_dt,MOMZ_dt,RHOT_dt, DPhydDx,DPhydDy,Coriolis, tend_tmp, drho, EMap3Dto2D, &
+    !$acc           DENS_tp,MOMX_tp,MOMY_tp,MOMZ_tp,RHOT_tp,RHOH_p,PRES_hyd,THERM_hyd,DRHOT_,DPRES_,Rtot,CPtot) async(1)
     do ke = NeS, NeE
     do pz=1, Nnode_v
       ke2d = EMap3Dto2D(ke)
       !$acc loop vector
       do ph=1, Nnode_h1D**2
-        DENS_dt(ph,pz,ke) = - tend_tmp(ph,DENS_VID,pz,ke)
-        RHOT_dt(ph,pz,ke) = - tend_tmp(ph,RHOT_VID,pz,ke)
-
+        DENS_dt(ph,pz,ke) = - tend_tmp(ph,DENS_VID,pz,ke) &
+                            + DENS_tp(ph,pz,ke)
+        RHOT_dt(ph,pz,ke) = - tend_tmp(ph,RHOT_VID,pz,ke) &
+                            + RHOT_tp(ph,pz,ke)                                                      &
+                            + RHOH_p(ph,pz,ke) * Rtot(ph,pz,ke) * ( THERM_hyd(ph,pz,ke) + DRHOT_(ph,pz,ke) ) &
+                              / ( CPtot(ph,pz,ke) * ( PRES_hyd(ph,pz,ke) + DPRES_(ph,pz,ke) ) )
 
         MOMZ_dt(ph,pz,ke) = - tend_tmp(ph,MOMZ_VID,pz,ke) &
-                        - Grav * drho(ph,pz,ke)
+                        - Grav * drho(ph,pz,ke) &
+                        + MOMZ_tp(ph,pz,ke)
         
         cor = CORIOLIS(ph,ke2d)
         MOMX_dt(ph,pz,ke) = - tend_tmp(ph,MOMX_VID,pz,ke) &
                         - DPhydDx(ph,pz,ke) &
-                        + cor * MOMY_(ph,pz,ke)
+                        + cor * MOMY_(ph,pz,ke) &
+                        + MOMX_tp(ph,pz,ke)
         MOMY_dt(ph,pz,ke) = - tend_tmp(ph,MOMY_VID,pz,ke) &
                         - DPhydDy(ph,pz,ke) &
-                        - cor * MOMX_(ph,pz,ke)
+                        - cor * MOMX_(ph,pz,ke) &
+                        + MOMY_tp(ph,pz,ke)
       end do
     end do
     end do

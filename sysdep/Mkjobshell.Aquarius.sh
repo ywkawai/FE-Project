@@ -27,6 +27,11 @@ PROCLIST_POST=(`echo ${PROCS_POST} | tr -s ',' ' '`)
 #--- Settings for Aquarius (can be overridden by environment variables)
 #  AQUARIUS_GROUP          : group name for "#PJM -g" (required)
 #  AQUARIUS_RSCGRP         : resource group (default: debug-a)
+#                            A job on one node with at most 4 GPUs and without MPS is moved to a GPU-shared group,
+#                            which allocates only the requested GPUs ("#PJM -L gpu=N", N = 1, 2 or 4):
+#                            debug-a, short-a -> share-short; regular-a -> share-N.
+#                            A share* group can also be given directly.
+#  AQUARIUS_USE_SHARE      : T/F, use the GPU-shared groups when possible (default: T)
 #  AQUARIUS_ELAPSE         : elapsed time limit (default: 00:10:00)
 #  AQUARIUS_PROCS_PER_NODE : max number of MPI processes per node (default: 8)
 #  AQUARIUS_NGPU           : number of GPUs per node to be used (default: min(processes per node, 8))
@@ -62,6 +67,27 @@ else
    USE_MPS=F
 fi
 GPU_LIST=$(seq -s, 0 $(( NGPU - 1 )))
+
+# GPU-shared resource groups: only the requested GPUs are allocated (and visible as GPU 0..N-1).
+# The number of GPUs requested must be 1, 2 or 4; with 3 GPUs, 4 are requested and 3 are used.
+NGPU_REQ=$(( NGPU <= 2 ? NGPU : 4 ))
+USE_SHARE=${AQUARIUS_USE_SHARE:-T}
+if [ ${USE_SHARE} = "T" ] && [ ${NNODE} -eq 1 ] && [ ${NGPU} -le 4 ] && [ ${USE_MPS} = "F" ]; then
+   case ${RSCGRP} in
+      debug-a|short-a) RSCGRP=share-short ;;
+      regular-a) RSCGRP=share-${NGPU_REQ} ;;
+   esac
+fi
+case ${RSCGRP} in
+   share*)
+      if [ ${NNODE} -gt 1 ] || [ ${NGPU} -gt 4 ]; then
+         echo "Error: the resource group ${RSCGRP} allows one node and at most 4 GPUs (NNODE=${NNODE}, GPUs=${NGPU})." >&2
+         exit 1
+      fi
+      RSC_LINE="#PJM -L gpu=${NGPU_REQ}" ;;
+   *)
+      RSC_LINE="#PJM -L node=${NNODE}" ;;
+esac
 RANKS_PER_GPU=$(( (NPERNODE + NGPU - 1) / NGPU ))
 if [ ${USE_MPS} = "T" ] && [ ${NNODE} -gt 1 ]; then
    echo "Error: CUDA MPS with multiple nodes is not supported (the MPS daemon would be started only on the first node)." >&2
@@ -168,7 +194,7 @@ cat << EOF1 > ./run.sh
 ################################################################################
 #PJM -g ${AQUARIUS_GROUP}
 #PJM -L rscgrp=${RSCGRP}
-#PJM -L node=${NNODE}
+${RSC_LINE}
 #PJM --mpi proc=${NPROC_ALLOC}
 #PJM -L elapse=${ELAPSE}
 #PJM -N scale-dg

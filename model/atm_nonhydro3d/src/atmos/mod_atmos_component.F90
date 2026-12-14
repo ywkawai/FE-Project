@@ -417,39 +417,34 @@ contains
 
     !- Reset tendencies of physics
 
-    !$acc data create( tp_list, tp_qtrc )
-
     do n=1, mesh%LOCAL_MESH_NUM
       call AtmosVars_GetLocalMeshPhyTends( n, mesh, this%vars%container%PHYTENDS_manager , & ! (in)
         tp_list(DENS_tp)%ptr, tp_list(MOMX_tp)%ptr, tp_list(MOMY_tp)%ptr,                  & ! (out)
         tp_list(MOMZ_tp)%ptr, tp_list(RHOT_tp)%ptr, tp_list(RHOH_p )%ptr, tp_qtrc,         & ! (out)
         lcmesh                                                                             ) ! (out)
-      !$acc enter data attach( tp_list(DENS_tp)%ptr, tp_list(MOMX_tp)%ptr, tp_list(MOMY_tp)%ptr, tp_list(MOMZ_tp)%ptr, tp_list(RHOT_tp)%ptr, tp_list(RHOH_p )%ptr, lcmesh )
 
       Np = lcmesh%refElem%Np
+#ifdef _OPENACC
+      do v=1, PHYTEND_NUM1
+        call reset_tend_gpu( tp_list(v)%ptr%val, Np, lcmesh%NeS, lcmesh%NeE )
+      end do
+      do iq=1, QA
+        call reset_tend_gpu( tp_qtrc(iq)%ptr%val, Np, lcmesh%NeS, lcmesh%NeE )
+      end do
+#else
       !$omp parallel private(v,iq,ke)
-
       !$omp do collapse(2)
       do v=1, PHYTEND_NUM1
-        !$acc parallel loop gang present( tp_list(v)%ptr%val ) async(1)
         do ke=lcmesh%NeS, lcmesh%NeE
-          !$acc loop vector
           do p=1, Np
             tp_list(v)%ptr%val(p,ke) = 0.0_RP
           end do
         end do
       end do
       if ( QA > 0 ) then
-#ifdef _OPENACC        
-        do iq=1, QA
-          !$acc enter data attach( tp_qtrc(iq)%ptr )
-        end do
-#endif        
         !$omp do collapse(2)
         do iq=1, QA
-          !$acc parallel loop gang present( tp_qtrc(iq)%ptr%val ) async(1)
           do ke=lcmesh%NeS, lcmesh%NeE
-            !$acc loop vector
             do p=1, Np
               tp_qtrc(iq)%ptr%val(p,ke) = 0.0_RP
             end do
@@ -458,9 +453,9 @@ contains
         !$omp end do
       end if
       !$omp end parallel
+#endif
     end do
     !$acc wait(1)
-    !$acc end data
 
     !- Preprocessing for variables before calculating physics tendencies
 
@@ -590,6 +585,26 @@ contains
 
     call PROF_rapend( 'ATM_tendency', 1)
     return  
+#ifdef _OPENACC
+  contains
+    !> Set zero to a tendency array of physics in the elements NeS_:NeE_ (GPU version)
+    subroutine reset_tend_gpu( val, Np_, NeS_, NeE_ )
+      implicit none
+      real(RP), intent(inout) :: val(:,:)
+      integer, intent(in) :: Np_, NeS_, NeE_
+
+      integer :: ke_, p_
+      !------------------------------------------------------------------
+      !$acc parallel loop gang present(val) async(1)
+      do ke_=NeS_, NeE_
+        !$acc loop vector
+        do p_=1, Np_
+          val(p_,ke_) = 0.0_RP
+        end do
+      end do
+      return
+    end subroutine reset_tend_gpu
+#endif
   end subroutine Atmos_calc_tendency
 
 !> Calculate tendencies with surface flux based on surface quantities managed by coupler component
