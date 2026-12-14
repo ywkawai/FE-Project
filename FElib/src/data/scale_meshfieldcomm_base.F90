@@ -342,7 +342,8 @@ contains
   subroutine MeshFieldCommBase_prepare_PC( this, &
     use_mpi_pc_fujitsu_ext )
     use mpi, only: &
-      MPI_COMM_WORLD, MPI_ADDRESS_KIND, MPI_TAG_UB
+      MPI_COMM_WORLD, MPI_ADDRESS_KIND, MPI_TAG_UB, &
+      MPI_Comm_get_attr
     implicit none    
     class(MeshFieldCommBase), intent(inout) :: this
     logical, intent(in), optional :: use_mpi_pc_fujitsu_ext
