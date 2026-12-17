@@ -90,8 +90,9 @@ cat << EOF1 > ./run.sh
 #
 ################################################################################
 #PBS -N scale-dg
+#PBS -q ${Miyabi_g_QUEUE:-short-g}
 #PBS -W group_list=${Miyabi_g_GROUP}
-#PBS -l select=1:mpiprocs=1:ompthreads=1
+#PBS -l select=1:mpiprocs=${TPROC}:ompthreads=1
 #PBS -l walltime=00:10:00
 #PBS -j oe
 
@@ -170,6 +171,7 @@ fi
 cat << EOF2 >> ./run.sh
 
 # run
+cd \${PBS_O_WORKDIR} || exit 1
 
 ${RUN_PP}
 ${RUN_INIT}
