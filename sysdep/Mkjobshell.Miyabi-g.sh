@@ -110,6 +110,8 @@ module load hdf5
 
 ulimit -s unlimited
 
+cd \${PBS_O_WORKDIR} || exit 1
+
 EOF1
 
 # link to file or directory
@@ -171,7 +173,6 @@ fi
 cat << EOF2 >> ./run.sh
 
 # run
-cd \${PBS_O_WORKDIR} || exit 1
 
 ${RUN_PP}
 ${RUN_INIT}
