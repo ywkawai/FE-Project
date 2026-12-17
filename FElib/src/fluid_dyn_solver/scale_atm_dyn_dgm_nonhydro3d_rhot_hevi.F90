@@ -415,8 +415,9 @@ contains
     
     !-
     ! Note: PROG_VARS is q^n until the first update in vi_solve_uv. The values of q^n
-    ! (PROG_VARS0 in vi_eval_Ax_uv) are used before the update, so that PROG_VARS is
-    ! passed for them (no copy of q^n is made).
+    ! (PROG_VARS0 in vi_eval_Ax_uv) are used only to compute alpha before the update, so that
+    ! PROG_VARS is passed for them (no copy of q^n is made). In the later nonlinear iterations,
+    ! alpha of q^n is kept (cal_alph=.false.).
     !$omp parallel do collapse(2) private( ke_xy, ke_z, ke )
     do ke_z =1, lmesh%NeZ
     do ke_xy=1, lmesh%NeX * lmesh%NeY
@@ -449,7 +450,8 @@ contains
           impl_fac, store%alph,                           & ! (in), (inout)
           lmesh, elem, vmapM, vmapP, element3D_operation, & ! (in)
           im, jm,                                         & ! (in)
-          b_uv                                            ) ! (out)
+          b_uv,                                           & ! (out)
+          cal_alph=( itr_nlin == 1 )                      ) ! (in)
         call PROF_rapend( 'hevi_cal_vi_ax_uv', 3)
 
         call vi_solve_uv( PROG_VARS,    & ! (inout)

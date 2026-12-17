@@ -409,7 +409,8 @@ contains
     vmapM, vmapP,                                            & ! (in)
     element3D_operation,                                     & ! (in)
     im, jm,                                                  & ! (in)
-    b1D_ij_uv                                                ) ! (out)
+    b1D_ij_uv,                                               & ! (out)
+    cal_alph                                                 ) ! (in)
 
     implicit none
 
@@ -434,6 +435,7 @@ contains
     class(ElementOperationBase3D), intent(in) :: element3D_operation
     integer, intent(in) :: im, jm
     real(RP), intent(out), optional :: b1D_ij_uv(im*elem%Nnode_v,2,jm,lmesh%Ne)
+    logical, intent(in), optional :: cal_alph  !< If .false., alph_st%alph is used as it is (PROG_VARS0 is not referred to). Default: .true.
 
     real(RP) :: RGsqrtV
     real(RP) :: LiftDelFlx(elem%Np,2)
@@ -444,15 +446,16 @@ contains
 
     integer :: i, j, p, pp, pv
 
-    logical :: cal_alph
+    logical :: cal_alph_
     !--------------------------------------------------------
 
     ! alpha depends only on q^n: if alph_st%reuse_enabled, it is computed at the first call in a step.
     ! The stored value is used for the later calls of the step.
-    cal_alph = .not. alph_st%reusable()
+    cal_alph_ = .not. alph_st%reusable()
+    if ( present( cal_alph ) ) cal_alph_ = cal_alph_ .and. cal_alph
 
     call vi_cal_del_flux_dyn_uv( del_flux, alph_st%alph,           & ! (out), (inout)
-      cal_alph,                                                    & ! (in)
+      cal_alph_,                                                   & ! (in)
       PROG_VARS, PROG_VARS0,                                       & ! (in)
       DENS_hyd, THERM_hyd, Rtot, CPtot, CVtot,                     & ! (in)
       lmesh%GIJ(:,:,1,1), lmesh%GIJ(:,:,1,2), lmesh%GIJ(:,:,2,2),  & ! (in)
@@ -460,7 +463,7 @@ contains
       lmesh%normal_fn(:,:,3), vmapM, vmapP, elem%IndexH2Dto3D_bnd, & ! (in)
       lmesh, elem, lmesh%lcmesh2D, lmesh%lcmesh2D%refElem2D        ) ! (in)
 
-    if ( alph_st%reuse_enabled .and. cal_alph ) call alph_st%set_valid()
+    if ( alph_st%reuse_enabled .and. cal_alph_ ) call alph_st%set_valid()
 
     !$omp parallel private( ke_xy, ke_z, ke, fp, pv, i, j, p, pp, &
     !$omp LiftDelFlx, RGsqrtV                         )
