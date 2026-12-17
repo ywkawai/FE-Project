@@ -20,7 +20,9 @@ module scale_atm_dyn_dgm_modalfilter
   use scale_element_base, only: ElementBase
   use scale_localmesh_base, only: LocalMeshBase
   use scale_element_operation_base, only: ElementOperationBase3D
+#ifdef _OPENACC
   use scale_element_operation_gpu_driver, only: ElementOperationGPUDriver
+#endif
 
   !-----------------------------------------------------------------------------
   implicit none
