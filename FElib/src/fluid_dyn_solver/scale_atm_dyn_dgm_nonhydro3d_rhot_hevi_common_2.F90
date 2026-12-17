@@ -68,13 +68,12 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   private :: vi_solve_fused
   private :: vi_solve_reuse
 
-  private :: vi_solve_uv_construct
-  private :: vi_solve_uv_reuse
+  private :: vi_solve_uv_fused
 
   private :: vi_solve_fused_block
   private :: construct_block
   private :: construct_matbnd
-  private :: construct_matbnd_uv
+  private :: construct_block_uv
   
   private :: vi_cal_del_flux_dyn
   private :: vi_cal_del_flux_dyn_uv
@@ -518,7 +517,7 @@ contains
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
-    class(vi_lu_uv), intent(inout) :: lu   !< Stored LU factors of the uv system for this local mesh (reused if lu%reuse_enabled)
+    class(vi_lu_uv), intent(inout) :: lu   !< Stored factors of the uv system for this local mesh (reused if lu%reuse_enabled)
     integer, intent(in) :: im
     integer, intent(in) :: jm
     real(RP), intent(inout) :: PROG_VARS(elem%Nnode_h1D**2,elem%Nnode_v,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
@@ -527,30 +526,20 @@ contains
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
 
-    real(RP), allocatable :: G_uv(:,:,:,:)
+    logical :: factorize
     integer :: ke_xy, ke_z
     integer :: i, pv, j
     integer :: p, pp
     !-----------------------------------------------------------------
 
-    if ( lu%Reusable( impl_fac ) ) then
-      ! Substitutions only, with the LU factors stored at the first solve of this step.
-      call vi_solve_uv_reuse( b_uv, & ! (inout)
-        lu%A, lu%ipiv, lu%L, lu%G,  & ! (in)
-        lmesh, elem, im, jm )         ! (in)
-    else if ( lu%reuse_enabled ) then   ! Set only if the specialized kernel (use_block_uv) is used.
-      ! Construction and solve. The LU factors are kept for the later solves of this step.
-      call lu%Alloc( lmesh, elem, im, jm )
-      call vi_solve_uv_construct( b_uv, lu%G,        & ! (inout)
-        alph, GsqrtV, impl_fac, lmesh, elem, im, jm, & ! (in)
-        Ast=lu%A, ipivst=lu%ipiv, Lst=lu%L           ) ! (out)
-      call lu%Set_valid( impl_fac )
-    else
-      allocate( G_uv(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ) )
-      call vi_solve_uv_construct( b_uv, G_uv,       & ! (inout)
-        alph, GsqrtV, impl_fac, lmesh, elem, im, jm ) ! (in)
-      deallocate( G_uv )
-    end if
+    ! If the factors stored at the first solve of this step are reusable, only the substitutions are done.
+    factorize = .not. lu%Reusable( impl_fac )
+    if ( factorize ) call lu%Alloc( lmesh, elem, im, jm )
+
+    call vi_solve_uv_fused( b_uv, lu%D, lu%L, lu%G,         & ! (inout)
+      factorize, alph, GsqrtV, impl_fac, lmesh, elem, im, jm ) ! (in)
+
+    if ( factorize .and. lu%reuse_enabled ) call lu%Set_valid( impl_fac )
 
     call PROF_rapstart( 'hevi_cal_vi_lin_uv', 3)
     !$omp parallel do private(ke_z,ke_xy,j,pv,i,pp,p) collapse(2)
@@ -972,162 +961,98 @@ contains
     return
   end subroutine vi_solve_reuse
 
-  !> Construct the uv block-tridiagonal system and solve it by the block Thomas algorithm.
-  !! If Ast, ipivst and Lst are present, the LU factors of the diagonal blocks, 
-  !! their pivot rows and the lower blocks are stored for vi_solve_uv_reuse (G_uv is stored by the caller).
-  subroutine vi_solve_uv_construct( b_uv, G_uv,         &
-    alph, GsqrtV, impl_fac,                             &
-    lmesh, elem, im, jm, Ast, ipivst, Lst               )
+!OCL SERIAL
+  !> Vertical implicit solve (uv)
+  !! <summary>
+  !! Each thread takes columns (ke2D, j) and solves the block-tridiagonal system of the columns by the block Thomas algorithm.
+  !! If factorize is .true., the matrix is constructed and factorized, and the factors (D, L, G) are kept for the later solves.
+  !! Otherwise, only the substitutions are done with the given factors.
+  !!
+  !! The diagonal blocks are the identity matrix plus two dense columns (D). The elimination of the lower block changes
+  !! only the first of them, so that this structure holds for all element layers.
+  !! </summary>
+  subroutine vi_solve_uv_fused( b_uv, D, L, G,                  &
+    factorize, alph, GsqrtV, impl_fac, lmesh, elem, im, jm      )
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
-      linkernel_solve_uv => atm_dyn_dgm_hevi_common_linalgebra_solve_uv
+      linkernel_fact_block_uv => atm_dyn_dgm_hevi_common_linalgebra_fact_block_uv,  &
+      linkernel_subst_block_uv => atm_dyn_dgm_hevi_common_linalgebra_subst_block_uv
+
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
     integer, intent(in) :: im
     integer, intent(in) :: jm
-    real(RP), intent(inout) :: b_uv(im*elem%Nnode_v,2,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(inout) :: G_uv(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(inout) :: b_uv(im,elem%Nnode_v,2,jm,lmesh%Ne2D,lmesh%NeZ)  !< Right-hand side vectors (in), solution (out)
+    real(RP), intent(inout) :: D(im,elem%Nnode_v,2,jm,lmesh%Ne2D,lmesh%NeZ)     !< Factors of the diagonal blocks
+    real(RP), intent(inout) :: L(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)       !< Lower blocks (their last column)
+    real(RP), intent(inout) :: G(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)       !< D'^-1 U (its first column)
+    logical, intent(in) :: factorize
     real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(out), optional :: Ast(im,elem%Nnode_v,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    integer,  intent(out), optional :: ipivst(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(out), optional :: Lst(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-
-    real(RP) :: tmp
-    real(RP) :: BndMatD_uv(im*elem%Nnode_v,elem%Nnode_v,jm,lmesh%Ne2D)
-    real(RP) :: BndMatL_uv(im*elem%Nnode_v,jm,lmesh%Ne2D)
-    logical :: store
 
     integer :: ke_xy, ke_z
     integer :: i, pv, j
-    integer :: pp, p2
-    !-----------------------------------------------------------------
-
-    store = present(Ast) .and. present(ipivst) .and. present(Lst)
-
-    do ke_z=1, lmesh%NeZ
-      call construct_matbnd_uv( &
-        BndMatL_uv, BndMatD_uv,  G_uv(:,:,:,ke_z),   & ! (out)
-        alph, GsqrtV, impl_fac, lmesh, elem, im, jm, & ! (in)
-        ke_z ) ! (in)
-
-      call PROF_rapstart( 'hevi_cal_vi_lin_uv', 3)        
-      if ( ke_z > 1 ) then
-        !$omp parallel do private( ke_xy,j,pv,i, pp,p2,tmp ) collapse(2)
-        do ke_xy=1, lmesh%NeX * lmesh%NeY
-        do j=1, jm
-            do pv=1, elem%Nnode_v
-            do i=1, im
-              pp = i + (pv-1)*im
-              p2 = i + (elem%Nnode_v-1)*im
-              tmp = BndMatL_uv(pp,j,ke_xy)
-              BndMatD_uv(pp,1,j,ke_xy) = BndMatD_uv(pp,1,j,ke_xy) - tmp * G_uv(p2,j,ke_xy,ke_z-1)
-              b_uv(pp,1,j,ke_xy,ke_z) = b_uv(pp,1,j,ke_xy,ke_z) - tmp * b_uv(p2,1,j,ke_xy,ke_z-1)
-              b_uv(pp,2,j,ke_xy,ke_z) = b_uv(pp,2,j,ke_xy,ke_z) - tmp * b_uv(p2,2,j,ke_xy,ke_z-1)
-            end do
-            end do
-        end do
-        end do
-        if ( store ) Lst(:,:,:,ke_z) = BndMatL_uv(:,:,:)
-      end if
-      
-      if ( store ) then
-        call linkernel_solve_uv( BndMatD_uv, b_uv(:,:,:,:,ke_z), G_uv(:,:,:,ke_z), &
-          elem%Nnode_v, im, jm, lmesh%Ne2D, ke_z==lmesh%NeZ,                      &
-          Ast(:,:,:,:,:,ke_z), ipivst(:,:,:,:,ke_z)                               )
-      else
-        call linkernel_solve_uv( BndMatD_uv, b_uv(:,:,:,:,ke_z), G_uv(:,:,:,ke_z), &
-          elem%Nnode_v, im, jm, lmesh%Ne2D, ke_z==lmesh%NeZ )
-      end if
-
-      call PROF_rapend( 'hevi_cal_vi_lin_uv', 3) 
-    end do
-    call PROF_rapstart( 'hevi_cal_vi_lin_uv', 3)
-    do ke_z=lmesh%NeZ-1, 1, -1
-      !$omp parallel do private( ke_xy,j,pv,i, pp,p2,tmp ) collapse(2)
-      do ke_xy=1, lmesh%NeX * lmesh%NeY
-      do j=1, jm
-        do pv=1, elem%Nnode_v
-        do i=1, im
-          pp = i + (pv-1)*im
-          p2 = i ! + (1-1)*im        
-          tmp = G_uv(pp,j,ke_xy,ke_z)
-          b_uv(pp,1,j,ke_xy,ke_z) = b_uv(pp,1,j,ke_xy,ke_z) - tmp * b_uv(p2,1,j,ke_xy,ke_z+1)
-          b_uv(pp,2,j,ke_xy,ke_z) = b_uv(pp,2,j,ke_xy,ke_z) - tmp * b_uv(p2,2,j,ke_xy,ke_z+1)
-        end do
-        end do
-      end do
-      end do
-    end do
-    call PROF_rapend( 'hevi_cal_vi_lin_uv', 3) 
-
-    return
-  end subroutine vi_solve_uv_construct
-
-  !> Solve the uv system with the LU factors stored by vi_solve_uv_construct
-  !! (only the substitutions; the same arithmetic as vi_solve_uv_construct).
-!OCL SERIAL
-  subroutine vi_solve_uv_reuse( b_uv, Ast, ipivst, Lst, G_uv, &
-    lmesh, elem, im, jm )
-    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
-      linkernel_subst_block_uv => atm_dyn_dgm_hevi_common_linalgebra_subst_block_uv
-    implicit none
-    class(LocalMesh3D), intent(in) :: lmesh
-    class(ElementBase3D), intent(in) :: elem
-    integer, intent(in) :: im
-    integer, intent(in) :: jm
-    real(RP), intent(inout) :: b_uv(im*elem%Nnode_v,2,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: Ast(im,elem%Nnode_v,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    integer,  intent(in) :: ipivst(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: Lst(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: G_uv(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-
-    real(RP) :: tmp
-    integer :: ke_xy, ke_z
-    integer :: i, pv, j
-    integer :: pp, p2
     integer :: Nv
     !-----------------------------------------------------------------
 
-    call PROF_rapstart( 'hevi_cal_vi_reuse_uv', 3)
+    if ( factorize ) then
+      call PROF_rapstart( 'hevi_cal_vi_lin_uv', 3)
+    else
+      call PROF_rapstart( 'hevi_cal_vi_reuse_uv', 3)
+    end if
     Nv = elem%Nnode_v
 
-    !$omp parallel do private( ke_xy,j,ke_z,pv,i,pp,p2,tmp ) collapse(2)
-    do ke_xy=1, lmesh%NeX * lmesh%NeY
+    !$omp parallel do private( ke_xy, j, ke_z, pv, i ) collapse(2)
+    do ke_xy=1, lmesh%Ne2D
     do j=1, jm
       do ke_z=1, lmesh%NeZ
+        if ( factorize ) then
+          call construct_block_uv( D(:,:,:,j,ke_xy,ke_z), L(:,:,j,ke_xy,ke_z), G(:,:,j,ke_xy,ke_z), & ! (out)
+            alph, GsqrtV, impl_fac, lmesh, elem, im, jm, ke_xy, j, ke_z                             ) ! (in)
+          if ( ke_z > 1 ) then
+            do pv=1, Nv
+            do i=1, im
+              D(i,pv,1,j,ke_xy,ke_z) = D(i,pv,1,j,ke_xy,ke_z) - L(i,pv,j,ke_xy,ke_z) * G(i,Nv,j,ke_xy,ke_z-1)
+            end do
+            end do
+          end if
+          call linkernel_fact_block_uv( D(:,:,:,j,ke_xy,ke_z), G(:,:,j,ke_xy,ke_z), & ! (inout)
+            Nv, im                                                                  ) ! (in)
+        end if
+
         if ( ke_z > 1 ) then
           do pv=1, Nv
           do i=1, im
-            pp = i + (pv-1)*im
-            p2 = i + (Nv-1)*im
-            tmp = Lst(pp,j,ke_xy,ke_z)
-            b_uv(pp,1,j,ke_xy,ke_z) = b_uv(pp,1,j,ke_xy,ke_z) - tmp * b_uv(p2,1,j,ke_xy,ke_z-1)
-            b_uv(pp,2,j,ke_xy,ke_z) = b_uv(pp,2,j,ke_xy,ke_z) - tmp * b_uv(p2,2,j,ke_xy,ke_z-1)
+            b_uv(i,pv,1,j,ke_xy,ke_z) = b_uv(i,pv,1,j,ke_xy,ke_z) - L(i,pv,j,ke_xy,ke_z) * b_uv(i,Nv,1,j,ke_xy,ke_z-1)
+            b_uv(i,pv,2,j,ke_xy,ke_z) = b_uv(i,pv,2,j,ke_xy,ke_z) - L(i,pv,j,ke_xy,ke_z) * b_uv(i,Nv,2,j,ke_xy,ke_z-1)
           end do
           end do
         end if
-        call linkernel_subst_block_uv( Ast(:,:,:,j,ke_xy,ke_z), ipivst(:,:,j,ke_xy,ke_z), &
-          b_uv(:,:,j,ke_xy,ke_z), Nv, im )
+        call linkernel_subst_block_uv( D(:,:,:,j,ke_xy,ke_z), & ! (in)
+          b_uv(:,:,:,j,ke_xy,ke_z),                           & ! (inout)
+          Nv, im                                              ) ! (in)
       end do
+
+      ! Backward substitution of this column
       do ke_z=lmesh%NeZ-1, 1, -1
         do pv=1, Nv
         do i=1, im
-          pp = i + (pv-1)*im
-          p2 = i
-          tmp = G_uv(pp,j,ke_xy,ke_z)
-          b_uv(pp,1,j,ke_xy,ke_z) = b_uv(pp,1,j,ke_xy,ke_z) - tmp * b_uv(p2,1,j,ke_xy,ke_z+1)
-          b_uv(pp,2,j,ke_xy,ke_z) = b_uv(pp,2,j,ke_xy,ke_z) - tmp * b_uv(p2,2,j,ke_xy,ke_z+1)
+          b_uv(i,pv,1,j,ke_xy,ke_z) = b_uv(i,pv,1,j,ke_xy,ke_z) - G(i,pv,j,ke_xy,ke_z) * b_uv(i,1,1,j,ke_xy,ke_z+1)
+          b_uv(i,pv,2,j,ke_xy,ke_z) = b_uv(i,pv,2,j,ke_xy,ke_z) - G(i,pv,j,ke_xy,ke_z) * b_uv(i,1,2,j,ke_xy,ke_z+1)
         end do
         end do
       end do
     end do
     end do
 
-    call PROF_rapend( 'hevi_cal_vi_reuse_uv', 3)
+    if ( factorize ) then
+      call PROF_rapend( 'hevi_cal_vi_lin_uv', 3)
+    else
+      call PROF_rapend( 'hevi_cal_vi_reuse_uv', 3)
+    end if
     return
-  end subroutine vi_solve_uv_reuse
+  end subroutine vi_solve_uv_fused
 
 !--
 !OCL SERIAL  
@@ -1374,110 +1299,70 @@ contains
     return
   end subroutine construct_block
 
-!OCL SERIAL  
-  subroutine construct_matbnd_uv( &
-    BndMatL_uv, BndMatD_uv, BndMatU_uv,     & ! (out)
+!OCL SERIAL
+  !> Construct ONE diagonal block (and the off-diagonal blocks L, U) of the uv system for the column (ke2D, j) and the element layer ke_z.
+  !! The diagonal block is I + D(:,:,1) e_1^T + D(:,:,2) e_Nv^T. Only the last column of L and the first column of U are nonzero.
+  !! The terms are zero at the bottom and top boundaries. Called inside OpenMP parallel regions.
+  subroutine construct_block_uv( &
+    D, Lblk, Ublk,                          & ! (out)
     alph, GsqrtV,                           & ! (in)
     impl_fac,                               & ! (in)
     lmesh, elem, im, jm,                    & ! (in)
-    ke_z                                    ) ! (in)
+    ke2D, j, ke_z                           ) ! (in)
 
+    implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
     integer, intent(in) :: im, jm
-    real(RP), intent(out) :: BndMatL_uv(im,elem%Nnode_v,jm,lmesh%Ne2D)
-    real(RP), intent(out) :: BndMatD_uv(im,elem%Nnode_v,elem%Nnode_v,jm,lmesh%Ne2D)
-    real(RP), intent(out) :: BndMatU_uv(im,elem%Nnode_v,jm,lmesh%Ne2D)
+    real(RP), intent(out) :: D(im,elem%Nnode_v,2)
+    real(RP), intent(out) :: Lblk(im,elem%Nnode_v)
+    real(RP), intent(out) :: Ublk(im,elem%Nnode_v)
     real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
-    integer, intent(in) :: ke_z
+    integer, intent(in) :: ke2D, j, ke_z
 
-    real(RP) :: Id(elem%Nnode_v,elem%Nnode_v)
-    real(RP) :: tmp1(im,elem%Nnode_v)
-
-    integer :: p, pv, pv1, pv2
-    integer :: fp,fp2
-    integer :: ke, ke2D
-    integer :: ke_z2, ke_2
-    integer :: ij, i, j
-    integer :: f1, f2
-
+    real(RP) :: pen_b(im), pen_t(im)  ! Fscale * max(alpha-, alpha+) at the bottom and top faces
     real(RP) :: fac
-    logical :: bc_flag
+    integer :: ke
+    integer :: i, pv
+    integer :: p, ij0
+    integer :: fp_b, fp_t
     !---------------------------------------------------------------------------
 
-    call PROF_rapstart( 'hevi_cal_vi_matbnd_uv', 3)
+    ke = ke2D + (ke_z-1)*lmesh%Ne2D
+    ij0 = (j-1)*im
+    fp_b = elem%Nfp_h * elem%Nfaces_h + ij0
+    fp_t = fp_b + elem%Nfp_v
 
-    Id(:,:) = 0.0_RP
-    do p=1, elem%Nnode_v
-      Id(p,p) = 1.0_RP
+    if ( ke_z > 1 ) then
+      do i=1, im
+        pen_b(i) = lmesh%Fscale(fp_b+i,ke) * max( alph(fp_b+i,ke), alph(fp_t+i,ke-lmesh%Ne2D) )
+      end do
+    else
+      pen_b(:) = 0.0_RP
+    end if
+    if ( ke_z < lmesh%NeZ ) then
+      do i=1, im
+        pen_t(i) = lmesh%Fscale(fp_t+i,ke) * max( alph(fp_t+i,ke), alph(fp_b+i,ke+lmesh%Ne2D) )
+      end do
+    else
+      pen_t(:) = 0.0_RP
+    end if
+
+    do pv=1, elem%Nnode_v
+    do i=1, im
+      p = i + ij0 + (pv-1)*im*jm
+      fac = 0.5_RP * impl_fac / GsqrtV(p,ke)
+      D(i,pv,1) = fac * elem%Lift(p,fp_b+i) * pen_b(i)
+      D(i,pv,2) = fac * elem%Lift(p,fp_t+i) * pen_t(i)
+      Lblk(i,pv) = - D(i,pv,1)
+      Ublk(i,pv) = - D(i,pv,2)
+    end do
     end do
 
-    !$omp parallel private(ke2D,j,ke, pv2,pv,i, f1, ke_z2, pv1,f2, bc_flag, ij,fp,fp2,p, fac,tmp1) 
-    !$omp do collapse(2)
-    do ke2D=1, lmesh%Ne2D
-    do j=1, jm
-      ke = ke2D + (ke_z-1)*lmesh%Ne2D
-
-      do pv2=1, elem%Nnode_v
-      do pv=1, elem%Nnode_v
-      do i=1, im
-        BndMatD_uv(i,pv,pv2,j,ke2D) = Id(pv,pv2)
-      end do
-      end do
-      end do
-
-      do f1=1, 2
-        if (f1==1) then
-          ke_z2 = max(ke_z-1,1)
-          pv1 = 1; f2 = 2
-        else
-          ke_z2 = min(ke_z+1,lmesh%NeZ)
-          pv1 = elem%Nnode_v; f2 = 1
-        end if
-        ke_2 = ke2D + (ke_z2-1)*lmesh%Ne2D
-
-        if ( (ke_z == 1 .and. f1==1) .or. (ke_z == lmesh%NeZ .and. f1==elem%Nfaces_v) ) then
-          bc_flag = .true.
-          f2 = f1
-        else 
-          bc_flag = .false.    
-        end if
-
-        do pv=1, elem%Nnode_v
-        do i=1, im
-          ij = i + (j-1)*im
-          fp  = elem%Nfp_h * elem%Nfaces_h + (f1-1)*elem%Nfp_v + ij
-          fp2 = elem%Nfp_h * elem%Nfaces_h + (f2-1)*elem%Nfp_v + ij
-          p = ij + (pv-1)*im*jm
-
-          !--
-          fac  = 0.5_RP * impl_fac / GsqrtV(p,ke)
-          tmp1(i,pv) = fac * elem%Lift(p,fp) * lmesh%Fscale(fp,ke) &
-              * max( alph(fp,ke), alph(fp2,ke_2) )
-        end do
-        end do
-
-        if (bc_flag) then
-        else
-          BndMatD_uv(:,:,pv1,j,ke2D) = BndMatD_uv(:,:,pv1,j,ke2D) + tmp1(:,:)
-          if (f1 == 1) then
-            BndMatL_uv(:,:,j,ke2D) = - tmp1(:,:)
-          else
-            BndMatU_uv(:,:,j,ke2D) = - tmp1(:,:)
-          end if
-        end if
-      end do ! end do for f
-
-    end do ! end do for j
-    end do ! end do for ke2D
-    !$omp end do
-    !$omp end parallel
-    call PROF_rapend( 'hevi_cal_vi_matbnd_uv', 3)
-
     return
-  end subroutine construct_matbnd_uv
+  end subroutine construct_block_uv
 
   !> Calculate element boundary fluxes for the uv system
 !OCL SERIAL  
