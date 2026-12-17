@@ -90,6 +90,12 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend,      &
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi
 
+  use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu, only: &
+    atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu_Init,          &
+    atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu_Final,         &
+    atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend_gpu,      &
+    atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_gpu
+
   !- REGIONAL / ETOT / HEVI
   use scale_atm_dyn_dgm_nonhydro3d_etot_hevi, only: &
     atm_dyn_dgm_nonhydro3d_etot_hevi_Init,          &
@@ -524,6 +530,13 @@ contains
       this%cal_tend_ex => atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend
       this%cal_vi => atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi
       this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_hevi_Final
+      this%hevi_flag = .true.
+    case("NONHYDRO3D_HEVI_GPU", "NONHYDRO3D_RHOT_HEVI_GPU") 
+      this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVI
+      call atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu_Init( mesh3D )
+      this%cal_tend_ex => atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend_gpu
+      this%cal_vi => atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_gpu
+      this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu_Final
       this%hevi_flag = .true.
     case("NONHYDRO3D_ETOT_HEVI")
       this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVI_ENTOT

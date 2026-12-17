@@ -150,10 +150,14 @@ OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_hevi_vi_store.o                    \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2.o    \
 	scale_atm_dyn_dgm_hevi_common_linalgebra.o           \
+	scale_atm_dyn_dgm_hevi_common_linalgebra_gpu.o       \
 	scale_atm_dyn_dgm_nonhydro3d_etot_hevi_numflux.o     \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux.o     \
+	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux_gpu.o \
 	scale_atm_dyn_dgm_nonhydro3d_etot_hevi.o             \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.o             \
+	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_gpu.o  \
+	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu.o         \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_heve_splitform.o   \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_splitform.o   \
 	scale_atm_dyn_dgm_nonhydro3d_hevi_gmres.o            \
@@ -423,6 +427,7 @@ element/scale_element_operation_tensorprod3D_kernel_gpu.F90: scale_element_opera
 element/scale_element_operation_tensorprod3D.F90: scale_element_operation_tensorprod3D.F90.erb
 element/scale_element_operation_gpu_driver.F90: scale_element_operation_gpu_driver.F90.erb
 fluid_dyn_solver/scale_atm_dyn_dgm_hevi_common_linalgebra.F90: scale_atm_dyn_dgm_hevi_common_linalgebra.F90.erb
+fluid_dyn_solver/scale_atm_dyn_dgm_hevi_common_linalgebra_gpu.F90: scale_atm_dyn_dgm_hevi_common_linalgebra_gpu.F90.erb
 
 $(BUILD_DIR)/%.o : %.F90
 	$(FC) $(FFLAGS) $(SCALE_INCLUDE) $(INCLUDE) -I$(SCALEFELIBDIR)/include -I$(BUILD_DIR) $(MODDIROPT) $(BUILD_DIR) -o $@ -c $<

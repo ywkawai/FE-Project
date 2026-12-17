@@ -453,6 +453,8 @@ contains
 
     !$acc enter data create( elem )
     !$acc update device( elem%Np, elem%Nfaces, elem%NfpTot, elem%Nv )
+    !$acc update device( elem%PolyOrder_h, elem%PolyOrder_v, elem%Nnode_h1D, elem%Nnode_v, &
+    !$acc                elem%Nfp_h, elem%Nfp_v, elem%Nfaces_h, elem%Nfaces_v )
 
     allocate( elem%x1(elem%Np), elem%x2(elem%Np), elem%x3(elem%Np) )
     allocate( elem%Dx1(elem%Np, elem%Np), elem%Dx2(elem%Np, elem%Np), elem%Dx3(elem%Np, elem%Np) )
