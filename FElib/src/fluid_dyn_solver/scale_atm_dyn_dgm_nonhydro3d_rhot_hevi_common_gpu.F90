@@ -5,7 +5,7 @@
 !!      GPU (OpenACC) version of the parts of the vertical implicit solver of the HEVI DGM scheme
 !!      (scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2) that evaluate the action of the system
 !!      matrix and the right-hand side vectors (eval_Ax and eval_Ax_uv), and that solve the uv system and the
-!!      (DENS, MOMZ, RHOT) system (solve_uv and solve_var3: construction of the matrix, solution with
+!!      (DENS, MOMZ, RHOT) system (solve_uv and solve: construction of the matrix, solution with
 !!      scale_atm_dyn_dgm_hevi_common_linalgebra_gpu, and update of the variables).
 !!      As the thermodynamics equation, a density * potential temperature equation is used.
 !!
@@ -21,7 +21,7 @@
 !!      In the solvers of the uv system and the (DENS, MOMZ, RHOT) system, one thread handles one vertical column of
 !!      nodes, (ij, ke_xy), and loops over the element layers (ke_z) sequentially. The stored matrices have the layout
 !!      (icol, ...), where icol = ij + (ke_xy-1)*Nnode_h1D**2, so that the accesses of neighboring threads are coalesced.
-!!      The arithmetic is the same as the CPU version, except for the solver of the uv system.
+!!      The solution methods are the same as the CPU version.
 !!
 !! @author Yuta Kawai, Team SCALE
 !<
@@ -69,7 +69,7 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_gpu
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv_gpu
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_gpu
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv_gpu
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_var3_gpu
+  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_gpu
 
   !-----------------------------------------------------------------------------
   !
@@ -800,8 +800,7 @@ contains
   !! and only the two columns (D) are stored.
   !! If construct, the block-tridiagonal matrix is constructed and eliminated, and the results (D, G) and the lower blocks (L)
   !! are stored. Otherwise, only the substitutions are done with the stored ones.
-  !! The solution is mathematically the same as the CPU version, which uses the LU factorization of the dense diagonal blocks,
-  !! but has differences of the round-off level.
+  !! The solution method is the same as the CPU version.
   !! All the arrays should be present on the device. The kernels are launched asynchronously (async(1)).
 !OCL SERIAL
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv_gpu( &
@@ -926,7 +925,7 @@ contains
   !! The right-hand side vectors b have the layout (Nnode_h1D**2, 3*Nnode_v, Ne), where the row index is var + 3*(pv-1).
   !! All the arrays should be present on the device. The kernel is launched asynchronously (async(1)).
 !OCL SERIAL
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_var3_gpu( &
+  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_gpu( &
     PROG_VARS, b,                                            & ! (inout)
     A, ipiv, L, G,                                           & ! (inout)
     WT, POT, DPDRHOT, alph, GsqrtV, impl_fac, construct,     & ! (in)
@@ -967,7 +966,7 @@ contains
       b, elem%Nnode_h1D**2, elem%Nnode_v, lmesh%Ne2D, lmesh%NeZ       ) ! (in)
 
     return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_var3_gpu
+  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_gpu
 
   !> Construction of the matrix of the var3 system: the diagonal blocks (A), the lower blocks (L) and the upper blocks (stored in G).
   !! The arithmetic is the same as construct_block of the CPU version.

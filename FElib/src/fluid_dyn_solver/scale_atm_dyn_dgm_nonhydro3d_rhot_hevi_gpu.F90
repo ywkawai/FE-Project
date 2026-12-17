@@ -3,8 +3,8 @@
 !!
 !! @par Description
 !!      HEVI DGM scheme for Atmospheric dynamical process
-!!      The governing equations is a fully compressible nonhydrostatic equations, 
-!!      which consist of mass, momentum, and thermodynamics (density * potential temperature conservation) equations. 
+!!      The governing equations is a fully compressible nonhydrostatic equations,
+!!      which consist of mass, momentum, and thermodynamics (density * potential temperature conservation) equations.
 !!
 !! @author Yuta Kawai, Team SCALE
 !<
@@ -19,24 +19,14 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu
   use scale_io
   use scale_prc
   use scale_prof
-  use scale_const, only: &
-    GRAV => CONST_GRAV,  &
-    Rdry => CONST_Rdry,  &
-    CPdry => CONST_CPdry, &
-    CVdry => CONST_CVdry, &
-    PRES00 => CONST_PRE00
 
-  use scale_sparsemat  
+  use scale_sparsemat
   use scale_element_base, only: &
     ElementBase2D, ElementBase3D
-  use scale_element_modalfilter, only: ModalFilter
-  use scale_element_hexahedral, only: HexahedralElement
   use scale_element_operation_base, only: ElementOperationBase3D
-  use scale_localmesh_2d, only: LocalMesh2D  
+  use scale_localmesh_2d, only: LocalMesh2D
   use scale_localmesh_3d, only: LocalMesh3D
   use scale_mesh_base3d, only: MeshBase3D
-  use scale_localmeshfield_base, only: LocalMeshField3D
-  use scale_meshfield_base, only: MeshField3D
 
   use scale_atm_dyn_dgm_nonhydro3d_common, only: &
     atm_dyn_dgm_nonhydro3d_common_Init,                       &
@@ -65,7 +55,7 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu
   !
   !++ Public parameters & variables
   !
-  
+
   !-----------------------------------------------------------------------------
   !
   !++ Private procedures & variables
@@ -268,12 +258,9 @@ contains
     real(RP) :: FluxZ_store(elem%Nnode_h1D**2,5,elem%Nnode_v,lmesh%Ne)
     real(RP) :: del_flux(elem%NfpTot,PRGVAR_NUM,lmesh%Ne)
 
-    integer :: IndexH2Dto3D(elem%Np)
-
     integer :: NeS, NeE, Nnode_h1D, Nnode_v
     !------------------------------------------------------------------------
 
-    IndexH2Dto3D(:) = elem%IndexH2Dto3D(:)
     call element3D_operation_driver%Init( element3D_operation )
     NeS = lmesh%NeS
     NeE = lmesh%NeE
@@ -284,14 +271,14 @@ contains
     !$acc              DENS_hyd,PRES_hyd,THERM_hyd,               &
     !$acc              CORIOLIS,Rtot,CVtot,CPtot,DPhydDx,DPhydDy, &
     !$acc              DENS_dt,MOMX_dt,MOMY_dt,MOMZ_dt,RHOT_dt, lmesh,elem) &
-    !$acc      create(del_flux,Flux2D,FluxZ_store,tend_tmp) copyin(IndexH2Dto3D)
+    !$acc      create(del_flux,Flux2D,FluxZ_store,tend_tmp)
 
     call PROF_rapstart('cal_dyn_tend_bndflux', 3)
     call get_ebnd_flux( &
       del_flux,                                                                   & ! (out)
       DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_, DENS_hyd, PRES_hyd, THERM_hyd, & ! (in)
       Rtot, CVtot, CPtot,                                                         & ! (in)
-      lmesh%Gsqrt, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                            & ! (in)    
+      lmesh%Gsqrt, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                            & ! (in)
       lmesh%normal_fn(:,:,1), lmesh%normal_fn(:,:,2), lmesh%normal_fn(:,:,3),     & ! (in)
       lmesh%vmapM, lmesh%vmapP,                                                   & ! (in)
       lmesh, elem, lmesh2D, elem2D )
@@ -307,7 +294,7 @@ contains
       lmesh%Escale(:,:,1,1), lmesh%Escale(:,:,2,2), lmesh%Escale(:,:,3,3), & ! (in)
       Flux2D, FluxZ_store, tend_tmp, & ! (in)
       element3D_operation_driver,    & ! (in)
-      lmesh%EMap3Dto2D, lmesh,elem, lmesh%NeS, lmesh%NeE, lmesh%NeA, lmesh%Ne2DA, elem%Nnode_h1D, elem%Nnode_v )                         ! (in)    
+      lmesh%EMap3Dto2D, lmesh,elem, lmesh%NeS, lmesh%NeE, lmesh%NeA, lmesh%Ne2DA, elem%Nnode_h1D, elem%Nnode_v )                         ! (in)
     !$acc wait(1)
     call PROF_rapend('cal_dyn_tend_interior', 3)
     !$acc end data
@@ -334,9 +321,6 @@ contains
     EMap3Dto2D, lmesh,elem, NeS, NeE, NeA, Ne2DA, Nnode_h1D, Nnode_v )                         ! (in)
     use scale_element_operation_gpu_driver, only: &
       ElementOperationGPUDriver, &
-      Div_kplane => ElementOperationGPU_Div_kplane, &
-      DivVar5_kplane => ElementOperationGPU_DivVar5_kplane2, &
-      DivVar5_z_lift => ElementOperationGPU_DivVar5_z_lift, &
       DivVar5 => ElementOperationGPU_DivVar5
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
@@ -382,10 +366,6 @@ contains
     real(RP) :: Gsqrt_, GsqrtDPRES_
 
     !----------------------------
-    !!$acc parallel present(DENS_dt,MOMX_dt,MOMY_dt,MOMZ_dt,RHOT_dt,&
-    !!$acc DDENS_,MOMX_,MOMY_,MOMZ_,DRHOT_,DPRES_,DENS_hyd,THERM_hyd,&
-    !!$acc DPhydDx,DPhydDy,Coriolis, del_flux, tend_tmp,drho, Gsqrt,GsqrtH,G13,G23,E11,E22,E33,Flux2D,FluxZ_store, EMap3Dto2D)
-
     !$acc parallel loop gang collapse(2) &
     !$acc   present(DDENS_,MOMX_,MOMY_,MOMZ_,DRHOT_,DPRES_,DENS_hyd,THERM_hyd,Flux2D,FluxZ_store, EMap3Dto2D) async(1)
     do ke = NeS, NeE
@@ -410,7 +390,7 @@ contains
         Flux2D(ph,DENS_VID,pz,ke,1) = mflxX
         Flux2D(ph,DENS_VID,pz,ke,2) = mflxY
         FluxZ_store(ph,DENS_VID,pz,ke) = 0.0_RP
-        
+
         !-
         pt_ = ( THERM_hyd(ph,pz,ke) + DRHOT_(ph,pz,ke) ) * RDENS_
 
@@ -423,17 +403,17 @@ contains
         w_ = MOMZ_(ph,pz,ke) * RDENS_
         Flux2D(ph,MOMZ_VID,pz,ke,1) = mflxX * w_
         Flux2D(ph,MOMZ_VID,pz,ke,2) = mflxY * w_
-        FluxZ_store(ph,MOMZ_VID,pz,ke) = mflxZ * w_ 
+        FluxZ_store(ph,MOMZ_VID,pz,ke) = mflxZ * w_
 
         !-
         u_ = MOMX_(ph,pz,ke) * RDENS_
         Flux2D(ph,MOMX_VID,pz,ke,1) = mflxX * u_ + GsqrtDPRES_
-        Flux2D(ph,MOMX_VID,pz,ke,2) = mflxY * u_ 
+        Flux2D(ph,MOMX_VID,pz,ke,2) = mflxY * u_
         FluxZ_store(ph,MOMX_VID,pz,ke) = mflxZ * u_ + GsqrtDPRES_ * G13(ph,pz,ke)
 
         v_ = MOMY_(ph,pz,ke) * RDENS_
         Flux2D(ph,MOMY_VID,pz,ke,1) = mflxX * v_
-        Flux2D(ph,MOMY_VID,pz,ke,2) = mflxY * v_ + GsqrtDPRES_ 
+        Flux2D(ph,MOMY_VID,pz,ke,2) = mflxY * v_ + GsqrtDPRES_
         FluxZ_store(ph,MOMY_VID,pz,ke) = mflxZ * v_ + GsqrtDPRES_ * G23(ph,pz,ke)
       end do
     end do
@@ -454,7 +434,7 @@ contains
 
 
         MOMZ_dt(ph,pz,ke) = - tend_tmp(ph,MOMZ_VID,pz,ke)
-        
+
         cor = CORIOLIS(ph,ke2d)
         MOMX_dt(ph,pz,ke) = - tend_tmp(ph,MOMX_VID,pz,ke) &
                         - DPhydDx(ph,pz,ke) &
@@ -473,10 +453,10 @@ contains
 !> Calculate tendencies with vertical implicit contribution (GPU version).
 !! All the computations are done on the device: the action of the system matrix and the right-hand side vectors
 !! (eval_Ax and eval_Ax_uv), and the solves of the uv (MOMX, MOMY) system and the (DENS, MOMZ, RHOT) system.
-!! The LU factors of the systems are kept on the device (vi_gpu_lc), and they are reused in the later calls 
+!! The LU factors of the systems are kept on the device (vi_gpu_lc), and they are reused in the later calls
 !! of a time step if the reuse is enabled. Whether the stored LU factors and alpha are valid is managed
 !! by the CPU store (vi_store), whose arrays are not used in the GPU version.
-!OCL SERIAL  
+!OCL SERIAL
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_gpu( &
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,             & ! (out)
     DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DENS_hyd, PRES_hyd, THERM_hyd, & ! (in)
@@ -495,7 +475,7 @@ contains
       vi_eval_Ax_uv => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv_gpu,  &
       vi_eval_Ax => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_gpu,        &
       vi_solve_uv => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv_gpu,     &
-      vi_solve => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_var3_gpu
+      vi_solve => atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_gpu
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -532,7 +512,6 @@ contains
     type(vi_gpu_lc), pointer :: vi_gpu
     type(vi_step_store_lc), pointer :: store
     integer :: Np, Ne, Nv, Nh2
-    integer :: ke, p
     integer :: itr_nlin
     logical :: cal_alph
     logical :: uv_construct, var3_construct
@@ -572,17 +551,9 @@ contains
       vi_gpu%GsqrtV_initialized = .true.
     end if
 
-    !$acc parallel loop gang present(PROG_VARS, DDENS0_, MOMX0_, MOMY0_, MOMZ0_, DRHOT0_) async(1)
-    do ke=1, Ne
-      !$acc loop vector
-      do p=1, Np
-        PROG_VARS(p,ke,DENS_VID) = DDENS0_(p,ke)
-        PROG_VARS(p,ke,MOMX_VID) = MOMX0_ (p,ke)
-        PROG_VARS(p,ke,MOMY_VID) = MOMY0_ (p,ke)
-        PROG_VARS(p,ke,MOMZ_VID) = MOMZ0_ (p,ke)
-        PROG_VARS(p,ke,RHOT_VID) = DRHOT0_(p,ke)
-      end do
-    end do
+    call vi_set_prog_vars( PROG_VARS,             & ! (out)
+      DDENS0_, MOMX0_, MOMY0_, MOMZ0_, DRHOT0_,   & ! (in)
+      Np, Ne, lmesh%NeA                           ) ! (in)
 
     ! alpha depends only on q^n: if the reuse is enabled, it is computed at the first call in a step.
     cal_alph = .not. store%alph%reusable()
@@ -665,18 +636,9 @@ contains
 
     call PROF_rapstart( 'hevi_cal_vi_retrun_var', 3)
     if ( abs(impl_fac) > 0.0_RP ) then
-      !$acc parallel loop gang present(PROG_VARS, DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt, &
-      !$acc   DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_) async(1)
-      do ke=1, Ne
-        !$acc loop vector
-        do p=1, Np
-          DENS_dt(p,ke) = ( PROG_VARS(p,ke,DENS_VID) - DDENS_(p,ke) ) / impl_fac
-          MOMX_dt(p,ke) = ( PROG_VARS(p,ke,MOMX_VID) - MOMX_ (p,ke) ) / impl_fac
-          MOMY_dt(p,ke) = ( PROG_VARS(p,ke,MOMY_VID) - MOMY_ (p,ke) ) / impl_fac
-          MOMZ_dt(p,ke) = ( PROG_VARS(p,ke,MOMZ_VID) - MOMZ_ (p,ke) ) / impl_fac
-          RHOT_dt(p,ke) = ( PROG_VARS(p,ke,RHOT_VID) - DRHOT_(p,ke) ) / impl_fac
-        end do
-      end do
+      call vi_cal_tend( DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt, & ! (out)
+        PROG_VARS, DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,              & ! (in)
+        impl_fac, Np, Ne, lmesh%NeA                                  ) ! (in)
     else
       call vi_eval_Ax_uv( MOMX_dt, MOMY_dt, vi_gpu%alph, b_uv, del_flux, & ! (out), (inout), (out), (work)
         PROG_VARS, MOMX_, MOMY_,                                         & ! (in)
@@ -702,6 +664,78 @@ contains
     deallocate( b_uv, b, WT, POT, DPDRHOT )
 
     return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_gpu  
+  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_gpu
+
+  !> Set the variables of the implicit solver to q^n. The kernel is launched asynchronously (async(1)).
+!OCL SERIAL
+  subroutine vi_set_prog_vars( PROG_VARS,     & ! (out)
+    DDENS0_, MOMX0_, MOMY0_, MOMZ0_, DRHOT0_, & ! (in)
+    Np, Ne, NeA                               ) ! (in)
+    implicit none
+    integer, intent(in) :: Np, Ne, NeA
+    real(RP), intent(out) :: PROG_VARS(Np,Ne,PRGVAR_NUM)
+    real(RP), intent(in) :: DDENS0_(Np,NeA)
+    real(RP), intent(in) :: MOMX0_(Np,NeA)
+    real(RP), intent(in) :: MOMY0_(Np,NeA)
+    real(RP), intent(in) :: MOMZ0_(Np,NeA)
+    real(RP), intent(in) :: DRHOT0_(Np,NeA)
+
+    integer :: ke, p
+    !------------------------------------------------------------------------
+
+    !$acc parallel loop gang present(PROG_VARS, DDENS0_, MOMX0_, MOMY0_, MOMZ0_, DRHOT0_) async(1)
+    do ke=1, Ne
+      !$acc loop vector
+      do p=1, Np
+        PROG_VARS(p,ke,DENS_VID) = DDENS0_(p,ke)
+        PROG_VARS(p,ke,MOMX_VID) = MOMX0_ (p,ke)
+        PROG_VARS(p,ke,MOMY_VID) = MOMY0_ (p,ke)
+        PROG_VARS(p,ke,MOMZ_VID) = MOMZ0_ (p,ke)
+        PROG_VARS(p,ke,RHOT_VID) = DRHOT0_(p,ke)
+      end do
+    end do
+
+    return
+  end subroutine vi_set_prog_vars
+
+  !> Calculate the tendencies with the implicit contribution from the solution of the implicit solver.
+  !! The kernel is launched asynchronously (async(1)).
+!OCL SERIAL
+  subroutine vi_cal_tend( DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt, & ! (out)
+    PROG_VARS, DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_,                    & ! (in)
+    impl_fac, Np, Ne, NeA                                              ) ! (in)
+    implicit none
+    integer, intent(in) :: Np, Ne, NeA
+    real(RP), intent(out) :: DENS_dt(Np,NeA)
+    real(RP), intent(out) :: MOMX_dt(Np,NeA)
+    real(RP), intent(out) :: MOMY_dt(Np,NeA)
+    real(RP), intent(out) :: MOMZ_dt(Np,NeA)
+    real(RP), intent(out) :: RHOT_dt(Np,NeA)
+    real(RP), intent(in) :: PROG_VARS(Np,Ne,PRGVAR_NUM)
+    real(RP), intent(in) :: DDENS_(Np,NeA)
+    real(RP), intent(in) :: MOMX_(Np,NeA)
+    real(RP), intent(in) :: MOMY_(Np,NeA)
+    real(RP), intent(in) :: MOMZ_(Np,NeA)
+    real(RP), intent(in) :: DRHOT_(Np,NeA)
+    real(RP), intent(in) :: impl_fac
+
+    integer :: ke, p
+    !------------------------------------------------------------------------
+
+    !$acc parallel loop gang present(PROG_VARS, DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt, &
+    !$acc   DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_) async(1)
+    do ke=1, Ne
+      !$acc loop vector
+      do p=1, Np
+        DENS_dt(p,ke) = ( PROG_VARS(p,ke,DENS_VID) - DDENS_(p,ke) ) / impl_fac
+        MOMX_dt(p,ke) = ( PROG_VARS(p,ke,MOMX_VID) - MOMX_ (p,ke) ) / impl_fac
+        MOMY_dt(p,ke) = ( PROG_VARS(p,ke,MOMY_VID) - MOMY_ (p,ke) ) / impl_fac
+        MOMZ_dt(p,ke) = ( PROG_VARS(p,ke,MOMZ_VID) - MOMZ_ (p,ke) ) / impl_fac
+        RHOT_dt(p,ke) = ( PROG_VARS(p,ke,RHOT_VID) - DRHOT_(p,ke) ) / impl_fac
+      end do
+    end do
+
+    return
+  end subroutine vi_cal_tend
 
 end module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu
