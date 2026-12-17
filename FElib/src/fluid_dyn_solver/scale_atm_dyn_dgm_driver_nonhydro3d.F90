@@ -68,12 +68,14 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     atm_dyn_dgm_nonhydro3d_rhot_heve_Final,         &
     atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend,      &
     atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_cco
+#ifdef _OPENACC
   use scale_atm_dyn_dgm_nonhydro3d_rhot_heve_gpu, only: &
     atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Init,          &
     atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Final,         &
     atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu,      &
     atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend_gpu2,     &
     atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work
+#endif
   use scale_atm_dyn_dgm_nonhydro3d_rhot_heve_numflux, only: &
     atm_dyn_dgm_nonhydro3d_rhot_heve_add_bnd_contrib_generalvc
 
@@ -89,6 +91,14 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     atm_dyn_dgm_nonhydro3d_rhot_hevi_Final,         &
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend,      &
     atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi
+
+#ifdef _OPENACC
+  use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu, only: &
+    atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu_Init,          &
+    atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu_Final,         &
+    atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend_gpu,      &
+    atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_gpu
+#endif
 
   !- REGIONAL / ETOT / HEVI
   use scale_atm_dyn_dgm_nonhydro3d_etot_hevi, only: &
@@ -117,11 +127,13 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     atm_dyn_dgm_globalnh3d_rhot_heve_cal_tend_shallow_atm_asis,       &
     atm_dyn_dgm_globalnonhydro3d_rhot_heve_cal_tend_shallow_atm,      &
     atm_dyn_dgm_globalnonhydro3d_rhot_heve_cal_tend_deep_atm
+#ifdef _OPENACC
   use scale_atm_dyn_dgm_globalnonhydro3d_rhot_heve_gpu, only: &
     atm_dyn_dgm_globalnonhydro3d_rhot_heve_gpu_Init,                 &
     atm_dyn_dgm_globalnonhydro3d_rhot_heve_gpu_cal_tend_shallow_atm, &
     atm_dyn_dgm_globalnonhydro3d_rhot_heve_gpu_cal_tend_deep_atm,    &
     atm_dyn_dgm_globalnonhydro3d_rhot_heve_gpu_Final
+#endif
   
   !- GLOBAL / ETOT / HEVE
   use scale_atm_dyn_dgm_globalnonhydro3d_etot_heve, only: &
@@ -444,6 +456,7 @@ contains
       this%cal_tend_ex => atm_dyn_dgm_nonhydro3d_rhot_heve_cal_tend
       this%cal_vi => null()
       this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_heve_Final
+#ifdef _OPENACC
     case("NONHYDRO3D_HEVE_GPU")
       this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVE
       call atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Init( mesh3D )
@@ -457,6 +470,7 @@ contains
       this%cal_vi => null()
       this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_Final
       this%dynsolver_end_step => atm_dyn_dgm_nonhydro3d_rhot_heve_gpu_release_work
+#endif
     case("NONHYDRO3D_HEVE_CCO")
       this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVE
       call atm_dyn_dgm_nonhydro3d_rhot_heve_Init( mesh3D )
@@ -490,6 +504,7 @@ contains
       end if
       this%cal_vi => null()
       this%dynsolver_final => atm_dyn_dgm_globalnonhydro3d_rhot_heve_Final
+#ifdef _OPENACC
     case("GLOBALNONHYDRO3D_HEVE_GPU", "GLOBALNONHYDRO3D_RHOT_HEVE_GPU")
       this%EQS_TYPEID = EQS_TYPEID_GLOBALNONHYD3D_HEVE
       call atm_dyn_dgm_globalnonhydro3d_rhot_heve_gpu_Init( mesh3D )
@@ -500,6 +515,7 @@ contains
       end if
       this%cal_vi => null()
       this%dynsolver_final => atm_dyn_dgm_globalnonhydro3d_rhot_heve_gpu_Final
+#endif
     case("GLOBALNONHYDRO3D_ETOT_HEVE")
       this%EQS_TYPEID = EQS_TYPEID_GLOBALNONHYD3D_HEVE_ENTOT
       call atm_dyn_dgm_globalnonhydro3d_etot_heve_Init( mesh3D )
@@ -525,6 +541,15 @@ contains
       this%cal_vi => atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi
       this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_hevi_Final
       this%hevi_flag = .true.
+#ifdef _OPENACC
+    case("NONHYDRO3D_HEVI_GPU", "NONHYDRO3D_RHOT_HEVI_GPU")
+      this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVI
+      call atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu_Init( mesh3D )
+      this%cal_tend_ex => atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend_gpu
+      this%cal_vi => atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_gpu
+      this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu_Final
+      this%hevi_flag = .true.
+#endif
     case("NONHYDRO3D_ETOT_HEVI")
       this%EQS_TYPEID = EQS_TYPEID_NONHYD3D_HEVI_ENTOT
       call atm_dyn_dgm_nonhydro3d_etot_hevi_Init( mesh3D )
@@ -574,6 +599,14 @@ contains
       this%cal_vi => atm_dyn_dgm_nonhydro3d_rhot_hevi_splitform_cal_vi
       this%dynsolver_final => atm_dyn_dgm_nonhydro3d_rhot_hevi_splitform_Final
       this%hevi_flag = .true.
+#ifndef _OPENACC
+    case( "NONHYDRO3D_HEVE_GPU", "NONHYDRO3D_HEVE_GPU2",                 &
+          "GLOBALNONHYDRO3D_HEVE_GPU", "GLOBALNONHYDRO3D_RHOT_HEVE_GPU", &
+          "NONHYDRO3D_HEVI_GPU", "NONHYDRO3D_RHOT_HEVI_GPU"              )
+      LOG_ERROR("AtmDynDGMDriver_nonhydro3d_Init",*) 'EQS Type: ', trim(eqs_type_name), ' is available only with OpenACC.'
+      LOG_ERROR_CONT(*) 'Please build with SCALE_ENABLE_OPENACC=T. Check!'
+      call PRC_abort
+#endif
     case default
       LOG_ERROR("AtmDynDGMDriver_nonhydro3d_Init",*) 'Invalid EQS_TYPE in namelist PARAM_ATMOS_DYN. Check!'
       call PRC_abort

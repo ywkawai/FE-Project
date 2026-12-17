@@ -6,7 +6,7 @@
 
 TOPDIR     = $(abspath ../../../..)
 BUILD_DIR  = ./.libs
-SYSDEP_DIR = ../../../../sysdep
+SYSDEP_DIR = $(TOPDIR)/sysdep
 
 include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
 include $(TOPDIR)/Mkinclude

@@ -90,8 +90,9 @@ cat << EOF1 > ./run.sh
 #
 ################################################################################
 #PBS -N scale-dg
+#PBS -q ${Miyabi_g_QUEUE:-short-g}
 #PBS -W group_list=${Miyabi_g_GROUP}
-#PBS -l select=1:mpiprocs=1:ompthreads=1
+#PBS -l select=1:mpiprocs=${TPROC}:ompthreads=1
 #PBS -l walltime=00:10:00
 #PBS -j oe
 
@@ -108,6 +109,8 @@ module load netcdf-fortran
 module load hdf5
 
 ulimit -s unlimited
+
+cd \${PBS_O_WORKDIR} || exit 1
 
 EOF1
 

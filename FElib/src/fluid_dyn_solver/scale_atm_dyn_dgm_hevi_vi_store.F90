@@ -15,8 +15,8 @@
 !!      One store of each kind is kept for each local mesh (indexed by lcdomID); the lists
 !!      are allocated at the initialization (Init).
 !!      Whether the quantities are reused within a step is set by VI_reuse_lu_flag in the
-!!      namelist PARAM_ATMOS_DYN_HEVI_VI_SOLVER (read in Init; default: .true.). The LU factors are reused only
-!!      with the kernels supporting it (atm_dyn_dgm_hevi_common_linalgebra_use_block_var3/uv).
+!!      namelist PARAM_ATMOS_DYN_HEVI_VI_SOLVER (read in Init; default: .true.). The LU factors of var3
+!!      are reused only with the kernels supporting it (atm_dyn_dgm_hevi_common_linalgebra_use_block_var3).
 !!
 !! @author Yuta Kawai, Team SCALE
 !<
@@ -68,12 +68,13 @@ module scale_atm_dyn_dgm_hevi_vi_store
     procedure :: release => vi_lu_var3_release
   end type vi_lu_var3
 
-  !> Stored LU factors of the uv (MOMX, MOMY) system for one local mesh
+  !> Stored factors of the uv (MOMX, MOMY) system for one local mesh.
+  !! The diagonal blocks are the identity matrix plus two dense columns, of which only the two columns are stored
+  !! (see atm_dyn_dgm_hevi_common_linalgebra_fact_block_uv).
   type, extends(vi_lu_state), public :: vi_lu_uv
-    real(RP), allocatable :: A(:,:,:,:,:,:)   !< LU factors of the diagonal blocks (im,Nv,Nv,jm,Ne2D,NeZ)
-    integer,  allocatable :: ipiv(:,:,:,:,:)  !< Pivot rows                         (im,Nv,jm,Ne2D,NeZ)
-    real(RP), allocatable :: L(:,:,:,:)       !< Lower blocks                       (im*Nv,jm,Ne2D,NeZ)
-    real(RP), allocatable :: G(:,:,:,:)       !< D'^-1 U                            (im*Nv,jm,Ne2D,NeZ)
+    real(RP), allocatable :: D(:,:,:,:,:,:)   !< Factors of the diagonal blocks    (im,Nv,2,jm,Ne2D,NeZ)
+    real(RP), allocatable :: L(:,:,:,:,:)     !< Lower blocks (their last column)   (im,Nv,jm,Ne2D,NeZ)
+    real(RP), allocatable :: G(:,:,:,:,:)     !< D'^-1 U (its first column)         (im,Nv,jm,Ne2D,NeZ)
   contains
     procedure :: alloc => vi_lu_uv_alloc
     procedure :: release => vi_lu_uv_release
@@ -132,8 +133,7 @@ contains
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
       linkernel_is_supported => atm_dyn_dgm_hevi_common_linalgebra_is_supported,   &
       linkernel_get_param => atm_dyn_dgm_hevi_common_linalgebra_get_param,         &
-      linkernel_use_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_use_block_var3, &
-      linkernel_use_block_uv => atm_dyn_dgm_hevi_common_linalgebra_use_block_uv
+      linkernel_use_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_use_block_var3
     implicit none
     class(AtmDynDGM_HEVI_vi_store), intent(inout) :: this
     class(MeshBase3D), intent(in) :: mesh
@@ -147,12 +147,11 @@ contains
     !! at the end of the step (Release).
     !! Note: with terrain (GI3 /= 0), the matrix also depends on the horizontal momentum
     !! updated by the uv solve of each stage, so that the reuse approximates the matrix.
-    !! The LU factors of the uv system are also reused in the same manner; the uv matrix
+    !! The factors of the uv system are also reused in the same manner; the uv matrix
     !! depends only on q^n, GsqrtV and the implicit factor, so that its reuse is exact.
     !! The penalty coefficient alpha of the vertical numerical flux, which depends only on q^n,
     !! is also computed only once per step (atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv).
-    !! Used only with the fused solver (atm_dyn_dgm_hevi_common_linalgebra_use_block_var3)
-    !! and the specialized uv kernel (atm_dyn_dgm_hevi_common_linalgebra_use_block_uv).
+    !! The LU factors of var3 are reused only with the fused solver (atm_dyn_dgm_hevi_common_linalgebra_use_block_var3).
     logical :: VI_reuse_lu_flag = .true.
 
     namelist / PARAM_ATMOS_DYN_HEVI_VI_SOLVER / &
@@ -161,7 +160,7 @@ contains
     integer :: ierr
     integer :: n
     integer :: im, jm
-    logical :: reuse_var3, reuse_uv
+    logical :: reuse_var3
     !---------------------------------------------------------
 
     !--- read namelist
@@ -175,29 +174,24 @@ contains
     endif
     LOG_NML(PARAM_ATMOS_DYN_HEVI_VI_SOLVER)
 
-    ! The LU factors are kept only by the kernels supporting it. The kernel parameters are
+    ! The LU factors of var3 are kept only by the kernels supporting it. The kernel parameters are
     ! looked up only if the reuse is requested and the element is supported by the kernels
     ! (this store is also used by the HEVI solvers without the kernels, e.g., ETOT).
     reuse_var3 = .false.
-    reuse_uv   = .false.
     if ( VI_reuse_lu_flag ) then
       if ( linkernel_is_supported( mesh%refElem3D%Nnode_h1D ) ) then
         call linkernel_get_param( im, jm, mesh%refElem3D%Nnode_h1D )
         reuse_var3 = linkernel_use_block_var3( mesh%refElem3D%Nnode_v, im )
-        reuse_uv   = linkernel_use_block_uv( mesh%refElem3D%Nnode_v, im )
       end if
       if ( .not. reuse_var3 ) then
         LOG_WARN("AtmDynDGM_HEVI_vi_store_Init",*) 'LU factors of var3: not reused (unsupported kernel)'
-      end if
-      if ( .not. reuse_uv ) then
-        LOG_WARN("AtmDynDGM_HEVI_vi_store_Init",*) 'LU factors of uv: not reused (unsupported kernel)'
       end if
     end if
 
     allocate( this%step_store_list(mesh%LOCAL_MESH_NUM) )
     do n=1, mesh%LOCAL_MESH_NUM
       this%step_store_list(n)%var3%reuse_enabled = reuse_var3
-      this%step_store_list(n)%uv%reuse_enabled   = reuse_uv
+      this%step_store_list(n)%uv%reuse_enabled   = VI_reuse_lu_flag
       this%step_store_list(n)%alph%reuse_enabled = VI_reuse_lu_flag
       call this%step_store_list(n)%alph%alloc( mesh%lcmesh_list(n), mesh%refElem3D )
     end do
@@ -325,12 +319,11 @@ contains
 
     integer :: Nv
     !---------------------------------------------------------
-    if ( allocated(this%A) ) return
+    if ( allocated(this%D) ) return
     Nv = elem%Nnode_v
-    allocate( this%A(im,Nv,Nv,jm,lmesh%Ne2D,lmesh%NeZ) )
-    allocate( this%ipiv(im,Nv,jm,lmesh%Ne2D,lmesh%NeZ) )
-    allocate( this%L(im*Nv,jm,lmesh%Ne2D,lmesh%NeZ) )
-    allocate( this%G(im*Nv,jm,lmesh%Ne2D,lmesh%NeZ) )
+    allocate( this%D(im,Nv,2,jm,lmesh%Ne2D,lmesh%NeZ) )
+    allocate( this%L(im,Nv,jm,lmesh%Ne2D,lmesh%NeZ) )
+    allocate( this%G(im,Nv,jm,lmesh%Ne2D,lmesh%NeZ) )
     return
   end subroutine vi_lu_uv_alloc
 
@@ -339,7 +332,7 @@ contains
     class(vi_lu_uv), intent(inout) :: this
     !---------------------------------------------------------
     this%valid = .false.
-    if ( allocated(this%A) ) deallocate( this%A, this%ipiv, this%L, this%G )
+    if ( allocated(this%D) ) deallocate( this%D, this%L, this%G )
     return
   end subroutine vi_lu_uv_release
 
