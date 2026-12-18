@@ -540,7 +540,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=<%=kb%> elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode<%=n%>_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(<%=veclen%>,<%=3*n%>,<%=3*n%>)
@@ -562,6 +563,10 @@ contains
     real(RP) :: bb(<%=veclen%>,4,<%=3*n%>)
     real(RP) :: tmpb(<%=veclen%>,4)
     real(RP) :: tmp
+    real(RP) :: uu(<%=veclen%>,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, <%=3*n%>, KB
@@ -640,7 +645,35 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, <%=3*n%>
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( <%=3*n%> - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, <%=3*n%>
+          do v=1, <%=veclen%>
+% (0...kb).each do |s|
+            l<%=s%> = A(v,i,k0+<%=s%>)
+% end
+% (1..4).each do |c|
+            a<%=c%> = A(v,i,j+<%=c-1%>) - l0 * uu(v,0,<%=c%>) &
+% (1...kb).each do |s|
+                            - l<%=s%> * uu(v,<%=s%>,<%=c%>)<%= s < kb-1 ? ' &' : '' %>
+% end
+% end
+% (1..4).each do |c|
+            A(v,i,j+<%=c-1%>) = a<%=c%>
+% end
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, <%=3*n%>
         do i=k1+1, <%=3*n%>
           do v=1, <%=veclen%>
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
