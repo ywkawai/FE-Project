@@ -68,6 +68,7 @@ module scale_timeint_rk
 
     logical, private :: low_storage_flag
     logical, public :: imex_flag
+    logical, private, allocatable :: var0_stored(:)    !< Whether var0 of each variable has been stored by StoreVar0 in the current step
     integer, public :: ndim
   contains
     procedure, public :: Init => timeint_rk_Init
@@ -187,6 +188,8 @@ contains
 % end
     end select
     allocate( this%tend_buf_indmap(this%nstage) )
+    allocate( this%var0_stored(var_num) )
+    this%var0_stored(:) = .false.
 
     call timeint_rk_butcher_tab_get( &
       rk_scheme_name, this%nstage, this%imex_flag,    & ! (in)
@@ -228,6 +231,7 @@ contains
 
     !$acc exit data delete( this%size_each_var, this%tend_buf_indmap )
     deallocate( this%size_each_var, this%tend_buf_indmap )  
+    if ( allocated(this%var0_stored) ) deallocate( this%var0_stored )
 
     select case(this%ndim)
 % for d in 1..3      
@@ -373,6 +377,14 @@ contains
 #endif
       call PROF_rapend( 'rk_advance_varlist_low_storage<%=d%>D', 3) 
     else
+#ifndef _OPENACC
+      if ( this%imex_flag ) then
+        call PROF_rapstart( 'rk_advance_varlist_general<%=d%>D', 3) 
+        call rk_advance_general<%=d%>D_varlist_imex( this, nowstage, var_list, varIDs, <%=ind_arg%>, <%=ind_ary_all%> )
+        call PROF_rapend( 'rk_advance_varlist_general<%=d%>D', 3) 
+        return
+      end if
+#endif
       do i=1, n
         call this%Advance<%=d%>D( nowstage, var_list(i)%var<%=d%>D, varIDs(i), <%=ind_arg%> )
       end do
@@ -461,6 +473,8 @@ contains
 % end
     !$acc end parallel
     !$omp end parallel
+    ! StoreImplicit at the first stage does not need to save var0 again
+    this%var0_stored(varID) = .true.
 
     return
   end subroutine timeint_rk_store_var0_<%=d%>D
@@ -936,6 +950,142 @@ contains
     return
   end subroutine rk_advance_low_storage<%=d%>D_var
 
+!> Advance variables at the current stage with the IMEX RK scheme (general case, CPU).
+!! All the variables are processed in one parallel region, and each variable is updated in one pass:
+!!   varTmp = varTmp + b_ex dt tend_ex + b_im dt tend_im   (varTmp = var0 at the first stage),
+!!   q = var0 + sum_{s=1}^{nowstage} ( a_ex(nowstage+1,s) dt tend_ex(s) + a_im(nowstage+1,s) dt tend_im(s) ),
+!! or q = varTmp + b_ex dt tend_ex + b_im dt tend_im at the last stage.
+!! The terms are grouped as v + ( a_im*tend_im + a_ex*tend_ex ) with parentheses, which is the order chosen by the compiler
+!! for the loops in rk_advance_general<%=d%>D on A64FX (-Kfast), so that the results are bitwise identical to them.
+!!
+!! @param nowstage Current stage
+!! @param var_list Array of timeint_rk_var object which saves pointer to variable data
+!! @param varIDs Indices of the targeting variables
+!OCL SERIAL
+  subroutine rk_advance_general<%=d%>D_varlist_imex( this, nowstage, var_list, varIDs, <%=ind_arg%>, <%=ind_ary_all%> )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage
+    integer, intent(in) :: varIDs(:)
+    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs))
+    integer, intent(in) :: <%=ind_arg%>
+    integer, intent(in) :: <%=ind_ary_all%>
+
+    integer :: iv, s
+    integer :: tintbuf_ind
+    real(RP) :: coef_b_ex_dt, coef_b_im_dt
+    real(RP) :: coef_a_ex_dt(this%nstage), coef_a_im_dt(this%nstage)
+    real(RP), pointer, contiguous :: q(<%=(":,"*d).chop%>)
+    !----------------------------------------
+
+    tintbuf_ind = this%tend_buf_indmap(nowstage)
+    coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
+    coef_b_im_dt = this%coef_b_im(nowstage) * this%dt
+    coef_a_ex_dt(:) = 0.0_RP
+    coef_a_im_dt(:) = 0.0_RP
+    if ( nowstage < this%nstage ) then
+      do s=1, nowstage
+        coef_a_ex_dt(s) = this%dt * this%coef_a_ex(nowstage+1,s)
+        coef_a_im_dt(s) = this%dt * this%coef_a_im(nowstage+1,s)
+      end do
+    end if
+
+    !$omp parallel private( iv, q )
+    do iv=1, size(varIDs)
+      q => var_list(iv)%var<%=d%>D
+      call rk_advance_general<%=d%>D_imex_var( q,                       & ! (inout)
+        this%var0_<%=d%>D, this%varTmp_<%=d%>D,                         & ! (inout)
+        this%tend_buf<%=d%>D_ex, this%tend_buf<%=d%>D_im,               & ! (in)
+        varIDs(iv), nowstage, this%nstage, tintbuf_ind,                 & ! (in)
+        coef_b_ex_dt, coef_b_im_dt, coef_a_ex_dt, coef_a_im_dt,         & ! (in)
+        <%=ind_arg%>, <%=ind_ary_all%>, this%var_num, this%tend_buf_size ) ! (in)
+    end do
+    !$omp end parallel
+
+    return
+  end subroutine rk_advance_general<%=d%>D_varlist_imex
+
+!> Advance a variable at the current stage with the IMEX RK scheme (general case, CPU)
+!! Note: This subroutine is called within a parallel region.
+!OCL SERIAL
+!OCL NOEVAL
+  subroutine rk_advance_general<%=d%>D_imex_var( q, var0, varTmp, tend_ex, tend_im, &
+    varID, nowstage, nstage, tintbuf_ind,                                         &
+    coef_b_ex_dt, coef_b_im_dt, coef_a_ex_dt, coef_a_im_dt,                       &
+    <%=ind_arg%>, <%=ind_ary_all%>, var_num, tend_buf_size )
+    implicit none
+    integer, intent(in) :: <%=ind_ary_all%>
+    integer, intent(in) :: var_num, tend_buf_size
+    real(RP), intent(inout) :: q(<%=ind_ary_all%>)
+    real(RP), intent(inout) :: var0(<%=ind_ary_all%>,var_num)
+    real(RP), intent(inout) :: varTmp(<%=ind_ary_all%>,var_num)
+    real(RP), intent(in) :: tend_ex(<%=ind_ary_all%>,var_num,tend_buf_size)
+    real(RP), intent(in) :: tend_im(<%=ind_ary_all%>,var_num,tend_buf_size)
+    integer, intent(in) :: varID, nowstage, nstage, tintbuf_ind
+    real(RP), intent(in) :: coef_b_ex_dt, coef_b_im_dt
+    real(RP), intent(in) :: coef_a_ex_dt(nstage), coef_a_im_dt(nstage)
+    integer, intent(in) :: <%=ind_arg%>
+
+    integer :: <%=ind_ary%>
+    integer :: s
+    real(RP) :: q_
+    !----------------------------------------
+
+% omp_do = (d > 2) ? "!$omp do collapse(#{d-1})" : "!$omp do"
+% do_begin = (1..d).map{|i| "      do #{ind_name[d-i]}=#{ind_range_list[d-i]}"}.join("\n")
+% do_end = (1..d).map{|i| "      end do"}.join("\n")
+% vt_upd = "coef_b_ex_dt * tend_ex(#{ind_ary},varID,tintbuf_ind) + coef_b_im_dt * tend_im(#{ind_ary},varID,tintbuf_ind)"
+% vt_upd_p = "( coef_b_im_dt * tend_im(#{ind_ary},varID,tintbuf_ind) + coef_b_ex_dt * tend_ex(#{ind_ary},varID,tintbuf_ind) )"
+% a_term = lambda{|k| "( coef_a_im_dt(#{k}) * tend_im(#{ind_ary},varID,#{k}) + coef_a_ex_dt(#{k}) * tend_ex(#{ind_ary},varID,#{k}) )"}
+    if ( nowstage == nstage ) then
+      <%=omp_do%>
+<%=do_begin%>
+        q(<%=ind_ary%>) = varTmp(<%=ind_ary%>,varID) + <%=vt_upd%>
+<%=do_end%>
+      !$omp end do nowait
+      return
+    end if
+
+    if ( nowstage == 1 ) then
+      <%=omp_do%>
+<%=do_begin%>
+        varTmp(<%=ind_ary%>,varID) = var0(<%=ind_ary%>,varID) + <%=vt_upd_p%>
+        q(<%=ind_ary%>) = var0(<%=ind_ary%>,varID) + <%=a_term.call(1)%>
+<%=do_end%>
+      !$omp end do nowait
+    else if ( nowstage == 2 ) then
+      <%=omp_do%>
+<%=do_begin%>
+        varTmp(<%=ind_ary%>,varID) = varTmp(<%=ind_ary%>,varID) + <%=vt_upd_p%>
+        q_ = var0(<%=ind_ary%>,varID) + <%=a_term.call(1)%>
+        q(<%=ind_ary%>) = q_ + <%=a_term.call(2)%>
+<%=do_end%>
+      !$omp end do nowait
+    else if ( nowstage == 3 ) then
+      <%=omp_do%>
+<%=do_begin%>
+        varTmp(<%=ind_ary%>,varID) = varTmp(<%=ind_ary%>,varID) + <%=vt_upd_p%>
+        q_ = var0(<%=ind_ary%>,varID) + <%=a_term.call(1)%>
+        q_ = q_ + <%=a_term.call(2)%>
+        q(<%=ind_ary%>) = q_ + <%=a_term.call(3)%>
+<%=do_end%>
+      !$omp end do nowait
+    else
+      <%=omp_do%>
+<%=do_begin%>
+        varTmp(<%=ind_ary%>,varID) = varTmp(<%=ind_ary%>,varID) + <%=vt_upd_p%>
+        q_ = var0(<%=ind_ary%>,varID)
+        do s=1, nowstage
+          q_ = q_ + ( coef_a_im_dt(s) * tend_im(<%=ind_ary%>,varID,s) + coef_a_ex_dt(s) * tend_ex(<%=ind_ary%>,varID,s) )
+        end do
+        q(<%=ind_ary%>) = q_
+<%=do_end%>
+      !$omp end do nowait
+    end if
+
+    return
+  end subroutine rk_advance_general<%=d%>D_imex_var
+
 !> Advance tracer variable data at the current stage with explicit RK part (low-storage case)
 !!
 !! @param nowstage Current stage
@@ -1223,6 +1373,31 @@ contains
       coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
       coef_b_im_dt = this%coef_b_im(nowstage) * this%dt
 
+      ! At the first stage, varTmp starts from var0 (q at the time level n)
+      ! (NOEVAL keeps the parentheses: the same order as the compiler chooses for the loop below)
+      if ( nowstage == 1 ) then
+% if (d > 2) then
+      !$omp do collapse(<%=(d-1)%>)
+% else
+      !$omp do
+% end
+% if (d >= 2) then
+      !$acc loop collapse(<%=(d)%>)
+% else
+      !$acc loop
+% end
+!OCL NOEVAL
+% for i in 1..d
+      do <%=ind_name[d-i]%>=<%=ind_range_list[d-i]%>
+% end  
+        q(<%=ind_ary%>) = var0_<%=d%>d(<%=ind_ary%>,varID)
+        varTmp_<%=d%>d(<%=ind_ary%>,varID) =  var0_<%=d%>d(<%=ind_ary%>,varID)     &
+              + ( coef_b_im_dt * tend_buf<%=d%>D_im(<%=ind_ary%>,varID,tintbuf_ind)  & 
+                + coef_b_ex_dt * tend_buf<%=d%>D_ex(<%=ind_ary%>,varID,tintbuf_ind) )
+% for i in 1..d
+      end do
+% end
+      else
 % if (d > 2) then
       !$omp do collapse(<%=(d-1)%>)
 % else
@@ -1243,6 +1418,7 @@ contains
 % for i in 1..d
       end do
 % end
+      end if
     else
       coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
 
@@ -1581,6 +1757,7 @@ contains
     integer :: <%=ind_ary%>
     integer :: tintbuf_ind
     real(RP) :: coef_a_im_dt
+    logical :: save_var0
     !----------------------------------------    
 
     if (.not. this%imex_flag ) return
@@ -1588,50 +1765,55 @@ contains
     tintbuf_ind = this%tend_buf_indmap(nowstage)   
     coef_a_im_dt = this%dt * this%coef_a_im(nowstage,nowstage)
 
-    !$omp parallel
-    !$acc parallel present( q, var0_<%=d%>D, varTmp_<%=d%>D, tend_buf<%=d%>D_im )
-
+    ! At the first stage, var0 is saved unless it has been stored by StoreVar0 in this step.
+    ! (varTmp is initialized in the advance at the first stage: varTmp = var0 + ...)
+    save_var0 = .false.
     if ( nowstage == 1 ) then
+      save_var0 = .not. this%var0_stored(varID)
+      this%var0_stored(varID) = .false.
+    end if
+
+    if ( save_var0 ) then
 % if (d > 2) then
-      !$omp do collapse(<%=(d-1)%>)
+      !$omp parallel do collapse(<%=(d-1)%>)
 % else
-      !$omp do
+      !$omp parallel do
 % end
 % if (d >= 2) then
-      !$acc loop collapse(<%=(d)%>)
+      !$acc parallel loop collapse(<%=(d)%>) present( q, var0_<%=d%>D )
 % else
-      !$acc loop
+      !$acc parallel loop present( q, var0_<%=d%>D )
 % end
 % for i in 1..d
       do <%=ind_name[d-i]%>=<%=ind_range_list[d-i]%>
 % end      
         var0_<%=d%>D(<%=ind_ary%>,varID) = q(<%=ind_ary%>)
-        varTmp_<%=d%>D(<%=ind_ary%>,varID) = q(<%=ind_ary%>)
 % for i in 1..d
       end do
 % end
     end if
-            
+
+    ! q is not changed if the diagonal coefficient is zero (e.g., the first stage of ARK schemes)
+    if ( coef_a_im_dt /= 0.0_RP ) then
 % if (d > 2) then
-    !$omp do collapse(<%=(d-1)%>)
+      !$omp parallel do collapse(<%=(d-1)%>)
 % else
-    !$omp do
+      !$omp parallel do
 % end
 % if (d >= 2) then
-    !$acc loop collapse(<%=(d)%>)
+      !$acc parallel loop collapse(<%=(d)%>) present( q, tend_buf<%=d%>D_im )
 % else
-    !$acc loop
+      !$acc parallel loop present( q, tend_buf<%=d%>D_im )
 % end
 % for i in 1..d
-    do <%=ind_name[d-i]%>=<%=ind_range_list[d-i]%>
+      do <%=ind_name[d-i]%>=<%=ind_range_list[d-i]%>
 % end      
-      q(<%=ind_ary%>) = q(<%=ind_ary%>)                                                                              &
-            + coef_a_im_dt * tend_buf<%=d%>D_im(<%=ind_ary%>,varID,tintbuf_ind)  
+        q(<%=ind_ary%>) = q(<%=ind_ary%>)                                                                              &
+              + coef_a_im_dt * tend_buf<%=d%>D_im(<%=ind_ary%>,varID,tintbuf_ind)  
 % for i in 1..d
-    end do
+      end do
 % end
-    !$acc end parallel
-    !$omp end parallel
+    end if
 
     return
   end subroutine rk_storeimpl_general<%=d%>D
