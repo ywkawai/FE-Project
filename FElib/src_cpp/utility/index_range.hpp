@@ -44,7 +44,7 @@ constexpr std::size_t kOmpMinPoints = 10000;
 template <typename F>
 void ForEachIndex(const BoxRange<1>& box, F&& f)
 {
-    const std::size_t n0 = box.hi[0] - box.lo[0];
+    [[maybe_unused]] const std::size_t n0 = box.hi[0] - box.lo[0];
 
 #pragma omp parallel for if (n0 >= kOmpMinPoints)
     for (std::size_t i0 = box.lo[0]; i0 < box.hi[0]; ++i0) {
@@ -55,8 +55,8 @@ void ForEachIndex(const BoxRange<1>& box, F&& f)
 template <typename F>
 void ForEachIndex(const BoxRange<2>& box, F&& f)
 {
-    const std::size_t n0 = box.hi[0] - box.lo[0];
-    const std::size_t n1 = box.hi[1] - box.lo[1];
+    [[maybe_unused]] const std::size_t n0 = box.hi[0] - box.lo[0];
+    [[maybe_unused]] const std::size_t n1 = box.hi[1] - box.lo[1];
 
 #pragma omp parallel for if (n0 * n1 >= kOmpMinPoints)
     for (std::size_t i0 = box.lo[0]; i0 < box.hi[0]; ++i0) {
@@ -69,9 +69,9 @@ void ForEachIndex(const BoxRange<2>& box, F&& f)
 template <typename F>
 void ForEachIndex(const BoxRange<3>& box, F&& f)
 {
-    const std::size_t n0 = box.hi[0] - box.lo[0];
-    const std::size_t n1 = box.hi[1] - box.lo[1];
-    const std::size_t n2 = box.hi[2] - box.lo[2];
+    [[maybe_unused]] const std::size_t n0 = box.hi[0] - box.lo[0];
+    [[maybe_unused]] const std::size_t n1 = box.hi[1] - box.lo[1];
+    [[maybe_unused]] const std::size_t n2 = box.hi[2] - box.lo[2];
 
 #pragma omp parallel for collapse(2) if (n0 * n1 * n2 >= kOmpMinPoints)
     for (std::size_t i0 = box.lo[0]; i0 < box.hi[0]; ++i0) {
