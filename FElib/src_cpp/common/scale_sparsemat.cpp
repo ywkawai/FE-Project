@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "scale_const.hpp"
 #include "utility/parallel_for.hpp"
 
 namespace FElib {
@@ -46,8 +47,11 @@ void RequireEll(const SparseMat& A, const char* funcName)
 
 }  // namespace
 
-void SparseMat::Init(DenseView mat, Real eps, StorageFormat format)
+double DefaultSparseMatEps() { return 500.0 * Const().EPS; }
+
+void SparseMat::Init(DenseView mat, std::optional<Real> eps_opt, StorageFormat format)
 {
+    const Real eps = eps_opt.value_or(DefaultSparseMatEps());
     if (mat.extent(0) == 0 || mat.extent(1) == 0) {
         throw std::invalid_argument("SparseMat::Init: mat must be non-empty");
     }

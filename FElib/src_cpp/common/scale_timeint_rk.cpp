@@ -1,11 +1,11 @@
 #include "scale_timeint_rk.hpp"
 
 #include <cmath>
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <tuple>
 
+#include "scale_const.hpp"
 #include "scale_timeint_rk_butcher_tab.hpp"
 #include "utility/parallel_for.hpp"
 
@@ -20,11 +20,6 @@ using utility::Queue;
 using utility::View;
 
 namespace {
-
-// Threshold for skipping the update of varTmp in low-storage schemes.
-// The Fortran source uses scale_const's CONST_EPS, which SCALE sets to
-// epsilon(0.0_RP) (CONST_setup); see common/PORTING_STATUS.md §2-5.
-constexpr double kEps = std::numeric_limits<double>::epsilon();
 
 template <typename T, std::size_t N>
 View<T, static_cast<int>(N), DeviceSpace> MakeDeviceView(T* p, const std::array<std::size_t, N>& n)
@@ -188,7 +183,10 @@ void TimeIntRK<Rank>::BuildStagePlan()
             const Real one_minus_sig_ss = 1.0 - sig_ss;
             const Real gam_ss = dt_ * gam(s + 1, s);
             const Real gam_Ns = dt_ * gam(S, s);
-            const bool do_tmp = std::abs(sig_Ns) > kEps || std::abs(gam_Ns) > kEps;
+            // As in Fortran (EPS => CONST_EPS): skip the update of varTmp
+            // when both coefficients are negligible.
+            const Real eps = Const().EPS;
+            const bool do_tmp = std::abs(sig_Ns) > eps || std::abs(gam_Ns) > eps;
             p.c[0] = one_minus_sig_ss;
             p.c[1] = sig_ss;
             p.c[2] = gam_ss;

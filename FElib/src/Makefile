@@ -55,6 +55,7 @@ OBJS_NAME_COMMON = \
 	scale_cubedsphere_coord_cnv.o   \
 	scale_coriolis_param.o          \
 	scale_unittest_assert.o         \
+	scale_cbind_scalelib.o          \
 	scale_unittest_util.o
 
 OBJS_NAME_ELEMENT = \

@@ -49,6 +49,11 @@ CXX  = mpicxx
 CXXFLAGS_FAST  = -O3 -m64 -std=c++17
 CXXFLAGS_DEBUG = -O0 -m64 -std=c++17 -g -Wall -Wextra
 
+# For linking a C++ main program with the Fortran driver ($(LD)): the C++
+# runtime, and no Fortran main (gfortran needs no option for this)
+CXX_RUNTIME_LIBS = -lstdc++
+LDFLAGS_CXXMAIN  =
+
 
 
 ##### Special setting

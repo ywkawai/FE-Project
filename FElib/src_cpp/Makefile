@@ -21,7 +21,9 @@ OBJS_NAME_COMMON = \
 	scale_polynomial.o  \
 	scale_linalgebra.o  \
 	scale_timeint_rk_butcher_tab.o \
-	scale_timeint_rk.o
+	scale_timeint_rk.o  \
+	scale_const.o       \
+	scale_cbind_scalelib.o
 
 OBJS_NAME_ELEMENT = \
 	scale_element_base.o \
@@ -33,6 +35,11 @@ OBJS_NAME = \
 
 # Unit tests of the C++ library (FElib/test/*/*_cpp), run by `make test`
 CPP_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(SCALEFELIBDIR)/test/*/*_cpp/Makefile)))
+
+# Tests of the C binding to the SCALE library (FElib/test/*/*_cbind), run by
+# `make test_cbind`. They also need FElib (Fortran, libScaleFECore) and the
+# SCALE library built, so `make test` does not run them.
+CBIND_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(SCALEFELIBDIR)/test/*/*_cbind/Makefile)))
 
 #------------------------------------------
 OBJS = $(patsubst %, $(BUILD_DIR)/%, $(OBJS_NAME))
@@ -73,8 +80,20 @@ test:
 	if [ -n "$$failed" ]; then echo "C++ unit tests FAILED:$$failed"; exit 1; \
 	else echo "All C++ unit tests passed ($(words $(CPP_TEST_DIRS)) tests)."; fi
 
+test_cbind:
+	$(MAKE) build
+	$(MAKE) install
+	@failed=""; \
+	for d in $(CBIND_TEST_DIRS); do \
+	  echo; echo "### $$(basename $$d)"; \
+	  $(MAKE) -C $$d build run || failed="$$failed $$(basename $$d)"; \
+	done; \
+	echo; \
+	if [ -n "$$failed" ]; then echo "C binding tests FAILED:$$failed"; exit 1; \
+	else echo "All C binding tests passed ($(words $(CBIND_TEST_DIRS)) tests)."; fi
+
 test_clean:
-	@for d in $(CPP_TEST_DIRS); do $(MAKE) -C $$d distclean; done
+	@for d in $(CPP_TEST_DIRS) $(CBIND_TEST_DIRS); do $(MAKE) -C $$d distclean; done
 
 clean:
 	rm -rf $(BUILD_DIR)
@@ -92,6 +111,6 @@ allclean: distclean
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -o $@ -c $<
 
-.PHONY : all build install test test_clean clean distclean allclean
+.PHONY : all build install test test_cbind test_clean clean distclean allclean
 
 -include $(DEPS)

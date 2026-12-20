@@ -26,7 +26,6 @@
 
 #include <cstddef>
 #include <iosfwd>
-#include <limits>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -54,9 +53,10 @@ StorageFormat ParseStorageFormat(std::string_view name);
 //! Convert a StorageFormat to its canonical name ("CSR"/"ELL").
 std::string_view ToString(StorageFormat format);
 
-//! Provisional default threshold for treating a dense matrix entry as zero.
-//! The Fortran version (FElib/src/common/scale_sparsemat.F90) defaults to `CONST_EPS * 500`, where CONST_EPS is `epsilon(0.0_RP)` set at run time by scale_const (scalelib/src/common/scale_const.F90).
-inline constexpr double kProvisionalDefaultEps = 500.0 * std::numeric_limits<double>::epsilon();
+//! Default threshold for treating a dense matrix entry as zero: 500 * Const().EPS
+//! at the time of the call, as `CONST_EPS * 500` in the Fortran version
+//! (FElib/src/common/scale_sparsemat.F90). See common/scale_const.hpp.
+double DefaultSparseMatEps();
 
 //! Read-only view of an ELL matrix in memory space MemSpace. Trivially
 //! copyable: capture it by value ([=]) in kernel lambdas. Obtain it from
@@ -117,10 +117,11 @@ public:
     //! @param mat    dense input (column-major); must have mat.extent(0) > 0 and mat.extent(1) > 0.
     //! @param eps    threshold for treating an entry as zero: CSR stores
     //!               abs(v) > eps, ELL stores abs(v) >= eps (as in Fortran).
+    //!               Default: DefaultSparseMatEps().
     //! @param format CSR (default) or ELL.
     //! @throws std::invalid_argument if mat is empty or eps < 0.
     void Init(DenseView mat,
-              Real eps = kProvisionalDefaultEps,
+              std::optional<Real> eps = std::nullopt,
               StorageFormat format = StorageFormat::CSR);
 
     //! Print shape and dense-reconstructed contents to `os` (debug aid).
