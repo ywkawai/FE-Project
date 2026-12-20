@@ -36,6 +36,7 @@ using FElib::common::polynomial::GenGaussLegendrePtIntWeight;
 using FElib::common::polynomial::GenLegendrePoly;
 using FElib::element::LineElement;
 using FElib::utility::ArrayView;
+using FElib::utility::HostView;  // results of FElib::common::polynomial (column-major)
 using namespace FElib::test;
 
 namespace {
@@ -63,9 +64,9 @@ double LagrangeBasisAt(const std::vector<double>& nodes, std::size_t i, double x
 std::vector<double> CostaDonGllDiffMatrix(const std::vector<double>& nodes, int order)
 {
     const std::size_t n = nodes.size();
-    ArrayView<const double, 1> nodes_view(nodes.data(), n);
+    HostView<const double, 1> nodes_view(nodes.data(), n);
     const std::vector<double> P = GenLegendrePoly(order, nodes_view);
-    ArrayView<const double, 2> Pview(P.data(), n, static_cast<std::size_t>(order) + 1);
+    HostView<const double, 2> Pview(P.data(), n, static_cast<std::size_t>(order) + 1);
 
     std::vector<double> D(n * n, 0.0);
     for (std::size_t i = 0; i < n; ++i) {

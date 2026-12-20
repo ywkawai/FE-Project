@@ -10,6 +10,7 @@ namespace FElib {
 namespace element {
 
 using utility::ArrayView;
+using utility::HostView;  // results of common::polynomial (column-major)
 
 void LineElement::Init(int elem_order, bool lumped_mass_mat_flag)
 {
@@ -34,18 +35,18 @@ void LineElement::ConstructElement()
     const auto np = static_cast<std::size_t>(Np_);
 
     const std::vector<Real> lgl_pts = GenGaussLobattoPt(PolyOrder_);
-    ArrayView<const Real, 1> lgl_pts_view(lgl_pts.data(), np);
+    HostView<const Real, 1> lgl_pts_view(lgl_pts.data(), np);
 
     // P1D_ori(i, l) = value of the degree-l Legendre polynomial at lgl_pts[i].
     const std::vector<Real> P1D_ori = GenLegendrePoly(PolyOrder_, lgl_pts_view);
-    ArrayView<const Real, 2> P1D_view(P1D_ori.data(), np, np);
+    HostView<const Real, 2> P1D_view(P1D_ori.data(), np, np);
 
     // DLagr1D(k, n) = derivative of the k-th Lagrange basis function at lgl_pts[n].
     // scale_element_line.F90 also computes polynomial_genDLegendrePoly(...) into a
     // local (DP1D_ori) that is never subsequently read -- that dead computation is
     // not reproduced here.
     const std::vector<Real> DLagr1D = GenDLagrangePoly_lglpt(PolyOrder_, lgl_pts_view);
-    ArrayView<const Real, 2> DLagr1D_view(DLagr1D.data(), np, np);
+    HostView<const Real, 2> DLagr1D_view(DLagr1D.data(), np, np);
 
     // Fmask(:, 0) = the single boundary node on the left face (node 0);
     // Fmask(:, 1) = the single boundary node on the right face (node Np-1).
@@ -116,10 +117,10 @@ LineElement::IntrpResult LineElement::GenIntGaussLegendreIntrpMat(int interp_pol
     const auto n_intrp = static_cast<std::size_t>(interp_poly_order);
     const auto np = static_cast<std::size_t>(Np_);
 
-    ArrayView<const Real, 1> pts_view(result.points.data(), n_intrp);
+    HostView<const Real, 1> pts_view(result.points.data(), n_intrp);
     // P_int1D_ori(p1_, p1) = value of the degree-p1 Legendre polynomial at result.points[p1_].
     const std::vector<Real> P_int1D_ori = GenLegendrePoly(PolyOrder_, pts_view);
-    ArrayView<const Real, 2> P_int1D_view(P_int1D_ori.data(), n_intrp, np);
+    HostView<const Real, 2> P_int1D_view(P_int1D_ori.data(), n_intrp, np);
 
     std::vector<Real> Vint_buf(n_intrp * np);
     ArrayView<Real, 2> Vint(Vint_buf.data(), n_intrp, np);

@@ -1,5 +1,6 @@
 #include "scale_polynomial.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -41,7 +42,7 @@ void RequireExtent2(const char* funcName, const View& v, std::size_t n0, std::si
 }
 
 //! Golub-Welsch quadrature points: the N+1 eigenvalues of the Jacobi matrix for parameters (alpha, beta). 
-void GenJacobiGaussQuadraturePts(int alpha, int beta, int N, ArrayView<double, 1> x)
+void GenJacobiGaussQuadraturePts(int alpha, int beta, int N, HostView<double, 1> x)
 {
     if (N < 0) {
         throw std::invalid_argument("GenJacobiGaussQuadraturePts: N must be non-negative");
@@ -100,7 +101,7 @@ void GenJacobiGaussQuadraturePts(int alpha, int beta, int N, ArrayView<double, 1
 // Legendre polynomials
 // ---------------------------------------------------------------------------
 
-void GenLegendrePoly(int order, ArrayView<const double, 1> x, ArrayView<double, 2> P)
+void GenLegendrePoly(int order, HostView<const double, 1> x, HostView<double, 2> P)
 {
     RequireOrderAtLeast(order, 0, "GenLegendrePoly");
     const std::size_t nx = x.extent(0);
@@ -119,18 +120,18 @@ void GenLegendrePoly(int order, ArrayView<const double, 1> x, ArrayView<double, 
     }
 }
 
-std::vector<double> GenLegendrePoly(int order, ArrayView<const double, 1> x)
+std::vector<double> GenLegendrePoly(int order, HostView<const double, 1> x)
 {
     RequireOrderAtLeast(order, 0, "GenLegendrePoly");
     const std::size_t nx = x.extent(0);
     const auto ncol = static_cast<std::size_t>(order) + 1;
     std::vector<double> buf(nx * ncol);
-    GenLegendrePoly(order, x, ArrayView<double, 2>(buf.data(), nx, ncol));
+    GenLegendrePoly(order, x, HostView<double, 2>(buf.data(), nx, ncol));
     return buf;
 }
 
-void GenDLegendrePoly(int order, ArrayView<const double, 1> x, ArrayView<const double, 2> P,
-                       ArrayView<double, 2> gradP)
+void GenDLegendrePoly(int order, HostView<const double, 1> x, HostView<const double, 2> P,
+                      HostView<double, 2> gradP)
 {
     RequireOrderAtLeast(order, 0, "GenDLegendrePoly");
     const std::size_t nx = x.extent(0);
@@ -151,13 +152,13 @@ void GenDLegendrePoly(int order, ArrayView<const double, 1> x, ArrayView<const d
     }
 }
 
-std::vector<double> GenDLegendrePoly(int order, ArrayView<const double, 1> x, ArrayView<const double, 2> P)
+std::vector<double> GenDLegendrePoly(int order, HostView<const double, 1> x, HostView<const double, 2> P)
 {
     RequireOrderAtLeast(order, 0, "GenDLegendrePoly");
     const std::size_t nx = x.extent(0);
     const auto ncol = static_cast<std::size_t>(order) + 1;
     std::vector<double> buf(nx * ncol);
-    GenDLegendrePoly(order, x, P, ArrayView<double, 2>(buf.data(), nx, ncol));
+    GenDLegendrePoly(order, x, P, HostView<double, 2>(buf.data(), nx, ncol));
     return buf;
 }
 
@@ -165,7 +166,7 @@ std::vector<double> GenDLegendrePoly(int order, ArrayView<const double, 1> x, Ar
 // Gauss-Lobatto-Legendre (GLL) points and weights
 // ---------------------------------------------------------------------------
 
-void GenGaussLobattoPt(int order, ArrayView<double, 1> pts)
+void GenGaussLobattoPt(int order, HostView<double, 1> pts)
 {
     RequireOrderAtLeast(order, 1, "GenGaussLobattoPt");
     RequireExtent1("GenGaussLobattoPt", pts, static_cast<std::size_t>(order) + 1);
@@ -174,7 +175,7 @@ void GenGaussLobattoPt(int order, ArrayView<double, 1> pts)
     pts(static_cast<std::size_t>(order)) = 1.0;
     if (order == 1) return;
 
-    ArrayView<double, 1> interior(pts.data() + 1, static_cast<std::size_t>(order - 1));
+    HostView<double, 1> interior(pts.data() + 1, static_cast<std::size_t>(order - 1));
     GenJacobiGaussQuadraturePts(1, 1, order - 2, interior);
 }
 
@@ -182,19 +183,19 @@ std::vector<double> GenGaussLobattoPt(int order)
 {
     RequireOrderAtLeast(order, 1, "GenGaussLobattoPt");
     std::vector<double> buf(static_cast<std::size_t>(order) + 1);
-    GenGaussLobattoPt(order, ArrayView<double, 1>(buf.data(), buf.size()));
+    GenGaussLobattoPt(order, HostView<double, 1>(buf.data(), buf.size()));
     return buf;
 }
 
-void GenGaussLobattoPtIntWeight(int order, ArrayView<double, 1> weights)
+void GenGaussLobattoPtIntWeight(int order, HostView<double, 1> weights)
 {
     RequireOrderAtLeast(order, 1, "GenGaussLobattoPtIntWeight");
     const auto npts = static_cast<std::size_t>(order) + 1;
     RequireExtent1("GenGaussLobattoPtIntWeight", weights, npts);
 
     const std::vector<double> lglPts = GenGaussLobattoPt(order);
-    const std::vector<double> P = GenLegendrePoly(order, ArrayView<const double, 1>(lglPts.data(), npts));
-    const ArrayView<const double, 2> Pview(P.data(), npts, npts);
+    const std::vector<double> P = GenLegendrePoly(order, HostView<const double, 1>(lglPts.data(), npts));
+    const HostView<const double, 2> Pview(P.data(), npts, npts);
 
     const double denomCoeff = static_cast<double>(order * (order + 1));
     for (std::size_t i = 0; i < npts; ++i) {
@@ -207,7 +208,7 @@ std::vector<double> GenGaussLobattoPtIntWeight(int order)
 {
     RequireOrderAtLeast(order, 1, "GenGaussLobattoPtIntWeight");
     std::vector<double> buf(static_cast<std::size_t>(order) + 1);
-    GenGaussLobattoPtIntWeight(order, ArrayView<double, 1>(buf.data(), buf.size()));
+    GenGaussLobattoPtIntWeight(order, HostView<double, 1>(buf.data(), buf.size()));
     return buf;
 }
 
@@ -215,7 +216,7 @@ std::vector<double> GenGaussLobattoPtIntWeight(int order)
 // Gauss-Legendre (GL) points and weights
 // ---------------------------------------------------------------------------
 
-void GenGaussLegendrePt(int order, ArrayView<double, 1> pts)
+void GenGaussLegendrePt(int order, HostView<double, 1> pts)
 {
     RequireOrderAtLeast(order, 1, "GenGaussLegendrePt");
     RequireExtent1("GenGaussLegendrePt", pts, static_cast<std::size_t>(order));
@@ -227,22 +228,22 @@ std::vector<double> GenGaussLegendrePt(int order)
 {
     RequireOrderAtLeast(order, 1, "GenGaussLegendrePt");
     std::vector<double> buf(static_cast<std::size_t>(order));
-    GenGaussLegendrePt(order, ArrayView<double, 1>(buf.data(), buf.size()));
+    GenGaussLegendrePt(order, HostView<double, 1>(buf.data(), buf.size()));
     return buf;
 }
 
-void GenGaussLegendrePtIntWeight(int order, ArrayView<double, 1> weights)
+void GenGaussLegendrePtIntWeight(int order, HostView<double, 1> weights)
 {
     RequireOrderAtLeast(order, 1, "GenGaussLegendrePtIntWeight");
     const auto npts = static_cast<std::size_t>(order);
     RequireExtent1("GenGaussLegendrePtIntWeight", weights, npts);
 
     const std::vector<double> glPts = GenGaussLegendrePt(order);
-    ArrayView<const double, 1> glPtsView(glPts.data(), npts);
+    HostView<const double, 1> glPtsView(glPts.data(), npts);
     const std::vector<double> P = GenLegendrePoly(order, glPtsView);
-    ArrayView<const double, 2> Pview(P.data(), npts, static_cast<std::size_t>(order) + 1);
+    HostView<const double, 2> Pview(P.data(), npts, static_cast<std::size_t>(order) + 1);
     const std::vector<double> dP = GenDLegendrePoly(order, glPtsView, Pview);
-    ArrayView<const double, 2> dPview(dP.data(), npts, static_cast<std::size_t>(order) + 1);
+    HostView<const double, 2> dPview(dP.data(), npts, static_cast<std::size_t>(order) + 1);
 
     for (std::size_t i = 0; i < npts; ++i) {
         const double xi = glPtsView(i);
@@ -255,7 +256,7 @@ std::vector<double> GenGaussLegendrePtIntWeight(int order)
 {
     RequireOrderAtLeast(order, 1, "GenGaussLegendrePtIntWeight");
     std::vector<double> buf(static_cast<std::size_t>(order));
-    GenGaussLegendrePtIntWeight(order, ArrayView<double, 1>(buf.data(), buf.size()));
+    GenGaussLegendrePtIntWeight(order, HostView<double, 1>(buf.data(), buf.size()));
     return buf;
 }
 
@@ -263,8 +264,8 @@ std::vector<double> GenGaussLegendrePtIntWeight(int order)
 // Lagrange basis functions on GLL points
 // ---------------------------------------------------------------------------
 
-void GenLagrangePoly(int order, ArrayView<const double, 1> xLgl, ArrayView<const double, 1> x,
-                      ArrayView<double, 2> L)
+void GenLagrangePoly(int order, HostView<const double, 1> xLgl, HostView<const double, 1> x,
+                     HostView<double, 2> L)
 {
     // order >= 1 is required: the formula below divides by order*(order+1),
     // which is identically 0 for order == 0.
@@ -275,12 +276,12 @@ void GenLagrangePoly(int order, ArrayView<const double, 1> xLgl, ArrayView<const
     RequireExtent2("GenLagrangePoly", L, nx, ncol);
 
     const std::vector<double> pLgl = GenLegendrePoly(order, xLgl);
-    ArrayView<const double, 2> pLglView(pLgl.data(), ncol, ncol);
+    HostView<const double, 2> pLglView(pLgl.data(), ncol, ncol);
 
     const std::vector<double> p = GenLegendrePoly(order, x);
-    ArrayView<const double, 2> pView(p.data(), nx, ncol);
+    HostView<const double, 2> pView(p.data(), nx, ncol);
     const std::vector<double> pr = GenDLegendrePoly(order, x, pView);
-    ArrayView<const double, 2> prView(pr.data(), nx, ncol);
+    HostView<const double, 2> prView(pr.data(), nx, ncol);
 
     const double denomCoeff = static_cast<double>(order) * static_cast<double>(order + 1);
 
@@ -296,18 +297,18 @@ void GenLagrangePoly(int order, ArrayView<const double, 1> xLgl, ArrayView<const
     }
 }
 
-std::vector<double> GenLagrangePoly(int order, ArrayView<const double, 1> xLgl,
-                                     ArrayView<const double, 1> x)
+std::vector<double> GenLagrangePoly(int order, HostView<const double, 1> xLgl,
+                                    HostView<const double, 1> x)
 {
     RequireOrderAtLeast(order, 1, "GenLagrangePoly");
     const std::size_t nx = x.extent(0);
     const auto ncol = static_cast<std::size_t>(order) + 1;
     std::vector<double> buf(nx * ncol);
-    GenLagrangePoly(order, xLgl, x, ArrayView<double, 2>(buf.data(), nx, ncol));
+    GenLagrangePoly(order, xLgl, x, HostView<double, 2>(buf.data(), nx, ncol));
     return buf;
 }
 
-void GenDLagrangePoly_lglpt(int order, ArrayView<const double, 1> xLgl, ArrayView<double, 2> Lr)
+void GenDLagrangePoly_lglpt(int order, HostView<const double, 1> xLgl, HostView<double, 2> Lr)
 {
     RequireOrderAtLeast(order, 0, "GenDLagrangePoly_lglpt");
     const auto ncol = static_cast<std::size_t>(order) + 1;
@@ -315,7 +316,7 @@ void GenDLagrangePoly_lglpt(int order, ArrayView<const double, 1> xLgl, ArrayVie
     RequireExtent2("GenDLagrangePoly_lglpt", Lr, ncol, ncol);
 
     const std::vector<double> p = GenLegendrePoly(order, xLgl);
-    ArrayView<const double, 2> pView(p.data(), ncol, ncol);
+    HostView<const double, 2> pView(p.data(), ncol, ncol);
     const auto lastCol = static_cast<std::size_t>(order);
 
     for (std::size_t n = 0; n < ncol; ++n) {
@@ -338,12 +339,12 @@ void GenDLagrangePoly_lglpt(int order, ArrayView<const double, 1> xLgl, ArrayVie
     }
 }
 
-std::vector<double> GenDLagrangePoly_lglpt(int order, ArrayView<const double, 1> xLgl)
+std::vector<double> GenDLagrangePoly_lglpt(int order, HostView<const double, 1> xLgl)
 {
     RequireOrderAtLeast(order, 0, "GenDLagrangePoly_lglpt");
     const auto ncol = static_cast<std::size_t>(order) + 1;
     std::vector<double> buf(ncol * ncol);
-    GenDLagrangePoly_lglpt(order, xLgl, ArrayView<double, 2>(buf.data(), ncol, ncol));
+    GenDLagrangePoly_lglpt(order, xLgl, HostView<double, 2>(buf.data(), ncol, ncol));
     return buf;
 }
 

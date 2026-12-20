@@ -16,7 +16,7 @@ using FElib::common::polynomial::GenGaussLobattoPt;
 using FElib::common::polynomial::GenGaussLobattoPtIntWeight;
 using FElib::common::polynomial::GenLagrangePoly;
 using FElib::common::polynomial::GenLegendrePoly;
-using FElib::utility::ArrayView;
+using FElib::utility::HostView;
 using namespace FElib::test;
 
 namespace {
@@ -99,10 +99,10 @@ void TestLegendreSanity()
 
     const int order = 6;
     std::vector<double> x = {-1.0, -0.5, 0.0, 0.3, 0.7, 1.0};
-    ArrayView<const double, 1> xView(x.data(), x.size());
+    HostView<const double, 1> xView(x.data(), x.size());
 
     const std::vector<double> P = GenLegendrePoly(order, xView);
-    ArrayView<const double, 2> Pview(P.data(), x.size(), static_cast<std::size_t>(order) + 1);
+    HostView<const double, 2> Pview(P.data(), x.size(), static_cast<std::size_t>(order) + 1);
 
     bool p0IsOne = true, p1IsX = true;
     for (std::size_t i = 0; i < x.size(); ++i) {
@@ -114,8 +114,8 @@ void TestLegendreSanity()
 
     // Endpoint identities: P_n(1) == 1, P_n(-1) == (-1)^n, for all n.
     std::vector<double> endpoints = {-1.0, 1.0};
-    const std::vector<double> Pend = GenLegendrePoly(order, ArrayView<const double, 1>(endpoints.data(), 2));
-    ArrayView<const double, 2> Pendview(Pend.data(), 2, static_cast<std::size_t>(order) + 1);
+    const std::vector<double> Pend = GenLegendrePoly(order, HostView<const double, 1>(endpoints.data(), 2));
+    HostView<const double, 2> Pendview(Pend.data(), 2, static_cast<std::size_t>(order) + 1);
     bool endpointsOk = true;
     for (int n = 0; n <= order; ++n) {
         const double expectedAtMinus1 = (n % 2 == 0) ? 1.0 : -1.0;
@@ -134,10 +134,10 @@ void TestLagrangeKroneckerDelta()
 
     for (int order = 1; order <= 6; ++order) {
         const std::vector<double> xLgl = GenGaussLobattoPt(order);
-        ArrayView<const double, 1> xLglView(xLgl.data(), xLgl.size());
+        HostView<const double, 1> xLglView(xLgl.data(), xLgl.size());
 
         const std::vector<double> L = GenLagrangePoly(order, xLglView, xLglView);
-        ArrayView<const double, 2> Lview(L.data(), xLgl.size(), xLgl.size());
+        HostView<const double, 2> Lview(L.data(), xLgl.size(), xLgl.size());
 
         bool ok = true;
         for (std::size_t n = 0; n < xLgl.size(); ++n) {
@@ -158,9 +158,9 @@ void TestDifferentiationMatrixIdentities()
 
     for (int order = 1; order <= 6; ++order) {
         const std::vector<double> xLgl = GenGaussLobattoPt(order);
-        ArrayView<const double, 1> xLglView(xLgl.data(), xLgl.size());
+        HostView<const double, 1> xLglView(xLgl.data(), xLgl.size());
         const std::vector<double> Lr = GenDLagrangePoly_lglpt(order, xLglView);
-        ArrayView<const double, 2> LrView(Lr.data(), xLgl.size(), xLgl.size());
+        HostView<const double, 2> LrView(Lr.data(), xLgl.size(), xLgl.size());
 
         // Lr(k, n) = derivative of the k-th basis function at point n (row = basis,
         // column = point), so for a fixed evaluation point n we sum over the basis
@@ -219,18 +219,49 @@ void TestDualApiConsistency()
 
     const int order = 5;
     std::vector<double> x = {-0.9, -0.3, 0.1, 0.6, 1.0};
-    ArrayView<const double, 1> xView(x.data(), x.size());
+    HostView<const double, 1> xView(x.data(), x.size());
 
     const std::vector<double> viaWrapper = GenLegendrePoly(order, xView);
     std::vector<double> viaCore(x.size() * (static_cast<std::size_t>(order) + 1));
-    GenLegendrePoly(order, xView, ArrayView<double, 2>(viaCore.data(), x.size(),
-                                                        static_cast<std::size_t>(order) + 1));
+    GenLegendrePoly(order, xView, HostView<double, 2>(viaCore.data(), x.size(),
+                                                       static_cast<std::size_t>(order) + 1));
     Check(viaWrapper == viaCore, "GenLegendrePoly: core and convenience overloads agree exactly");
 
     const std::vector<double> lglWrapper = GenGaussLobattoPt(order);
     std::vector<double> lglCore(static_cast<std::size_t>(order) + 1);
-    GenGaussLobattoPt(order, ArrayView<double, 1>(lglCore.data(), lglCore.size()));
+    GenGaussLobattoPt(order, HostView<double, 1>(lglCore.data(), lglCore.size()));
     Check(lglWrapper == lglCore, "GenGaussLobattoPt: core and convenience overloads agree exactly");
+}
+
+// -- Memory layout: column-major, the same as the Fortran arrays --
+
+void TestColumnMajorLayout()
+{
+    std::cout << "-- TestColumnMajorLayout\n";
+
+    // Fortran P(size(x), Nord+1): element (i, n) is at [i + n*nx] in memory.
+    const int order = 3;
+    std::vector<double> x = {-0.8, -0.2, 0.4, 0.9, 1.0};
+    const std::size_t nx = x.size();
+    const std::vector<double> P = GenLegendrePoly(order, HostView<const double, 1>(x.data(), nx));
+
+    bool ok = true;
+    for (std::size_t i = 0; i < nx; ++i) {
+        const double xi = x[i];
+        ok = ok && std::abs(P[i + 0 * nx] - 1.0) < 1e-15;                              // P_0
+        ok = ok && std::abs(P[i + 1 * nx] - xi) < 1e-15;                               // P_1
+        ok = ok && std::abs(P[i + 2 * nx] - 0.5 * (3.0 * xi * xi - 1.0)) < 1e-14;     // P_2
+        ok = ok && std::abs(P[i + 3 * nx] - 0.5 * (5.0 * xi * xi * xi - 3.0 * xi)) < 1e-14;  // P_3
+    }
+    Check(ok, "GenLegendrePoly: P(i, n) is stored at [i + n*nx] (column-major, as in Fortran)");
+
+    // Lr(k, n): basis index k varies fastest. For order=1 (xLgl = -1, 1), the
+    // basis functions are (1-x)/2 and (1+x)/2, so Lr(0, n) = -1/2 and Lr(1, n) = +1/2.
+    std::vector<double> xLgl = {-1.0, 1.0};
+    const std::vector<double> Lr = GenDLagrangePoly_lglpt(1, HostView<const double, 1>(xLgl.data(), 2));
+    const std::vector<double> LrAns = {-0.5, 0.5, -0.5, 0.5};
+    Check(MaxAbsDiff(Lr, LrAns) <= kCheckEps,
+          "GenDLagrangePoly_lglpt: Lr(k, n) is stored at [k + n*(order+1)]");
 }
 
 // -- Validation: inputs the Fortran source mishandles are now rejected --
@@ -240,7 +271,7 @@ void TestValidation()
     std::cout << "-- TestValidation\n";
 
     std::vector<double> x = {0.0, 0.5};
-    ArrayView<const double, 1> xView(x.data(), x.size());
+    HostView<const double, 1> xView(x.data(), x.size());
     std::vector<double> P(x.size() * 3);
 
     CheckThrows([&] { GenLegendrePoly(-1, xView); }, "GenLegendrePoly(order=-1, ...) throws");
@@ -250,20 +281,20 @@ void TestValidation()
     CheckThrows([&] { GenGaussLegendrePtIntWeight(0); }, "GenGaussLegendrePtIntWeight(order=0) throws");
 
     std::vector<double> xLgl2 = {-1.0, 1.0};  // order=1 GLL points
-    ArrayView<const double, 1> xLgl2View(xLgl2.data(), 2);
+    HostView<const double, 1> xLgl2View(xLgl2.data(), 2);
     CheckThrows([&] { GenLagrangePoly(0, xLgl2View, xView); }, "GenLagrangePoly(order=0, ...) throws");
 
     // Shape mismatch: P sized for the wrong order.
     CheckThrows(
         [&] {
-            GenLegendrePoly(2, xView, ArrayView<double, 2>(P.data(), x.size(), 2 /* should be 3 */));
+            GenLegendrePoly(2, xView, HostView<double, 2>(P.data(), x.size(), 2 /* should be 3 */));
         },
         "GenLegendrePoly with a mis-shaped output array throws");
 
     // order == 0 is valid (not rejected) for the plain Legendre/D-Lagrange-matrix
     // routines, since their formulas do not degenerate at order == 0.
     std::vector<double> onePt = {0.3};
-    ArrayView<const double, 1> onePtView(onePt.data(), 1);
+    HostView<const double, 1> onePtView(onePt.data(), 1);
     bool orderZeroOk = true;
     try {
         auto P0 = GenLegendrePoly(0, onePtView);
@@ -285,6 +316,7 @@ int main()
         TestDifferentiationMatrixIdentities();
         TestGaussLegendreExactness();
         TestDualApiConsistency();
+        TestColumnMajorLayout();
         TestValidation();
     });
 }
