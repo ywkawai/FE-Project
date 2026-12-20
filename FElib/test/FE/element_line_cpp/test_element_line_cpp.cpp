@@ -36,7 +36,7 @@ using FElib::common::polynomial::GenGaussLegendrePtIntWeight;
 using FElib::common::polynomial::GenLegendrePoly;
 using FElib::element::LineElement;
 using FElib::utility::ArrayView;
-using FElib::utility::HostView;  // results of FElib::common::polynomial (column-major)
+using FElib::utility::HostView;  // arguments/results of polynomial and linalgebra (column-major)
 using namespace FElib::test;
 
 namespace {
@@ -140,8 +140,10 @@ void TestAnalyticPropertiesForOrder(int order)
     // Lift matrix: Lift = inv(M) * Emat, where Emat just selects the two
     // boundary nodes (Nfp=1, Nfaces=2 for every line element), so Lift's
     // two columns must equal inv(M_ref)'s column 0 and column (np-1).
-    const std::vector<double> invM_ref = Inv(ArrayView<const double, 2>(M_ref.data(), np, np));
-    ArrayView<const double, 2> invM_ref_view(invM_ref.data(), np, np);
+    // M_ref is symmetric (and so is its inverse), so its row-major buffer can
+    // be handed to the column-major linalgebra::Inv as is.
+    const std::vector<double> invM_ref = Inv(HostView<const double, 2>(M_ref.data(), np, np));
+    HostView<const double, 2> invM_ref_view(invM_ref.data(), np, np);
     double lift_err = 0.0;
     for (std::size_t i = 0; i < np; ++i) {
         lift_err = std::max(lift_err, std::abs(elem.Lift()(i, 0) - invM_ref_view(i, 0)));

@@ -14,7 +14,7 @@
 
 using FElib::common::linalgebra::Inv;
 using FElib::common::linalgebra::SolveLinEq;
-using FElib::utility::ArrayView;
+using FElib::utility::HostView;
 using namespace FElib::test;
 
 namespace {
@@ -24,8 +24,9 @@ constexpr double kCheckEps = 1.0e-12;
 // -- Fixture, copied from FElib/test/common/linalgebra/test_linalgebra.f90 --
 
 constexpr int kN = 4;
+// Rows of A, written as in the Fortran test (A(1,:) = ..., A(2,:) = ...).
 // clang-format off
-const std::vector<double> kA = {
+const std::vector<double> kARows = {
     -0.23, 2.54, -3.66,  0.0,
     -6.98, 2.46, -2.73, -2.13,
      0.0,  2.56,  2.46,  4.07,
@@ -35,13 +36,24 @@ const std::vector<double> kA = {
 const std::vector<double> kB = {4.42, 27.13, -6.14, 10.50};
 const std::vector<double> kXAns = {-2.0, 3.0, 1.0, -4.0};
 
+//! A as a column-major (Fortran-order) buffer: A(i, j) at [i + j*kN].
+std::vector<double> MakeColMajorA()
+{
+    std::vector<double> a(kN * kN);
+    for (int i = 0; i < kN; ++i) {
+        for (int j = 0; j < kN; ++j) a[i + j * kN] = kARows[i * kN + j];
+    }
+    return a;
+}
+const std::vector<double> kA = MakeColMajorA();
+
 void TestSolveLinEqVector()
 {
-    ArrayView<const double, 2> A(kA.data(), kN, kN);
-    ArrayView<const double, 1> b(kB.data(), kN);
+    HostView<const double, 2> A(kA.data(), kN, kN);
+    HostView<const double, 1> b(kB.data(), kN);
 
     std::vector<double> x(kN);
-    SolveLinEq(A, b, ArrayView<double, 1>(x.data(), kN));
+    SolveLinEq(A, b, HostView<double, 1>(x.data(), kN));
     Check(MaxAbsDiff(x, kXAns) < kCheckEps, "SolveLinEq(vector, out-arg core) matches the known answer");
 
     const auto x2 = SolveLinEq(A, b);
@@ -50,39 +62,45 @@ void TestSolveLinEqVector()
 
 void TestSolveLinEqMatrix()
 {
-    ArrayView<const double, 2> A(kA.data(), kN, kN);
+    HostView<const double, 2> A(kA.data(), kN, kN);
 
     // Two RHS columns: b and 2*b. Since Ax=b is linear, the solution for the
     // second column must be exactly 2*XAns -- this is a self-contained check
     // (no need to borrow the dead A_batch/B_batch fixture from the Fortran
     // test, which doesn't actually fit the "one A, several b's" b2D shape).
     std::vector<double> B(kN * 2);
+    HostView<double, 2> Bmut(B.data(), kN, 2);
     for (int i = 0; i < kN; ++i) {
-        B[static_cast<std::size_t>(i) * 2 + 0] = kB[i];
-        B[static_cast<std::size_t>(i) * 2 + 1] = 2.0 * kB[i];
+        Bmut(i, 0) = kB[i];
+        Bmut(i, 1) = 2.0 * kB[i];
     }
-    ArrayView<const double, 2> Bview(B.data(), kN, 2);
+    HostView<const double, 2> Bview(Bmut);
 
     std::vector<double> X(kN * 2);
-    SolveLinEq(A, Bview, ArrayView<double, 2>(X.data(), kN, 2));
+    HostView<double, 2> Xview(X.data(), kN, 2);
+    SolveLinEq(A, Bview, Xview);
 
     double max_err = 0.0;
     for (int i = 0; i < kN; ++i) {
-        max_err = std::max(max_err, std::abs(X[static_cast<std::size_t>(i) * 2 + 0] - kXAns[i]));
-        max_err = std::max(max_err, std::abs(X[static_cast<std::size_t>(i) * 2 + 1] - 2.0 * kXAns[i]));
+        max_err = std::max(max_err, std::abs(Xview(i, 0) - kXAns[i]));
+        max_err = std::max(max_err, std::abs(Xview(i, 1) - 2.0 * kXAns[i]));
     }
     Check(max_err < kCheckEps, "SolveLinEq(matrix RHS, out-arg core): both columns match the known answer");
 
     const auto X2 = SolveLinEq(A, Bview);
     Check(MaxAbsDiff(X, X2) < kCheckEps, "SolveLinEq(matrix RHS, convenience wrapper) matches the out-arg core");
+
+    // In place: X is the same array as B.
+    SolveLinEq(A, Bview, Bmut);
+    Check(MaxAbsDiff(B, X) < kCheckEps, "SolveLinEq(matrix RHS) in place (X == B) matches the out-of-place result");
 }
 
 void TestInv()
 {
-    ArrayView<const double, 2> A(kA.data(), kN, kN);
+    HostView<const double, 2> A(kA.data(), kN, kN);
 
     const auto ainv = Inv(A);
-    ArrayView<const double, 2> AinvView(ainv.data(), kN, kN);
+    HostView<const double, 2> AinvView(ainv.data(), kN, kN);
 
     // A * Ainv must be the identity matrix.
     double max_err = 0.0;
@@ -102,42 +120,67 @@ void TestInv()
     for (int j = 0; j < kN; ++j) {
         std::vector<double> e(kN, 0.0);
         e[j] = 1.0;
-        const auto x = SolveLinEq(A, ArrayView<const double, 1>(e.data(), kN));
+        const auto x = SolveLinEq(A, HostView<const double, 1>(e.data(), kN));
         double col_err = 0.0;
         for (int i = 0; i < kN; ++i) col_err = std::max(col_err, std::abs(x[i] - AinvView(i, j)));
         Check(col_err < kCheckEps, "Inv: column " + std::to_string(j) + " matches SolveLinEq(A, e_j)");
     }
 
     std::vector<double> ainv_core(kN * kN);
-    Inv(A, ArrayView<double, 2>(ainv_core.data(), kN, kN));
+    Inv(A, HostView<double, 2>(ainv_core.data(), kN, kN));
     Check(MaxAbsDiff(ainv, ainv_core) < kCheckEps, "Inv: convenience wrapper matches the out-arg core");
+
+    // In place: Ainv is the same array as A.
+    std::vector<double> a_inplace = kA;
+    HostView<double, 2> AinPlace(a_inplace.data(), kN, kN);
+    Inv(AinPlace, AinPlace);
+    Check(MaxAbsDiff(a_inplace, ainv) < kCheckEps, "Inv in place (Ainv == A) matches the out-of-place result");
+}
+
+// -- Memory layout: column-major, the same as Fortran and LAPACK --
+
+void TestColumnMajorLayout()
+{
+    // A = [1 2; 0 1] (non-symmetric) is stored column by column: {A(0,0), A(1,0), A(0,1), A(1,1)}.
+    // inv(A) = [1 -2; 0 1]. A row-major reading would give the transpose instead.
+    const std::vector<double> a = {1.0, 0.0, 2.0, 1.0};
+    HostView<const double, 2> A(a.data(), 2, 2);
+
+    const std::vector<double> ainvAns = {1.0, 0.0, -2.0, 1.0};
+    Check(MaxAbsDiff(Inv(A), ainvAns) < kCheckEps, "Inv: buffers are column-major (A(i,j) at [i + j*n])");
+
+    // A x = b with b = (5, 2): x = (1, 2).
+    const std::vector<double> b = {5.0, 2.0};
+    const std::vector<double> xAns = {1.0, 2.0};
+    Check(MaxAbsDiff(SolveLinEq(A, HostView<const double, 1>(b.data(), 2)), xAns) < kCheckEps,
+          "SolveLinEq: A is read column-major (A(i,j) at [i + j*n])");
 }
 
 void TestValidation()
 {
     // Non-square A.
     const std::vector<double> a_nonsquare(kN * (kN + 1), 1.0);
-    ArrayView<const double, 2> A_nonsquare(a_nonsquare.data(), kN, kN + 1);
-    ArrayView<const double, 1> b(kB.data(), kN);
+    HostView<const double, 2> A_nonsquare(a_nonsquare.data(), kN, kN + 1);
+    HostView<const double, 1> b(kB.data(), kN);
     std::vector<double> x(kN);
-    CheckThrows([&] { SolveLinEq(A_nonsquare, b, ArrayView<double, 1>(x.data(), kN)); },
+    CheckThrows([&] { SolveLinEq(A_nonsquare, b, HostView<double, 1>(x.data(), kN)); },
                 "SolveLinEq with non-square A throws");
 
     // b/x length mismatch.
-    ArrayView<const double, 2> A(kA.data(), kN, kN);
+    HostView<const double, 2> A(kA.data(), kN, kN);
     std::vector<double> x_wrong(kN + 1);
-    CheckThrows([&] { SolveLinEq(A, b, ArrayView<double, 1>(x_wrong.data(), kN + 1)); },
+    CheckThrows([&] { SolveLinEq(A, b, HostView<double, 1>(x_wrong.data(), kN + 1)); },
                 "SolveLinEq with mismatched b/x length throws");
 
     // Singular A.
     const std::vector<double> a_singular(kN * kN, 0.0);  // all-zero matrix
-    ArrayView<const double, 2> A_singular(a_singular.data(), kN, kN);
-    CheckThrows([&] { SolveLinEq(A_singular, b, ArrayView<double, 1>(x.data(), kN)); },
+    HostView<const double, 2> A_singular(a_singular.data(), kN, kN);
+    CheckThrows([&] { SolveLinEq(A_singular, b, HostView<double, 1>(x.data(), kN)); },
                 "SolveLinEq with a singular A throws");
     CheckThrows([&] { Inv(A_singular); }, "Inv with a singular A throws");
 
     const std::vector<double> a_nonsquare2(kN * (kN + 1), 1.0);
-    ArrayView<const double, 2> A_nonsquare2(a_nonsquare2.data(), kN, kN + 1);
+    HostView<const double, 2> A_nonsquare2(a_nonsquare2.data(), kN, kN + 1);
     CheckThrows([&] { Inv(A_nonsquare2); }, "Inv with non-square A throws");
 }
 
@@ -149,6 +192,7 @@ int main()
         TestSolveLinEqVector();
         TestSolveLinEqMatrix();
         TestInv();
+        TestColumnMajorLayout();
         TestValidation();
     });
 }

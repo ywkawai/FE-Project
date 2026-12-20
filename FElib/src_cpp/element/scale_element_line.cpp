@@ -62,7 +62,11 @@ void LineElement::ConstructElement()
             Dx1(n, l) = DLagr1D_view(l, n);
         }
     }
-    common::linalgebra::Inv(ArrayView<const Real, 2>(V_.data(), np, np), ArrayView<Real, 2>(invV_.data(), np, np));
+    // linalgebra::Inv takes column-major HostViews, while V_ and invV_ are still
+    // row-major (until the element matrices move to View). A row-major buffer
+    // read as column-major is the transpose, and inv(V^T) = inv(V)^T, so passing
+    // the buffers as is yields inv(V) in row-major order.
+    common::linalgebra::Inv(HostView<const Real, 2>(V_.data(), np, np), HostView<Real, 2>(invV_.data(), np, np));
 
     IntWeightLgl_ = GenGaussLobattoPtIntWeight(PolyOrder_);
 

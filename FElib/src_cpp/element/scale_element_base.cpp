@@ -68,7 +68,11 @@ void ConstructMassMat(ArrayView<const Real, 2> V, ArrayView<Real, 2> mass_mat, A
         }
     }
 
-    common::linalgebra::Inv(ArrayView<const Real, 2>(inv_mass_mat.data(), n, n), mass_mat);
+    // linalgebra::Inv takes column-major HostViews, while these matrices are
+    // still row-major ArrayViews. V * V^T is symmetric, and so is its inverse,
+    // so the two layouts hold the same values and the buffers are passed as is.
+    common::linalgebra::Inv(utility::HostView<const Real, 2>(inv_mass_mat.data(), n, n),
+                            utility::HostView<Real, 2>(mass_mat.data(), n, n));
 }
 
 void ConstructStiffMat(ArrayView<const Real, 2> mass_mat, ArrayView<const Real, 2> inv_mass_mat,

@@ -18,28 +18,31 @@ namespace {
 void ShuOsher2Butcher(ArrayView<const Real, 2> sig, ArrayView<const Real, 2> gam, int nstage,
                       ArrayView<Real, 2> a, std::vector<Real>& b)
 {
-    // L = I - SIG(0:nstage-1, :)
-    std::vector<Real> L_buf(static_cast<std::size_t>(nstage) * nstage);
-    ArrayView<Real, 2> L(L_buf.data(), nstage, nstage);
-    for (int i = 0; i < nstage; ++i) {
-        for (int j = 0; j < nstage; ++j) {
+    // L = I - SIG(0:nstage-1, :) and GAM(0:nstage-1, :), built column-major
+    // for linalgebra::SolveLinEq (HostView, LayoutLeft).
+    const auto ns = static_cast<std::size_t>(nstage);
+    std::vector<Real> L_buf(ns * ns);
+    std::vector<Real> gam_top_buf(ns * ns);
+    utility::HostView<Real, 2> L(L_buf.data(), ns, ns);
+    utility::HostView<Real, 2> gam_top(gam_top_buf.data(), ns, ns);
+    for (std::size_t j = 0; j < ns; ++j) {
+        for (std::size_t i = 0; i < ns; ++i) {
             L(i, j) = -sig(i, j);
-        }
-        L(i, i) += 1.0;
-    }
-
-    // GAM(0:nstage-1, :) -- the same row range used for L above.
-    std::vector<Real> gam_top_buf(static_cast<std::size_t>(nstage) * nstage);
-    ArrayView<Real, 2> gam_top(gam_top_buf.data(), nstage, nstage);
-    for (int i = 0; i < nstage; ++i) {
-        for (int j = 0; j < nstage; ++j) {
             gam_top(i, j) = gam(i, j);
         }
+        L(j, j) += 1.0;
     }
 
-    // A = L^-1 GAM
-    linalgebra::SolveLinEq(ArrayView<const Real, 2>(L.data(), nstage, nstage),
-                            ArrayView<const Real, 2>(gam_top.data(), nstage, nstage), a);
+    // A = L^-1 GAM. The table `a` is still a row-major ArrayView (the Butcher
+    // tables move to View when array_view.hpp is retired), so the
+    // column-major solution is copied into it element by element.
+    const std::vector<Real> a_col = linalgebra::SolveLinEq(L, gam_top);
+    const utility::HostView<const Real, 2> a_col_view(a_col.data(), ns, ns);
+    for (std::size_t i = 0; i < ns; ++i) {
+        for (std::size_t j = 0; j < ns; ++j) {
+            a(i, j) = a_col_view(i, j);
+        }
+    }
 
     // b(n) = GAM(nstage, n) + sum_k SIG(nstage, k) * A(k, n)
     for (int n = 0; n < nstage; ++n) {
