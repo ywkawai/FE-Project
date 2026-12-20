@@ -56,16 +56,30 @@ CFLAGS_FAST  = -fast
 CFLAGS_DEBUG = -O0
 
 
+
+##### C++ setting
+#CXXFLAGS is set in Mkinclude. CXXFLAGS_DEBUG is used if SCALE_DEBUG=T
+# (FElib/src_cpp does not use OpenACC/CUDA yet; only host code is compiled with nvc++)
+
+CXX  = mpicxx
+
+CXXFLAGS_FAST  = -fast -std=c++17
+CXXFLAGS_DEBUG = -O0 -std=c++17 -g
+
+
+
 ##### Special setting
 
-FFLAGS_OPENMP = -mp -llapack -lblas
+FFLAGS_OPENMP   = -mp -llapack -lblas
+CXXFLAGS_OPENMP = -mp
 
 NVIDIA_GPU_COMPATIBILITY ?= 80
 FFLAGS_OPENACC = -gpu=lineinfo -gpu=cc$(NVIDIA_GPU_COMPATIBILITY) -acc -cuda -Minfo=accel -cudalib=cusparse,nvtx -DUSE_CUDALIB -DGPU_AWARE_MPI -llapack -lblas
 #FFLAGS_OPENACC = -acc -ta=tesla,cuda8.0,cc60 -Mcuda -Minfo=accel
 
-FFLAGS_SYSDEPEND = -DNVIDIA
-CFLAGS_SYSDEPEND = -DNVIDIA
+FFLAGS_SYSDEPEND   = -DNVIDIA
+CFLAGS_SYSDEPEND   = -DNVIDIA
+CXXFLAGS_SYSDEPEND = -DNVIDIA
 
 ##### Linker setting
 
