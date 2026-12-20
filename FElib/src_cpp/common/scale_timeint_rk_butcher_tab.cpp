@@ -15,8 +15,8 @@ namespace {
 
 //! Convert the Shu-Osher form (sig, gam) into the Butcher form (a, b).
 //! For details of the strategy, see Higueras and Roldan (2019).
-void ShuOsher2Butcher(ArrayView<const Real, 2> sig, ArrayView<const Real, 2> gam, int nstage,
-                      ArrayView<Real, 2> a, std::vector<Real>& b)
+void ShuOsher2Butcher(HostView<const Real, 2> sig, HostView<const Real, 2> gam, int nstage,
+                      HostView<Real, 2> a, std::vector<Real>& b)
 {
     // L = I - SIG(0:nstage-1, :) and GAM(0:nstage-1, :), built column-major
     // for linalgebra::SolveLinEq (HostView, LayoutLeft).
@@ -33,16 +33,8 @@ void ShuOsher2Butcher(ArrayView<const Real, 2> sig, ArrayView<const Real, 2> gam
         L(j, j) += 1.0;
     }
 
-    // A = L^-1 GAM. The table `a` is still a row-major ArrayView (the Butcher
-    // tables move to View when array_view.hpp is retired), so the
-    // column-major solution is copied into it element by element.
-    const std::vector<Real> a_col = linalgebra::SolveLinEq(L, gam_top);
-    const utility::HostView<const Real, 2> a_col_view(a_col.data(), ns, ns);
-    for (std::size_t i = 0; i < ns; ++i) {
-        for (std::size_t j = 0; j < ns; ++j) {
-            a(i, j) = a_col_view(i, j);
-        }
-    }
+    // A = L^-1 GAM
+    linalgebra::SolveLinEq(L, gam_top, a);
 
     // b(n) = GAM(nstage, n) + sum_k SIG(nstage, k) * A(k, n)
     for (int n = 0; n < nstage; ++n) {
@@ -122,10 +114,10 @@ ButcherTable Get(std::string_view scheme_name)
     t.coef_c_im.assign(nstage, 0.0);
     t.tend_buf_indmap.assign(nstage, 0);
 
-    ArrayView<Real, 2> a_ex(t.coef_a_ex.data(), nstage, nstage);
-    ArrayView<Real, 2> sig_ex(t.coef_sig_ex.data(), nstage + 1, nstage);
-    ArrayView<Real, 2> gam_ex(t.coef_gam_ex.data(), nstage + 1, nstage);
-    ArrayView<Real, 2> a_im(t.coef_a_im.data(), nstage, nstage);
+    HostView<Real, 2> a_ex(t.coef_a_ex.data(), nstage, nstage);
+    HostView<Real, 2> sig_ex(t.coef_sig_ex.data(), nstage + 1, nstage);
+    HostView<Real, 2> gam_ex(t.coef_gam_ex.data(), nstage + 1, nstage);
+    HostView<Real, 2> a_im(t.coef_a_im.data(), nstage, nstage);
 
     bool call_shu_osher_to_butcher = false;
 
@@ -279,8 +271,8 @@ ButcherTable Get(std::string_view scheme_name)
     }
 
     if (call_shu_osher_to_butcher) {
-        ShuOsher2Butcher(ArrayView<const Real, 2>(t.coef_sig_ex.data(), nstage + 1, nstage),
-                          ArrayView<const Real, 2>(t.coef_gam_ex.data(), nstage + 1, nstage), nstage, a_ex,
+        ShuOsher2Butcher(HostView<const Real, 2>(t.coef_sig_ex.data(), nstage + 1, nstage),
+                          HostView<const Real, 2>(t.coef_gam_ex.data(), nstage + 1, nstage), nstage, a_ex,
                           t.coef_b_ex);
     }
 

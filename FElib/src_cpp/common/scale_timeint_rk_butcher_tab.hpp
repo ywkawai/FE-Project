@@ -25,13 +25,13 @@
 #include <string_view>
 #include <vector>
 
-#include "utility/array_view.hpp"
+#include "utility/view.hpp"
 
 namespace FElib {
 namespace common {
 namespace timeint_rk_butcher_tab {
 
-using utility::ArrayView;
+using utility::HostView;
 using Real = double;
 
 //! Static shape/dispatch info for an RK scheme, looked up by name.
@@ -48,6 +48,9 @@ SchemeInfo GetInfo(std::string_view scheme_name);
 //! Coefficient tables for an RK scheme: both the Butcher form (a, b, c) and,
 //! for low-storage SSP schemes, the Shu-Osher form (sig, gam) it was derived
 //! from. All indices are 0-based (row = stage index, col = stage index).
+//! The 2-D tables are column-major (LayoutLeft) with the Fortran shapes, e.g.
+//! coef_sig_ex(nstage+1, nstage): element (i, j) is at [i + j*(nstage+1)].
+//! Read them through the HostView accessors below.
 struct ButcherTable {
     int nstage = 0;
 
@@ -65,10 +68,10 @@ struct ButcherTable {
     //! 0-based index into a stage's tendency-buffer slot, one per stage.
     std::vector<int> tend_buf_indmap;  //< shape (nstage)
 
-    ArrayView<const Real, 2> CoefAEx() const { return ArrayView<const Real, 2>(coef_a_ex.data(), nstage, nstage); }
-    ArrayView<const Real, 2> CoefSigEx() const { return ArrayView<const Real, 2>(coef_sig_ex.data(), nstage + 1, nstage); }
-    ArrayView<const Real, 2> CoefGamEx() const { return ArrayView<const Real, 2>(coef_gam_ex.data(), nstage + 1, nstage); }
-    ArrayView<const Real, 2> CoefAIm() const { return ArrayView<const Real, 2>(coef_a_im.data(), nstage, nstage); }
+    HostView<const Real, 2> CoefAEx() const { return HostView<const Real, 2>(coef_a_ex.data(), nstage, nstage); }
+    HostView<const Real, 2> CoefSigEx() const { return HostView<const Real, 2>(coef_sig_ex.data(), nstage + 1, nstage); }
+    HostView<const Real, 2> CoefGamEx() const { return HostView<const Real, 2>(coef_gam_ex.data(), nstage + 1, nstage); }
+    HostView<const Real, 2> CoefAIm() const { return HostView<const Real, 2>(coef_a_im.data(), nstage, nstage); }
 };
 
 //! @throws std::invalid_argument if scheme_name is not a supported scheme.

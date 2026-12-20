@@ -122,7 +122,7 @@ public:
 
     //! Diagonal coefficient of the implicit part at a stage, i.e. dt * a_im(nowstage, nowstage).
     //! @param nowstage 0-based stage index.
-    Real GetImplicitDiagFac(int nowstage) const { return dt_ * coef_a_im_[Idx(nowstage, nowstage)]; }
+    Real GetImplicitDiagFac(int nowstage) const { return dt_ * CoefNxN(coef_a_im_)(nowstage, nowstage); }
 
     int Nstage() const noexcept { return nstage_; }
     int TendBufSize() const noexcept { return tend_buf_size_; }
@@ -173,7 +173,18 @@ public:
     const timeint_rk_detail::StagePlan& PlanWeighted(int nowstage) const { return wplan_.at(nowstage); }
 
 private:
-    std::size_t Idx(int i, int j) const { return static_cast<std::size_t>(i) * nstage_ + j; }
+    //! The Butcher-table copies below, column-major as in timeint_rk_butcher_tab:
+    //! a_ex/a_im are (nstage, nstage), sig/gam are (nstage+1, nstage).
+    utility::HostView<const Real, 2> CoefNxN(const std::vector<Real>& c) const
+    {
+        const auto n = static_cast<std::size_t>(nstage_);
+        return utility::HostView<const Real, 2>(c.data(), n, n);
+    }
+    utility::HostView<const Real, 2> CoefN1xN(const std::vector<Real>& c) const
+    {
+        const auto n = static_cast<std::size_t>(nstage_);
+        return utility::HostView<const Real, 2>(c.data(), n + 1, n);
+    }
 
     void BuildStagePlan();
     void CheckArgs(const char* where, FieldView q, int varID, const Box& box) const;

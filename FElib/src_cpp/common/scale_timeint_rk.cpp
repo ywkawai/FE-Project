@@ -174,10 +174,10 @@ template <int Rank>
 void TimeIntRK<Rank>::BuildStagePlan()
 {
     const int S = nstage_;
-    const auto a_ex = [&](int i, int j) { return coef_a_ex_[Idx(i, j)]; };
-    const auto a_im = [&](int i, int j) { return coef_a_im_[Idx(i, j)]; };
-    const auto sig = [&](int i, int j) { return coef_sig_ex_[Idx(i, j)]; };
-    const auto gam = [&](int i, int j) { return coef_gam_ex_[Idx(i, j)]; };
+    const auto a_ex = CoefNxN(coef_a_ex_);
+    const auto a_im = CoefNxN(coef_a_im_);
+    const auto sig = CoefN1xN(coef_sig_ex_);
+    const auto gam = CoefN1xN(coef_gam_ex_);
 
     plan_.assign(S, StagePlan{});
     for (int s = 0; s < S; ++s) {
@@ -600,7 +600,7 @@ void TimeIntRK<Rank>::StoreImplicit(int nowstage, FieldView q, int varID, const 
     CheckArgs("TimeIntRK::StoreImplicit", q, varID, box);
 
     StagePlan p;
-    p.c[0] = dt_ * coef_a_im_[Idx(nowstage, nowstage)];
+    p.c[0] = dt_ * CoefNxN(coef_a_im_)(nowstage, nowstage);
     p.kt[0] = tend_buf_indmap_.at(nowstage);
 
     bool save_var0 = false;
