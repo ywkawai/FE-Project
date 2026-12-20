@@ -31,7 +31,7 @@ public:
     //! always returns all three (same simplification as
     //! ElementBase's ConstructMassMat always returning inv_mass_mat).
     struct IntrpResult {
-        std::vector<Real> matrix;   //< shape (interp_poly_order, Np)
+        std::vector<Real> matrix;   //< shape (interp_poly_order, Np), column-major (as Fortran IntrpMat)
         std::vector<Real> points;   //< length interp_poly_order
         std::vector<Real> weights;  //< length interp_poly_order
     };

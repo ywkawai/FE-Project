@@ -20,6 +20,7 @@
 //    path than LineElement's own (GenDLagrangePoly_lglpt-based / V*V^T-based)
 //    construction.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <string>
@@ -29,14 +30,17 @@
 #include "element/scale_element_line.hpp"
 #include "scale_linalgebra.hpp"
 #include "scale_polynomial.hpp"
+#include "utility/dual_array.hpp"
+#include "utility/parallel_for.hpp"
 
 using FElib::common::linalgebra::Inv;
 using FElib::common::polynomial::GenGaussLegendrePt;
 using FElib::common::polynomial::GenGaussLegendrePtIntWeight;
 using FElib::common::polynomial::GenLegendrePoly;
 using FElib::element::LineElement;
-using FElib::utility::ArrayView;
-using FElib::utility::HostView;  // arguments/results of polynomial and linalgebra (column-major)
+using FElib::utility::DualArray;
+using FElib::utility::Fence;
+using FElib::utility::HostView;
 using namespace FElib::test;
 
 namespace {
@@ -104,7 +108,9 @@ std::vector<double> QuadratureMassMatrix(const std::vector<double>& nodes, int o
     return M;
 }
 
-double MaxAbsMatDiff(const std::vector<double>& a, ArrayView<const double, 2> b)
+// Reference matrices in this file are written row by row: a[i*n1 + j] is
+// (i, j). The element's matrices are column-major HostViews.
+double MaxAbsMatDiff(const std::vector<double>& a, HostView<const double, 2> b)
 {
     double m = 0.0;
     const std::size_t n0 = b.extent(0), n1 = b.extent(1);
@@ -125,7 +131,8 @@ void TestAnalyticPropertiesForOrder(int order)
     elem.Init(order, /*lumped_mass_mat_flag=*/false);
 
     const std::size_t np = static_cast<std::size_t>(order) + 1;
-    const std::vector<double> nodes(elem.x1().data(), elem.x1().data() + np);
+    const auto x1 = elem.x1();
+    const std::vector<double> nodes(x1.data(), x1.data() + np);
 
     const std::string tag = "p=" + std::to_string(order) + ": ";
 
@@ -140,9 +147,11 @@ void TestAnalyticPropertiesForOrder(int order)
     // Lift matrix: Lift = inv(M) * Emat, where Emat just selects the two
     // boundary nodes (Nfp=1, Nfaces=2 for every line element), so Lift's
     // two columns must equal inv(M_ref)'s column 0 and column (np-1).
-    // M_ref is symmetric (and so is its inverse), so its row-major buffer can
-    // be handed to the column-major linalgebra::Inv as is.
-    const std::vector<double> invM_ref = Inv(HostView<const double, 2>(M_ref.data(), np, np));
+    std::vector<double> M_ref_col(np * np);  // column-major copy for linalgebra::Inv
+    for (std::size_t i = 0; i < np; ++i) {
+        for (std::size_t j = 0; j < np; ++j) M_ref_col[i + j * np] = M_ref[i * np + j];
+    }
+    const std::vector<double> invM_ref = Inv(HostView<const double, 2>(M_ref_col.data(), np, np));
     HostView<const double, 2> invM_ref_view(invM_ref.data(), np, np);
     double lift_err = 0.0;
     for (std::size_t i = 0; i < np; ++i) {
@@ -269,7 +278,7 @@ void TestGenIntGaussLegendreIntrpMat()
     // The interpolation matrix maps nodal values at the element's LGL nodes
     // onto the requested Gauss-Legendre points; interpolating the constant
     // function 1 must reproduce 1 at every target point (partition of unity).
-    ArrayView<const double, 2> mat(result.matrix.data(), 4, static_cast<std::size_t>(elem.Np()));
+    HostView<const double, 2> mat(result.matrix.data(), 4, static_cast<std::size_t>(elem.Np()));
     std::vector<double> ones(static_cast<std::size_t>(elem.Np()), 1.0);
     double max_err = 0.0;
     for (std::size_t i = 0; i < 4; ++i) {
@@ -278,6 +287,73 @@ void TestGenIntGaussLegendreIntrpMat()
         max_err = std::max(max_err, std::abs(s - 1.0));
     }
     Check(max_err < kQuadEps, "GenIntGaussLegendreIntrpMat: reproduces the constant function 1 exactly");
+}
+
+// The element's arrays are present on the device: apply Dx1 to every element
+// of a field q(Np, Ne) in a kernel using DeviceData(), and compare with the
+// host computation through the HostView accessors. The field is the
+// polynomial x^order mapped to each element, so the result is also checked
+// against the exact derivative.
+void TestDeviceData()
+{
+    constexpr int kOrder = 3;
+    LineElement elem;
+    elem.Init(kOrder, /*lumped_mass_mat_flag=*/false);
+
+    const auto e = elem.DeviceData();
+    Check(e.Np == 4 && e.Nfp == 1 && e.Nfaces == 2 && e.NfpTot == 2 && e.PolyOrder == 3,
+          "DeviceData: sizes match the element");
+
+    const std::size_t np = e.Np;
+    constexpr std::size_t kNe = 5000;
+    DualArray<double> q(np * kNe), dq(np * kNe), fm(kNe);
+    const auto qh = q.HostView<2>(np, kNe);
+    const auto x1 = elem.x1();
+    for (std::size_t ke = 0; ke < kNe; ++ke) {
+        const double scale = 1.0 + 1.0e-3 * static_cast<double>(ke);
+        for (std::size_t i = 0; i < np; ++i) qh(i, ke) = scale * std::pow(x1(i), kOrder);
+    }
+    q.UpdateDevice();
+
+    const auto qd = q.DeviceView<2>(np, kNe);
+    const auto dqd = dq.DeviceView<2>(np, kNe);
+    const auto fmd = fm.DeviceView<1>(kNe);
+    FElib::utility::ParallelForGangVector(np, kNe, [=](std::size_t i, std::size_t ke) {
+        double s = 0.0;
+        for (std::size_t j = 0; j < e.Np; ++j) s += e.Dx1(i, j) * qd(j, ke);
+        dqd(i, ke) = s;
+        // Lift's column for the right face, at its own boundary node (Fmask(0,1)).
+        if (i == 0) fmd(ke) = e.Lift(static_cast<std::size_t>(e.Fmask(0, 1)), 1) * e.IntWeightLgl(0);
+    });
+    Fence();
+    dq.UpdateHost();
+    fm.UpdateHost();
+
+    const auto Dx1 = elem.Dx1();
+    const auto dqh = dq.HostView<2>(np, kNe);
+    double err_host = 0.0, err_exact = 0.0;
+    for (std::size_t ke = 0; ke < kNe; ++ke) {
+        const double scale = 1.0 + 1.0e-3 * static_cast<double>(ke);
+        for (std::size_t i = 0; i < np; ++i) {
+            double s = 0.0;
+            for (std::size_t j = 0; j < np; ++j) s += Dx1(i, j) * qh(j, ke);
+            err_host = std::max(err_host, std::abs(dqh(i, ke) - s));
+            err_exact = std::max(err_exact, std::abs(dqh(i, ke) - scale * kOrder * std::pow(x1(i), kOrder - 1)));
+        }
+    }
+    Check(err_host < kExactEps, "DeviceData: Dx1 applied in a kernel matches the host computation");
+    Check(err_exact < kQuadEps, "DeviceData: Dx1 differentiates x^3 exactly on every element");
+
+    const double fm_ref = elem.Lift()(static_cast<std::size_t>(elem.Fmask()(0, 1)), 1) * elem.IntWeightLgl()(0);
+    const auto fmh = fm.HostView<1>(kNe);
+    bool fm_ok = true;
+    for (std::size_t ke = 0; ke < kNe; ++ke) fm_ok = fm_ok && fmh(ke) == fm_ref;
+    Check(fm_ok, "DeviceData: Lift, Fmask and IntWeightLgl read in a kernel match the host values");
+
+    // Moving the element keeps its (device) data.
+    LineElement moved(std::move(elem));
+    Check(moved.Np() == 4 && moved.DeviceData().Dx1.data() == e.Dx1.data(),
+          "a moved LineElement keeps its arrays");
 }
 
 }  // namespace
@@ -293,5 +369,6 @@ int main()
         TestBasicProperties();
         TestLumpedMassMatrixIsDiagonalAndMatchesIntWeights();
         TestGenIntGaussLegendreIntrpMat();
+        TestDeviceData();
     });
 }

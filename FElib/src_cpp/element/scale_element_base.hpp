@@ -28,22 +28,62 @@
  *    construction code (e.g. LineElement's element-construction step) ever
  *    writes to them, exactly as in the Fortran source, so protected direct
  *    access costs nothing extra at runtime while keeping the data closed to
- *    unrelated external code. External callers only ever see the `public`
- *    read-only ArrayView accessors below.
+ *    unrelated external code.
+ *  - All arrays are utility::DualArray, present on the host and the device
+ *    like the Fortran version's `!$acc enter data` of the element arrays.
+ *    The construction code fills the host copies, then the concrete
+ *    element's Init() copies everything to the device (SyncToDevice*()).
+ *    Elements are therefore move-only.
+ *  - Arrays are column-major (LayoutLeft) with the Fortran shapes and index
+ *    order: V(Np,Np), M(Np,Np), Lift(Np,NfpTot), Fmask(Nfp,Nfaces), ... (0-based).
+ *    Host access: the read-only HostView accessors (V(), M(), Dx1(), ...).
+ *    Device access: DeviceData(), a trivially copyable bundle of the sizes and
+ *    the DeviceViews of every array, captured by value in kernels (the
+ *    counterpart of the Fortran `present(elem)`).
  *
  * @author Yuta Kawai, Team SCALE
  */
 #pragma once
 
-#include <vector>
+#include <cstddef>
 
-#include "utility/array_view.hpp"
+#include "utility/device.hpp"
+#include "utility/dual_array.hpp"
+#include "utility/view.hpp"
 
 namespace FElib {
 namespace element {
 
-using utility::ArrayView;
+using utility::DeviceView;
+using utility::HostView;
 using Real = double;
+
+//! Sizes and arrays of an ElementBase, as views in memory space MemSpace.
+//! Trivially copyable: capture by value in kernels.
+template <typename MemSpace>
+struct ElementBaseData {
+    std::size_t Np = 0;
+    std::size_t Nfaces = 0;
+    std::size_t NfpTot = 0;
+    std::size_t Nv = 0;
+    utility::View<const Real, 2, MemSpace> V;             //< (Np, Np)
+    utility::View<const Real, 2, MemSpace> invV;          //< (Np, Np)
+    utility::View<const Real, 2, MemSpace> M;             //< (Np, Np)
+    utility::View<const Real, 2, MemSpace> invM;          //< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Lift;          //< (Np, NfpTot)
+    utility::View<const Real, 1, MemSpace> IntWeightLgl;  //< (Np)
+};
+
+//! ElementBaseData plus the arrays of an ElementBase1D.
+template <typename MemSpace>
+struct ElementBase1DData : ElementBaseData<MemSpace> {
+    std::size_t PolyOrder = 0;
+    std::size_t Nfp = 0;
+    utility::View<const int, 2, MemSpace> Fmask;   //< (Nfp, Nfaces), 0-based node indices
+    utility::View<const Real, 1, MemSpace> x1;     //< (Np)
+    utility::View<const Real, 2, MemSpace> Dx1;    //< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Sx1;    //< (Np, Np)
+};
 
 //! Common base for every finite element: the Vandermonde matrix and the
 //! matrices/weights derived from it (mass, lift, LGL integration weights).
@@ -57,21 +97,36 @@ public:
     int Nv() const noexcept { return Nv_; }              //< Number of vertices.
     bool IsLumpedMatrix() const noexcept { return lumped_mat_flag_; }
 
-    ArrayView<const Real, 2> V() const noexcept { return {V_.data(), static_cast<std::size_t>(Np_), static_cast<std::size_t>(Np_)}; }
-    ArrayView<const Real, 2> InvV() const noexcept { return {invV_.data(), static_cast<std::size_t>(Np_), static_cast<std::size_t>(Np_)}; }
-    ArrayView<const Real, 2> M() const noexcept { return {M_.data(), static_cast<std::size_t>(Np_), static_cast<std::size_t>(Np_)}; }
-    ArrayView<const Real, 2> InvM() const noexcept { return {invM_.data(), static_cast<std::size_t>(Np_), static_cast<std::size_t>(Np_)}; }
-    ArrayView<const Real, 2> Lift() const noexcept { return {Lift_.data(), static_cast<std::size_t>(Np_), static_cast<std::size_t>(NfpTot_)}; }
-    ArrayView<const Real, 1> IntWeightLgl() const noexcept { return {IntWeightLgl_.data(), static_cast<std::size_t>(Np_)}; }
+    HostView<const Real, 2> V() const { return V_.HostView<2>(np(), np()); }
+    HostView<const Real, 2> InvV() const { return invV_.HostView<2>(np(), np()); }
+    HostView<const Real, 2> M() const { return M_.HostView<2>(np(), np()); }
+    HostView<const Real, 2> InvM() const { return invM_.HostView<2>(np(), np()); }
+    HostView<const Real, 2> Lift() const { return Lift_.HostView<2>(np(), nfpTot()); }
+    HostView<const Real, 1> IntWeightLgl() const { return IntWeightLgl_.HostView<1>(np()); }
+
+    //! Sizes and device views of the arrays (valid after Init()).
+    ElementBaseData<utility::DeviceSpace> DeviceData() const;
 
 protected:
     ElementBase() = default;
+    ElementBase(const ElementBase&) = delete;
+    ElementBase& operator=(const ElementBase&) = delete;
+    ElementBase(ElementBase&&) = default;
+    ElementBase& operator=(ElementBase&&) = default;
 
-    //! Allocates M_/invM_/V_/invV_/Lift_/IntWeightLgl_. Np_/NfaceS_/NfpTot_/Nv_
+    //! Allocates M_/invM_/V_/invV_/Lift_/IntWeightLgl_ (zero-filled). Np_/Nfaces_/NfpTot_/Nv_
     //! must already be set by the concrete element's own Init() before this
     //! is called (mirrors the Fortran source's ElementBase_Init, which reads
     //! elem%Np/elem%NfpTot to size the allocations).
     void InitBase(bool lumped_mat_flag);
+
+    //! Copies the arrays above from the host to the device.
+    void SyncToDeviceBase();
+
+    void FillDeviceData(ElementBaseData<utility::DeviceSpace>& d) const;
+
+    std::size_t np() const { return static_cast<std::size_t>(Np_); }
+    std::size_t nfpTot() const { return static_cast<std::size_t>(NfpTot_); }
 
     int Np_ = 0;
     int Nfaces_ = 0;
@@ -79,12 +134,12 @@ protected:
     int Nv_ = 0;
     bool lumped_mat_flag_ = false;
 
-    std::vector<Real> V_;
-    std::vector<Real> invV_;
-    std::vector<Real> M_;
-    std::vector<Real> invM_;
-    std::vector<Real> Lift_;
-    std::vector<Real> IntWeightLgl_;
+    utility::DualArray<Real> V_;
+    utility::DualArray<Real> invV_;
+    utility::DualArray<Real> M_;
+    utility::DualArray<Real> invM_;
+    utility::DualArray<Real> Lift_;
+    utility::DualArray<Real> IntWeightLgl_;
 };
 
 //! Base for a 1D (line) reference element.
@@ -94,12 +149,15 @@ public:
     int Nfp() const noexcept { return Nfp_; }
 
     //! Fmask(k, f) = the 0-based node index of the k-th node on face f (k in [0,Nfp), f in [0,Nfaces)).
-    ArrayView<const int, 2> Fmask() const noexcept { return {Fmask_.data(), static_cast<std::size_t>(Nfp_), static_cast<std::size_t>(Nfaces_)}; }
-    ArrayView<const Real, 1> x1() const noexcept { return {x1_.data(), static_cast<std::size_t>(Np_)}; }
+    HostView<const int, 2> Fmask() const { return Fmask_.HostView<2>(nfp(), nfaces()); }
+    HostView<const Real, 1> x1() const { return x1_.HostView<1>(np()); }
     //! Elementwise differential matrix for the x1 direction (Dx1 = M^-1 Sx1).
-    ArrayView<const Real, 2> Dx1() const noexcept { return {Dx1_.data(), static_cast<std::size_t>(Np_), static_cast<std::size_t>(Np_)}; }
+    HostView<const Real, 2> Dx1() const { return Dx1_.HostView<2>(np(), np()); }
     //! Elementwise stiffness matrix for the x1 direction.
-    ArrayView<const Real, 2> Sx1() const noexcept { return {Sx1_.data(), static_cast<std::size_t>(Np_), static_cast<std::size_t>(Np_)}; }
+    HostView<const Real, 2> Sx1() const { return Sx1_.HostView<2>(np(), np()); }
+
+    //! Sizes and device views of all the arrays, including ElementBase's (valid after Init()).
+    ElementBase1DData<utility::DeviceSpace> DeviceData() const;
 
 protected:
     ElementBase1D() = default;
@@ -108,13 +166,19 @@ protected:
     //! (in addition to Np_/Nfaces_/NfpTot_/Nv_) must already be set.
     void InitBase1D(bool lumped_mat_flag);
 
+    //! Copies every array (ElementBase's and the ones above) from the host to the device.
+    void SyncToDevice1D();
+
+    std::size_t nfp() const { return static_cast<std::size_t>(Nfp_); }
+    std::size_t nfaces() const { return static_cast<std::size_t>(Nfaces_); }
+
     int PolyOrder_ = 0;
     int Nfp_ = 0;
-    std::vector<int> Fmask_;
+    utility::DualArray<int> Fmask_;
 
-    std::vector<Real> x1_;
-    std::vector<Real> Dx1_;
-    std::vector<Real> Sx1_;
+    utility::DualArray<Real> x1_;
+    utility::DualArray<Real> Dx1_;
+    utility::DualArray<Real> Sx1_;
 };
 
 //! MassMat = inv(V V^T); InvMassMat = V V^T. Unlike the Fortran source
@@ -125,17 +189,17 @@ protected:
 //! LineElement::GenIntGaussLegendreIntrpMat's formerly-optional outputs).
 //! @throws std::invalid_argument if V is not square, or mass_mat's/inv_mass_mat's shape doesn't match V's.
 //! @throws std::runtime_error if V V^T is singular.
-void ConstructMassMat(ArrayView<const Real, 2> V, ArrayView<Real, 2> mass_mat, ArrayView<Real, 2> inv_mass_mat);
+void ConstructMassMat(HostView<const Real, 2> V, HostView<Real, 2> mass_mat, HostView<Real, 2> inv_mass_mat);
 
 //! StiffMat = InvMassMat * (MassMat * DMat)^T.
 //! @throws std::invalid_argument on a shape mismatch between the arguments.
-void ConstructStiffMat(ArrayView<const Real, 2> mass_mat, ArrayView<const Real, 2> inv_mass_mat,
-                       ArrayView<const Real, 2> d_mat, ArrayView<Real, 2> stiff_mat);
+void ConstructStiffMat(HostView<const Real, 2> mass_mat, HostView<const Real, 2> inv_mass_mat,
+                       HostView<const Real, 2> d_mat, HostView<Real, 2> stiff_mat);
 
 //! LiftMat = InvMassMat * EMat.
 //! @throws std::invalid_argument on a shape mismatch between the arguments.
-void ConstructLiftMat(ArrayView<const Real, 2> inv_mass_mat, ArrayView<const Real, 2> e_mat,
-                      ArrayView<Real, 2> lift_mat);
+void ConstructLiftMat(HostView<const Real, 2> inv_mass_mat, HostView<const Real, 2> e_mat,
+                      HostView<Real, 2> lift_mat);
 
 }  // namespace element
 }  // namespace FElib

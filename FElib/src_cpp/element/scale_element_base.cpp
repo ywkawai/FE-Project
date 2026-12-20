@@ -2,6 +2,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "scale_linalgebra.hpp"
 
@@ -10,7 +11,7 @@ namespace element {
 
 namespace {
 
-void CheckSquare(ArrayView<const Real, 2> A, const char* name, const char* who)
+void CheckSquare(HostView<const Real, 2> A, const char* name, const char* who)
 {
     if (A.extent(0) != A.extent(1)) {
         throw std::invalid_argument(std::string(who) + ": " + name + " must be square");
@@ -23,32 +24,80 @@ void ElementBase::InitBase(bool lumped_mat_flag)
 {
     lumped_mat_flag_ = lumped_mat_flag;
 
-    const auto np = static_cast<std::size_t>(Np_);
-    const auto nfp_tot = static_cast<std::size_t>(NfpTot_);
+    const std::size_t n = np();
+    M_ = utility::DualArray<Real>(n * n);
+    invM_ = utility::DualArray<Real>(n * n);
+    V_ = utility::DualArray<Real>(n * n);
+    invV_ = utility::DualArray<Real>(n * n);
+    Lift_ = utility::DualArray<Real>(n * nfpTot());
+    IntWeightLgl_ = utility::DualArray<Real>(n);
+}
 
-    M_.assign(np * np, 0.0);
-    invM_.assign(np * np, 0.0);
-    V_.assign(np * np, 0.0);
-    invV_.assign(np * np, 0.0);
-    Lift_.assign(np * nfp_tot, 0.0);
-    IntWeightLgl_.assign(np, 0.0);
+void ElementBase::SyncToDeviceBase()
+{
+    M_.UpdateDevice();
+    invM_.UpdateDevice();
+    V_.UpdateDevice();
+    invV_.UpdateDevice();
+    Lift_.UpdateDevice();
+    IntWeightLgl_.UpdateDevice();
+}
+
+void ElementBase::FillDeviceData(ElementBaseData<utility::DeviceSpace>& d) const
+{
+    d.Np = np();
+    d.Nfaces = static_cast<std::size_t>(Nfaces_);
+    d.NfpTot = nfpTot();
+    d.Nv = static_cast<std::size_t>(Nv_);
+    d.V = V_.DeviceView<2>(np(), np());
+    d.invV = invV_.DeviceView<2>(np(), np());
+    d.M = M_.DeviceView<2>(np(), np());
+    d.invM = invM_.DeviceView<2>(np(), np());
+    d.Lift = Lift_.DeviceView<2>(np(), nfpTot());
+    d.IntWeightLgl = IntWeightLgl_.DeviceView<1>(np());
+}
+
+ElementBaseData<utility::DeviceSpace> ElementBase::DeviceData() const
+{
+    ElementBaseData<utility::DeviceSpace> d;
+    FillDeviceData(d);
+    return d;
 }
 
 void ElementBase1D::InitBase1D(bool lumped_mat_flag)
 {
     InitBase(lumped_mat_flag);
 
-    const auto np = static_cast<std::size_t>(Np_);
-    const auto nfp = static_cast<std::size_t>(Nfp_);
-    const auto nfaces = static_cast<std::size_t>(Nfaces_);
-
-    x1_.assign(np, 0.0);
-    Fmask_.assign(nfp * nfaces, 0);
-    Dx1_.assign(np * np, 0.0);
-    Sx1_.assign(np * np, 0.0);
+    const std::size_t n = np();
+    x1_ = utility::DualArray<Real>(n);
+    Fmask_ = utility::DualArray<int>(nfp() * nfaces());
+    Dx1_ = utility::DualArray<Real>(n * n);
+    Sx1_ = utility::DualArray<Real>(n * n);
 }
 
-void ConstructMassMat(ArrayView<const Real, 2> V, ArrayView<Real, 2> mass_mat, ArrayView<Real, 2> inv_mass_mat)
+void ElementBase1D::SyncToDevice1D()
+{
+    SyncToDeviceBase();
+    x1_.UpdateDevice();
+    Fmask_.UpdateDevice();
+    Dx1_.UpdateDevice();
+    Sx1_.UpdateDevice();
+}
+
+ElementBase1DData<utility::DeviceSpace> ElementBase1D::DeviceData() const
+{
+    ElementBase1DData<utility::DeviceSpace> d;
+    FillDeviceData(d);
+    d.PolyOrder = static_cast<std::size_t>(PolyOrder_);
+    d.Nfp = nfp();
+    d.Fmask = Fmask_.DeviceView<2>(nfp(), nfaces());
+    d.x1 = x1_.DeviceView<1>(np());
+    d.Dx1 = Dx1_.DeviceView<2>(np(), np());
+    d.Sx1 = Sx1_.DeviceView<2>(np(), np());
+    return d;
+}
+
+void ConstructMassMat(HostView<const Real, 2> V, HostView<Real, 2> mass_mat, HostView<Real, 2> inv_mass_mat)
 {
     CheckSquare(V, "V", "ConstructMassMat");
     const std::size_t n = V.extent(0);
@@ -60,23 +109,19 @@ void ConstructMassMat(ArrayView<const Real, 2> V, ArrayView<Real, 2> mass_mat, A
     }
 
     // invMassMat = V * V^T
-    for (std::size_t i = 0; i < n; ++i) {
-        for (std::size_t j = 0; j < n; ++j) {
+    for (std::size_t j = 0; j < n; ++j) {
+        for (std::size_t i = 0; i < n; ++i) {
             Real s = 0.0;
             for (std::size_t k = 0; k < n; ++k) s += V(i, k) * V(j, k);
             inv_mass_mat(i, j) = s;
         }
     }
 
-    // linalgebra::Inv takes column-major HostViews, while these matrices are
-    // still row-major ArrayViews. V * V^T is symmetric, and so is its inverse,
-    // so the two layouts hold the same values and the buffers are passed as is.
-    common::linalgebra::Inv(utility::HostView<const Real, 2>(inv_mass_mat.data(), n, n),
-                            utility::HostView<Real, 2>(mass_mat.data(), n, n));
+    common::linalgebra::Inv(inv_mass_mat, mass_mat);
 }
 
-void ConstructStiffMat(ArrayView<const Real, 2> mass_mat, ArrayView<const Real, 2> inv_mass_mat,
-                       ArrayView<const Real, 2> d_mat, ArrayView<Real, 2> stiff_mat)
+void ConstructStiffMat(HostView<const Real, 2> mass_mat, HostView<const Real, 2> inv_mass_mat,
+                       HostView<const Real, 2> d_mat, HostView<Real, 2> stiff_mat)
 {
     CheckSquare(mass_mat, "mass_mat", "ConstructStiffMat");
     const std::size_t n = mass_mat.extent(0);
@@ -92,7 +137,7 @@ void ConstructStiffMat(ArrayView<const Real, 2> mass_mat, ArrayView<const Real, 
 
     // tmp1 = MassMat * DMat
     std::vector<Real> tmp1_buf(n * n);
-    ArrayView<Real, 2> tmp1(tmp1_buf.data(), n, n);
+    HostView<Real, 2> tmp1(tmp1_buf.data(), n, n);
     for (std::size_t i = 0; i < n; ++i) {
         for (std::size_t j = 0; j < n; ++j) {
             Real s = 0.0;
@@ -111,8 +156,8 @@ void ConstructStiffMat(ArrayView<const Real, 2> mass_mat, ArrayView<const Real, 
     }
 }
 
-void ConstructLiftMat(ArrayView<const Real, 2> inv_mass_mat, ArrayView<const Real, 2> e_mat,
-                      ArrayView<Real, 2> lift_mat)
+void ConstructLiftMat(HostView<const Real, 2> inv_mass_mat, HostView<const Real, 2> e_mat,
+                      HostView<Real, 2> lift_mat)
 {
     CheckSquare(inv_mass_mat, "inv_mass_mat", "ConstructLiftMat");
     const std::size_t n = inv_mass_mat.extent(0);
