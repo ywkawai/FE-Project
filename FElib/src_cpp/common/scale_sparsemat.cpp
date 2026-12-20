@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "utility/parallel_for.hpp"
+
 namespace FElib {
 namespace common {
 
@@ -35,6 +37,13 @@ void CheckIndex(std::size_t i, std::size_t j, std::size_t rows, std::size_t cols
     }
 }
 
+void RequireEll(const SparseMat& A, const char* funcName)
+{
+    if (A.GetStorageFormat() != StorageFormat::ELL) {
+        throw std::logic_error(std::string(funcName) + ": the storage format must be ELL");
+    }
+}
+
 }  // namespace
 
 void SparseMat::Init(DenseView mat, Real eps, StorageFormat format)
@@ -46,6 +55,11 @@ void SparseMat::Init(DenseView mat, Real eps, StorageFormat format)
         throw std::invalid_argument("SparseMat::Init: eps must be >= 0");
     }
 
+    // Drop any previous contents of either format.
+    *this = SparseMat();
+
+    M_ = mat.extent(0);
+    N_ = mat.extent(1);
     format_ = format;
     switch (format_) {
     case StorageFormat::CSR: InitCSR(mat, eps); return;
@@ -56,70 +70,83 @@ void SparseMat::Init(DenseView mat, Real eps, StorageFormat format)
 
 void SparseMat::InitCSR(DenseView mat, Real eps)
 {
-    M_ = mat.extent(0);
-    N_ = mat.extent(1);
-    colSize_ = 0;
-
-    val_.clear();
-    colIdx_.clear();
     rowPtr_.assign(M_ + 1, 0);
-
     for (std::size_t i = 0; i < M_; ++i) {
         for (std::size_t j = 0; j < N_; ++j) {
             // Strict '>' matches the CSR branch of the Fortran source.
             if (std::abs(mat(i, j)) > eps) {
-                val_.push_back(mat(i, j));
-                colIdx_.push_back(static_cast<int>(j));
+                csrVal_.push_back(mat(i, j));
+                csrColIdx_.push_back(static_cast<int>(j));
             }
         }
-        rowPtr_[i + 1] = val_.size();
+        rowPtr_[i + 1] = csrVal_.size();
     }
 }
 
 void SparseMat::InitELL(DenseView mat, Real eps)
 {
-    M_ = mat.extent(0);
-    N_ = mat.extent(1);
-    rowPtr_.clear();
-
-    std::vector<std::size_t> rowCount(M_, 0);
-    std::size_t maxCount = 0;
+    // '>=' matches the ELL branch of the Fortran source; note this differs
+    // from CSR's strict '>' there (kept as-is, see common/PORTING_STATUS.md).
+    ellRowCount_.assign(M_, 0);
     for (std::size_t i = 0; i < M_; ++i) {
         for (std::size_t j = 0; j < N_; ++j) {
-            // '>=' matches the ELL branch of the Fortran source; note this
-            // differs from CSR's strict '>' there (kept as-is, see header).
-            if (std::abs(mat(i, j)) >= eps) {
-                ++rowCount[i];
-            }
+            if (std::abs(mat(i, j)) >= eps) ++ellRowCount_[i];
         }
-        maxCount = std::max(maxCount, rowCount[i]);
     }
+    colSize_ = *std::max_element(ellRowCount_.begin(), ellRowCount_.end());
 
-    colSize_ = maxCount;
-    val_.assign(M_ * colSize_, Real{0});
-    colIdx_.assign(M_ * colSize_, kNoEntry);
+    ellVal_ = utility::DualArray<Real>(M_ * colSize_);
+    ellColIdx_ = utility::DualArray<int>(M_ * colSize_);
+    const auto val = ellVal_.HostView<2>(M_, colSize_);
+    const auto colIdx = ellColIdx_.HostView<2>(M_, colSize_);
 
     for (std::size_t i = 0; i < M_; ++i) {
         std::size_t k = 0;
-        for (std::size_t j = 0; j < N_ && k < colSize_; ++j) {
+        for (std::size_t j = 0; j < N_; ++j) {
             if (std::abs(mat(i, j)) >= eps) {
-                const std::size_t idx = i * colSize_ + k;
-                val_[idx] = mat(i, j);
-                colIdx_[idx] = static_cast<int>(j);
+                val(i, k) = mat(i, j);
+                colIdx(i, k) = static_cast<int>(j);
                 ++k;
             }
         }
-        // Remaining slots [k, colSize_) keep val=0 / colIdx=kNoEntry from the
-        // assign() calls above -- unlike the Fortran version, these are never
-        // reassigned to a borrowed column index from a neighboring slot.
+        // Padding: val = 0 (already zero-initialized) and the row's last
+        // stored column (0 for an empty row), so that kernels need no branch.
+        const int padCol = (k > 0) ? colIdx(i, k - 1) : 0;
+        for (; k < colSize_; ++k) colIdx(i, k) = padCol;
     }
+
+    ellVal_.UpdateDevice();
+    ellColIdx_.UpdateDevice();
+}
+
+void SparseMat::UpdateDevice(utility::Queue q)
+{
+    if (format_ == StorageFormat::ELL) ellVal_.UpdateDevice(q);
+}
+
+std::size_t SparseMat::StorageSize() const noexcept
+{
+    return (format_ == StorageFormat::CSR) ? csrVal_.size() : ellVal_.size();
+}
+
+EllView<utility::HostSpace> SparseMat::EllHostView() const
+{
+    RequireEll(*this, "SparseMat::EllHostView");
+    return EllView<utility::HostSpace>(ellVal_.HostView<2>(M_, colSize_), ellColIdx_.HostView<2>(M_, colSize_), N_);
+}
+
+EllView<utility::DeviceSpace> SparseMat::EllDeviceView() const
+{
+    RequireEll(*this, "SparseMat::EllDeviceView");
+    return EllView<utility::DeviceSpace>(ellVal_.DeviceView<2>(M_, colSize_),
+                                         ellColIdx_.DeviceView<2>(M_, colSize_), N_);
 }
 
 void SparseMat::Print(std::ostream& os) const
 {
     os << "-- SparseMat (" << ToString(format_) << ") --\n";
     os << "shape: " << M_ << " x " << N_ << "\n";
-    os << "storage size: " << val_.size() << "\n";
+    os << "storage size: " << StorageSize() << "\n";
     for (std::size_t i = 0; i < M_; ++i) {
         os << "row " << i << ": ";
         for (std::size_t j = 0; j < N_; ++j) {
@@ -130,66 +157,51 @@ void SparseMat::Print(std::ostream& os) const
     }
 }
 
-std::optional<SparseMat::Real> SparseMat::GetVal(std::size_t i, std::size_t j) const
+std::optional<std::size_t> SparseMat::Find(std::size_t i, std::size_t j) const
 {
     CheckIndex(i, j, M_, N_);
 
     switch (format_) {
     case StorageFormat::CSR:
         for (std::size_t n = rowPtr_[i]; n < rowPtr_[i + 1]; ++n) {
-            if (static_cast<std::size_t>(colIdx_[n]) == j) {
-                return val_[n];
-            }
+            if (static_cast<std::size_t>(csrColIdx_[n]) == j) return n;
         }
         return std::nullopt;
 
-    case StorageFormat::ELL:
-        for (std::size_t k = 0; k < colSize_; ++k) {
-            const std::size_t idx = i * colSize_ + k;
-            if (colIdx_[idx] == kNoEntry) {
-                continue;
-            }
-            if (static_cast<std::size_t>(colIdx_[idx]) == j) {
-                return val_[idx];
-            }
+    case StorageFormat::ELL: {
+        // Only the stored slots of row i; the padding slots repeat a column.
+        const int* colIdx = ellColIdx_.HostData();
+        for (std::size_t k = 0; k < ellRowCount_[i]; ++k) {
+            const std::size_t n = i + k * M_;
+            if (static_cast<std::size_t>(colIdx[n]) == j) return n;
         }
         return std::nullopt;
+    }
     }
     return std::nullopt;
 }
 
-bool SparseMat::ReplaceVal(std::size_t i, std::size_t j, Real v)
+std::optional<SparseMat::Real> SparseMat::GetVal(std::size_t i, std::size_t j) const
 {
-    CheckIndex(i, j, M_, N_);
-
-    switch (format_) {
-    case StorageFormat::CSR:
-        for (std::size_t n = rowPtr_[i]; n < rowPtr_[i + 1]; ++n) {
-            if (static_cast<std::size_t>(colIdx_[n]) == j) {
-                val_[n] = v;
-                return true;
-            }
-        }
-        return false;
-
-    case StorageFormat::ELL:
-        for (std::size_t k = 0; k < colSize_; ++k) {
-            const std::size_t idx = i * colSize_ + k;
-            if (colIdx_[idx] == kNoEntry) {
-                continue;
-            }
-            if (static_cast<std::size_t>(colIdx_[idx]) == j) {
-                val_[idx] = v;
-                return true;
-            }
-        }
-        return false;
-    }
-    return false;
+    const auto n = Find(i, j);
+    if (!n) return std::nullopt;
+    return (format_ == StorageFormat::CSR) ? csrVal_[*n] : ellVal_.HostData()[*n];
 }
 
-void MatVec(const SparseMat& A, ArrayView<const SparseMat::Real, 1> b,
-            ArrayView<SparseMat::Real, 1> c)
+bool SparseMat::ReplaceVal(std::size_t i, std::size_t j, Real v)
+{
+    const auto n = Find(i, j);
+    if (!n) return false;
+    if (format_ == StorageFormat::CSR) {
+        csrVal_[*n] = v;
+    } else {
+        ellVal_.HostData()[*n] = v;
+    }
+    return true;
+}
+
+void MatVec(const SparseMat& A, HostView<const SparseMat::Real, 1> b,
+            HostView<SparseMat::Real, 1> c)
 {
     if (b.extent(0) != A.N_ || c.extent(0) != A.M_) {
         throw std::invalid_argument("MatVec: shape mismatch");
@@ -200,28 +212,24 @@ void MatVec(const SparseMat& A, ArrayView<const SparseMat::Real, 1> b,
         for (std::size_t p = 0; p < A.M_; ++p) {
             SparseMat::Real s = 0;
             for (std::size_t n = A.rowPtr_[p]; n < A.rowPtr_[p + 1]; ++n) {
-                s += A.val_[n] * b(static_cast<std::size_t>(A.colIdx_[n]));
+                s += A.csrVal_[n] * b(static_cast<std::size_t>(A.csrColIdx_[n]));
             }
             c(p) = s;
         }
         return;
 
-    case StorageFormat::ELL:
+    case StorageFormat::ELL: {
+        const auto ell = A.EllHostView();
         for (std::size_t i = 0; i < A.M_; ++i) {
-            SparseMat::Real s = 0;
-            for (std::size_t k = 0; k < A.colSize_; ++k) {
-                const std::size_t idx = i * A.colSize_ + k;
-                if (A.colIdx_[idx] == SparseMat::kNoEntry) continue;
-                s += A.val_[idx] * b(static_cast<std::size_t>(A.colIdx_[idx]));
-            }
-            c(i) = s;
+            c(i) = ell.RowDot(i, [&](std::size_t j) { return b(j); });
         }
         return;
     }
+    }
 }
 
-void MatVec2(const SparseMat& A, ArrayView<const SparseMat::Real, 1> b1,
-             ArrayView<const SparseMat::Real, 1> b2, ArrayView<SparseMat::Real, 1> c)
+void MatVec2(const SparseMat& A, HostView<const SparseMat::Real, 1> b1,
+             HostView<const SparseMat::Real, 1> b2, HostView<SparseMat::Real, 1> c)
 {
     if (b1.extent(0) != A.N_ || b2.extent(0) != A.N_ || c.extent(0) != A.M_) {
         throw std::invalid_argument("MatVec2: shape mismatch");
@@ -232,63 +240,72 @@ void MatVec2(const SparseMat& A, ArrayView<const SparseMat::Real, 1> b1,
         for (std::size_t p = 0; p < A.M_; ++p) {
             SparseMat::Real s = 0;
             for (std::size_t n = A.rowPtr_[p]; n < A.rowPtr_[p + 1]; ++n) {
-                const auto col = static_cast<std::size_t>(A.colIdx_[n]);
-                s += A.val_[n] * b1(col) * b2(col);
+                const auto col = static_cast<std::size_t>(A.csrColIdx_[n]);
+                s += A.csrVal_[n] * b1(col) * b2(col);
             }
             c(p) = s;
         }
         return;
 
-    case StorageFormat::ELL:
+    case StorageFormat::ELL: {
+        const auto ell = A.EllHostView();
         for (std::size_t i = 0; i < A.M_; ++i) {
-            SparseMat::Real s = 0;
-            for (std::size_t k = 0; k < A.colSize_; ++k) {
-                const std::size_t idx = i * A.colSize_ + k;
-                if (A.colIdx_[idx] == SparseMat::kNoEntry) continue;
-                const auto col = static_cast<std::size_t>(A.colIdx_[idx]);
-                s += A.val_[idx] * b1(col) * b2(col);
-            }
-            c(i) = s;
+            c(i) = ell.RowDot(i, [&](std::size_t j) { return b1(j) * b2(j); });
         }
         return;
     }
+    }
 }
 
-void MatMat(const SparseMat& A, ArrayView<const SparseMat::Real, 2> b,
-            ArrayView<SparseMat::Real, 2> c)
+void MatMat(const SparseMat& A, HostView<const SparseMat::Real, 2> b,
+            HostView<SparseMat::Real, 2> c)
 {
-    if (b.extent(0) != A.N_ || c.extent(0) != A.M_ || b.extent(1) != c.extent(1)) {
+    if (b.extent(1) != A.N_ || c.extent(1) != A.M_ || b.extent(0) != c.extent(0)) {
         throw std::invalid_argument("MatMat: shape mismatch");
     }
-    const std::size_t NQ = b.extent(1);
+    const std::size_t NQ = b.extent(0);
 
     switch (A.format_) {
     case StorageFormat::CSR:
         for (std::size_t p = 0; p < A.M_; ++p) {
-            for (std::size_t q = 0; q < NQ; ++q) c(p, q) = 0;
+            for (std::size_t q = 0; q < NQ; ++q) c(q, p) = 0;
             for (std::size_t n = A.rowPtr_[p]; n < A.rowPtr_[p + 1]; ++n) {
-                const auto col = static_cast<std::size_t>(A.colIdx_[n]);
-                for (std::size_t q = 0; q < NQ; ++q) {
-                    c(p, q) += A.val_[n] * b(col, q);
-                }
+                const auto col = static_cast<std::size_t>(A.csrColIdx_[n]);
+                const SparseMat::Real a = A.csrVal_[n];
+                for (std::size_t q = 0; q < NQ; ++q) c(q, p) += a * b(q, col);
             }
         }
         return;
 
-    case StorageFormat::ELL:
+    case StorageFormat::ELL: {
+        const auto val = A.ellVal_.HostView<2>(A.M_, A.colSize_);
+        const auto colIdx = A.ellColIdx_.HostView<2>(A.M_, A.colSize_);
         for (std::size_t i = 0; i < A.M_; ++i) {
-            for (std::size_t q = 0; q < NQ; ++q) c(i, q) = 0;
-            for (std::size_t k = 0; k < A.colSize_; ++k) {
-                const std::size_t idx = i * A.colSize_ + k;
-                if (A.colIdx_[idx] == SparseMat::kNoEntry) continue;
-                const auto col = static_cast<std::size_t>(A.colIdx_[idx]);
-                for (std::size_t q = 0; q < NQ; ++q) {
-                    c(i, q) += A.val_[idx] * b(col, q);
-                }
+            for (std::size_t q = 0; q < NQ; ++q) c(q, i) = 0;
+            for (std::size_t k = 0; k < A.ellRowCount_[i]; ++k) {
+                const auto col = static_cast<std::size_t>(colIdx(i, k));
+                const SparseMat::Real a = val(i, k);
+                for (std::size_t q = 0; q < NQ; ++q) c(q, i) += a * b(q, col);
             }
         }
         return;
     }
+    }
+}
+
+void BatchedMatVec(const SparseMat& A, DeviceView<const SparseMat::Real, 2> b,
+                   DeviceView<SparseMat::Real, 2> c, utility::Queue q)
+{
+    RequireEll(A, "BatchedMatVec");
+    if (b.extent(0) != A.Cols() || c.extent(0) != A.Rows() || b.extent(1) != c.extent(1)) {
+        throw std::invalid_argument("BatchedMatVec: shape mismatch");
+    }
+
+    const auto ell = A.EllDeviceView();
+    utility::ParallelForGangVector(
+        A.Rows(), b.extent(1),
+        [=](std::size_t i, std::size_t e) { c(i, e) = ell.RowDot(i, [&](std::size_t j) { return b(j, e); }); },
+        q);
 }
 
 }  // namespace common
