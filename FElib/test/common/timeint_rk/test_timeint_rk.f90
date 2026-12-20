@@ -8,6 +8,8 @@ program test_timeint_rk
 
   use scale_timeint_rk, only: &
     timeint_rk, timeint_rk_var
+  use mod_timeint_rk_scenario, only: &
+    scen_run, scen_expected_partial
   use scale_unittest_util, only: UNITTEST_init, UNITTEST_final
   use scale_unittest_assert, only: UNITTEST_assert_true
   
@@ -58,6 +60,18 @@ program test_timeint_rk
 
   ! Check conversion betweem Shu-Osher and Butcher forms
   call check_ShuOsher2Butcher()
+
+  ! All the paths (Advance, Advance_varlist, Advance_trcvar, StoreVar0 and StoreImplicit) for 1D/2D/3D arrays,
+  ! full/partial index ranges, and several numbers and orders of variables
+  call check_scenarios( 'ERK_1s1o' )
+  call check_scenarios( 'ERK_4s4o' )
+  call check_scenarios( 'ERK_SSP_2s2o' )
+  call check_scenarios( 'ERK_SSP_3s3o' )
+  call check_scenarios( 'ERK_SSP_4s3o' )
+  call check_scenarios( 'ERK_SSP_5s3o_2N2*' )
+  call check_scenarios( 'ERK_SSP_10s4o_2N' )
+  call check_scenarios( 'IMEX_ARK232' )
+  call check_scenarios( 'IMEX_ARK324' )
 
   call final()
 
@@ -262,6 +276,95 @@ contains
     call tint_ref%Final(); call tint1%Final(); call tint2%Final(); call tint3%Final()
     return
   end subroutine check_varlist_imex
+
+  !> Check the scenarios (see timeint_rk_scenario.inc) of an RK scheme.
+  !! The results of each scenario are compared with those of the reference scenario
+  !! (Advance for each variable, 2D arrays, full index ranges, and no StoreVar0) with the same number of variables.
+  !! (Advance_trcvar is compared with Advance_trcvar for 2D arrays with full index ranges.)
+  subroutine check_scenarios( tname )
+    implicit none
+    character(*), intent(in) :: tname
+
+    integer, parameter :: NSTEP = 3
+    integer, parameter :: NV_LIST(4) = (/ 1, 2, 3, 5 /)
+    character(len=8) :: paths(3)
+    integer :: npath
+    logical :: imex
+    integer :: ip, ip_, inv, nv, ndim, ipart, isv
+    logical :: partial, store_var0
+    integer, allocatable :: varIDs(:), varIDs_id(:)
+    real(RP), allocatable :: hist(:), hist_ref(:), hist_exp(:)
+    real(RP) :: err, err_max, scale
+    integer :: nscen
+    character(len=H_MID) :: label
+    !------------------------------------------
+
+    imex = ( tname(1:4) == 'IMEX' )
+    if ( imex ) then
+      npath = 2; paths(1:2) = (/ 'advance ', 'varlist ' /)
+    else
+      npath = 3; paths(1:3) = (/ 'advance ', 'varlist ', 'trcvar  ' /)
+    end if
+
+    nscen = 0
+    do ip=1, npath
+      err_max = 0.0_RP
+      do inv=1, size(NV_LIST)
+        nv = NV_LIST(inv)
+        if ( trim(paths(ip)) == 'trcvar' .and. nv > 2 ) cycle
+        if ( allocated(varIDs) ) deallocate( varIDs, varIDs_id )
+        allocate( varIDs(nv), varIDs_id(nv) )
+        varIDs_id(:) = (/ ( ip_, ip_=1, nv ) /)
+        select case( nv )
+        case( 1 ); varIDs(:) = (/ 1 /)
+        case( 2 ); varIDs(:) = (/ 2, 1 /)
+        case( 3 ); varIDs(:) = (/ 3, 1, 2 /)
+        case( 5 ); varIDs(:) = (/ 3, 1, 5, 2, 4 /)
+        end select
+
+        if ( trim(paths(ip)) == 'trcvar' ) then
+          call scen_run( tname, 'trcvar', 2, .false., .false., varIDs_id, NSTEP, hist_ref )
+        else
+          call scen_run( tname, 'advance', 2, .false., .false., varIDs_id, NSTEP, hist_ref )
+        end if
+        scale = maxval( abs( hist_ref(:) ) )
+        allocate( hist_exp(size(hist_ref)) )
+
+        do ndim=1, 3
+        do ipart=0, 1
+        do isv=0, merge( 1, 0, imex )
+          partial = ( ipart == 1 )
+          store_var0 = ( isv == 1 )
+          call scen_run( tname, trim(paths(ip)), ndim, partial, store_var0, varIDs, NSTEP, hist )
+          nscen = nscen + 1
+
+          if ( partial ) then
+            call scen_expected_partial( hist_ref, ndim, imex, nv, hist_exp )
+          else
+            hist_exp(:) = hist_ref(:)
+          end if
+          if ( size(hist) /= size(hist_exp) ) then
+            err = huge(1.0_RP)
+          else
+            err = maxval( abs( hist(:) - hist_exp(:) ) ) / scale
+          end if
+          err_max = max( err_max, err )
+        end do
+        end do
+        end do
+        deallocate( hist_exp )
+      end do
+
+      LOG_INFO("check_scenarios",*) trim(tname), ": ", trim(paths(ip)), ": max relative difference from the reference scenario = ", err_max
+      label = trim(tname)//': scenarios ('//trim(paths(ip))//')'
+      call UNITTEST_assert_true( err_max <= 1.0E-13_RP, trim(label), &
+        'The results differ from those of the reference scenario.' )
+    end do
+
+    LOG_INFO("check_scenarios",'(a,a,i0)') trim(tname), ": number of scenarios = ", nscen
+
+    return
+  end subroutine check_scenarios
 
   !> Tendencies used in check_varlist (rotation of variables 1 and 2, and decay of variable 3)
   subroutine check_varlist_cal_tend( tend_, q_, omg, IA, JA )
