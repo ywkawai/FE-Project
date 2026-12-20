@@ -6,7 +6,7 @@
  * single class or a free-function namespace.
  *
  * Ported: ElementBase, ElementBase1D (LineElement), ElementBase2D
- * (QuadrilateralElement). ElementBase3D is not ported yet. See PORTING_STATUS.md.
+ * (QuadrilateralElement), ElementBase3D (HexahedralElement). See PORTING_STATUS.md.
  *
  * Design notes:
  *  - ElementBase/ElementBase1D model an inheritance-friendly base: their
@@ -93,6 +93,23 @@ struct ElementBase2DData : ElementBaseData<MemSpace> {
     utility::View<const Real, 2, MemSpace> Dx2;    //< (Np, Np)
     utility::View<const Real, 2, MemSpace> Sx1;    //< (Np, Np)
     utility::View<const Real, 2, MemSpace> Sx2;    //< (Np, Np)
+};
+
+//! ElementBaseData plus the arrays of an ElementBase3D.
+template <typename MemSpace>
+struct ElementBase3DData : ElementBaseData<MemSpace> {
+    std::size_t PolyOrder_h = 0, Nnode_h1D = 0, Nfaces_h = 0, Nfp_h = 0;
+    std::size_t PolyOrder_v = 0, Nnode_v = 0, Nfaces_v = 0, Nfp_v = 0;
+    utility::View<const int, 2, MemSpace> Fmask_h;          //< (Nfp_h, Nfaces_h)
+    utility::View<const int, 2, MemSpace> Fmask_v;          //< (Nfp_v, Nfaces_v)
+    utility::View<const int, 2, MemSpace> Colmask;          //< (Nnode_v, Nfp_v)
+    utility::View<const int, 2, MemSpace> Hslice;           //< (Nfp_v, Nnode_v)
+    utility::View<const int, 1, MemSpace> IndexH2Dto3D;     //< (Np)
+    utility::View<const int, 1, MemSpace> IndexH2Dto3D_bnd; //< (NfpTot)
+    utility::View<const int, 1, MemSpace> IndexZ1Dto3D;     //< (Np)
+    utility::View<const Real, 1, MemSpace> x1, x2, x3;      //< (Np)
+    utility::View<const Real, 2, MemSpace> Dx1, Dx2, Dx3;   //< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Sx1, Sx2, Sx3;   //< (Np, Np)
 };
 
 //! Common base for every finite element: the Vandermonde matrix and the
@@ -252,6 +269,109 @@ private:
     //! direction) from elem_in to this element, the others are zero
     //! (Fortran: ElementBase2D_gen_NodalTransferMat).
     void GenNodalTransferMat(const ElementBase2D& elem_in, int pmax, HostView<Real, 2> out, const char* who) const;
+};
+
+//! Base for a 3D reference element: the tensor product of 1D LGL nodes with
+//! order PolyOrder_h in the two horizontal directions (x1, x2) and
+//! PolyOrder_v in the vertical direction (x3). Node n = i + j*Nnode_h1D +
+//! k*Nnode_h1D^2 is at (pts_h(i), pts_h(j), pts_v(k)); the modal basis
+//! l = p1 + p2*Nnode_h1D + p3*Nnode_h1D^2 is P_p1(x1) P_p2(x2) P_p3(x3), normalized.
+//!
+//! Faces: the Nfaces_h = 4 "horizontal" faces (lateral faces, whose normal is
+//! horizontal; Nfp_h = Nnode_h1D*Nnode_v nodes each) come first, then the
+//! Nfaces_v = 2 "vertical" faces (bottom and top; Nfp_v = Nnode_h1D^2 nodes each).
+//! (The comments of Nfaces_h/Nfp_h and Nfaces_v/Nfp_v are swapped in the Fortran source.)
+//! All index arrays hold 0-based indices.
+class ElementBase3D : public ElementBase {
+public:
+    int PolyOrder_h() const noexcept { return PolyOrder_h_; }
+    int Nnode_h1D() const noexcept { return Nnode_h1D_; }   //< Number of nodes along a horizontal direction.
+    int Nfaces_h() const noexcept { return Nfaces_h_; }     //< Number of horizontal (lateral) faces.
+    int Nfp_h() const noexcept { return Nfp_h_; }           //< Number of nodes on a horizontal face.
+    int PolyOrder_v() const noexcept { return PolyOrder_v_; }
+    int Nnode_v() const noexcept { return Nnode_v_; }       //< Number of nodes along the vertical direction.
+    int Nfaces_v() const noexcept { return Nfaces_v_; }     //< Number of vertical (bottom/top) faces.
+    int Nfp_v() const noexcept { return Nfp_v_; }           //< Number of nodes on a vertical face.
+
+    //! Fmask_h(k, f): node index of the k-th node on horizontal face f.
+    HostView<const int, 2> Fmask_h() const { return Fmask_h_.HostView<2>(nfp_h(), nfaces_h()); }
+    //! Fmask_v(k, f): node index of the k-th node on vertical face f (0: bottom, 1: top).
+    HostView<const int, 2> Fmask_v() const { return Fmask_v_.HostView<2>(nfp_v(), nfaces_v()); }
+    //! Colmask(k, n2): node index of the k-th node of the vertical column at horizontal node n2.
+    HostView<const int, 2> Colmask() const { return Colmask_.HostView<2>(nnode_v(), nfp_v()); }
+    //! Hslice(n2, k): node index of horizontal node n2 on the k-th horizontal plane.
+    HostView<const int, 2> Hslice() const { return Hslice_.HostView<2>(nfp_v(), nnode_v()); }
+    //! IndexH2Dto3D(n): horizontal (2D) node index of node n.
+    HostView<const int, 1> IndexH2Dto3D() const { return IndexH2Dto3D_.HostView<1>(np()); }
+    //! IndexH2Dto3D_bnd(fp): horizontal (2D) node index of face node fp (fp in [0, NfpTot)).
+    HostView<const int, 1> IndexH2Dto3D_bnd() const { return IndexH2Dto3D_bnd_.HostView<1>(nfpTot()); }
+    //! IndexZ1Dto3D(n): vertical (1D) node index of node n.
+    HostView<const int, 1> IndexZ1Dto3D() const { return IndexZ1Dto3D_.HostView<1>(np()); }
+
+    HostView<const Real, 1> x1() const { return x1_.HostView<1>(np()); }
+    HostView<const Real, 1> x2() const { return x2_.HostView<1>(np()); }
+    HostView<const Real, 1> x3() const { return x3_.HostView<1>(np()); }
+    //! Elementwise differential matrices (Dxi = M^-1 Sxi).
+    HostView<const Real, 2> Dx1() const { return Dx1_.HostView<2>(np(), np()); }
+    HostView<const Real, 2> Dx2() const { return Dx2_.HostView<2>(np(), np()); }
+    HostView<const Real, 2> Dx3() const { return Dx3_.HostView<2>(np(), np()); }
+    //! Elementwise stiffness matrices.
+    HostView<const Real, 2> Sx1() const { return Sx1_.HostView<2>(np(), np()); }
+    HostView<const Real, 2> Sx2() const { return Sx2_.HostView<2>(np(), np()); }
+    HostView<const Real, 2> Sx3() const { return Sx3_.HostView<2>(np(), np()); }
+
+    //! Sizes and device views of all the arrays, including ElementBase's (valid after Init()).
+    ElementBase3DData<utility::DeviceSpace> DeviceData() const;
+
+    //! FaceIntWeight (Nfaces, NfpTot): row f holds the LGL integration weights
+    //! of face f at its own face nodes, and 0 elsewhere.
+    //! @throws std::invalid_argument if out has a wrong shape.
+    void GenFaceIntWeight(HostView<Real, 2> out) const;
+
+    //! L2 projection (Np, elem_in.Np()) from elem_in (p-restriction: both orders <= elem_in's).
+    //! @throws std::invalid_argument if an order of this element is higher than elem_in's, or out has a wrong shape.
+    void GenL2ProjMat(const ElementBase3D& elem_in, HostView<Real, 2> out) const;
+    //! Interpolation (Np, elem_in.Np()) from elem_in (p-prolongation: both orders >= elem_in's).
+    //! @throws std::invalid_argument if an order of this element is lower than elem_in's, or out has a wrong shape.
+    void GenInterpMat(const ElementBase3D& elem_in, HostView<Real, 2> out) const;
+    //! Matrix (Np, Np) removing the modes of degree > poly_order_h_tr (horizontal) or > poly_order_v_tr (vertical).
+    //! @throws std::invalid_argument unless 0 <= poly_order_h_tr <= PolyOrder_h() and
+    //!         0 <= poly_order_v_tr <= PolyOrder_v(), or if out has a wrong shape.
+    void GenModalTruncationMat(int poly_order_h_tr, int poly_order_v_tr, HostView<Real, 2> out) const;
+
+protected:
+    ElementBase3D() = default;
+
+    //! Calls InitBase(), then allocates the arrays above. The sizes
+    //! (PolyOrder_h_ ... Nfp_v_, and Np_/Nfaces_/NfpTot_/Nv_) must already be set.
+    void InitBase3D(bool lumped_mat_flag);
+
+    //! Copies every array (ElementBase's and the ones above) from the host to the device.
+    void SyncToDevice3D();
+
+    std::size_t nnode_h1D() const { return static_cast<std::size_t>(Nnode_h1D_); }
+    std::size_t nnode_v() const { return static_cast<std::size_t>(Nnode_v_); }
+    std::size_t nfaces_h() const { return static_cast<std::size_t>(Nfaces_h_); }
+    std::size_t nfaces_v() const { return static_cast<std::size_t>(Nfaces_v_); }
+    std::size_t nfp_h() const { return static_cast<std::size_t>(Nfp_h_); }
+    std::size_t nfp_v() const { return static_cast<std::size_t>(Nfp_v_); }
+
+    int PolyOrder_h_ = 0, Nnode_h1D_ = 0, Nfaces_h_ = 0, Nfp_h_ = 0;
+    int PolyOrder_v_ = 0, Nnode_v_ = 0, Nfaces_v_ = 0, Nfp_v_ = 0;
+    utility::DualArray<int> Fmask_h_, Fmask_v_;
+    utility::DualArray<int> Colmask_, Hslice_;
+    utility::DualArray<int> IndexH2Dto3D_, IndexH2Dto3D_bnd_, IndexZ1Dto3D_;
+
+    utility::DualArray<Real> x1_, x2_, x3_;
+    utility::DualArray<Real> Dx1_, Dx2_, Dx3_;
+    utility::DualArray<Real> Sx1_, Sx2_, Sx3_;
+
+private:
+    //! out = V * S * invV_in: copies the modes of degree <= pmax_h (horizontal)
+    //! and <= pmax_v (vertical) from elem_in, the others are zero
+    //! (Fortran: ElementBase3D_gen_NodalTransferMat).
+    void GenNodalTransferMat(const ElementBase3D& elem_in, int pmax_h, int pmax_v, HostView<Real, 2> out,
+                             const char* who) const;
 };
 
 //! MassMat = inv(V V^T); InvMassMat = V V^T. Unlike the Fortran source
