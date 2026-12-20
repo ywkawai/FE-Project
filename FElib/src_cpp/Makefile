@@ -26,8 +26,10 @@ OBJS_NAME_COMMON = \
 	scale_cbind_scalelib.o
 
 OBJS_NAME_ELEMENT = \
+	scale_element_lgl1d.o \
 	scale_element_base.o \
-	scale_element_line.o
+	scale_element_line.o \
+	scale_element_quadrilateral.o
 
 OBJS_NAME = \
 	$(OBJS_NAME_COMMON) \

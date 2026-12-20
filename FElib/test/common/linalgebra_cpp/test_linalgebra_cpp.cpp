@@ -13,6 +13,7 @@
 #include "scale_linalgebra.hpp"
 
 using FElib::common::linalgebra::Inv;
+using FElib::common::linalgebra::MatMul;
 using FElib::common::linalgebra::SolveLinEq;
 using FElib::utility::HostView;
 using namespace FElib::test;
@@ -186,6 +187,30 @@ void TestValidation()
 
 }  // namespace
 
+void TestMatMul()
+{
+    // A (2x3) and B (3x2), column-major; C = A B checked against hand-computed values.
+    //   A = [1 2 3; 4 5 6], B = [7 8; 9 10; 11 12]  ->  C = [58 64; 139 154]
+    const std::vector<double> a = {1, 4, 2, 5, 3, 6};
+    const std::vector<double> b = {7, 9, 11, 8, 10, 12};
+    HostView<const double, 2> A(a.data(), 2, 3);
+    HostView<const double, 2> B(b.data(), 3, 2);
+    std::vector<double> c(4, -1.0);
+    MatMul(A, B, HostView<double, 2>(c.data(), 2, 2));
+    Check(c[0] == 58 && c[1] == 139 && c[2] == 64 && c[3] == 154, "MatMul: 2x3 times 3x2");
+
+    const auto c2 = MatMul(B, A);  // 3x3
+    Check(c2.size() == 9 && c2[0] == 7 * 1 + 8 * 4 && c2[3 + 2] == 11 * 2 + 12 * 5 && c2[6 + 1] == 9 * 3 + 10 * 6,
+          "MatMul: the allocating overload returns the 3x3 product");
+
+    std::vector<double> bad(6);
+    CheckThrows([&] { MatMul(A, A, HostView<double, 2>(bad.data(), 2, 3)); }, "MatMul: inner dimensions must match");
+    CheckThrows([&] { MatMul(A, B, HostView<double, 2>(bad.data(), 2, 3)); }, "MatMul: C must be m x n");
+    std::vector<double> sq = {1, 2, 3, 4};
+    HostView<double, 2> S(sq.data(), 2, 2);
+    CheckThrows([&] { MatMul(S, S, S); }, "MatMul: C must not be the same array as A or B");
+}
+
 int main()
 {
     return RunTestMain("test_linalgebra_cpp", [] {
@@ -194,5 +219,6 @@ int main()
         TestInv();
         TestColumnMajorLayout();
         TestValidation();
+        TestMatMul();
     });
 }

@@ -124,6 +124,33 @@ std::vector<Real> Inv(HostView<const Real, 2> A)
     return ainv;
 }
 
+void MatMul(HostView<const Real, 2> A, HostView<const Real, 2> B, HostView<Real, 2> C)
+{
+    const std::size_t m = A.extent(0);
+    const std::size_t k = A.extent(1);
+    const std::size_t n = B.extent(1);
+    if (B.extent(0) != k || C.extent(0) != m || C.extent(1) != n) {
+        throw std::invalid_argument("MatMul: shapes must be A(m,k), B(k,n), C(m,n)");
+    }
+    if (C.data() == A.data() || C.data() == B.data()) {
+        throw std::invalid_argument("MatMul: C must not be the same array as A or B");
+    }
+    for (std::size_t j = 0; j < n; ++j) {
+        for (std::size_t i = 0; i < m; ++i) {
+            Real s = 0.0;
+            for (std::size_t l = 0; l < k; ++l) s += A(i, l) * B(l, j);
+            C(i, j) = s;
+        }
+    }
+}
+
+std::vector<Real> MatMul(HostView<const Real, 2> A, HostView<const Real, 2> B)
+{
+    std::vector<Real> C(A.extent(0) * B.extent(1));
+    MatMul(A, B, HostView<Real, 2>(C.data(), A.extent(0), B.extent(1)));
+    return C;
+}
+
 }  // namespace linalgebra
 }  // namespace common
 }  // namespace FElib

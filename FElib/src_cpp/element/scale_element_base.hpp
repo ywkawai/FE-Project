@@ -5,12 +5,8 @@
  * the first FElib C++ module that needs a real class hierarchy rather than a
  * single class or a free-function namespace.
  *
- * Only ElementBase and ElementBase1D are ported so far -- the part needed by
- * FElib/src_cpp/element/scale_element_line.hpp's LineElement.
- * ElementBase2D/ElementBase3D (and their L2-projection / interpolation /
- * modal-truncation machinery) are not ported yet: with no concrete 2D/3D
- * element (Quadrilateral/Hexahedral) implemented, there is nothing to
- * exercise or test them against. See PORTING_STATUS.md.
+ * Ported: ElementBase, ElementBase1D (LineElement), ElementBase2D
+ * (QuadrilateralElement). ElementBase3D is not ported yet. See PORTING_STATUS.md.
  *
  * Design notes:
  *  - ElementBase/ElementBase1D model an inheritance-friendly base: their
@@ -83,6 +79,20 @@ struct ElementBase1DData : ElementBaseData<MemSpace> {
     utility::View<const Real, 1, MemSpace> x1;     //< (Np)
     utility::View<const Real, 2, MemSpace> Dx1;    //< (Np, Np)
     utility::View<const Real, 2, MemSpace> Sx1;    //< (Np, Np)
+};
+
+//! ElementBaseData plus the arrays of an ElementBase2D.
+template <typename MemSpace>
+struct ElementBase2DData : ElementBaseData<MemSpace> {
+    std::size_t PolyOrder = 0;
+    std::size_t Nfp = 0;
+    utility::View<const int, 2, MemSpace> Fmask;   //< (Nfp, Nfaces), 0-based node indices
+    utility::View<const Real, 1, MemSpace> x1;     //< (Np)
+    utility::View<const Real, 1, MemSpace> x2;     //< (Np)
+    utility::View<const Real, 2, MemSpace> Dx1;    //< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Dx2;    //< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Sx1;    //< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Sx2;    //< (Np, Np)
 };
 
 //! Common base for every finite element: the Vandermonde matrix and the
@@ -179,6 +189,69 @@ protected:
     utility::DualArray<Real> x1_;
     utility::DualArray<Real> Dx1_;
     utility::DualArray<Real> Sx1_;
+};
+
+//! Base for a 2D reference element (tensor product of 1D LGL nodes; node
+//! n = i + j*Nfp has the coordinates (x1, x2) = (pts(i), pts(j)), and the
+//! modal basis l = p1 + p2*Nfp is P_p1(x1) P_p2(x2), normalized).
+class ElementBase2D : public ElementBase {
+public:
+    int PolyOrder() const noexcept { return PolyOrder_; }
+    int Nfp() const noexcept { return Nfp_; }
+
+    //! Fmask(k, f) = the 0-based node index of the k-th node on face f.
+    HostView<const int, 2> Fmask() const { return Fmask_.HostView<2>(nfp(), nfaces()); }
+    HostView<const Real, 1> x1() const { return x1_.HostView<1>(np()); }
+    HostView<const Real, 1> x2() const { return x2_.HostView<1>(np()); }
+    //! Elementwise differential matrices (Dxi = M^-1 Sxi).
+    HostView<const Real, 2> Dx1() const { return Dx1_.HostView<2>(np(), np()); }
+    HostView<const Real, 2> Dx2() const { return Dx2_.HostView<2>(np(), np()); }
+    //! Elementwise stiffness matrices.
+    HostView<const Real, 2> Sx1() const { return Sx1_.HostView<2>(np(), np()); }
+    HostView<const Real, 2> Sx2() const { return Sx2_.HostView<2>(np(), np()); }
+
+    //! Sizes and device views of all the arrays, including ElementBase's (valid after Init()).
+    ElementBase2DData<utility::DeviceSpace> DeviceData() const;
+
+    //! Matrix (Np, elem_in.Np()) of the L2 projection of nodal values on
+    //! elem_in onto this element (p-restriction: PolyOrder() <= elem_in.PolyOrder()).
+    //! @throws std::invalid_argument if PolyOrder() > elem_in.PolyOrder() or out has a wrong shape.
+    void GenL2ProjMat(const ElementBase2D& elem_in, HostView<Real, 2> out) const;
+    //! Matrix (Np, elem_in.Np()) interpolating nodal values on elem_in onto
+    //! this element (p-prolongation: PolyOrder() >= elem_in.PolyOrder(); the
+    //! higher modes are zero).
+    //! @throws std::invalid_argument if PolyOrder() < elem_in.PolyOrder() or out has a wrong shape.
+    void GenInterpMat(const ElementBase2D& elem_in, HostView<Real, 2> out) const;
+    //! Matrix (Np, Np) removing the modes of degree > poly_order_tr in either direction.
+    //! @throws std::invalid_argument unless 0 <= poly_order_tr <= PolyOrder(), or if out has a wrong shape.
+    void GenModalTruncationMat(int poly_order_tr, HostView<Real, 2> out) const;
+
+protected:
+    ElementBase2D() = default;
+
+    //! Calls InitBase(), then allocates the arrays above. PolyOrder_/Nfp_
+    //! (in addition to Np_/Nfaces_/NfpTot_/Nv_) must already be set.
+    void InitBase2D(bool lumped_mat_flag);
+
+    //! Copies every array (ElementBase's and the ones above) from the host to the device.
+    void SyncToDevice2D();
+
+    std::size_t nfp() const { return static_cast<std::size_t>(Nfp_); }
+    std::size_t nfaces() const { return static_cast<std::size_t>(Nfaces_); }
+
+    int PolyOrder_ = 0;
+    int Nfp_ = 0;
+    utility::DualArray<int> Fmask_;
+
+    utility::DualArray<Real> x1_, x2_;
+    utility::DualArray<Real> Dx1_, Dx2_;
+    utility::DualArray<Real> Sx1_, Sx2_;
+
+private:
+    //! out = V * S * invV_in: copies the modes of degree <= pmax (in each
+    //! direction) from elem_in to this element, the others are zero
+    //! (Fortran: ElementBase2D_gen_NodalTransferMat).
+    void GenNodalTransferMat(const ElementBase2D& elem_in, int pmax, HostView<Real, 2> out, const char* who) const;
 };
 
 //! MassMat = inv(V V^T); InvMassMat = V V^T. Unlike the Fortran source

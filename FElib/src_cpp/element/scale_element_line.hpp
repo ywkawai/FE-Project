@@ -20,6 +20,7 @@ public:
     //! @param elem_order polynomial order of the element (Np = elem_order + 1 LGL nodes).
     //! @param lumped_mass_mat_flag if true, use the diagonal (LGL-quadrature) mass matrix
     //!        instead of the exact one.
+    //! @throws std::invalid_argument if elem_order < 1.
     void Init(int elem_order, bool lumped_mass_mat_flag);
 
     //! Result of GenIntGaussLegendreIntrpMat: a matrix interpolating nodal

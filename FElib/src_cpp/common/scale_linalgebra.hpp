@@ -1,6 +1,8 @@
 /*
  * @par Description
- * Linear algebra utilities. Only `SolveLinEq` and `Inv` are ported so far --
+ * Linear algebra utilities. `MatMul` is the counterpart of Fortran's intrinsic
+ * `matmul` (used, e.g., to build the reference elements). Only `SolveLinEq`
+ * and `Inv` are ported from scale_linalgebra.F90 so far --
  * the parts of FElib/src/common/scale_linalgebra.F90 needed by
  * scale_timeint_rk_butcher_tab.cpp's ShuOsher2Butcher (`linalgebra_SolveLinEq`)
  * and by FElib/src_cpp/element/scale_element_base.cpp's ConstructMassMat and
@@ -54,6 +56,14 @@ void Inv(HostView<const Real, 2> A, HostView<Real, 2> Ainv);
 
 //! Convenience overload: allocates and returns Ainv, shape (A.extent(0), A.extent(1)), column-major.
 std::vector<Real> Inv(HostView<const Real, 2> A);
+
+//! C = A B, where A is m x k, B is k x n and C is m x n (host, a plain triple loop;
+//! intended for small matrices such as those of the reference elements).
+//! @throws std::invalid_argument on a shape mismatch, or if C is the same array as A or B.
+void MatMul(HostView<const Real, 2> A, HostView<const Real, 2> B, HostView<Real, 2> C);
+
+//! Convenience overload: allocates and returns C, shape (A.extent(0), B.extent(1)), column-major.
+std::vector<Real> MatMul(HostView<const Real, 2> A, HostView<const Real, 2> B);
 
 }  // namespace linalgebra
 }  // namespace common
