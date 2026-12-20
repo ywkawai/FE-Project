@@ -31,6 +31,9 @@ OBJS_NAME = \
 	$(OBJS_NAME_COMMON) \
 	$(OBJS_NAME_ELEMENT)
 
+# Unit tests of the C++ library (FElib/test/*/*_cpp), run by `make test`
+CPP_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(SCALEFELIBDIR)/test/*/*_cpp/Makefile)))
+
 #------------------------------------------
 OBJS = $(patsubst %, $(BUILD_DIR)/%, $(OBJS_NAME))
 DEPS = $(OBJS:.o=.d)
@@ -56,6 +59,23 @@ $(LIBNAME): $(OBJS)
 $(BUILD_DIR):
 	mkdir -p $@
 
+# Build and install the library, then build and run every C++ unit test.
+# Keeps going after a failing test and reports all failures at the end.
+test:
+	$(MAKE) build
+	$(MAKE) install
+	@failed=""; \
+	for d in $(CPP_TEST_DIRS); do \
+	  echo; echo "### $$(basename $$d)"; \
+	  $(MAKE) -C $$d build run || failed="$$failed $$(basename $$d)"; \
+	done; \
+	echo; \
+	if [ -n "$$failed" ]; then echo "C++ unit tests FAILED:$$failed"; exit 1; \
+	else echo "All C++ unit tests passed ($(words $(CPP_TEST_DIRS)) tests)."; fi
+
+test_clean:
+	@for d in $(CPP_TEST_DIRS); do $(MAKE) -C $$d distclean; done
+
 clean:
 	rm -rf $(BUILD_DIR)
 	rm -f *.o *.d
@@ -72,6 +92,6 @@ allclean: distclean
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -o $@ -c $<
 
-.PHONY : all build install clean distclean allclean
+.PHONY : all build install test test_clean clean distclean allclean
 
 -include $(DEPS)

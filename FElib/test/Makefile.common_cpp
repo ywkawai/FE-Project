@@ -12,10 +12,14 @@
 #   TOPDIR        - repo root, e.g. $(abspath ../../../..)
 #   SCALEFELIBDIR - $(TOPDIR)/FElib
 #   BINNAME       - e.g. test_polynomial_cpp (source file must be BINNAME.cpp)
-# and may optionally set:
-#   NEEDS_LAPACK  - non-empty if the test (or the library code it exercises)
-#                   calls LAPACK directly, so the final link needs
-#                   $(SCALE_MATHLIB_LIBS) (-llapack -lblas)
+#
+# Every test is linked with $(SCALE_MATHLIB_LIBS) (LAPACK/BLAS), because
+# libScaleFECoreCpp itself depends on LAPACK (scale_polynomial: dstev,
+# scale_linalgebra: dgetrf/dgetrs/dgetri). Which archive members end up being
+# linked into a given test depends on the compiler and optimization level
+# (e.g. with g++ 12 at -O0, test_sparsemat_cpp pulls in scale_polynomial.o
+# to resolve an instance of std::string::insert), so whether a test "needs
+# LAPACK" cannot be decided per test.
 #
 ################################################################################
 
@@ -27,11 +31,7 @@ include $(TOPDIR)/Mkinclude
 
 LIBCPP = $(LIBDIR)/libScaleFECoreCpp$(POSTFIX).a
 
-ifdef NEEDS_LAPACK
 LINK_LIBS = $(LIBCPP) $(SCALE_MATHLIB_LIBS)
-else
-LINK_LIBS = $(LIBCPP)
-endif
 
 all: build
 
@@ -57,8 +57,11 @@ run: $(BINNAME)
 
 check: run
 
+# Remove the build directories of both the release (.libs) and debug
+# (.libs_debug) builds, so that objects built by another compiler or with
+# other flags are never reused after switching environments.
 clean:
-	rm -rf $(BUILD_DIR)
+	rm -rf $(BUILD_DIR) .libs .libs_debug
 
 distclean: clean
 	rm -f $(BINNAME)
