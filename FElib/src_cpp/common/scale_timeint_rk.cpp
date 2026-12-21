@@ -62,14 +62,14 @@ void LaunchBox(const BoxRange<Rank>& box, Queue q, F f)
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// Init / accessors
+// Constructor / accessors
 // ---------------------------------------------------------------------------
 
 template <int Rank>
-void TimeIntRK<Rank>::Init(std::string_view rk_scheme_name, Real dt, int var_num,
+TimeIntRK<Rank>::TimeIntRK(std::string_view rk_scheme_name, Real dt, int var_num,
                           const std::array<std::size_t, Rank>& size_each_var, Queue queue)
 {
-    if (var_num <= 0) throw std::invalid_argument("TimeIntRK::Init: var_num must be positive");
+    if (var_num <= 0) throw std::invalid_argument("TimeIntRK: var_num must be positive");
 
     dt_ = dt;
     var_num_ = var_num;
@@ -81,7 +81,7 @@ void TimeIntRK<Rank>::Init(std::string_view rk_scheme_name, Real dt, int var_num
     tend_buf_size_ = info.tend_buf_size;
     low_storage_flag_ = info.low_storage_flag;
     imex_flag_ = info.imex_flag;
-    if (2 + 2 * nstage_ > kMaxCoef) throw std::invalid_argument("TimeIntRK::Init: too many stages");
+    if (2 + 2 * nstage_ > kMaxCoef) throw std::invalid_argument("TimeIntRK: too many stages");
 
     const auto table = timeint_rk_butcher_tab::Get(rk_scheme_name);
     coef_a_ex_ = table.coef_a_ex;

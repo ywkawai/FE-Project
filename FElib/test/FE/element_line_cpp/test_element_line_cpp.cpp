@@ -127,8 +127,7 @@ double MaxAbsMatDiff(const std::vector<double>& a, HostView<const double, 2> b)
 
 void TestAnalyticPropertiesForOrder(int order)
 {
-    LineElement elem;
-    elem.Init(order, /*lumped_mass_mat_flag=*/false);
+    LineElement elem(order, /*lumped_mass_mat_flag=*/false);
 
     const std::size_t np = static_cast<std::size_t>(order) + 1;
     const auto x1 = elem.x1();
@@ -168,8 +167,7 @@ void TestAnalyticPropertiesForOrder(int order)
 
 void TestExactValuesP1()
 {
-    LineElement elem;
-    elem.Init(1, /*lumped_mass_mat_flag=*/false);
+    LineElement elem(1, /*lumped_mass_mat_flag=*/false);
 
     // clang-format off
     const std::vector<double> M_ans  = {2.0/3.0, 1.0/3.0,
@@ -187,8 +185,7 @@ void TestExactValuesP1()
 
 void TestExactValuesP2()
 {
-    LineElement elem;
-    elem.Init(2, /*lumped_mass_mat_flag=*/false);
+    LineElement elem(2, /*lumped_mass_mat_flag=*/false);
 
     // clang-format off
     const std::vector<double> M_ans = {
@@ -218,14 +215,13 @@ void TestExactValuesP2()
 void TestBasicProperties()
 {
     for (int order = 1; order <= 3; ++order) {
-        LineElement elem;
-        elem.Init(order, /*lumped_mass_mat_flag=*/false);
+        LineElement elem(order, /*lumped_mass_mat_flag=*/false);
 
         Check(elem.Np() == order + 1, "p=" + std::to_string(order) + ": Np == order+1");
         Check(elem.Nv() == 2, "p=" + std::to_string(order) + ": Nv == 2");
         Check(elem.Nfaces() == 2, "p=" + std::to_string(order) + ": Nfaces == 2");
         Check(elem.NfpTot() == 2, "p=" + std::to_string(order) + ": NfpTot == 2");
-        Check(!elem.IsLumpedMatrix(), "p=" + std::to_string(order) + ": IsLumpedMatrix() reflects the Init() flag");
+        Check(!elem.IsLumpedMatrix(), "p=" + std::to_string(order) + ": IsLumpedMatrix() reflects the constructor flag");
         Check(elem.Fmask()(0, 0) == 0 && elem.Fmask()(0, 1) == elem.Np() - 1,
               "p=" + std::to_string(order) + ": Fmask selects the two boundary nodes");
 
@@ -247,8 +243,7 @@ void TestBasicProperties()
 void TestLumpedMassMatrixIsDiagonalAndMatchesIntWeights()
 {
     for (int order = 1; order <= 3; ++order) {
-        LineElement elem;
-        elem.Init(order, /*lumped_mass_mat_flag=*/true);
+        LineElement elem(order, /*lumped_mass_mat_flag=*/true);
 
         const auto M = elem.M();
         const auto w = elem.IntWeightLgl();
@@ -266,8 +261,7 @@ void TestLumpedMassMatrixIsDiagonalAndMatchesIntWeights()
 
 void TestGenIntGaussLegendreIntrpMat()
 {
-    LineElement elem;
-    elem.Init(3, /*lumped_mass_mat_flag=*/false);
+    LineElement elem(3, /*lumped_mass_mat_flag=*/false);
 
     const auto result = elem.GenIntGaussLegendreIntrpMat(4);
     Check(result.points.size() == 4, "GenIntGaussLegendreIntrpMat: points has the requested length");
@@ -297,8 +291,7 @@ void TestGenIntGaussLegendreIntrpMat()
 void TestDeviceData()
 {
     constexpr int kOrder = 3;
-    LineElement elem;
-    elem.Init(kOrder, /*lumped_mass_mat_flag=*/false);
+    LineElement elem(kOrder, /*lumped_mass_mat_flag=*/false);
 
     const auto e = elem.DeviceData();
     Check(e.Np == 4 && e.Nfp == 1 && e.Nfaces == 2 && e.NfpTot == 2 && e.PolyOrder == 3,

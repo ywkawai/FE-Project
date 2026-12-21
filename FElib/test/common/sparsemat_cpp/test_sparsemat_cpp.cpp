@@ -68,8 +68,7 @@ void TestConstructionConsistency(StorageFormat format)
     auto data = BuildDenseMatrix();
     HostView<const double, 2> A(data.data(), kN, kN);
 
-    SparseMat mat;
-    mat.Init(A, kEps, format);
+    SparseMat mat(A, kEps, format);
 
     Check(mat.Rows() == kN, "Rows() == N");
     Check(mat.Cols() == kN, "Cols() == N");
@@ -101,8 +100,7 @@ void TestMatVec(StorageFormat format)
 
     auto data = BuildDenseMatrix();
     HostView<const double, 2> A(data.data(), kN, kN);
-    SparseMat mat;
-    mat.Init(A, kEps, format);
+    SparseMat mat(A, kEps, format);
 
     std::vector<double> x(kN), b(kN, 0.0), bAns(kN, 0.0);
     for (std::size_t j = 0; j < kN; ++j) x[j] = static_cast<double>(j + 1);
@@ -123,8 +121,7 @@ void TestMatVec2(StorageFormat format)
 
     auto data = BuildDenseMatrix();
     HostView<const double, 2> A(data.data(), kN, kN);
-    SparseMat mat;
-    mat.Init(A, kEps, format);
+    SparseMat mat(A, kEps, format);
 
     std::vector<double> b1(kN), b2(kN), c(kN, 0.0), cAns(kN, 0.0);
     for (std::size_t j = 0; j < kN; ++j) {
@@ -149,8 +146,7 @@ void TestMatMat(StorageFormat format)
 
     auto data = BuildDenseMatrix();
     HostView<const double, 2> A(data.data(), kN, kN);
-    SparseMat mat;
-    mat.Init(A, kEps, format);
+    SparseMat mat(A, kEps, format);
 
     // b(NQ, N), c(NQ, M) as in the Fortran matmul2.
     constexpr std::size_t kNQ = 2;
@@ -180,8 +176,7 @@ void TestReplaceVal(StorageFormat format)
 
     auto data = BuildDenseMatrix();
     HostView<const double, 2> A(data.data(), kN, kN);
-    SparseMat mat;
-    mat.Init(A, kEps, format);
+    SparseMat mat(A, kEps, format);
 
     // A(0,1) == 3 is stored -> ReplaceVal must succeed and update it.
     Check(mat.ReplaceVal(0, 1, 99.0), "ReplaceVal on a stored entry returns true");
@@ -199,8 +194,7 @@ void TestOutOfRangeIndex(StorageFormat format)
 
     auto data = BuildDenseMatrix();
     HostView<const double, 2> A(data.data(), kN, kN);
-    SparseMat mat;
-    mat.Init(A, kEps, format);
+    SparseMat mat(A, kEps, format);
 
     CheckThrows([&] { mat.GetVal(kN, 0); }, "GetVal(Rows(), 0) throws std::out_of_range");
     CheckThrows([&] { mat.GetVal(0, kN); }, "GetVal(0, Cols()) throws std::out_of_range");
@@ -211,17 +205,15 @@ void TestShapeValidation()
 {
     std::cout << "-- TestShapeValidation\n";
 
-    SparseMat mat;
     HostView<const double, 2> empty(nullptr, 0, 0);
-    CheckThrows([&] { mat.Init(empty); }, "Init on an empty (0x0) matrix throws");
+    CheckThrows([&] { SparseMat mat(empty); }, "constructing from an empty (0x0) matrix throws");
 
     auto data = BuildDenseMatrix();
     HostView<const double, 2> A(data.data(), kN, kN);
-    CheckThrows([&] { mat.Init(A, -1.0); }, "Init with a negative eps throws");
+    CheckThrows([&] { SparseMat mat(A, -1.0); }, "constructing with a negative eps throws");
 
     // Mismatched vector length in MatVec.
-    SparseMat csr;
-    csr.Init(A, kEps, StorageFormat::CSR);
+    SparseMat csr(A, kEps, StorageFormat::CSR);
     std::vector<double> wrongSize(kN - 1, 0.0), c(kN, 0.0);
     CheckThrows(
         [&] {
@@ -261,9 +253,8 @@ void TestEpsBoundaryAsymmetry()
 
     HostView<const double, 2> A(Am);
 
-    SparseMat csr, ell;
-    csr.Init(A, kBoundaryEps, StorageFormat::CSR);
-    ell.Init(A, kBoundaryEps, StorageFormat::ELL);
+    SparseMat csr(A, kBoundaryEps, StorageFormat::CSR);
+    SparseMat ell(A, kBoundaryEps, StorageFormat::ELL);
 
     Check(!csr.GetVal(0, 1).has_value(),
           "CSR excludes a value exactly == eps (strict '>' in the Fortran source)");
@@ -287,8 +278,7 @@ void TestEllAllZeroFirstRow()
         Am(1, j) = static_cast<double>(j);  // row 0 stays all-zero
     }
 
-    SparseMat ell;
-    ell.Init(HostView<const double, 2>(Am), kEps, StorageFormat::ELL);
+    SparseMat ell(HostView<const double, 2>(Am), kEps, StorageFormat::ELL);
 
     bool row0Empty = true;
     for (std::size_t j = 0; j < kN; ++j) {
@@ -311,8 +301,7 @@ void TestEllPaddingUsesOwnRow()
 
     auto data = BuildDenseMatrix();
     HostView<const double, 2> A(data.data(), kN, kN);
-    SparseMat ell;
-    ell.Init(A, kEps, StorageFormat::ELL);
+    SparseMat ell(A, kEps, StorageFormat::ELL);
     const auto view = ell.EllHostView();
 
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -338,8 +327,7 @@ void TestBatchedMatVec()
     auto data = ColMajor(rows, kM, kN);
     HostView<double, 2> Am(data.data(), kM, kN);
     HostView<const double, 2> A(Am);
-    SparseMat ell;
-    ell.Init(A, kEps, StorageFormat::ELL);
+    SparseMat ell(A, kEps, StorageFormat::ELL);
 
     constexpr std::size_t kNe = 4000;
     DualArray<double> b(kN * kNe), c(kM * kNe);
@@ -378,27 +366,25 @@ void TestBatchedMatVec()
     Check(maxErr() < kEps, "BatchedMatVec sees a value changed by ReplaceVal + UpdateDevice");
 
     // Errors
-    SparseMat csr;
-    csr.Init(A, kEps, StorageFormat::CSR);
+    SparseMat csr(A, kEps, StorageFormat::CSR);
     CheckThrows([&] { BatchedMatVec(csr, b.DeviceView<2>(kN, kNe), c.DeviceView<2>(kM, kNe)); },
                 "BatchedMatVec on a CSR matrix throws");
     CheckThrows([&] { BatchedMatVec(ell, c.DeviceView<2>(kM, kNe), c.DeviceView<2>(kM, kNe)); },
                 "BatchedMatVec with a mismatched b shape throws");
 }
 
-// Re-initializing switches format cleanly and SparseMat is movable.
-void TestReinitAndMove()
+// Assigning a new matrix switches format cleanly and SparseMat is movable.
+void TestReassignAndMove()
 {
-    std::cout << "-- TestReinitAndMove\n";
+    std::cout << "-- TestReassignAndMove\n";
 
     auto data = BuildDenseMatrix();
     HostView<const double, 2> A(data.data(), kN, kN);
-    SparseMat mat;
-    mat.Init(A, kEps, StorageFormat::ELL);
-    mat.Init(A, kEps, StorageFormat::CSR);
-    Check(mat.ColSize() == 0 && mat.StorageSize() == 13, "Init(CSR) after Init(ELL) drops the ELL storage");
-    mat.Init(A, kEps, StorageFormat::ELL);
-    Check(mat.RowPtrSize() == 0 && mat.StorageSize() == kN * 3, "Init(ELL) after Init(CSR) drops the CSR storage");
+    SparseMat mat(A, kEps, StorageFormat::ELL);
+    mat = SparseMat(A, kEps, StorageFormat::CSR);
+    Check(mat.ColSize() == 0 && mat.StorageSize() == 13, "assigning a CSR matrix to an ELL one drops the ELL storage");
+    mat = SparseMat(A, kEps, StorageFormat::ELL);
+    Check(mat.RowPtrSize() == 0 && mat.StorageSize() == kN * 3, "assigning an ELL matrix to a CSR one drops the CSR storage");
 
     SparseMat moved(std::move(mat));
     const auto v = moved.GetVal(3, 2);
@@ -428,6 +414,6 @@ int main()
         TestEllAllZeroFirstRow();
         TestEllPaddingUsesOwnRow();
         TestBatchedMatVec();
-        TestReinitAndMove();
+        TestReassignAndMove();
     });
 }

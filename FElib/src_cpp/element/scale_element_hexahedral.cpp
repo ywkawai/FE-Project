@@ -13,10 +13,10 @@ namespace element {
 using detail::LegendreNormFac;
 using detail::Lgl1D;
 
-void HexahedralElement::Init(int elem_order_h, int elem_order_v, bool lumped_mass_mat_flag)
+HexahedralElement::HexahedralElement(int elem_order_h, int elem_order_v, bool lumped_mass_mat_flag)
 {
     if (elem_order_h < 1 || elem_order_v < 1) {
-        throw std::invalid_argument("HexahedralElement::Init: elem_order_h and elem_order_v must be >= 1");
+        throw std::invalid_argument("HexahedralElement: elem_order_h and elem_order_v must be >= 1");
     }
     PolyOrder_h_ = elem_order_h;
     PolyOrder_v_ = elem_order_v;
@@ -34,7 +34,7 @@ void HexahedralElement::Init(int elem_order_h, int elem_order_v, bool lumped_mas
 
     Np_ = Nfp_v_ * Nnode_v_;
 
-    InitBase3D(lumped_mass_mat_flag);
+    AllocateBase3D(lumped_mass_mat_flag);
     ConstructElement();
     SyncToDevice3D();
 }

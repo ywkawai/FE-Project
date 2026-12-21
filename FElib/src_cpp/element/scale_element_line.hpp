@@ -21,7 +21,7 @@ public:
     //! @param lumped_mass_mat_flag if true, use the diagonal (LGL-quadrature) mass matrix
     //!        instead of the exact one.
     //! @throws std::invalid_argument if elem_order < 1.
-    void Init(int elem_order, bool lumped_mass_mat_flag);
+    LineElement(int elem_order, bool lumped_mass_mat_flag);
 
     //! Result of GenIntGaussLegendreIntrpMat: a matrix interpolating nodal
     //! values (at this element's LGL nodes) onto `interp_poly_order`

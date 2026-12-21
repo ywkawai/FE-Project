@@ -3,7 +3,7 @@
 // Mirrors FElib/test/common/timeint_rk/test_timeint_rk.f90 (harmonic-oscillator
 // convergence-rate checks for every ERK/IMEX scheme, plus the Shu-Osher ->
 // Butcher conversion check), and adds:
-//   - the forms of the stage update planned in Init,
+//   - the forms of the stage update planned in the constructor,
 //   - multi-point fields of Rank 1/2/3, sub-boxes and AdvanceVarlist,
 //   - StoreVar0 before the first stage of an IMEX scheme,
 //   - AdvanceTracerVar: equivalence to Advance of the weighted variable for a
@@ -94,8 +94,7 @@ constexpr int kSaveErrorDstep2 = 8;
 // Returns u at every save_dstep steps (recorded on the device, copied back once).
 std::vector<double> RunOscillator(std::string_view scheme, double dt, int save_dstep, bool imex, bool store_var0)
 {
-    TimeIntRK<1> tint;
-    tint.Init(scheme, dt, 2, {1});
+    TimeIntRK<1> tint(scheme, dt, 2, {1});
     const BoxRange<1> box = FullBox<1>({1});
 
     const double omg = 2.0 * kPi;
@@ -248,13 +247,12 @@ void TestShuOsherToButcher()
 }
 
 // ---------------------------------------------------------------------------
-// C. Forms of the stage update planned in Init
+// C. Forms of the stage update planned in the constructor
 // ---------------------------------------------------------------------------
 
 std::vector<StageShape> Shapes(std::string_view scheme, bool weighted)
 {
-    TimeIntRK<1> tint;
-    tint.Init(scheme, 0.1, 1, {1});
+    TimeIntRK<1> tint(scheme, 0.1, 1, {1});
     std::vector<StageShape> s;
     for (int i = 0; i < tint.Nstage(); ++i) s.push_back(weighted ? tint.PlanWeighted(i).shape : tint.Plan(i).shape);
     return s;
@@ -303,8 +301,7 @@ void CheckMultiPoint(std::string_view scheme, const std::array<size_t, Rank>& ex
     // Reference: single point with amplitude 1
     double u_ref = 1.0;
     {
-        TimeIntRK<1> t1;
-        t1.Init(scheme, dt, 2, {1});
+        TimeIntRK<1> t1(scheme, dt, 2, {1});
         Field<1> u({1}), v({1});
         u.H()[0] = 1.0;
         u.a.UpdateDevice();
@@ -325,8 +322,7 @@ void CheckMultiPoint(std::string_view scheme, const std::array<size_t, Rank>& ex
         u_ref = u.H()[0];
     }
 
-    TimeIntRK<Rank> tint;
-    tint.Init(scheme, dt, 2, extents);
+    TimeIntRK<Rank> tint(scheme, dt, 2, extents);
     Field<Rank> u(extents), v(extents);
     const size_t np = Product<Rank>(extents);
     for (size_t p = 0; p < np; ++p) u.H()[p] = Amp(p);
@@ -398,8 +394,7 @@ void CheckTracerConstantWeight(std::string_view scheme)
 {
     const size_t n = 6;
     const double dt = 0.1, k = 0.7;
-    TimeIntRK<1> tint;
-    tint.Init(scheme, dt, 2, {n});
+    TimeIntRK<1> tint(scheme, dt, 2, {n});
     const BoxRange<1> box = FullBox<1>({n});
     constexpr int kIdQ = 0, kIdW = 1;
 
@@ -440,8 +435,7 @@ void CheckTracerConstantWeight(std::string_view scheme)
 template <int Rank>
 void CheckTracerMassConservation(std::string_view scheme, const std::array<size_t, Rank>& extents)
 {
-    TimeIntRK<Rank> tint;
-    tint.Init(scheme, 0.1, 1, extents);
+    TimeIntRK<Rank> tint(scheme, 0.1, 1, extents);
     const size_t n = Product<Rank>(extents);
 
     Field<Rank> q(extents), wb(extents), dw0(extents), dw(extents);
@@ -477,8 +471,7 @@ void TestTracer()
     CheckTracerMassConservation<3>("ERK_SSP_10s4o_2N", {2, 2, 3});
     CheckTracerMassConservation<1>("ERK_1s1o", {4});
 
-    TimeIntRK<1> imex;
-    imex.Init("IMEX_ARK232", 0.1, 1, {2});
+    TimeIntRK<1> imex("IMEX_ARK232", 0.1, 1, {2});
     Field<1> f({2});
     CheckThrows([&] { imex.AdvanceTracerVar(0, f.D(), 0, FullBox<1>({2}), f.D(), f.D(), f.D()); },
                 "AdvanceTracerVar with an IMEX scheme");
@@ -490,10 +483,9 @@ void TestTracer()
 
 void TestBuffersAndArgs()
 {
-    TimeIntRK<2> tint;
-    tint.Init("IMEX_ARK324", 0.1, 3, {4, 5});
+    TimeIntRK<2> tint("IMEX_ARK324", 0.1, 3, {4, 5});
     const auto t00 = tint.TendBufEx(0, 0), t01 = tint.TendBufEx(0, 1), t10 = tint.TendBufEx(1, 0);
-    Check(t00.extent(0) == 4 && t00.extent(1) == 5, "TendBufEx: a field of the shape given to Init");
+    Check(t00.extent(0) == 4 && t00.extent(1) == 5, "TendBufEx: a field of the shape given to the constructor");
     Check(t01.data() == t00.data() + 20 && t10.data() == t00.data() + 20 * tint.TendBufSize(),
           "tendency buffers are contiguous per variable: (size..., tend_buf_size, var_num)");
     Check(tint.TendBufIm(2, 3).data() != nullptr, "TendBufIm of an IMEX scheme");
@@ -505,10 +497,9 @@ void TestBuffersAndArgs()
     Field<2> ok({4, 5});
     CheckThrows([&] { tint.Advance(0, ok.D(), 0, FullBox<2>({4, 6})); }, "Advance with a box outside the field");
 
-    TimeIntRK<1> erk;
-    erk.Init("ERK_4s4o", 0.1, 1, {2});
+    TimeIntRK<1> erk("ERK_4s4o", 0.1, 1, {2});
     CheckThrows([&] { (void)erk.TendBufIm(0, 0); }, "TendBufIm of an explicit scheme");
-    CheckThrows([&] { erk.Init("NO_SUCH_SCHEME", 0.1, 1, {2}); }, "Init with an unknown scheme");
+    CheckThrows([&] { TimeIntRK<1> t("NO_SUCH_SCHEME", 0.1, 1, {2}); }, "constructing with an unknown scheme");
 }
 
 }  // namespace

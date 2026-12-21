@@ -12,10 +12,10 @@ namespace element {
 using detail::LegendreNormFac;
 using detail::Lgl1D;
 
-void QuadrilateralElement::Init(int elem_order, bool lumped_mass_mat_flag)
+QuadrilateralElement::QuadrilateralElement(int elem_order, bool lumped_mass_mat_flag)
 {
     if (elem_order < 1) {
-        throw std::invalid_argument("QuadrilateralElement::Init: elem_order must be >= 1");
+        throw std::invalid_argument("QuadrilateralElement: elem_order must be >= 1");
     }
     PolyOrder_ = elem_order;
     Nv_ = 4;
@@ -24,7 +24,7 @@ void QuadrilateralElement::Init(int elem_order, bool lumped_mass_mat_flag)
     Nfaces_ = 4;
     NfpTot_ = Nfp_ * Nfaces_;
 
-    InitBase2D(lumped_mass_mat_flag);
+    AllocateBase2D(lumped_mass_mat_flag);
     ConstructElement();
     SyncToDevice2D();
 }

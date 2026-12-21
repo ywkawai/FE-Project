@@ -22,7 +22,7 @@ void CheckSquare(HostView<const Real, 2> A, const char* name, const char* who)
 
 }  // namespace
 
-void ElementBase::InitBase(bool lumped_mat_flag)
+void ElementBase::AllocateBase(bool lumped_mat_flag)
 {
     lumped_mat_flag_ = lumped_mat_flag;
 
@@ -66,9 +66,9 @@ ElementBaseData<utility::DeviceSpace> ElementBase::DeviceData() const
     return d;
 }
 
-void ElementBase1D::InitBase1D(bool lumped_mat_flag)
+void ElementBase1D::AllocateBase1D(bool lumped_mat_flag)
 {
-    InitBase(lumped_mat_flag);
+    AllocateBase(lumped_mat_flag);
 
     const std::size_t n = np();
     x1_ = utility::DualArray<Real>(n);
@@ -99,9 +99,9 @@ ElementBase1DData<utility::DeviceSpace> ElementBase1D::DeviceData() const
     return d;
 }
 
-void ElementBase2D::InitBase2D(bool lumped_mat_flag)
+void ElementBase2D::AllocateBase2D(bool lumped_mat_flag)
 {
-    InitBase(lumped_mat_flag);
+    AllocateBase(lumped_mat_flag);
 
     const std::size_t n = np();
     Fmask_ = utility::DualArray<int>(nfp() * nfaces());
@@ -191,9 +191,9 @@ void ElementBase2D::GenNodalTransferMat(const ElementBase2D& elem_in, int pmax, 
     common::linalgebra::MatMul(V(), InvV_in, out);
 }
 
-void ElementBase3D::InitBase3D(bool lumped_mat_flag)
+void ElementBase3D::AllocateBase3D(bool lumped_mat_flag)
 {
-    InitBase(lumped_mat_flag);
+    AllocateBase(lumped_mat_flag);
 
     const std::size_t n = np();
     Fmask_h_ = utility::DualArray<int>(nfp_h() * nfaces_h());

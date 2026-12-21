@@ -24,7 +24,7 @@ public:
     //! @param elem_order polynomial order in each direction (Np = (elem_order + 1)^2).
     //! @param lumped_mass_mat_flag if true, use the diagonal (LGL-quadrature) mass matrix.
     //! @throws std::invalid_argument if elem_order < 1.
-    void Init(int elem_order, bool lumped_mass_mat_flag);
+    QuadrilateralElement(int elem_order, bool lumped_mass_mat_flag);
 
     //! Result of GenIntGaussLegendreIntrpMat: a matrix interpolating nodal
     //! values onto the interp_poly_order^2 Gauss-Legendre points, plus those

@@ -12,11 +12,11 @@
  *     so TendBufEx(varID, slot) is a contiguous field the caller (dycore)
  *     writes its tendency into directly.
  *   - As in the Fortran source (scale_timeint_rk.F90.erb, 2026 revision), the
- *     update at each stage is planned once in Init: a "form" of the stage update
+ *     update at each stage is planned once in the constructor: a "form" of the stage update
  *     (StageShape) with its coefficients c[] and tendency-buffer indices kt[],
  *     shared by all variables. Advance() then runs the one kernel of that form,
  *     so no work is spent on terms that are identically zero.
- *   - Kernels are enqueued on the queue given to Init (default: queue 1) and
+ *   - Kernels are enqueued on the queue given to the constructor (default: queue 1) and
  *     are NOT waited for; call utility::Fence(GetQueue()) before reading the
  *     results on the host. Work enqueued on the same queue runs in order.
  *
@@ -109,13 +109,12 @@ public:
     using ConstFieldView = utility::View<const Real, Rank, utility::DeviceSpace>;
     using Box = BoxRange<Rank>;
 
-    TimeIntRK() = default;
-
     //! @param rk_scheme_name see scale_timeint_rk_butcher_tab.hpp for supported names.
     //! @param size_each_var  extents of every field advanced by this object.
     //! @param queue          queue on which the kernels are enqueued.
     //! @throws std::invalid_argument if rk_scheme_name is not a supported scheme.
-    void Init(std::string_view rk_scheme_name, Real dt, int var_num,
+    //! (The Fortran `call tint%Init(...)`; there is no default constructor.)
+    TimeIntRK(std::string_view rk_scheme_name, Real dt, int var_num,
               const std::array<std::size_t, Rank>& size_each_var, utility::Queue queue = utility::kQueueDefault);
 
     Real GetDeltaTime() const noexcept { return dt_; }

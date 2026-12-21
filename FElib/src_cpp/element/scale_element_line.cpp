@@ -12,10 +12,10 @@ namespace element {
 using detail::LegendreNormFac;
 using detail::Lgl1D;
 
-void LineElement::Init(int elem_order, bool lumped_mass_mat_flag)
+LineElement::LineElement(int elem_order, bool lumped_mass_mat_flag)
 {
     if (elem_order < 1) {
-        throw std::invalid_argument("LineElement::Init: elem_order must be >= 1");
+        throw std::invalid_argument("LineElement: elem_order must be >= 1");
     }
     PolyOrder_ = elem_order;
     Nv_ = 2;
@@ -24,7 +24,7 @@ void LineElement::Init(int elem_order, bool lumped_mass_mat_flag)
     Nfaces_ = 2;
     NfpTot_ = Nfp_ * Nfaces_;
 
-    InitBase1D(lumped_mass_mat_flag);
+    AllocateBase1D(lumped_mass_mat_flag);
     ConstructElement();
     SyncToDevice1D();
 }
@@ -62,7 +62,7 @@ void LineElement::ConstructElement()
     const auto M = M_.HostView<2>(n, n);
     const auto invM = invM_.HostView<2>(n, n);
     if (IsLumpedMatrix()) {
-        // M_ / invM_ are zero-filled by InitBase.
+        // M_ / invM_ are zero-filled by AllocateBase.
         for (std::size_t i = 0; i < n; ++i) {
             M(i, i) = w(i);
             invM(i, i) = 1.0 / w(i);

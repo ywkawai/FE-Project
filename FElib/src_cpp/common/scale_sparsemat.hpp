@@ -104,7 +104,6 @@ public:
     using Real = double;
     using DenseView = HostView<const Real, 2>;
 
-    SparseMat() = default;
 
     // Move-only (the ELL buffers are device-resident DualArrays).
     SparseMat(const SparseMat&) = delete;
@@ -120,9 +119,11 @@ public:
     //!               Default: DefaultSparseMatEps().
     //! @param format CSR (default) or ELL.
     //! @throws std::invalid_argument if mat is empty or eps < 0.
-    void Init(DenseView mat,
-              std::optional<Real> eps = std::nullopt,
-              StorageFormat format = StorageFormat::CSR);
+    //! (The Fortran `call A%Init(mat, ...)`; there is no default constructor,
+    //! so no empty SparseMat exists except a moved-from one.)
+    explicit SparseMat(DenseView mat,
+                       std::optional<Real> eps = std::nullopt,
+                       StorageFormat format = StorageFormat::CSR);
 
     //! Print shape and dense-reconstructed contents to `os` (debug aid).
     void Print(std::ostream& os) const;
@@ -168,8 +169,8 @@ public:
     friend void MatMat(const SparseMat& A, HostView<const Real, 2> b, HostView<Real, 2> c);
 
 private:
-    void InitCSR(DenseView mat, Real eps);
-    void InitELL(DenseView mat, Real eps);
+    void BuildCSR(DenseView mat, Real eps);
+    void BuildELL(DenseView mat, Real eps);
 
     //! Position of A(i,j) in the storage, or std::nullopt if not stored.
     std::optional<std::size_t> Find(std::size_t i, std::size_t j) const;

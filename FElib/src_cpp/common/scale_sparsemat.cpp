@@ -49,30 +49,27 @@ void RequireEll(const SparseMat& A, const char* funcName)
 
 double DefaultSparseMatEps() { return 500.0 * Const().EPS; }
 
-void SparseMat::Init(DenseView mat, std::optional<Real> eps_opt, StorageFormat format)
+SparseMat::SparseMat(DenseView mat, std::optional<Real> eps_opt, StorageFormat format)
 {
     const Real eps = eps_opt.value_or(DefaultSparseMatEps());
     if (mat.extent(0) == 0 || mat.extent(1) == 0) {
-        throw std::invalid_argument("SparseMat::Init: mat must be non-empty");
+        throw std::invalid_argument("SparseMat: mat must be non-empty");
     }
     if (eps < 0.0) {
-        throw std::invalid_argument("SparseMat::Init: eps must be >= 0");
+        throw std::invalid_argument("SparseMat: eps must be >= 0");
     }
-
-    // Drop any previous contents of either format.
-    *this = SparseMat();
 
     M_ = mat.extent(0);
     N_ = mat.extent(1);
     format_ = format;
     switch (format_) {
-    case StorageFormat::CSR: InitCSR(mat, eps); return;
-    case StorageFormat::ELL: InitELL(mat, eps); return;
+    case StorageFormat::CSR: BuildCSR(mat, eps); return;
+    case StorageFormat::ELL: BuildELL(mat, eps); return;
     }
-    throw std::invalid_argument("SparseMat::Init: invalid storage format");
+    throw std::invalid_argument("SparseMat: invalid storage format");
 }
 
-void SparseMat::InitCSR(DenseView mat, Real eps)
+void SparseMat::BuildCSR(DenseView mat, Real eps)
 {
     rowPtr_.assign(M_ + 1, 0);
     for (std::size_t i = 0; i < M_; ++i) {
@@ -87,7 +84,7 @@ void SparseMat::InitCSR(DenseView mat, Real eps)
     }
 }
 
-void SparseMat::InitELL(DenseView mat, Real eps)
+void SparseMat::BuildELL(DenseView mat, Real eps)
 {
     // '>=' matches the ELL branch of the Fortran source; note this differs
     // from CSR's strict '>' there (kept as-is, see common/PORTING_STATUS.md).

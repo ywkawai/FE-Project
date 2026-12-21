@@ -76,11 +76,8 @@ std::string Tag(int ph, int pv, bool lumped)
 
 void TestTensorProductOfLines(int ph, int pv, bool lumped)
 {
-    LineElement lh, lv;
-    lh.Init(ph, lumped);
-    lv.Init(pv, lumped);
-    HexahedralElement hex;
-    hex.Init(ph, pv, lumped);
+    const LineElement lh(ph, lumped), lv(pv, lumped);
+    HexahedralElement hex(ph, pv, lumped);
     const std::string tag = Tag(ph, pv, lumped);
     const std::size_t nh = static_cast<std::size_t>(ph) + 1, nv = static_cast<std::size_t>(pv) + 1;
     const std::size_t np = nh * nh * nv;
@@ -151,10 +148,8 @@ void TestTensorProductOfLines(int ph, int pv, bool lumped)
 
 void TestIndexArrays(int ph, int pv)
 {
-    HexahedralElement hex;
-    hex.Init(ph, pv, false);
-    QuadrilateralElement quad;
-    quad.Init(ph, false);
+    HexahedralElement hex(ph, pv, false);
+    QuadrilateralElement quad(ph, false);
     const std::string tag = Tag(ph, pv, false);
     const std::size_t nh = static_cast<std::size_t>(ph) + 1, nv = static_cast<std::size_t>(pv) + 1;
     const std::size_t np = nh * nh * nv, nfph = nh * nv, nfpv = nh * nh;
@@ -163,8 +158,7 @@ void TestIndexArrays(int ph, int pv)
     const auto z = hex.x3();
     const auto qx = quad.x1();
     const auto qy = quad.x2();
-    LineElement lv;
-    lv.Init(pv, false);
+    LineElement lv(pv, false);
     const auto zv = lv.x1();
 
     // Faces: 0: y = -1, 1: x = +1, 2: y = +1, 3: x = -1, 4: z = -1, 5: z = +1
@@ -274,8 +268,7 @@ double MaxDiff(const std::vector<double>& a, const std::vector<double>& b)
 void TestPolynomialExactness()
 {
     constexpr int kPh = 3, kPv = 2;
-    HexahedralElement hex;
-    hex.Init(kPh, kPv, false);
+    HexahedralElement hex(kPh, kPv, false);
     const std::size_t np = static_cast<std::size_t>(hex.Np());
     const auto x = hex.x1();
     const auto y = hex.x2();
@@ -309,15 +302,13 @@ void TestPolynomialExactness()
     Check(err_d < kTol, "Dx1, Dx2, Dx3 differentiate x^a y^b z^c (a, b <= 3, c <= 2) exactly");
     Check(err_int < kExactEps, "IntWeightLgl integrates x^a y^b z^c (a, b <= 3, c <= 2) exactly");
 
-    CheckThrows([] { HexahedralElement h; h.Init(0, 1, false); }, "Init(0, 1) throws");
-    CheckThrows([] { HexahedralElement h; h.Init(1, 0, false); }, "Init(1, 0) throws");
+    CheckThrows([] { HexahedralElement h(0, 1, false); }, "HexahedralElement(0, 1) throws");
+    CheckThrows([] { HexahedralElement h(1, 0, false); }, "HexahedralElement(1, 0) throws");
 }
 
 void TestTransferMatrices()
 {
-    HexahedralElement lo, hi;
-    lo.Init(2, 1, false);
-    hi.Init(4, 3, false);
+    const HexahedralElement lo(2, 1, false), hi(4, 3, false);
     const std::size_t nlo = static_cast<std::size_t>(lo.Np()), nhi = static_cast<std::size_t>(hi.Np());
 
     std::vector<double> interp(nhi * nlo), proj(nlo * nhi);
@@ -336,8 +327,7 @@ void TestTransferMatrices()
     Check(MaxDiff(Apply(interp, nhi, Eval(lo, f)), Eval(hi, f)) < kTol, "GenInterpMat reproduces polynomials of the low-order space");
     Check(MaxDiff(Apply(proj, nlo, Eval(hi, f)), Eval(lo, f)) < kTol, "GenL2ProjMat keeps polynomials of the low-order space");
 
-    HexahedralElement e;
-    e.Init(3, 2, false);
+    HexahedralElement e(3, 2, false);
     const std::size_t n = static_cast<std::size_t>(e.Np());
     std::vector<double> T(n * n), T11(n * n);
     e.GenModalTruncationMat(3, 2, HostView<double, 2>(T.data(), n, n));
@@ -349,8 +339,7 @@ void TestTransferMatrices()
     Check(MaxDiff(Apply(T11, n, Eval(e, g)), Eval(e, g_tr)) < kTol, "GenModalTruncationMat(1, 1): x^3 y z^2 -> (1/5) x y");
 
     // Mixed orders: lower horizontally but higher vertically is neither a restriction nor a prolongation.
-    HexahedralElement mixed;
-    mixed.Init(2, 3, false);
+    HexahedralElement mixed(2, 3, false);
     const std::size_t nm = static_cast<std::size_t>(mixed.Np());
     std::vector<double> buf(nm * n);
     CheckThrows([&] { mixed.GenL2ProjMat(e, HostView<double, 2>(buf.data(), nm, n)); }, "GenL2ProjMat with a higher vertical order throws");
@@ -363,8 +352,7 @@ void TestTransferMatrices()
 
 void TestGenIntGaussLegendreIntrpMat()
 {
-    HexahedralElement hex;
-    hex.Init(3, 2, false);
+    HexahedralElement hex(3, 2, false);
     const auto r = hex.GenIntGaussLegendreIntrpMat(4);
     const std::size_t nn = 64, np = static_cast<std::size_t>(hex.Np());
     Check(r.matrix.size() == nn * np && r.weights.size() == nn && r.x.size() == nn && r.y.size() == nn && r.z.size() == nn,
@@ -383,8 +371,7 @@ void TestGenIntGaussLegendreIntrpMat()
 
 void TestDeviceData()
 {
-    HexahedralElement hex;
-    hex.Init(3, 2, false);
+    HexahedralElement hex(3, 2, false);
     const auto e = hex.DeviceData();
     Check(e.Np == 48 && e.Nnode_h1D == 4 && e.Nnode_v == 3 && e.Nfp_h == 12 && e.Nfp_v == 16 && e.NfpTot == 80 &&
               e.Nfaces == 6 && e.Nfaces_h == 4 && e.Nfaces_v == 2 && e.PolyOrder_h == 3 && e.PolyOrder_v == 2 && e.Nv == 8,

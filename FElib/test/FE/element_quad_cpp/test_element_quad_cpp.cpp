@@ -72,10 +72,8 @@ std::string Tag(int order, bool lumped) { return " (p=" + std::to_string(order) 
 
 void TestTensorProductOfLine(int order, bool lumped)
 {
-    LineElement line;
-    line.Init(order, lumped);
-    QuadrilateralElement quad;
-    quad.Init(order, lumped);
+    LineElement line(order, lumped);
+    QuadrilateralElement quad(order, lumped);
     const std::string tag = Tag(order, lumped);
     const std::size_t nf = static_cast<std::size_t>(order) + 1;
     const std::size_t np = nf * nf;
@@ -126,8 +124,7 @@ void TestTensorProductOfLine(int order, bool lumped)
 void TestNodesAndPolynomialExactness()
 {
     constexpr int kOrder = 3;
-    QuadrilateralElement quad;
-    quad.Init(kOrder, false);
+    QuadrilateralElement quad(kOrder, false);
     const std::size_t nf = 4, np = 16;
     const auto x = quad.x1();
     const auto y = quad.x2();
@@ -177,7 +174,7 @@ void TestNodesAndPolynomialExactness()
     Check(err_d < kTol, "Dx1, Dx2 differentiate x^a y^b (a, b <= 3) exactly");
     Check(err_int < kExactEps, "IntWeightLgl integrates x^a y^b (a, b <= 3) exactly");
 
-    CheckThrows([] { QuadrilateralElement q; q.Init(0, false); }, "Init(0) throws");
+    CheckThrows([] { QuadrilateralElement q(0, false); }, "QuadrilateralElement(0) throws");
 }
 
 //! out = A * f (A: column-major m x n, f: n)
@@ -206,9 +203,7 @@ double MaxDiff(const std::vector<double>& a, const std::vector<double>& b)
 
 void TestTransferMatrices()
 {
-    QuadrilateralElement q2, q4;
-    q2.Init(2, false);
-    q4.Init(4, false);
+    const QuadrilateralElement q2(2, false), q4(4, false);
     const std::size_t n2 = 9, n4 = 25;
 
     std::vector<double> interp(n4 * n2), proj(n2 * n4);
@@ -230,8 +225,7 @@ void TestTransferMatrices()
     Check(MaxDiff(Apply(proj, n2, Eval(q4, f)), Eval(q2, f)) < kTol, "GenL2ProjMat keeps x^a y^b (a, b <= 2)");
 
     // Modal truncation on a p=3 element
-    QuadrilateralElement q3;
-    q3.Init(3, false);
+    QuadrilateralElement q3(3, false);
     const std::size_t n3 = 16;
     std::vector<double> T3(n3 * n3), T1(n3 * n3);
     q3.GenModalTruncationMat(3, HostView<double, 2>(T3.data(), n3, n3));
@@ -258,8 +252,7 @@ void TestTransferMatrices()
 
 void TestGenIntGaussLegendreIntrpMat()
 {
-    QuadrilateralElement quad;
-    quad.Init(3, false);
+    QuadrilateralElement quad(3, false);
     const auto r = quad.GenIntGaussLegendreIntrpMat(4);
     const std::size_t nn = 16, np = 16;
     Check(r.matrix.size() == nn * np && r.weights.size() == nn && r.x.size() == nn && r.y.size() == nn,
@@ -284,8 +277,7 @@ void TestGenIntGaussLegendreIntrpMat()
 void TestDeviceData()
 {
     constexpr int kOrder = 3;
-    QuadrilateralElement quad;
-    quad.Init(kOrder, false);
+    QuadrilateralElement quad(kOrder, false);
 
     const auto e = quad.DeviceData();
     Check(e.Np == 16 && e.Nfp == 4 && e.Nfaces == 4 && e.NfpTot == 16 && e.PolyOrder == 3 && e.Nv == 4,

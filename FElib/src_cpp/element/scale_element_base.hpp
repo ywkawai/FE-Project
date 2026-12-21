@@ -19,6 +19,14 @@
  *    Fortran source, where e.g. IsLumpedMatrix is inherited unchanged, never
  *    redefined), so ordinary (non-virtual) member functions are used
  *    everywhere else to keep accessors trivially inlinable.
+ *  - A concrete element is built by its constructor (e.g.
+ *    HexahedralElement(p_h, p_v, lumped)); there is no Init() and no default
+ *    constructor, so no uninitialized element exists (a moved-from element
+ *    has empty arrays and must not be used). The Fortran `call elem%Init(...)` becomes the
+ *    construction. The protected base constructors leave everything empty;
+ *    the concrete constructor sets the sizes, calls AllocateBase*() and fills
+ *    the arrays (the Fortran order, where the sizes are known only to the
+ *    concrete element).
  *  - The owned matrices/arrays are `protected` data (not private-plus-a
  *    separate mutable-accessor pair): only this class family's own
  *    construction code (e.g. LineElement's element-construction step) ever
@@ -28,7 +36,7 @@
  *  - All arrays are utility::DualArray, present on the host and the device
  *    like the Fortran version's `!$acc enter data` of the element arrays.
  *    The construction code fills the host copies, then the concrete
- *    element's Init() copies everything to the device (SyncToDevice*()).
+ *    element's constructor copies everything to the device (SyncToDevice*()).
  *    Elements are therefore move-only.
  *  - Arrays are column-major (LayoutLeft) with the Fortran shapes and index
  *    order: V(Np,Np), M(Np,Np), Lift(Np,NfpTot), Fmask(Nfp,Nfaces), ... (0-based).
@@ -131,7 +139,7 @@ public:
     HostView<const Real, 2> Lift() const { return Lift_.HostView<2>(np(), nfpTot()); }
     HostView<const Real, 1> IntWeightLgl() const { return IntWeightLgl_.HostView<1>(np()); }
 
-    //! Sizes and device views of the arrays (valid after Init()).
+    //! Sizes and device views of the arrays (valid once constructed).
     ElementBaseData<utility::DeviceSpace> DeviceData() const;
 
 protected:
@@ -142,10 +150,10 @@ protected:
     ElementBase& operator=(ElementBase&&) = default;
 
     //! Allocates M_/invM_/V_/invV_/Lift_/IntWeightLgl_ (zero-filled). Np_/Nfaces_/NfpTot_/Nv_
-    //! must already be set by the concrete element's own Init() before this
+    //! must already be set by the concrete element's constructor before this
     //! is called (mirrors the Fortran source's ElementBase_Init, which reads
     //! elem%Np/elem%NfpTot to size the allocations).
-    void InitBase(bool lumped_mat_flag);
+    void AllocateBase(bool lumped_mat_flag);
 
     //! Copies the arrays above from the host to the device.
     void SyncToDeviceBase();
@@ -183,15 +191,15 @@ public:
     //! Elementwise stiffness matrix for the x1 direction.
     HostView<const Real, 2> Sx1() const { return Sx1_.HostView<2>(np(), np()); }
 
-    //! Sizes and device views of all the arrays, including ElementBase's (valid after Init()).
+    //! Sizes and device views of all the arrays, including ElementBase's (valid once constructed).
     ElementBase1DData<utility::DeviceSpace> DeviceData() const;
 
 protected:
     ElementBase1D() = default;
 
-    //! Calls InitBase(), then allocates x1_/Fmask_/Dx1_/Sx1_. PolyOrder_/Nfp_
+    //! Calls AllocateBase(), then allocates x1_/Fmask_/Dx1_/Sx1_. PolyOrder_/Nfp_
     //! (in addition to Np_/Nfaces_/NfpTot_/Nv_) must already be set.
-    void InitBase1D(bool lumped_mat_flag);
+    void AllocateBase1D(bool lumped_mat_flag);
 
     //! Copies every array (ElementBase's and the ones above) from the host to the device.
     void SyncToDevice1D();
@@ -227,7 +235,7 @@ public:
     HostView<const Real, 2> Sx1() const { return Sx1_.HostView<2>(np(), np()); }
     HostView<const Real, 2> Sx2() const { return Sx2_.HostView<2>(np(), np()); }
 
-    //! Sizes and device views of all the arrays, including ElementBase's (valid after Init()).
+    //! Sizes and device views of all the arrays, including ElementBase's (valid once constructed).
     ElementBase2DData<utility::DeviceSpace> DeviceData() const;
 
     //! Matrix (Np, elem_in.Np()) of the L2 projection of nodal values on
@@ -246,9 +254,9 @@ public:
 protected:
     ElementBase2D() = default;
 
-    //! Calls InitBase(), then allocates the arrays above. PolyOrder_/Nfp_
+    //! Calls AllocateBase(), then allocates the arrays above. PolyOrder_/Nfp_
     //! (in addition to Np_/Nfaces_/NfpTot_/Nv_) must already be set.
-    void InitBase2D(bool lumped_mat_flag);
+    void AllocateBase2D(bool lumped_mat_flag);
 
     //! Copies every array (ElementBase's and the ones above) from the host to the device.
     void SyncToDevice2D();
@@ -320,7 +328,7 @@ public:
     HostView<const Real, 2> Sx2() const { return Sx2_.HostView<2>(np(), np()); }
     HostView<const Real, 2> Sx3() const { return Sx3_.HostView<2>(np(), np()); }
 
-    //! Sizes and device views of all the arrays, including ElementBase's (valid after Init()).
+    //! Sizes and device views of all the arrays, including ElementBase's (valid once constructed).
     ElementBase3DData<utility::DeviceSpace> DeviceData() const;
 
     //! FaceIntWeight (Nfaces, NfpTot): row f holds the LGL integration weights
@@ -342,9 +350,9 @@ public:
 protected:
     ElementBase3D() = default;
 
-    //! Calls InitBase(), then allocates the arrays above. The sizes
+    //! Calls AllocateBase(), then allocates the arrays above. The sizes
     //! (PolyOrder_h_ ... Nfp_v_, and Np_/Nfaces_/NfpTot_/Nv_) must already be set.
-    void InitBase3D(bool lumped_mat_flag);
+    void AllocateBase3D(bool lumped_mat_flag);
 
     //! Copies every array (ElementBase's and the ones above) from the host to the device.
     void SyncToDevice3D();

@@ -29,7 +29,7 @@ public:
     //! @param elem_order_v polynomial order in the vertical direction.
     //! @param lumped_mass_mat_flag if true, use the diagonal (LGL-quadrature) mass matrix.
     //! @throws std::invalid_argument if elem_order_h < 1 or elem_order_v < 1.
-    void Init(int elem_order_h, int elem_order_v, bool lumped_mass_mat_flag);
+    HexahedralElement(int elem_order_h, int elem_order_v, bool lumped_mass_mat_flag);
 
     //! Result of GenIntGaussLegendreIntrpMat: a matrix interpolating nodal
     //! values onto the interp_poly_order^3 Gauss-Legendre points, plus those
