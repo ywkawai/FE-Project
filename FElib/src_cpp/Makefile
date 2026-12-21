@@ -66,20 +66,23 @@ OBJS_NAME = \
 	$(OBJS_NAME_MESH) \
 	$(OBJS_NAME_DATA)
 
-# Unit tests of the C++ library (FElib/test/*/*_cpp), run by `make test`
-CPP_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(SCALEFELIBDIR)/test/*/*_cpp/Makefile)))
-# One target per test directory (test_build/<dir under FElib/test>), so that `make -jN` builds them in parallel
-CPP_TEST_BUILD_TARGETS = $(patsubst $(SCALEFELIBDIR)/test/%, test_build/%, $(CPP_TEST_DIRS))
+# Tests of the C++ library: FElib/test_cpp/{unit,cbind,bench}/<group>/<name>
+CPP_TESTROOT = $(SCALEFELIBDIR)/test_cpp
 
-# Tests of the C binding to the SCALE library (FElib/test/*/*_cbind), run by
+# Unit tests of the C++ library (FElib/test_cpp/unit/<src_cpp directory>/<module>), run by `make test`
+CPP_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/unit/*/*/Makefile)))
+# One target per test directory (test_build/<dir under FElib/test_cpp/unit>), so that `make -jN` builds them in parallel
+CPP_TEST_BUILD_TARGETS = $(patsubst $(CPP_TESTROOT)/unit/%, test_build/%, $(CPP_TEST_DIRS))
+
+# Tests of the C binding to the SCALE library (FElib/test_cpp/cbind/*), run by
 # `make test_cbind`. They also need FElib (Fortran, libScaleFECore) and the
 # SCALE library built, so `make test` does not run them.
-CBIND_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(SCALEFELIBDIR)/test/*/*_cbind/Makefile)))
+CBIND_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/cbind/*/Makefile)))
 
-# Performance comparisons with the Fortran version (FElib/test/*/*_bench), built by
+# Performance comparisons with the Fortran version (FElib/test_cpp/bench/*), built by
 # `make bench_build` and run by hand (`make -C <dir> run`, on a GPU node for an
 # OpenACC build). Like the C binding tests, they need FElib (Fortran) built.
-BENCH_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(SCALEFELIBDIR)/test/*/*_bench/Makefile)))
+BENCH_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/bench/*/Makefile)))
 
 #------------------------------------------
 OBJS = $(patsubst %, $(BUILD_DIR)/%, $(OBJS_NAME))
@@ -118,8 +121,8 @@ test:
 	-$(MAKE) test_build
 	@failed=""; \
 	for d in $(CPP_TEST_DIRS); do \
-	  echo; echo "### $$(basename $$d)"; \
-	  $(MAKE) -C $$d build run || failed="$$failed $$(basename $$d)"; \
+	  echo; echo "### $${d#$(CPP_TESTROOT)/}"; \
+	  $(MAKE) -C $$d build run || failed="$$failed $${d#$(CPP_TESTROOT)/}"; \
 	done; \
 	echo; \
 	if [ -n "$$failed" ]; then echo "C++ unit tests FAILED:$$failed"; exit 1; \
@@ -129,15 +132,15 @@ test:
 test_build: $(CPP_TEST_BUILD_TARGETS)
 
 $(CPP_TEST_BUILD_TARGETS): test_build/%:
-	$(MAKE) -C $(SCALEFELIBDIR)/test/$* build
+	$(MAKE) -C $(CPP_TESTROOT)/unit/$* build
 
 test_cbind:
 	$(MAKE) build
 	$(MAKE) install
 	@failed=""; \
 	for d in $(CBIND_TEST_DIRS); do \
-	  echo; echo "### $$(basename $$d)"; \
-	  $(MAKE) -C $$d build run || failed="$$failed $$(basename $$d)"; \
+	  echo; echo "### $${d#$(CPP_TESTROOT)/}"; \
+	  $(MAKE) -C $$d build run || failed="$$failed $${d#$(CPP_TESTROOT)/}"; \
 	done; \
 	echo; \
 	if [ -n "$$failed" ]; then echo "C binding tests FAILED:$$failed"; exit 1; \

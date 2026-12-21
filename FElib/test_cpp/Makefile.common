@@ -1,0 +1,85 @@
+################################################################################
+#
+# Shared build recipe for the C++ unit tests (FElib/test_cpp/unit/<src_cpp
+# directory>/<module>/, programs test_XXX_cpp), included by each test's own
+# thin Makefile.
+#
+# These tests have no scale_io dependency, so (unlike the Fortran tests
+# under FElib/test/*) they do not use FElib/test/Makefile.common and its
+# jobshell-based `run` target; they link directly against the installed
+# libScaleFECoreCpp$(POSTFIX).a and run as plain host executables (a test
+# that uses MPI calls MPI_Init itself; see TEST_MPI_NPROCS below).
+#
+# The including Makefile must set, before the `include`:
+#   TOPDIR        - repo root, e.g. $(abspath ../../../../..)
+#   SCALEFELIBDIR - $(TOPDIR)/FElib
+#   BINNAME       - e.g. test_polynomial_cpp (source file must be BINNAME.cpp)
+#   TEST_MPI_NPROCS - (optional) also run with this many MPI processes
+#
+# Every test is linked with $(SCALE_MATHLIB_LIBS) (LAPACK/BLAS), because
+# libScaleFECoreCpp itself depends on LAPACK (scale_polynomial: dstev,
+# scale_linalgebra: dgetrf/dgetrs/dgetri). Which archive members end up being
+# linked into a given test depends on the compiler and optimization level
+# (e.g. with g++ 12 at -O0, test_sparsemat_cpp pulls in scale_polynomial.o
+# to resolve an instance of std::string::insert), so whether a test "needs
+# LAPACK" cannot be decided per test.
+#
+################################################################################
+
+SYSDEP_DIR := $(TOPDIR)/sysdep
+
+BUILD_DIR = "undefined"
+include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
+include $(TOPDIR)/Mkinclude
+
+LIBCPP = $(LIBDIR)/libScaleFECoreCpp$(POSTFIX).a
+
+LINK_LIBS = $(LIBCPP) $(SCALE_MATHLIB_LIBS)
+
+all: build
+
+build: $(BINNAME)
+	@echo "Complete making $(BINNAME)."
+
+$(BINNAME): $(BUILD_DIR)/$(BINNAME).o $(LIBCPP)
+	$(CXX) $(CXXFLAGS) -o $@ $(BUILD_DIR)/$(BINNAME).o $(LINK_LIBS)
+
+$(BUILD_DIR)/$(BINNAME).o: $(BINNAME).cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -I$(SCALEFELIBDIR)/test_cpp -MMD -MP -o $@ -c $<
+
+$(BUILD_DIR):
+	mkdir -p $@
+
+$(LIBCPP):
+	@echo "$(LIBCPP) not found -- build and install it first:"
+	@echo "  \$$(MAKE) -C $(SCALEFELIBDIR)/src_cpp build install"
+	@exit 1
+
+# A test that also needs several MPI processes sets TEST_MPI_NPROCS (e.g. 4):
+# it is then run once more with $(TEST_MPIEXEC) $(TEST_MPI_NPROCS) (keep such
+# runs short and small: they also run on the login nodes).
+TEST_MPIEXEC ?= mpiexec -n
+
+run: $(BINNAME)
+	./$(BINNAME)
+ifneq ($(TEST_MPI_NPROCS),)
+	$(TEST_MPIEXEC) $(TEST_MPI_NPROCS) ./$(BINNAME)
+endif
+
+check: run
+
+# Remove the build directories of both the release (.libs) and debug
+# (.libs_debug) builds, so that objects built by another compiler or with
+# other flags are never reused after switching environments.
+clean:
+	rm -rf $(BUILD_DIR) .libs .libs_debug
+
+distclean: clean
+	rm -f $(BINNAME)
+
+.SUFFIXES:
+.SUFFIXES: .o .cpp .d
+
+.PHONY : all build run check clean distclean
+
+-include $(BUILD_DIR)/$(BINNAME).d

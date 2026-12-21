@@ -65,5 +65,9 @@ stderr.*
 #
 model/atm_nonhydro3d/test/case/**/*.nc
 
-# executables of the C++ unit tests (FElib/test/*/*_cpp)
-FElib/test/*/*_cpp/test_*_cpp
+# executables of the C++ tests (FElib/test_cpp)
+FElib/test_cpp/unit/*/*/test_*_cpp
+FElib/test_cpp/cbind/*/test_*_cbind
+FElib/test_cpp/bench/*/bench_*
+!FElib/test_cpp/bench/*/bench_*.cpp
+!FElib/test_cpp/bench/*/bench_*.F90
