@@ -62,7 +62,8 @@ OBJS_NAME_DATA = \
 	scale_meshfieldcomm_cubedom3d.o
 
 OBJS_NAME_FLUID_DYN_SOLVER = \
-	scale_atm_dyn_dgm_nonhydro3d_common.o
+	scale_atm_dyn_dgm_nonhydro3d_common.o \
+	scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o
 
 OBJS_NAME = \
 	$(OBJS_NAME_COMMON) \
@@ -71,7 +72,7 @@ OBJS_NAME = \
 	$(OBJS_NAME_DATA) \
 	$(OBJS_NAME_FLUID_DYN_SOLVER)
 
-# Tests of the C++ library: FElib/test_cpp/{unit,cbind,bench}/<group>/<name>
+# Tests of the C++ library: FElib/test_cpp/{unit,cbind,compare,bench}/<group>/<name>
 CPP_TESTROOT = $(SCALEFELIBDIR)/test_cpp
 
 # Unit tests of the C++ library (FElib/test_cpp/unit/<src_cpp directory>/<module>), run by `make test`
@@ -83,6 +84,12 @@ CPP_TEST_BUILD_TARGETS = $(patsubst $(CPP_TESTROOT)/unit/%, test_build/%, $(CPP_
 # `make test_cbind`. They also need FElib (Fortran, libScaleFECore) and the
 # SCALE library built, so `make test` does not run them.
 CBIND_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/cbind/*/Makefile)))
+
+# Comparisons of the results with the Fortran version (FElib/test_cpp/compare/*): the
+# same computation is called from Fortran (bind(C) wrappers) and C++ on the same
+# inputs, run by `make test_compare`. Like the C binding tests, they need FElib
+# (Fortran) built.
+COMPARE_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/compare/*/Makefile)))
 
 # Performance comparisons with the Fortran version (FElib/test_cpp/bench/*), built by
 # `make bench_build` and run by hand (`make -C <dir> run`, on a GPU node for an
@@ -151,13 +158,25 @@ test_cbind:
 	if [ -n "$$failed" ]; then echo "C binding tests FAILED:$$failed"; exit 1; \
 	else echo "All C binding tests passed ($(words $(CBIND_TEST_DIRS)) tests)."; fi
 
+test_compare:
+	$(MAKE) build
+	$(MAKE) install
+	@failed=""; \
+	for d in $(COMPARE_TEST_DIRS); do \
+	  echo; echo "### $${d#$(CPP_TESTROOT)/}"; \
+	  $(MAKE) -C $$d build run || failed="$$failed $${d#$(CPP_TESTROOT)/}"; \
+	done; \
+	echo; \
+	if [ -n "$$failed" ]; then echo "Fortran comparison tests FAILED:$$failed"; exit 1; \
+	else echo "All Fortran comparison tests passed ($(words $(COMPARE_TEST_DIRS)) tests)."; fi
+
 bench_build:
 	$(MAKE) build
 	$(MAKE) install
 	@for d in $(BENCH_DIRS); do $(MAKE) -C $$d build || exit 1; done
 
 test_clean:
-	@for d in $(CPP_TEST_DIRS) $(CBIND_TEST_DIRS) $(BENCH_DIRS); do $(MAKE) -C $$d distclean; done
+	@for d in $(CPP_TEST_DIRS) $(CBIND_TEST_DIRS) $(COMPARE_TEST_DIRS) $(BENCH_DIRS); do $(MAKE) -C $$d distclean; done
 
 clean:
 	rm -rf $(BUILD_DIR)
@@ -175,6 +194,6 @@ allclean: distclean
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -o $@ -c $<
 
-.PHONY : all build install test test_build $(CPP_TEST_BUILD_TARGETS) test_cbind bench_build test_clean clean distclean allclean
+.PHONY : all build install test test_build $(CPP_TEST_BUILD_TARGETS) test_cbind test_compare bench_build test_clean clean distclean allclean
 
 -include $(DEPS)

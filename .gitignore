@@ -71,3 +71,6 @@ FElib/test_cpp/cbind/*/test_*_cbind
 FElib/test_cpp/bench/*/bench_*
 !FElib/test_cpp/bench/*/bench_*.cpp
 !FElib/test_cpp/bench/*/bench_*.F90
+FElib/test_cpp/compare/*/compare_*
+!FElib/test_cpp/compare/*/compare_*.cpp
+!FElib/test_cpp/compare/*/compare_*.F90
