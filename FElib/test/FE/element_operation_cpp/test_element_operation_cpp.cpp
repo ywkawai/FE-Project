@@ -6,7 +6,8 @@
 // Both operators are run on the device (batched) and on the host (member
 // functions), with compile-time extents (p_h == p_v <= 15) and run-time ones.
 // The modal filter operators (tensor-product and general) are compared with
-// the dense ModalFilter (checked in element_modalfilter_cpp).
+// the dense ModalFilter (checked in element_modalfilter_cpp). FusedDiv is
+// compared with the dense matrices for both operators.
 
 #include <algorithm>
 #include <cmath>
@@ -185,6 +186,101 @@ void TestAgainstDense(int ph, int pv, bool lumped)
     CheckHostMembers(gen.HostOp(), qh, fqh, ref, nh, nv, "General" + tag);
 }
 
+//! FusedDiv: out(n, v, e) = 2 div[v] - q(n, v, e) with
+//! div[v] = (E11 Dx1 Fx_v + E22 Dx2 Fy_v + E33 Dx3 Fz_v + Lift fq_v) / Gsqrt and
+//! F_d,v = (d + 1 + v) q(:, v, e) + 0.5 d, against the dense matrices, for both operators.
+void TestFusedDiv(int ph, int pv)
+{
+    constexpr std::size_t kNVar = 3;
+    const std::string tag = Tag(ph, pv, false);
+    HexahedralElement hex(ph, pv, false);
+    const std::size_t np = hex.Np(), nfp = hex.NfpTot();
+    ElementOperationTensorProd3D tp(hex);
+    ElementOperationGeneral gen(hex);
+
+    DualArray<double> q(np * kNVar * kNe), fq(nfp * kNVar * kNe), met(np * 4 * kNe);
+    Fill(q.HostView<2>(np * kNVar, kNe), 777u + 5u * ph + pv);
+    Fill(fq.HostView<2>(nfp * kNVar, kNe), 888u + 5u * ph + pv);
+    Fill(met.HostView<2>(np * 4, kNe), 999u + 5u * ph + pv);
+    for (std::size_t i = 0; i < np * 4 * kNe; ++i) met.HostView()(i) = 1.0 + 0.5 * met.HostView()(i);  // [0.5, 1.5)
+    q.UpdateDevice();
+    fq.UpdateDevice();
+    met.UpdateDevice();
+    // metric: E11, E22, E33, Gsqrt = met(:, 0..3, e) -> separate (Np, Ne) arrays
+    DualArray<double> e11(np * kNe), e22(np * kNe), e33(np * kNe), g(np * kNe);
+    {
+        DualArray<double>* m[4] = {&e11, &e22, &e33, &g};
+        for (int c = 0; c < 4; ++c) {
+            for (std::size_t e = 0; e < kNe; ++e)
+                for (std::size_t n = 0; n < np; ++n) m[c]->HostView()(n + np * e) = met.HostView()(n + np * (c + 4 * e));
+            m[c]->UpdateDevice();
+        }
+    }
+
+    // reference
+    const auto qh = q.HostView<3>(np, kNVar, kNe);
+    const auto fqh = fq.HostView<3>(nfp, kNVar, kNe);
+    std::vector<double> ref(np * kNVar * kNe);
+    for (std::size_t v = 0; v < kNVar; ++v) {
+        std::vector<double> fv[3], fqv(nfp * kNe), d[4];
+        for (std::size_t dd = 0; dd < 3; ++dd) {
+            fv[dd].resize(np * kNe);
+            for (std::size_t e = 0; e < kNe; ++e)
+                for (std::size_t n = 0; n < np; ++n) fv[dd][n + np * e] = (dd + 1.0 + v) * qh(n, v, e) + 0.5 * dd;
+        }
+        for (std::size_t e = 0; e < kNe; ++e)
+            for (std::size_t fp = 0; fp < nfp; ++fp) fqv[fp + nfp * e] = fqh(fp, v, e);
+        DenseApply(hex.Dx1(), HostView<const double, 2>(fv[0].data(), np, kNe), d[0]);
+        DenseApply(hex.Dx2(), HostView<const double, 2>(fv[1].data(), np, kNe), d[1]);
+        DenseApply(hex.Dx3(), HostView<const double, 2>(fv[2].data(), np, kNe), d[2]);
+        DenseApply(hex.Lift(), HostView<const double, 2>(fqv.data(), nfp, kNe), d[3]);
+        for (std::size_t e = 0; e < kNe; ++e)
+            for (std::size_t n = 0; n < np; ++n) {
+                const std::size_t i = n + np * e;
+                const double div = (e11.HostView()(i) * d[0][i] + e22.HostView()(i) * d[1][i] +
+                                    e33.HostView()(i) * d[2][i] + d[3][i]) /
+                                   g.HostView()(i);
+                ref[n + np * (v + kNVar * e)] = 2.0 * div - qh(n, v, e);
+            }
+    }
+
+    DualArray<double> out(np * kNVar * kNe), work(np * 3 * kNVar * kNe);
+    const auto qd = q.DeviceView<3>(np, kNVar, kNe);
+    const auto od = out.DeviceView<3>(np, kNVar, kNe);
+    const el::DivMetric metric{e11.DeviceView<2>(np, kNe), e22.DeviceView<2>(np, kNe), e33.DeviceView<2>(np, kNe),
+                               g.DeviceView<2>(np, kNe)};
+    const auto flux = [=](const auto&, const el::NodeIndex& nd, double(&f)[3][kNVar]) {
+        for (std::size_t v = 0; v < kNVar; ++v)
+            for (std::size_t d = 0; d < 3; ++d) f[d][v] = (d + 1.0 + v) * qd(nd.n, v, nd.ke) + 0.5 * d;
+    };
+    const auto tend = [=](const auto&, const el::NodeIndex& nd, const double(&div)[kNVar]) {
+        for (std::size_t v = 0; v < kNVar; ++v) od(nd.n, v, nd.ke) = 2.0 * div[v] - qd(nd.n, v, nd.ke);
+    };
+    auto run = [&](const auto& op, FElib::utility::DeviceView<double, 4> wd, const std::string& name) {
+        std::fill(out.HostView().data(), out.HostView().data() + np * kNVar * kNe, 0.0);
+        out.UpdateDevice();
+        el::FusedDiv<kNVar>(op, kNe, flux, fq.DeviceView<3>(nfp, kNVar, kNe), metric, tend, wd);
+        Fence();
+        out.UpdateHost();
+        const double d = RelDiff(out.HostView<2>(np * kNVar, kNe), ref);
+        Check(d < kTol, name + tag + " (rel. diff " + std::to_string(d) + ")");
+    };
+    const auto wd = work.DeviceView<4>(np, 3, kNVar, kNe);
+    run(tp.DeviceOp(), wd, "FusedDiv (TensorProd3D)");
+    run(gen.DeviceOp(), wd, "FusedDiv (General)");
+#ifndef _OPENACC
+    // the host tensor-product implementation does not use work
+    run(tp.DeviceOp(), FElib::utility::DeviceView<double, 4>(nullptr, 0, 0, 0, 0),
+        "FusedDiv (TensorProd3D, host, without work)");
+#endif
+    // errors
+    CheckThrows([&] { el::FusedDiv<kNVar>(tp.DeviceOp(), kNe, flux, fq.DeviceView<3>(nfp, kNVar - 1, kNe), metric, tend, wd); },
+                "FusedDiv with fq of a wrong shape" + tag);
+    CheckThrows([&] { el::FusedDiv<kNVar>(gen.DeviceOp(), kNe, flux, fq.DeviceView<3>(nfp, kNVar, kNe), metric, tend,
+                                          FElib::utility::DeviceView<double, 4>(nullptr, 0, 0, 0, 0)); },
+                "FusedDiv (General) without work" + tag);
+}
+
 //! VFilterPM1 keeps polynomials of degree < p_v in z and removes the top vertical mode.
 void TestVFilter()
 {
@@ -317,6 +413,8 @@ int main()
         }
         TestVFilter();
         TestErrors();
+        const int dorders[][2] = {{1, 1}, {3, 3}, {7, 7}, {3, 2}, {2, 4}};
+        for (const auto& o : dorders) TestFusedDiv(o[0], o[1]);
         const int forders[][2] = {{1, 1}, {3, 3}, {7, 7}, {3, 2}, {2, 4}};
         for (const auto& o : forders) TestModalFilter(o[0], o[1], false);
         TestModalFilter(3, 3, true);

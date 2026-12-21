@@ -41,6 +41,20 @@ void CheckFilterArgs(std::size_t np, utility::DeviceView<const Real, 2> q, utili
     }
 }
 
+void CheckFusedDivArgs(std::size_t np, std::size_t nfptot, std::size_t nvar, std::size_t ne,
+                       utility::DeviceView<const Real, 3> fq, const DivMetric& metric, utility::DeviceView<Real, 4> work,
+                       bool use_work)
+{
+    bool ok = fq.extent(0) == nfptot && fq.extent(1) == nvar && fq.extent(2) == ne;
+    for (const auto& m : {metric.e11, metric.e22, metric.e33, metric.gsqrt}) {
+        ok = ok && m.extent(0) == np && m.extent(1) == ne;
+    }
+    if (use_work) {
+        ok = ok && work.extent(0) == np && work.extent(1) == 3 && work.extent(2) == nvar && work.extent(3) == ne;
+    }
+    if (!ok) throw std::invalid_argument("FusedDiv: shape mismatch");
+}
+
 }  // namespace operation_detail
 
 // ---------------------------------------------------------------------------
