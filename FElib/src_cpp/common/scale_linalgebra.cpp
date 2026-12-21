@@ -1,6 +1,7 @@
 #include "scale_linalgebra.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -16,6 +17,24 @@ void dgetrf_(const int* m, const int* n, double* a, const int* lda, int* ipiv, i
 void dgetrs_(const char* trans, const int* n, const int* nrhs, const double* a, const int* lda,
              const int* ipiv, double* b, const int* ldb, int* info);
 void dgetri_(const int* n, double* a, const int* lda, const int* ipiv, double* work, const int* lwork, int* info);
+// BLAS matrix product
+void dgemm_(const char* transa, const char* transb, const int* m, const int* n, const int* k, const double* alpha,
+            const double* a, const int* lda, const double* b, const int* ldb, const double* beta, double* c,
+            const int* ldc);
+}
+
+//! Whether [a, a + na) and [b, b + nb) overlap.
+bool Overlap(const Real* a, std::size_t na, const Real* b, std::size_t nb)
+{
+    return na != 0 && nb != 0 && a < b + nb && b < a + na;
+}
+
+int ToBlasInt(std::size_t n, const char* who)
+{
+    if (n > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument(std::string(who) + ": matrix too large for BLAS (int) indices");
+    }
+    return static_cast<int>(n);
 }
 
 //! Copy src to dst (the same size); a no-op when they are the same array.
@@ -124,24 +143,40 @@ std::vector<Real> Inv(HostView<const Real, 2> A)
     return ainv;
 }
 
+void Gemm(Op op_a, Op op_b, Real alpha, HostView<const Real, 2> A, HostView<const Real, 2> B, Real beta,
+          HostView<Real, 2> C)
+{
+    const std::size_t m = op_a == Op::N ? A.extent(0) : A.extent(1);
+    const std::size_t k = op_a == Op::N ? A.extent(1) : A.extent(0);
+    const std::size_t kb = op_b == Op::N ? B.extent(0) : B.extent(1);
+    const std::size_t n = op_b == Op::N ? B.extent(1) : B.extent(0);
+    if (kb != k || C.extent(0) != m || C.extent(1) != n) {
+        throw std::invalid_argument("linalgebra::Gemm: shapes must be op(A)(m,k), op(B)(k,n), C(m,n)");
+    }
+    if (Overlap(C.data(), C.size(), A.data(), A.size()) || Overlap(C.data(), C.size(), B.data(), B.size())) {
+        throw std::invalid_argument("linalgebra::Gemm: C must not share memory with A or B");
+    }
+    if (m == 0 || n == 0) return;
+
+    const char ta = op_a == Op::N ? 'N' : 'T';
+    const char tb = op_b == Op::N ? 'N' : 'T';
+    const int m_i = ToBlasInt(m, "linalgebra::Gemm"), n_i = ToBlasInt(n, "linalgebra::Gemm");
+    const int k_i = ToBlasInt(k, "linalgebra::Gemm");
+    const int lda = std::max(1, ToBlasInt(A.extent(0), "linalgebra::Gemm"));
+    const int ldb = std::max(1, ToBlasInt(B.extent(0), "linalgebra::Gemm"));
+    const int ldc = std::max(1, m_i);
+    dgemm_(&ta, &tb, &m_i, &n_i, &k_i, &alpha, A.data(), &lda, B.data(), &ldb, &beta, C.data(), &ldc);
+}
+
 void MatMul(HostView<const Real, 2> A, HostView<const Real, 2> B, HostView<Real, 2> C)
 {
-    const std::size_t m = A.extent(0);
-    const std::size_t k = A.extent(1);
-    const std::size_t n = B.extent(1);
-    if (B.extent(0) != k || C.extent(0) != m || C.extent(1) != n) {
+    if (B.extent(0) != A.extent(1) || C.extent(0) != A.extent(0) || C.extent(1) != B.extent(1)) {
         throw std::invalid_argument("MatMul: shapes must be A(m,k), B(k,n), C(m,n)");
     }
-    if (C.data() == A.data() || C.data() == B.data()) {
-        throw std::invalid_argument("MatMul: C must not be the same array as A or B");
+    if (Overlap(C.data(), C.size(), A.data(), A.size()) || Overlap(C.data(), C.size(), B.data(), B.size())) {
+        throw std::invalid_argument("MatMul: C must not share memory with A or B");
     }
-    for (std::size_t j = 0; j < n; ++j) {
-        for (std::size_t i = 0; i < m; ++i) {
-            Real s = 0.0;
-            for (std::size_t l = 0; l < k; ++l) s += A(i, l) * B(l, j);
-            C(i, j) = s;
-        }
-    }
+    Gemm(Op::N, Op::N, 1.0, A, B, 0.0, C);
 }
 
 std::vector<Real> MatMul(HostView<const Real, 2> A, HostView<const Real, 2> B)

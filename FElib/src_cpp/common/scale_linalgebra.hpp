@@ -1,7 +1,8 @@
 /*
  * @par Description
  * Linear algebra utilities. `MatMul` is the counterpart of Fortran's intrinsic
- * `matmul` (used, e.g., to build the reference elements). Only `SolveLinEq`
+ * `matmul` (used, e.g., to build the reference elements), and `Gemm` the general
+ * product with transposes; both call BLAS dgemm. Only `SolveLinEq`
  * and `Inv` are ported from scale_linalgebra.F90 so far --
  * the parts of FElib/src/common/scale_linalgebra.F90 needed by
  * scale_timeint_rk_butcher_tab.cpp's ShuOsher2Butcher (`linalgebra_SolveLinEq`)
@@ -14,7 +15,7 @@
  *
  * Matrices are utility::HostView (column-major, LayoutLeft): A(i, j) is row i,
  * column j, as in Fortran and LAPACK, and the first index varies fastest. The
- * buffers are handed to LAPACK without transposition.
+ * buffers are handed to LAPACK/BLAS without transposition (leading dimension = extent(0)).
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -57,9 +58,17 @@ void Inv(HostView<const Real, 2> A, HostView<Real, 2> Ainv);
 //! Convenience overload: allocates and returns Ainv, shape (A.extent(0), A.extent(1)), column-major.
 std::vector<Real> Inv(HostView<const Real, 2> A);
 
-//! C = A B, where A is m x k, B is k x n and C is m x n (host, a plain triple loop;
-//! intended for small matrices such as those of the reference elements).
-//! @throws std::invalid_argument on a shape mismatch, or if C is the same array as A or B.
+//! Whether a matrix argument of Gemm is used as it is or transposed.
+enum class Op { N, T };
+
+//! C = alpha op(A) op(B) + beta C (BLAS dgemm), where op(X) = X (Op::N) or X^T (Op::T),
+//! op(A) is m x k, op(B) is k x n and C is m x n. With beta = 0, C need not be initialized.
+//! @throws std::invalid_argument on a shape mismatch, or if C shares memory with A or B.
+void Gemm(Op op_a, Op op_b, Real alpha, HostView<const Real, 2> A, HostView<const Real, 2> B, Real beta,
+          HostView<Real, 2> C);
+
+//! C = A B, where A is m x k, B is k x n and C is m x n (Gemm with alpha = 1, beta = 0).
+//! @throws std::invalid_argument on a shape mismatch, or if C shares memory with A or B.
 void MatMul(HostView<const Real, 2> A, HostView<const Real, 2> B, HostView<Real, 2> C);
 
 //! Convenience overload: allocates and returns C, shape (A.extent(0), B.extent(1)), column-major.

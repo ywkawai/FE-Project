@@ -12,7 +12,9 @@
 #include "cpp_test_harness.hpp"
 #include "scale_linalgebra.hpp"
 
+using FElib::common::linalgebra::Gemm;
 using FElib::common::linalgebra::Inv;
+using FElib::common::linalgebra::Op;
 using FElib::common::linalgebra::MatMul;
 using FElib::common::linalgebra::SolveLinEq;
 using FElib::utility::HostView;
@@ -211,6 +213,60 @@ void TestMatMul()
     CheckThrows([&] { MatMul(S, S, S); }, "MatMul: C must not be the same array as A or B");
 }
 
+//! Gemm against a plain triple loop: all four transpose combinations, alpha and beta,
+//! rectangular shapes (m, k, n) = (5, 3, 4), and the overlap check.
+void TestGemm()
+{
+    const std::size_t m = 5, k = 3, n = 4;
+    auto val = [](std::size_t i, std::size_t j, double s) { return std::sin(s * (1.0 + i) + 0.37 * (1.0 + j)); };
+    const double alpha = 1.5, beta = -0.5;
+    bool ok = true;
+    for (Op oa : {Op::N, Op::T}) {
+        for (Op ob : {Op::N, Op::T}) {
+            // A is m x k (N) or k x m (T); B is k x n (N) or n x k (T).
+            const std::size_t ar = oa == Op::N ? m : k, ac = oa == Op::N ? k : m;
+            const std::size_t br = ob == Op::N ? k : n, bc = ob == Op::N ? n : k;
+            std::vector<double> a(ar * ac), b(br * bc), c(m * n), ref(m * n);
+            for (std::size_t j = 0; j < ac; ++j)
+                for (std::size_t i = 0; i < ar; ++i) a[i + j * ar] = val(i, j, 0.7);
+            for (std::size_t j = 0; j < bc; ++j)
+                for (std::size_t i = 0; i < br; ++i) b[i + j * br] = val(i, j, 1.3);
+            for (std::size_t j = 0; j < n; ++j)
+                for (std::size_t i = 0; i < m; ++i) c[i + j * m] = val(i, j, 0.2);
+            for (std::size_t j = 0; j < n; ++j)
+                for (std::size_t i = 0; i < m; ++i) {
+                    double s = 0.0;
+                    for (std::size_t l = 0; l < k; ++l) {
+                        const double ail = oa == Op::N ? a[i + l * ar] : a[l + i * ar];
+                        const double blj = ob == Op::N ? b[l + j * br] : b[j + l * br];
+                        s += ail * blj;
+                    }
+                    ref[i + j * m] = alpha * s + beta * c[i + j * m];
+                }
+            Gemm(oa, ob, alpha, HostView<const double, 2>(a.data(), ar, ac), HostView<const double, 2>(b.data(), br, bc),
+                 beta, HostView<double, 2>(c.data(), m, n));
+            ok = ok && MaxAbsDiff(c, ref) < 1.0e-14;
+        }
+    }
+    Check(ok, "Gemm: C = alpha op(A) op(B) + beta C for op = N/T on both sides (5x3 times 3x4)");
+
+    // beta = 0: C need not be initialized (NaN in C must not leak into the result).
+    std::vector<double> a = {1, 4, 2, 5, 3, 6};  // 2x3
+    std::vector<double> c(4, std::nan(""));
+    Gemm(Op::N, Op::T, 1.0, HostView<const double, 2>(a.data(), 2, 3), HostView<const double, 2>(a.data(), 2, 3), 0.0,
+         HostView<double, 2>(c.data(), 2, 2));
+    // A A^T = [14 32; 32 77]
+    Check(c[0] == 14 && c[1] == 32 && c[2] == 32 && c[3] == 77, "Gemm: A A^T with beta = 0 ignores the initial C");
+
+    std::vector<double> big(16);
+    HostView<double, 2> C(big.data() + 4, 2, 2);  // C overlaps the view of big below
+    CheckThrows([&] { Gemm(Op::N, Op::N, 1.0, HostView<const double, 2>(big.data(), 2, 3), HostView<const double, 2>(big.data() + 10, 3, 2), 0.0, C); },
+                "Gemm: C must not share memory with A (partial overlap)");
+    CheckThrows([&] { Gemm(Op::T, Op::T, 1.0, HostView<const double, 2>(a.data(), 2, 3), HostView<const double, 2>(a.data(), 2, 3), 0.0,
+                           HostView<double, 2>(c.data(), 2, 2)); },
+                "Gemm: inner dimensions of op(A) and op(B) must match");
+}
+
 int main()
 {
     return RunTestMain("test_linalgebra_cpp", [] {
@@ -220,5 +276,6 @@ int main()
         TestColumnMajorLayout();
         TestValidation();
         TestMatMul();
+        TestGemm();
     });
 }

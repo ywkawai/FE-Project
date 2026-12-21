@@ -343,13 +343,7 @@ void ConstructMassMat(HostView<const Real, 2> V, HostView<Real, 2> mass_mat, Hos
     }
 
     // invMassMat = V * V^T
-    for (std::size_t j = 0; j < n; ++j) {
-        for (std::size_t i = 0; i < n; ++i) {
-            Real s = 0.0;
-            for (std::size_t k = 0; k < n; ++k) s += V(i, k) * V(j, k);
-            inv_mass_mat(i, j) = s;
-        }
-    }
+    common::linalgebra::Gemm(common::linalgebra::Op::N, common::linalgebra::Op::T, 1.0, V, V, 0.0, inv_mass_mat);
 
     common::linalgebra::Inv(inv_mass_mat, mass_mat);
 }
@@ -372,22 +366,11 @@ void ConstructStiffMat(HostView<const Real, 2> mass_mat, HostView<const Real, 2>
     // tmp1 = MassMat * DMat
     std::vector<Real> tmp1_buf(n * n);
     HostView<Real, 2> tmp1(tmp1_buf.data(), n, n);
-    for (std::size_t i = 0; i < n; ++i) {
-        for (std::size_t j = 0; j < n; ++j) {
-            Real s = 0.0;
-            for (std::size_t k = 0; k < n; ++k) s += mass_mat(i, k) * d_mat(k, j);
-            tmp1(i, j) = s;
-        }
-    }
+    common::linalgebra::Gemm(common::linalgebra::Op::N, common::linalgebra::Op::N, 1.0, mass_mat, d_mat, 0.0, tmp1);
 
     // StiffMat = InvMassMat * tmp1^T
-    for (std::size_t i = 0; i < n; ++i) {
-        for (std::size_t j = 0; j < n; ++j) {
-            Real s = 0.0;
-            for (std::size_t k = 0; k < n; ++k) s += inv_mass_mat(i, k) * tmp1(j, k);
-            stiff_mat(i, j) = s;
-        }
-    }
+    common::linalgebra::Gemm(common::linalgebra::Op::N, common::linalgebra::Op::T, 1.0, inv_mass_mat, tmp1, 0.0,
+                             stiff_mat);
 }
 
 void ConstructLiftMat(HostView<const Real, 2> inv_mass_mat, HostView<const Real, 2> e_mat,
@@ -403,13 +386,8 @@ void ConstructLiftMat(HostView<const Real, 2> inv_mass_mat, HostView<const Real,
         throw std::invalid_argument("ConstructLiftMat: lift_mat's shape must match (inv_mass_mat rows, e_mat cols)");
     }
 
-    for (std::size_t i = 0; i < n; ++i) {
-        for (std::size_t j = 0; j < nfp_tot; ++j) {
-            Real s = 0.0;
-            for (std::size_t k = 0; k < n; ++k) s += inv_mass_mat(i, k) * e_mat(k, j);
-            lift_mat(i, j) = s;
-        }
-    }
+    common::linalgebra::Gemm(common::linalgebra::Op::N, common::linalgebra::Op::N, 1.0, inv_mass_mat, e_mat, 0.0,
+                             lift_mat);
 }
 
 }  // namespace element
