@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "scale_element_line.hpp"
+
 namespace FElib {
 namespace element {
 
@@ -20,6 +22,22 @@ void CheckShape(std::size_t np, std::size_t nfptot, std::size_t q0, std::size_t 
     const std::size_t nin = is_face_input ? nfptot : np;
     if (q0 != nin || out0 != np || q1 != out1) {
         throw std::invalid_argument(std::string(who) + ": shape mismatch");
+    }
+}
+
+void CheckFilterArgs(std::size_t np, utility::DeviceView<const Real, 2> q, utility::DeviceView<Real, 2> out,
+                     utility::DeviceView<Real, 2> work, bool use_work)
+{
+    if (q.extent(0) != np || out.extent(0) != np || q.extent(1) != out.extent(1) ||
+        (use_work && (work.extent(0) != np || work.extent(1) != q.extent(1)))) {
+        throw std::invalid_argument("ApplyModalFilter: shape mismatch");
+    }
+    if (q.extent(1) == 0) return;
+    auto overlap = [](const Real* a, const Real* b, std::size_t n) { return a < b + n && b < a + n; };
+    const std::size_t n = q.size();
+    if (overlap(q.data(), out.data(), n) ||
+        (use_work && (overlap(work.data(), q.data(), n) || overlap(work.data(), out.data(), n)))) {
+        throw std::invalid_argument("ApplyModalFilter: q, out and work must not share memory");
     }
 }
 
@@ -136,6 +154,62 @@ General3DOp<utility::HostSpace> ElementOperationGeneral::HostOp() const
     const std::size_t np = nh_ * nh_ * nv_;
     return {nh_, nv_, Dx_.EllHostView(), Dy_.EllHostView(), Dz_.EllHostView(), Lift_.EllHostView(),
             VFilter_.HostView<2>(np, np)};
+}
+
+// ---------------------------------------------------------------------------
+// ModalFilter3DTensorProd
+// ---------------------------------------------------------------------------
+
+ModalFilter3DTensorProd::ModalFilter3DTensorProd(const ElementBase3D& elem, const ModalFilterParams& params_h,
+                                                 const ModalFilterParams& params_v, bool tend_flag)
+    : nh_(static_cast<std::size_t>(elem.Nnode_h1D())),
+      nv_(static_cast<std::size_t>(elem.Nnode_v())),
+      Fh_(nh_ * nh_),
+      Fv_(nv_ * nv_)
+{
+    // The 1D filters of line elements of orders p_h and p_v (as the Fortran version).
+    const ModalFilter fh(LineElement(elem.PolyOrder_h(), false), params_h, tend_flag);
+    const ModalFilter fv(LineElement(elem.PolyOrder_v(), false), params_v, tend_flag);
+    auto copy = [](HostView<const Real, 2> from, HostView<Real, 2> to) {
+        for (std::size_t j = 0; j < to.extent(1); ++j)
+            for (std::size_t i = 0; i < to.extent(0); ++i) to(i, j) = from(i, j);
+    };
+    copy(fh.FilterMat(), Fh_.HostView<2>(nh_, nh_));
+    copy(fv.FilterMat(), Fv_.HostView<2>(nv_, nv_));
+    Fh_.UpdateDevice();
+    Fv_.UpdateDevice();
+}
+
+ModalFilter3DTensorProdOp<std::size_t, std::size_t, utility::DeviceSpace> ModalFilter3DTensorProd::DeviceOp() const
+{
+    return {nh_, nv_, Fh_.DeviceView<2>(nh_, nh_), Fv_.DeviceView<2>(nv_, nv_)};
+}
+
+ModalFilter3DTensorProdOp<std::size_t, std::size_t, utility::HostSpace> ModalFilter3DTensorProd::HostOp() const
+{
+    return {nh_, nv_, Fh_.HostView<2>(nh_, nh_), Fv_.HostView<2>(nv_, nv_)};
+}
+
+// ---------------------------------------------------------------------------
+// ModalFilter3DGeneral
+// ---------------------------------------------------------------------------
+
+ModalFilter3DGeneral::ModalFilter3DGeneral(const ElementBase3D& elem, const ModalFilterParams& params_h,
+                                           const ModalFilterParams& params_v, bool tend_flag)
+    : nh_(static_cast<std::size_t>(elem.Nnode_h1D())),
+      nv_(static_cast<std::size_t>(elem.Nnode_v())),
+      filter_(elem, params_h, params_v, tend_flag)
+{
+}
+
+ModalFilter3DGeneralOp<utility::DeviceSpace> ModalFilter3DGeneral::DeviceOp() const
+{
+    return {nh_, nv_, filter_.FilterMatDevice()};
+}
+
+ModalFilter3DGeneralOp<utility::HostSpace> ModalFilter3DGeneral::HostOp() const
+{
+    return {nh_, nv_, filter_.FilterMat()};
 }
 
 }  // namespace element

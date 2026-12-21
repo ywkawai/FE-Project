@@ -32,10 +32,17 @@
  * them on the host and the device; DeviceOp()
  * returns the operator for kernels. They do not keep a reference to the element.
  *
- * Not ported yet: the modal filters (Setup_ModalFilter*, ModalFilter_*), which
- * need scale_element_modalfilter. The fused variants of the Fortran version
- * (Div_var5, Div_var5_2, Lift_var5, DxDyDzLift and the GPU driver's kplane /
- * metric-weighted kernels) are left to the solvers, written with the
+ * Modal filters (Fortran: Setup_ModalFilter[_tracer], ModalFilter_tracer/var5)
+ * are separate operators built with their parameters, instead of being set up
+ * afterwards in the element operators: ModalFilter3DTensorProd (three 1D
+ * passes x, y, z with the 1D filter matrices, as the Fortran tensor-product
+ * and GPU versions) and ModalFilter3DGeneral (the dense FilterMat of
+ * scale_element_modalfilter.hpp). A solver keeps one for the dynamics and one
+ * for the tracers. ApplyModalFilter runs them over all elements.
+ *
+ * The fused variants of the Fortran version (Div_var5, Div_var5_2, Lift_var5,
+ * DxDyDzLift, ModalFilter_var5 with the Gsqrt weight, and the GPU driver's
+ * kplane / metric-weighted kernels) are left to the solvers, written with the
  * operators' member functions.
  *
  * @author Yuta Kawai, Team SCALE
@@ -47,6 +54,7 @@
 #include <utility>
 
 #include "scale_element_base.hpp"
+#include "scale_element_modalfilter.hpp"
 #include "scale_sparsemat.hpp"
 #include "utility/dual_array.hpp"
 #include "utility/parallel_for.hpp"
@@ -184,12 +192,80 @@ struct General3DOp {
 };
 
 // ---------------------------------------------------------------------------
+// Modal filter operators
+// ---------------------------------------------------------------------------
+
+//! Tensor-product modal filter: FilterMat = K3(Fv, Fh, Fh) is applied as three
+//! 1D passes, FilterX, then FilterY, then FilterZ (each a function of the
+//! previous pass's values). NH, NV: std::size_t or Fixed<N>, as TensorProd3DOp.
+template <typename NH = std::size_t, typename NV = std::size_t, typename MemSpace = utility::DeviceSpace>
+struct ModalFilter3DTensorProdOp {
+    NH nh{};
+    NV nv{};
+    utility::View<const Real, 2, MemSpace> Fh;  //< (nh, nh) 1D filter matrix, horizontal
+    utility::View<const Real, 2, MemSpace> Fv;  //< (nv, nv) 1D filter matrix, vertical
+
+    std::size_t Np() const { return nh * nh * nv; }
+
+    template <typename Q>
+    Real FilterX(Q&& q, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t base = j * nh + k * nh * nh;
+        Real s = 0;
+        for (std::size_t l = 0; l < nh; ++l) s += Fh(i, l) * q(base + l);
+        return s;
+    }
+    template <typename Q>
+    Real FilterY(Q&& q, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t base = i + k * nh * nh;
+        Real s = 0;
+        for (std::size_t l = 0; l < nh; ++l) s += Fh(j, l) * q(base + l * nh);
+        return s;
+    }
+    template <typename Q>
+    Real FilterZ(Q&& q, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t base = i + j * nh;
+        Real s = 0;
+        for (std::size_t l = 0; l < nv; ++l) s += Fv(k, l) * q(base + l * nh * nh);
+        return s;
+    }
+
+    template <std::size_t NH2, std::size_t NV2>
+    ModalFilter3DTensorProdOp<Fixed<NH2>, Fixed<NV2>, MemSpace> WithFixedExtents() const
+    {
+        return {Fixed<NH2>{}, Fixed<NV2>{}, Fh, Fv};
+    }
+};
+
+//! General modal filter: the dense FilterMat (Np, Np), applied in one pass.
+template <typename MemSpace = utility::DeviceSpace>
+struct ModalFilter3DGeneralOp {
+    std::size_t nh = 0;
+    std::size_t nv = 0;
+    utility::View<const Real, 2, MemSpace> FilterMat;  //< (Np, Np)
+
+    std::size_t Np() const { return nh * nh * nv; }
+
+    template <typename Q>
+    Real Filter(Q&& q, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t n = i + j * nh + k * nh * nh;
+        Real s = 0;
+        for (std::size_t m = 0; m < Np(); ++m) s += FilterMat(n, m) * q(m);
+        return s;
+    }
+};
+
+// ---------------------------------------------------------------------------
 // Dispatch to compile-time extents
 // ---------------------------------------------------------------------------
 
 namespace operation_detail {
-template <typename MemSpace, typename F, std::size_t... P>
-void DispatchFixed(const TensorProd3DOp<std::size_t, std::size_t, MemSpace>& op, F& f, std::index_sequence<P...>)
+//! Op: an operator template instance with run-time extents (nh, nv) and WithFixedExtents<NH, NV>().
+template <typename Op, typename F, std::size_t... P>
+void DispatchFixed(const Op& op, F& f, std::index_sequence<P...>)
 {
     // P = 0, 1, ... -> Nnode = P + 2 (p = P + 1)
     const bool done = op.nh == op.nv && ((op.nh == P + 2 && (f(op.template WithFixedExtents<P + 2, P + 2>()), true)) || ...);
@@ -203,9 +279,21 @@ void DispatchExtents(const TensorProd3DOp<std::size_t, std::size_t, MemSpace>& o
 {
     operation_detail::DispatchFixed(op, f, std::make_index_sequence<kTensorProdMaxOrder>{});
 }
+//! The same for ModalFilter3DTensorProdOp.
+template <typename MemSpace, typename F>
+void DispatchExtents(const ModalFilter3DTensorProdOp<std::size_t, std::size_t, MemSpace>& op, F&& f)
+{
+    operation_detail::DispatchFixed(op, f, std::make_index_sequence<kTensorProdMaxOrder>{});
+}
 //! General3DOp: f(op).
 template <typename MemSpace, typename F>
 void DispatchExtents(const General3DOp<MemSpace>& op, F&& f)
+{
+    f(op);
+}
+//! ModalFilter3DGeneralOp: f(op).
+template <typename MemSpace, typename F>
+void DispatchExtents(const ModalFilter3DGeneralOp<MemSpace>& op, F&& f)
 {
     f(op);
 }
@@ -240,6 +328,37 @@ private:
     std::size_t nh_ = 0, nv_ = 0;
     common::SparseMat Dx_, Dy_, Dz_, Lift_;
     utility::DualArray<Real> VFilter_;
+};
+
+//! Builds and keeps the 1D filter matrices of ModalFilter3DTensorProdOp
+//! (Fortran: Setup_ModalFilter[_tracer] of ElementOperationTensorProd3D_P*,
+//! which builds them from line elements of orders p_h and p_v).
+class ModalFilter3DTensorProd {
+public:
+    ModalFilter3DTensorProd(const ElementBase3D& elem, const ModalFilterParams& params_h,
+                            const ModalFilterParams& params_v, bool tend_flag = false);
+
+    ModalFilter3DTensorProdOp<std::size_t, std::size_t, utility::DeviceSpace> DeviceOp() const;
+    ModalFilter3DTensorProdOp<std::size_t, std::size_t, utility::HostSpace> HostOp() const;
+
+private:
+    std::size_t nh_ = 0, nv_ = 0;
+    utility::DualArray<Real> Fh_, Fv_;
+};
+
+//! Keeps the dense ModalFilter of ModalFilter3DGeneralOp (Fortran: Setup_ModalFilter[_tracer]
+//! of ElementOperationGeneral).
+class ModalFilter3DGeneral {
+public:
+    ModalFilter3DGeneral(const ElementBase3D& elem, const ModalFilterParams& params_h,
+                         const ModalFilterParams& params_v, bool tend_flag = false);
+
+    ModalFilter3DGeneralOp<utility::DeviceSpace> DeviceOp() const;
+    ModalFilter3DGeneralOp<utility::HostSpace> HostOp() const;
+
+private:
+    std::size_t nh_ = 0, nv_ = 0;
+    ModalFilter filter_;
 };
 
 // ---------------------------------------------------------------------------
@@ -313,6 +432,46 @@ void Div(const Op& op, utility::DeviceView<const Real, 2> fx, utility::DeviceVie
                                         o.Dy([&](std::size_t n) { return fy(n, ke); }, i, j, k) +
                                         o.Dz([&](std::size_t n) { return fz(n, ke); }, i, j, k) +
                                         o.Lift([&](std::size_t fp) { return fq(fp, ke); }, i, j, k);
+    });
+}
+
+namespace operation_detail {
+void CheckFilterArgs(std::size_t np, utility::DeviceView<const Real, 2> q, utility::DeviceView<Real, 2> out,
+                     utility::DeviceView<Real, 2> work, bool use_work);
+}  // namespace operation_detail
+
+//! out = FilterMat q (Fortran: ModalFilter_tracer, and ModalFilter_var5 for each variable).
+//! The tensor-product filter runs three kernels, q -> out -> work -> out; work (Np, Ne) is
+//! scratch. The general filter runs one kernel and does not touch work.
+//! @throws std::invalid_argument on a shape mismatch, or if out shares memory with q
+//!         (or, for the tensor-product filter, work with q or out).
+template <typename MemSpace>
+void ApplyModalFilter(const ModalFilter3DTensorProdOp<std::size_t, std::size_t, MemSpace>& op,
+                      utility::DeviceView<const Real, 2> q, utility::DeviceView<Real, 2> out,
+                      utility::DeviceView<Real, 2> work, utility::Queue queue = utility::kQueueDefault)
+{
+    operation_detail::CheckFilterArgs(op.Np(), q, out, work, true);
+    const std::size_t ne = q.extent(1);
+    const utility::DeviceView<const Real, 2> outc = out, workc = work;
+    operation_detail::ForEachNode(op, ne, queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
+        out(ij + k * o.nh * o.nh, ke) = o.FilterX([&](std::size_t n) { return q(n, ke); }, ij % o.nh, ij / o.nh, k);
+    });
+    operation_detail::ForEachNode(op, ne, queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
+        work(ij + k * o.nh * o.nh, ke) = o.FilterY([&](std::size_t n) { return outc(n, ke); }, ij % o.nh, ij / o.nh, k);
+    });
+    operation_detail::ForEachNode(op, ne, queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
+        out(ij + k * o.nh * o.nh, ke) = o.FilterZ([&](std::size_t n) { return workc(n, ke); }, ij % o.nh, ij / o.nh, k);
+    });
+}
+
+template <typename MemSpace>
+void ApplyModalFilter(const ModalFilter3DGeneralOp<MemSpace>& op, utility::DeviceView<const Real, 2> q,
+                      utility::DeviceView<Real, 2> out, utility::DeviceView<Real, 2> work,
+                      utility::Queue queue = utility::kQueueDefault)
+{
+    operation_detail::CheckFilterArgs(op.Np(), q, out, work, false);
+    operation_detail::ForEachNode(op, q.extent(1), queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
+        out(ij + k * o.nh * o.nh, ke) = o.Filter([&](std::size_t n) { return q(n, ke); }, ij % o.nh, ij / o.nh, k);
     });
 }
 

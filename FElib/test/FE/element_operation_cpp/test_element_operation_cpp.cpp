@@ -5,6 +5,8 @@
 // the lateral face values zeroed, VFilterPM1 = GenModalTruncationMat(p_h, p_v - 1) q.
 // Both operators are run on the device (batched) and on the host (member
 // functions), with compile-time extents (p_h == p_v <= 15) and run-time ones.
+// The modal filter operators (tensor-product and general) are compared with
+// the dense ModalFilter (checked in element_modalfilter_cpp).
 
 #include <algorithm>
 #include <cmath>
@@ -209,6 +211,86 @@ void TestVFilter()
     Check(err_top < kTol, "VFilterPM1 removes x y P_4(z) and keeps z (p = 4)");
 }
 
+void TestModalFilter(int ph, int pv, bool tend)
+{
+    const std::string tag = " (p_h=" + std::to_string(ph) + ", p_v=" + std::to_string(pv) + ")" +
+                            (tend ? " (tend_flag)" : "");
+    const el::ModalFilterParams prm_h{0.5, 20.0, 4}, prm_v{0.25, 5.0, 2};
+    const HexahedralElement hex(ph, pv, false);
+    const std::size_t nh = hex.Nnode_h1D(), nv = hex.Nnode_v(), np = hex.Np();
+
+    const el::ModalFilter dense(hex, prm_h, prm_v, tend);
+    const el::ModalFilter3DTensorProd tp(hex, prm_h, prm_v, tend);
+    const el::ModalFilter3DGeneral gen(hex, prm_h, prm_v, tend);
+
+    DualArray<double> q(np * kNe), out(np * kNe), work(np * kNe);
+    Fill(q.HostView<2>(np, kNe), 777u + 13u * ph + pv);
+    q.UpdateDevice();
+    const HostView<const double, 2> qh = q.HostView<2>(np, kNe);
+    std::vector<double> ref;
+    DenseApply(dense.FilterMat(), qh, ref);
+
+    bool fixed = false;
+    el::DispatchExtents(tp.DeviceOp(), [&](const auto& o) {
+        fixed = !std::is_same<std::decay_t<decltype(o.nh)>, std::size_t>::value;
+    });
+    Check(fixed == (ph == pv), "ModalFilter3DTensorProd: dispatch to compile-time extents iff p_h == p_v" + tag);
+
+    const auto qd = q.DeviceView<2>(np, kNe);
+    const auto od = out.DeviceView<2>(np, kNe);
+    const auto wd = work.DeviceView<2>(np, kNe);
+    const auto oh = out.HostView<2>(np, kNe);
+    el::ApplyModalFilter(tp.DeviceOp(), qd, od, wd);
+    Fence();
+    out.UpdateHost();
+    Check(RelDiff(oh, ref) < kTol, "ApplyModalFilter (tensor-product, 3 passes) = FilterMat q" + tag);
+    el::ApplyModalFilter(gen.DeviceOp(), qd, od, wd);
+    Fence();
+    out.UpdateHost();
+    Check(RelDiff(oh, ref) < kTol, "ApplyModalFilter (general) = FilterMat q" + tag);
+
+    // Host: the three passes by the member functions, and the general Filter.
+    const auto top = tp.HostOp();
+    const auto gop = gen.HostOp();
+    std::vector<double> a(np * kNe), b(np * kNe), c(np * kNe), g(np * kNe);
+    auto each = [&](auto f) {
+        for (std::size_t e = 0; e < kNe; ++e)
+            for (std::size_t k = 0; k < nv; ++k)
+                for (std::size_t j = 0; j < nh; ++j)
+                    for (std::size_t i = 0; i < nh; ++i) f(e, i, j, k, i + j * nh + k * nh * nh + e * np);
+    };
+    each([&](std::size_t e, std::size_t i, std::size_t j, std::size_t k, std::size_t n) {
+        a[n] = top.FilterX([&](std::size_t m) { return qh(m, e); }, i, j, k);
+        g[n] = gop.Filter([&](std::size_t m) { return qh(m, e); }, i, j, k);
+    });
+    each([&](std::size_t e, std::size_t i, std::size_t j, std::size_t k, std::size_t n) {
+        b[n] = top.FilterY([&](std::size_t m) { return a[m + e * np]; }, i, j, k);
+    });
+    each([&](std::size_t e, std::size_t i, std::size_t j, std::size_t k, std::size_t n) {
+        c[n] = top.FilterZ([&](std::size_t m) { return b[m + e * np]; }, i, j, k);
+    });
+    Check(RelDiff(HostView<const double, 2>(c.data(), np, kNe), ref) < kTol &&
+              RelDiff(HostView<const double, 2>(g.data(), np, kNe), ref) < kTol,
+          "host member functions: FilterZ(FilterY(FilterX q)) and Filter q = FilterMat q" + tag);
+}
+
+void TestModalFilterErrors()
+{
+    const HexahedralElement hex(2, 2, false);
+    const el::ModalFilter3DTensorProd tp(hex, {0.5, 36.0, 16}, {0.5, 36.0, 16});
+    const el::ModalFilter3DGeneral gen(hex, {0.5, 36.0, 16}, {0.5, 36.0, 16});
+    const std::size_t np = hex.Np();
+    DualArray<double> a(np * 2), b(np * 2), w(np * 2), c(np * 3);
+    const auto ad = a.DeviceView<2>(np, 2), bd = b.DeviceView<2>(np, 2), wd = w.DeviceView<2>(np, 2);
+    CheckThrows([&] { el::ApplyModalFilter(tp.DeviceOp(), ad, ad, wd); }, "ApplyModalFilter with out = q");
+    CheckThrows([&] { el::ApplyModalFilter(gen.DeviceOp(), ad, ad, wd); }, "ApplyModalFilter (general) with out = q");
+    CheckThrows([&] { el::ApplyModalFilter(tp.DeviceOp(), ad, bd, bd); }, "ApplyModalFilter with work = out");
+    CheckThrows([&] { el::ApplyModalFilter(tp.DeviceOp(), ad, c.DeviceView<2>(np, 3), wd); },
+                "ApplyModalFilter with a different number of elements");
+    CheckThrows([&] { el::ApplyModalFilter(tp.DeviceOp(), ad, bd, c.DeviceView<2>(np, 3)); },
+                "ApplyModalFilter with a work of a wrong shape");
+}
+
 void TestErrors()
 {
     const HexahedralElement hex(2, 2, false);
@@ -235,5 +317,9 @@ int main()
         }
         TestVFilter();
         TestErrors();
+        const int forders[][2] = {{1, 1}, {3, 3}, {7, 7}, {3, 2}, {2, 4}};
+        for (const auto& o : forders) TestModalFilter(o[0], o[1], false);
+        TestModalFilter(3, 3, true);
+        TestModalFilterErrors();
     });
 }
