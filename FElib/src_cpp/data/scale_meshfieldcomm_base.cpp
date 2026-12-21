@@ -1,9 +1,13 @@
 #include "scale_meshfieldcomm_base.hpp"
 
+#include <algorithm>
 #include <cstdlib>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
+
+#include "utility/parallel_for.hpp"
 
 namespace FElib {
 namespace data {
@@ -44,7 +48,9 @@ MeshFieldCommBase::MeshFieldCommBase(MPI_Comm comm, int sfield_num, int hvfield_
     const auto rmap = mesh.PRCrank_globalMap(), lmap = mesh.TileID_global2localMap();
     faces_.resize(Nnode_face.size());
     is_f_.resize(Nnode_face.size());
-    bufs_.resize(Nnode_face.size());
+    off_.resize(Nnode_face.size());
+    node_ofs_.assign(static_cast<std::size_t>(nlocal) + 1, 0);
+    std::size_t buf_total = 0;
     for (int n = 0; n < nlocal; ++n) {
         const mesh::LocalMeshBase& lc = *lcmeshes_[static_cast<std::size_t>(n)];
         Require(lc.LcdomID() == n, who, "lcmeshes must be the local meshes of the mesh, in order");
@@ -64,10 +70,11 @@ MeshFieldCommBase::MeshFieldCommBase(MPI_Comm comm, int sfield_num, int hvfield_
             face.s_tilelocalID = lmap(s_tile);
             is_f_[i] = is;
             is += face.Nnode;
-            const std::size_t nbuf = static_cast<std::size_t>(face.Nnode) * static_cast<std::size_t>(field_num_tot_);
-            bufs_[i].send_buf = utility::DualArray<Real>(nbuf);
-            bufs_[i].recv_buf = utility::DualArray<Real>(nbuf);
+            off_[i] = buf_total;
+            buf_total += static_cast<std::size_t>(face.Nnode) * static_cast<std::size_t>(field_num_tot_);
+            if (face.s_rank != myrank_) has_remote_ = true;
         }
+        node_ofs_[static_cast<std::size_t>(n) + 1] = node_ofs_[static_cast<std::size_t>(n)] + static_cast<std::size_t>(is);
         Require(is <= bufsize_per_field, who, "the faces have more nodes than bufsize_per_field");
         const std::size_t nvmap = VMapB2_.empty() ? lc.VMapB().extent(0) : VMapB2_.size();
         Require(static_cast<std::size_t>(is) <= nvmap, who, "the faces have more nodes than VMapB");
@@ -84,6 +91,53 @@ MeshFieldCommBase::MeshFieldCommBase(MPI_Comm comm, int sfield_num, int hvfield_
             const LocalMeshCommFace& back = Face(std::abs(face.s_faceID), face.s_tilelocalID);
             Require(back.Nnode == face.Nnode, who, "a face and its neighbor face must have the same number of nodes");
         }
+    }
+
+    Require(buf_total <= static_cast<std::size_t>(std::numeric_limits<int>::max()), who,
+            "the buffers are too large for int indices");
+
+    // Buffers and the maps of the kernels.
+    send_buf_ = utility::DualArray<Real>(buf_total);
+    recv_buf_ = utility::DualArray<Real>(buf_total);
+    node_base_ = utility::DualArray<int>(node_ofs_.back());
+    node_stride_ = utility::DualArray<int>(node_ofs_.back());
+    std::size_t nlocal_copy = 0;
+    for (int n = 0; n < nlocal; ++n) {
+        for (int f = 0; f < nfaces_comm; ++f) {
+            const std::size_t fi = FaceIndex(f, n);
+            const int nn = faces_[fi].Nnode;
+            for (int i = 0; i < nn; ++i) {
+                const std::size_t j = node_ofs_[static_cast<std::size_t>(n)] + static_cast<std::size_t>(is_f_[fi] + i);
+                node_base_.HostData()[j] = static_cast<int>(off_[fi]) + i;
+                node_stride_.HostData()[j] = nn;
+            }
+            if (faces_[fi].s_rank == myrank_) nlocal_copy += static_cast<std::size_t>(nn) * static_cast<std::size_t>(field_num_tot_);
+        }
+    }
+    local_dst_ = utility::DualArray<int>(nlocal_copy);
+    local_src_ = utility::DualArray<int>(nlocal_copy);
+    std::size_t k = 0;
+    for (int n = 0; n < nlocal; ++n) {
+        for (int f = 0; f < nfaces_comm; ++f) {
+            const std::size_t fi = FaceIndex(f, n);
+            const LocalMeshCommFace& face = faces_[fi];
+            if (face.s_rank != myrank_) continue;
+            const std::size_t di = FaceIndex(std::abs(face.s_faceID), face.s_tilelocalID);
+            const std::size_t nbuf = static_cast<std::size_t>(face.Nnode) * static_cast<std::size_t>(field_num_tot_);
+            for (std::size_t m = 0; m < nbuf; ++m, ++k) {
+                local_src_.HostData()[k] = static_cast<int>(off_[fi] + m);
+                local_dst_.HostData()[k] = static_cast<int>(off_[di] + m);
+            }
+        }
+    }
+    node_base_.UpdateDevice();
+    node_stride_.UpdateDevice();
+    local_dst_.UpdateDevice();
+    local_src_.UpdateDevice();
+    if (!VMapB2_.empty()) {
+        VMapB2_d_ = utility::DualArray<int>(VMapB2_.size());
+        std::copy(VMapB2_.begin(), VMapB2_.end(), VMapB2_d_.HostData());
+        VMapB2_d_.UpdateDevice();
     }
 
     int tag_ub_flag = 0;
@@ -144,38 +198,43 @@ void MeshFieldCommBase::Put(const std::vector<const MeshFieldBase*>& fields, int
 {
     CheckOrder(false, "MeshFieldComm::Put");
     CheckFields(fields, varid_s, "MeshFieldComm::Put");
+    Real* const send = send_buf_.DeviceData();
     for (int n = 0; n < LocalMeshNum(); ++n) {
-        const mesh::LocalMeshBase& lc = *lcmeshes_[static_cast<std::size_t>(n)];
-        const int* vmapB = VMapB2_.empty() ? lc.VMapB().data() : VMapB2_.data();
+        const std::size_t nn = static_cast<std::size_t>(n);
+        const std::size_t nall = node_ofs_[nn + 1] - node_ofs_[nn];
+        if (nall == 0) continue;
+        const int* const vmapB =
+            VMapB2_.empty() ? lcmeshes_[nn]->DeviceData().VMapB.data() : VMapB2_d_.DeviceData();
+        const int* const base = node_base_.DeviceData() + node_ofs_[nn];
+        const int* const stride = node_stride_.DeviceData() + node_ofs_[nn];
         for (std::size_t i = 0; i < fields.size(); ++i) {
-            const Real* val = fields[i]->LocalField(n).val().data();
-            const std::size_t v = static_cast<std::size_t>(varid_s) + i;
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
-            for (int f = 0; f < nfaces_comm_; ++f) {
-                const std::size_t fi = FaceIndex(f, n);
-                const std::size_t nn = static_cast<std::size_t>(faces_[fi].Nnode);
-                Real* buf = bufs_[fi].send_buf.HostData() + v * nn;
-                const int* vm = vmapB + is_f_[fi];
-                for (std::size_t j = 0; j < nn; ++j) buf[j] = val[vm[j]];
-            }
+            const Real* const val = fields[i]->LocalField(n).DeviceData().val.data();
+            const int v = varid_s + static_cast<int>(i);
+            utility::ParallelFor(nall, [=](std::size_t j) { send[base[j] + v * stride[j]] = val[vmapB[j]]; });
         }
     }
+    utility::Fence();
 }
 
-void MeshFieldCommBase::CopyLocalFaces()
+void MeshFieldCommBase::StartRequests()
 {
+    if (use_pc_) {
+        if (!requests_.empty()) MPI_Startall(static_cast<int>(requests_.size()), requests_.data());
+        return;
+    }
+    requests_.clear();
     for (int n = 0; n < LocalMeshNum(); ++n) {
         for (int f = 0; f < nfaces_comm_; ++f) {
             const std::size_t fi = FaceIndex(f, n);
             const LocalMeshCommFace& face = faces_[fi];
-            if (face.s_rank != myrank_) continue;
-            const std::size_t di = FaceIndex(std::abs(face.s_faceID), face.s_tilelocalID);
-            const std::size_t nbuf = bufs_[fi].send_buf.size();
-            const Real* src = bufs_[fi].send_buf.HostData();
-            Real* dst = bufs_[di].recv_buf.HostData();
-            for (std::size_t k = 0; k < nbuf; ++k) dst[k] = src[k];
+            if (face.s_rank == myrank_) continue;
+            const int count = face.Nnode * field_num_tot_;
+            MPI_Request rr, rs;
+            MPI_Irecv(MPIBuf(recv_buf_, fi), count, MPI_DOUBLE, face.s_rank, Tag(n, f), comm_, &rr);
+            MPI_Isend(MPIBuf(send_buf_, fi), count, MPI_DOUBLE, face.s_rank,
+                      Tag(face.s_tilelocalID, std::abs(face.s_faceID)), comm_, &rs);
+            requests_.push_back(rr);
+            requests_.push_back(rs);
         }
     }
 }
@@ -183,26 +242,8 @@ void MeshFieldCommBase::CopyLocalFaces()
 void MeshFieldCommBase::Exchange()
 {
     CheckOrder(false, "MeshFieldComm::Exchange");
-    if (use_pc_) {
-        if (!requests_.empty()) MPI_Startall(static_cast<int>(requests_.size()), requests_.data());
-    } else {
-        requests_.clear();
-        for (int n = 0; n < LocalMeshNum(); ++n) {
-            for (int f = 0; f < nfaces_comm_; ++f) {
-                const std::size_t fi = FaceIndex(f, n);
-                const LocalMeshCommFace& face = faces_[fi];
-                if (face.s_rank == myrank_) continue;
-                const int count = static_cast<int>(bufs_[fi].recv_buf.size());
-                MPI_Request rr, rs;
-                MPI_Irecv(bufs_[fi].recv_buf.HostData(), count, MPI_DOUBLE, face.s_rank, Tag(n, f), comm_, &rr);
-                MPI_Isend(bufs_[fi].send_buf.HostData(), count, MPI_DOUBLE, face.s_rank,
-                          Tag(face.s_tilelocalID, std::abs(face.s_faceID)), comm_, &rs);
-                requests_.push_back(rr);
-                requests_.push_back(rs);
-            }
-        }
-    }
-    CopyLocalFaces();
+    if (StageOnHost()) send_buf_.UpdateHost();
+    StartRequests();
     pending_ = true;
 }
 
@@ -220,25 +261,31 @@ void MeshFieldCommBase::Get(const std::vector<MeshFieldBase*>& fields, int varid
     CheckFields(cfields, varid_s, "MeshFieldComm::Get");
     WaitAll();
     pending_ = false;
+    // The whole receive buffer is copied, so the faces on the same process are copied after it.
+    if (StageOnHost()) recv_buf_.UpdateDevice();
 
+    const Real* const send = send_buf_.DeviceData();
+    Real* const recv = recv_buf_.DeviceData();
+    if (local_dst_.size() > 0) {
+        const int* const dst = local_dst_.DeviceData();
+        const int* const src = local_src_.DeviceData();
+        utility::ParallelFor(local_dst_.size(), [=](std::size_t k) { recv[dst[k]] = send[src[k]]; });
+    }
     for (int n = 0; n < LocalMeshNum(); ++n) {
-        const mesh::LocalMeshBase& lc = *lcmeshes_[static_cast<std::size_t>(n)];
+        const std::size_t nn = static_cast<std::size_t>(n);
+        const std::size_t nall = node_ofs_[nn + 1] - node_ofs_[nn];
+        if (nall == 0) continue;
+        const mesh::LocalMeshBase& lc = *lcmeshes_[nn];
         const std::size_t halo0 = static_cast<std::size_t>(lc.RefElem().Np()) * static_cast<std::size_t>(lc.Ne());
+        const int* const base = node_base_.DeviceData() + node_ofs_[nn];
+        const int* const stride = node_stride_.DeviceData() + node_ofs_[nn];
         for (std::size_t i = 0; i < fields.size(); ++i) {
-            Real* val = fields[i]->LocalField(n).val().data() + halo0;
-            const std::size_t v = static_cast<std::size_t>(varid_s) + i;
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
-            for (int f = 0; f < nfaces_comm_; ++f) {
-                const std::size_t fi = FaceIndex(f, n);
-                const std::size_t nn = static_cast<std::size_t>(faces_[fi].Nnode);
-                const Real* buf = bufs_[fi].recv_buf.HostData() + v * nn;
-                Real* dst = val + is_f_[fi];
-                for (std::size_t j = 0; j < nn; ++j) dst[j] = buf[j];
-            }
+            Real* const val = fields[i]->LocalField(n).DeviceData().val.data() + halo0;
+            const int v = varid_s + static_cast<int>(i);
+            utility::ParallelFor(nall, [=](std::size_t j) { val[j] = recv[base[j] + v * stride[j]]; });
         }
     }
+    utility::Fence();
 }
 
 void MeshFieldCommBase::PreparePC()
@@ -253,12 +300,12 @@ void MeshFieldCommBase::PreparePC()
                 const std::size_t fi = FaceIndex(f, n);
                 const LocalMeshCommFace& face = faces_[fi];
                 if (face.s_rank == myrank_) continue;
-                const int count = static_cast<int>(bufs_[fi].recv_buf.size());
+                const int count = face.Nnode * field_num_tot_;
                 MPI_Request r;
                 if (pass == 0) {
-                    MPI_Recv_init(bufs_[fi].recv_buf.HostData(), count, MPI_DOUBLE, face.s_rank, Tag(n, f), comm_, &r);
+                    MPI_Recv_init(MPIBuf(recv_buf_, fi), count, MPI_DOUBLE, face.s_rank, Tag(n, f), comm_, &r);
                 } else {
-                    MPI_Send_init(bufs_[fi].send_buf.HostData(), count, MPI_DOUBLE, face.s_rank,
+                    MPI_Send_init(MPIBuf(send_buf_, fi), count, MPI_DOUBLE, face.s_rank,
                                   Tag(face.s_tilelocalID, std::abs(face.s_faceID)), comm_, &r);
                 }
                 requests_.push_back(r);
@@ -266,6 +313,13 @@ void MeshFieldCommBase::PreparePC()
         }
     }
     use_pc_ = true;
+}
+
+void MeshFieldCommBase::SetGPUAwareMPI(bool on)
+{
+    if (use_pc_) throw std::logic_error("MeshFieldComm::SetGPUAwareMPI: after PreparePC");
+    CheckOrder(false, "MeshFieldComm::SetGPUAwareMPI");
+    gpu_aware_ = on;
 }
 
 }  // namespace data

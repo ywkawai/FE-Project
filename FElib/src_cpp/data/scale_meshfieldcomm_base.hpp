@@ -30,8 +30,17 @@
  *    be on the local meshes of this object (checked) and of type kNodesVal.
  *  - A call out of order (Put or Exchange while a communication is pending, Get
  *    without Exchange) throws std::logic_error (Fortran: PRC_abort).
- *  - The data are on the host for now (D2): Put reads and Get writes the host
- *    arrays of the fields.
+ *  - The data stay on the device (as the Fortran OpenACC version): Put reads
+ *    and Get writes the device arrays of the fields (DeviceData(); the same
+ *    arrays as the host ones without OpenACC), with one kernel per local mesh
+ *    and field over the boundary nodes of all the faces. The send and receive
+ *    buffers are one contiguous array each: face (f, n) at offset off(f, n),
+ *    shape (Nnode(f, n), FieldNumTot).
+ *  - MPI: with OpenACC, the buffers are copied to the host before the sends
+ *    and to the device after the receives, or, with GPU-aware MPI
+ *    (SetGPUAwareMPI(true); default true if built with -DGPU_AWARE_MPI), the
+ *    device buffers are given to MPI. Faces on the same process are copied on
+ *    the device in Get (after the receive buffer is updated).
  *  - Not ported: the Fujitsu MPI extension, extract_bounddata* /
  *    set_bounddata* and the buffers of the whole object (send_buf(:,:,:)), which
  *    only the cubed-sphere communication uses.
@@ -110,6 +119,12 @@ public:
     void PreparePC();
     bool UsesPC() const noexcept { return use_pc_; }
 
+    //! Gives MPI the device buffers (true) or host copies of them (false).
+    //! No effect without OpenACC (the buffers are the same).
+    //! @throws std::logic_error after PreparePC or while a communication is pending.
+    void SetGPUAwareMPI(bool on);
+    bool UsesGPUAwareMPI() const noexcept { return gpu_aware_; }
+
 protected:
     //! @param comm communicator of the processes of the mesh (duplicated; collective).
     //! @param bufsize_per_field number of nodes sent by a local mesh per field.
@@ -123,20 +138,21 @@ protected:
                       std::vector<const mesh::LocalMeshBase*> lcmeshes, std::vector<int> VMapB2);
 
 private:
-    struct FaceBuffers {
-        utility::DualArray<Real> send_buf;  //< (Nnode, FieldNumTot)
-        utility::DualArray<Real> recv_buf;  //< (Nnode, FieldNumTot)
-    };
-
     std::size_t FaceIndex(int f, int n) const
     {
         return static_cast<std::size_t>(f) + static_cast<std::size_t>(n) * static_cast<std::size_t>(nfaces_comm_);
     }
     //! Tag of the message received across face f of local mesh n.
     int Tag(int n, int f) const { return n * nfaces_comm_ + f; }
+    //! Buffer pointer given to MPI (device with GPU-aware MPI, host otherwise).
+    Real* MPIBuf(const utility::DualArray<Real>& b, std::size_t fi) const
+    {
+        return (gpu_aware_ ? b.DeviceData() : b.HostData()) + off_[fi];
+    }
+    bool StageOnHost() const noexcept { return utility::kHasDevice && !gpu_aware_ && has_remote_; }
     void CheckFields(const std::vector<const MeshFieldBase*>& fields, int varid_s, const char* who) const;
     void CheckOrder(bool pending_expected, const char* who) const;
-    void CopyLocalFaces();
+    void StartRequests();
     void WaitAll();
 
     MPI_Comm comm_ = MPI_COMM_NULL;
@@ -146,12 +162,26 @@ private:
     int bufsize_per_field_ = 0;
     std::vector<const mesh::LocalMeshBase*> lcmeshes_;
     std::vector<int> VMapB2_;
+    utility::DualArray<int> VMapB2_d_;      //< VMapB2_ on the device
     std::vector<LocalMeshCommFace> faces_;  //< (nfaces_comm, LocalMeshNum)
-    std::vector<FaceBuffers> bufs_;         //< (nfaces_comm, LocalMeshNum)
     std::vector<int> is_f_;                 //< (nfaces_comm, LocalMeshNum): first node of each face
+    std::vector<std::size_t> off_;          //< (nfaces_comm, LocalMeshNum): offset of each face in the buffers
+    utility::DualArray<Real> send_buf_, recv_buf_;
+    //! For boundary node j of local mesh n (j in [0, Nnode_all(n)), at
+    //! node_ofs_[n] + j): slot v is at buffer index node_base_ + v * node_stride_.
+    std::vector<std::size_t> node_ofs_;     //< (LocalMeshNum + 1)
+    utility::DualArray<int> node_base_, node_stride_;
+    //! Faces on the same process: recv_buf_[local_dst_[k]] = send_buf_[local_src_[k]].
+    utility::DualArray<int> local_dst_, local_src_;
+    bool has_remote_ = false;               //< some face is on another process
     std::vector<MPI_Request> requests_;     //< pending (or persistent) requests
     bool use_pc_ = false;
     bool pending_ = false;
+#ifdef GPU_AWARE_MPI
+    bool gpu_aware_ = true;
+#else
+    bool gpu_aware_ = false;
+#endif
 };
 
 }  // namespace data

@@ -7,6 +7,10 @@
  * meshes per process, so the remote (MPI) and the local (copy) paths are both
  * exercised.
  *
+ * The fields are filled on the host and copied to the device (Put and Get work
+ * on the device arrays); with OpenACC, the exchange is run both through host
+ * copies of the buffers and with GPU-aware MPI.
+ *
  * Two checks of the halo after an exchange:
  *  - Geometric (halo = 1): through VMapP, the halo node of each boundary face
  *    node holds a periodic function of the position of that face node.
@@ -37,6 +41,7 @@
 #include "mesh/scale_mesh_cubedom3d.hpp"
 #include "mesh/scale_mesh_linedom1d.hpp"
 #include "mesh/scale_mesh_rectdom2d.hpp"
+#include "utility/device.hpp"
 
 using namespace FElib::test;
 using FElib::data::LocalMeshFieldType;
@@ -132,14 +137,36 @@ std::vector<MeshFieldBase*> Mut(const FieldList& f, std::size_t b, std::size_t e
     return v;
 }
 
-//! Put in two calls (slot 0, then the rest), exchange, get in one call.
+//! Copies the fields to the device; puts them in two calls (slot 0, then the
+//! rest), exchanges, gets them in one call; copies them back to the host.
+//! With a device, the host arrays are spoiled in between, so that the check
+//! fails unless Put and Get use the device arrays.
 void ExchangeAll(MeshFieldCommBase& comm, const FieldList& f)
 {
+    for (const auto& fld : f) {
+        fld->UpdateDevice();
+        if (!FElib::utility::kHasDevice) continue;
+        for (int n = 0; n < fld->LocalMeshNum(); ++n) {
+            auto val = fld->LocalField(n).val();
+            for (std::size_t k = 0; k < val.extent(1); ++k) {
+                for (std::size_t i = 0; i < val.extent(0); ++i) val(i, k) = 12345.0;
+            }
+        }
+    }
     comm.Put(Const(f, 0, 1), 0);
     comm.Put(Const(f, 1, f.size()), 1);
     comm.Exchange();
     comm.Get(Mut(f, 0, f.size()), 0);
+    for (const auto& fld : f) fld->UpdateHost();
 }
+
+//! GPU-aware MPI or not: both with a device, only "not" without (no difference).
+std::vector<bool> GPUAwareModes()
+{
+    if (FElib::utility::kHasDevice) return {false, true};
+    return {false};
+}
+std::string GPUAwareLabel(bool on) { return on ? " gpu-aware" : ""; }
 
 //! Geometric check (halo = 1): the halo node of every boundary face node holds
 //! Periodic at the position of the face node. Returns the max error.
@@ -254,12 +281,15 @@ void Test1D()
         }
         const MeshLineDom1D& mesh = *meshes[static_cast<std::size_t>(w.myrank)];
         for (int halo : {1, 2, 4}) {
+          for (const bool ga : GPUAwareModes()) {
             FElib::data::MeshFieldComm1D comm(w.comm, 1, 1, mesh, halo);
-            const std::string name = "1D " + Label(w) + " halo " + std::to_string(halo);
+            comm.SetGPUAwareMPI(ga);
+            const std::string name = "1D " + Label(w) + " halo " + std::to_string(halo) + GPUAwareLabel(ga);
             Check(comm.FieldNumTot() == 3 && comm.NfacesComm() == 2 && comm.LocalMeshNum() == 2
                       && comm.UseVMapWide() == (halo > 1) && comm.Face(0, 0).Nnode == halo,
                   name + ": counts");
             CheckExchange<FElib::data::MeshField1D>(name, meshes, w.myrank, comm, 1, b, halo == 1);
+          }
         }
     }
 }
@@ -281,13 +311,16 @@ void Test2D()
             }
             const MeshRectDom2D& mesh = *meshes[static_cast<std::size_t>(w.myrank)];
             for (int halo : {1, 3}) {
+              for (const bool ga : GPUAwareModes()) {
                 FElib::data::MeshFieldCommRectDom2D comm(w.comm, 1, 1, 1, mesh, halo);
+                comm.SetGPUAwareMPI(ga);
                 const std::string name = "2D " + Label(w) + (per ? " periodic" : " walls") + " halo "
-                                         + std::to_string(halo);
+                                         + std::to_string(halo) + GPUAwareLabel(ga);
                 Check(comm.FieldNumTot() == 7 && comm.Face(0, 0).Nnode == 2 * 3 * halo
                           && comm.Face(1, 0).Nnode == 3 * 3 * halo && comm.BufSizePerField() == 2 * (2 + 3) * 3 * halo,
                       name + ": counts");
                 CheckExchange<FElib::data::MeshField2D>(name, meshes, w.myrank, comm, 2, b, halo == 1);
+              }
             }
         }
     }
@@ -309,14 +342,17 @@ void Test3D()
         }
         const MeshCubeDom3D& mesh = *meshes[static_cast<std::size_t>(w.myrank)];
         for (int halo : {1, 3}) {
+          for (const bool ga : GPUAwareModes()) {
             FElib::data::MeshFieldCommCubeDom3D comm(w.comm, 2, 1, 0, mesh, halo, 1);
-            const std::string name = "3D " + Label(w) + " halo_h " + std::to_string(halo);
+            comm.SetGPUAwareMPI(ga);
+            const std::string name = "3D " + Label(w) + " halo_h " + std::to_string(halo) + GPUAwareLabel(ga);
             // NeX = 2, NeY = 1, NeZ = 3, Nfp_h = 3 * 2, Nfp_v = 9.
             Check(comm.FieldNumTot() == 4 && comm.Face(0, 0).Nnode == 2 * 3 * 6 * halo
                       && comm.Face(1, 0).Nnode == 1 * 3 * 6 * halo && comm.Face(4, 0).Nnode == 2 * 9
                       && comm.UseVMapWide() == (halo > 1),
                   name + ": counts");
             CheckExchange<FElib::data::MeshField3D>(name, meshes, w.myrank, comm, 3, b, halo == 1);
+          }
         }
     }
 }
@@ -344,11 +380,13 @@ void TestErrors()
     CheckThrows([&] { comm.Exchange(); }, "Exchange twice");
     CheckThrows([&] { comm.Put(Const(f, 0, 2), 0); }, "Put before Get");
     CheckThrows([&] { comm.PreparePC(); }, "PreparePC before Get");
+    CheckThrows([&] { comm.SetGPUAwareMPI(false); }, "SetGPUAwareMPI before Get");
     CheckThrows([&] { comm.Get(Mut(g, 0, 1), 0); }, "Get a field on another mesh");
     comm.Get(Mut(f, 0, 2), 0);
     Check(true, "Get after Exchange");
     comm.PreparePC();
     CheckThrows([&] { comm.PreparePC(); }, "PreparePC twice");
+    CheckThrows([&] { comm.SetGPUAwareMPI(true); }, "SetGPUAwareMPI after PreparePC");
     CheckThrows([&] { comm.Face(4, 0); }, "Face out of range");
 
     // Constructor arguments.
