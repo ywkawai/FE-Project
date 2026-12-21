@@ -3,15 +3,17 @@
 # Shared build recipe for FElib/test/*_cpp unit tests (test_XXX_cpp), included
 # by each test's own thin Makefile.
 #
-# These tests have no MPI/scale_io dependency, so (unlike the Fortran tests
+# These tests have no scale_io dependency, so (unlike the Fortran tests
 # under FElib/test/*) they do not use this directory's Makefile.common
 # jobshell-based `run` target; they link directly against the installed
-# libScaleFECoreCpp$(POSTFIX).a and run as plain host executables.
+# libScaleFECoreCpp$(POSTFIX).a and run as plain host executables (a test
+# that uses MPI calls MPI_Init itself; see TEST_MPI_NPROCS below).
 #
 # The including Makefile must set, before the `include`:
 #   TOPDIR        - repo root, e.g. $(abspath ../../../..)
 #   SCALEFELIBDIR - $(TOPDIR)/FElib
 #   BINNAME       - e.g. test_polynomial_cpp (source file must be BINNAME.cpp)
+#   TEST_MPI_NPROCS - (optional) also run with this many MPI processes
 #
 # Every test is linked with $(SCALE_MATHLIB_LIBS) (LAPACK/BLAS), because
 # libScaleFECoreCpp itself depends on LAPACK (scale_polynomial: dstev,
@@ -52,8 +54,16 @@ $(LIBCPP):
 	@echo "  \$$(MAKE) -C $(SCALEFELIBDIR)/src_cpp build install"
 	@exit 1
 
+# A test that also needs several MPI processes sets TEST_MPI_NPROCS (e.g. 4):
+# it is then run once more with $(TEST_MPIEXEC) $(TEST_MPI_NPROCS) (keep such
+# runs short and small: they also run on the login nodes).
+TEST_MPIEXEC ?= mpiexec -n
+
 run: $(BINNAME)
 	./$(BINNAME)
+ifneq ($(TEST_MPI_NPROCS),)
+	$(TEST_MPIEXEC) $(TEST_MPI_NPROCS) ./$(BINNAME)
+endif
 
 check: run
 

@@ -54,7 +54,11 @@ OBJS_NAME_MESH = \
 
 OBJS_NAME_DATA = \
 	scale_localmeshfield_base.o \
-	scale_meshfield_base.o
+	scale_meshfield_base.o \
+	scale_meshfieldcomm_base.o \
+	scale_meshfieldcomm_1d.o \
+	scale_meshfieldcomm_rectdom2d.o \
+	scale_meshfieldcomm_cubedom3d.o
 
 OBJS_NAME = \
 	$(OBJS_NAME_COMMON) \
