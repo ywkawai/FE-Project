@@ -15,10 +15,17 @@
  * Without OpenACC, the device copy is the host buffer itself, and the
  * Update functions do nothing.
  *
+ * With OpenMP, the host buffer is zero-filled by all threads, each a
+ * contiguous block (as `omp for schedule(static)` splits a loop), so that
+ * the pages are placed on the NUMA nodes of the threads that later work on
+ * them (first-touch policy); a serial fill would put the whole array on one
+ * node and limit the bandwidth of the threaded loops to that of the node.
+ *
  * @author Yuta Kawai, Team SCALE
  */
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -27,11 +34,40 @@
 #include <type_traits>
 #include <utility>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include "utility/device.hpp"
 #include "utility/view.hpp"
 
 namespace FElib {
 namespace utility {
+
+namespace dual_array_detail {
+//! Below this size, the host buffer is zero-filled serially.
+inline constexpr std::size_t kParallelFillMinBytes = std::size_t(1) << 20;
+
+//! memset(p, 0, bytes), by all OpenMP threads in contiguous blocks (see the description).
+inline void ZeroFill(void* p, std::size_t bytes)
+{
+#ifdef _OPENMP
+    if (bytes >= kParallelFillMinBytes && !omp_in_parallel()) {
+        char* const c = static_cast<char*>(p);
+#pragma omp parallel
+        {
+            const std::size_t nt = static_cast<std::size_t>(omp_get_num_threads());
+            const std::size_t t = static_cast<std::size_t>(omp_get_thread_num());
+            const std::size_t chunk = (bytes + nt - 1) / nt;
+            const std::size_t b = std::min(t * chunk, bytes), e = std::min(b + chunk, bytes);
+            std::memset(c + b, 0, e - b);
+        }
+        return;
+    }
+#endif
+    std::memset(p, 0, bytes);
+}
+}  // namespace dual_array_detail
 
 template <typename T>
 class DualArray {
@@ -54,7 +90,7 @@ public:
         const size_type padded = (bytes + kAlignment - 1) / kAlignment * kAlignment;
         h_ = static_cast<T*>(std::aligned_alloc(kAlignment, padded));
         if (h_ == nullptr) throw std::bad_alloc();
-        std::memset(static_cast<void*>(h_), 0, bytes);
+        dual_array_detail::ZeroFill(h_, bytes);
 #ifdef _OPENACC
         d_ = static_cast<T*>(acc_copyin(h_, bytes));
         if (d_ == nullptr) {

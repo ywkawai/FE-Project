@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -150,6 +151,22 @@ void TestDualArrayBasic()
 
 // A buffer owned by someone else (as a Fortran array placed on the device by
 // `!$acc enter data`) is wrapped with Adopt.
+//! The zero fill of the host buffer (parallel with OpenMP above kParallelFillMinBytes):
+//! every byte in range is cleared, the bytes after it are untouched. The sizes are not
+//! multiples of 8 or of the thread count.
+void TestDualArrayZeroFill()
+{
+    namespace dd = FElib::utility::dual_array_detail;
+    for (const size_t bytes : {size_t(100), dd::kParallelFillMinBytes + 13, 3 * dd::kParallelFillMinBytes + 7}) {
+        std::vector<unsigned char> buf(bytes + 64, 0xFF);
+        dd::ZeroFill(buf.data(), bytes);
+        bool zero = true, untouched = true;
+        for (size_t i = 0; i < bytes; ++i) zero = zero && buf[i] == 0;
+        for (size_t i = bytes; i < buf.size(); ++i) untouched = untouched && buf[i] == 0xFF;
+        Check(zero && untouched, "ZeroFill clears exactly the range (" + std::to_string(bytes) + " bytes)");
+    }
+}
+
 void TestDualArrayAdopt()
 {
     const size_t n = 1000;
@@ -317,6 +334,7 @@ int main()
         TestViewLayoutRight();
         TestViewReshapeAndSlice();
         TestDualArrayBasic();
+    TestDualArrayZeroFill();
         TestDualArrayAdopt();
         TestLaunchers();
         TestSumFactorizationKernel();
