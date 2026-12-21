@@ -54,6 +54,7 @@
 #include <cstddef>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "scale_element_base.hpp"
 #include "scale_element_modalfilter.hpp"
@@ -441,11 +442,92 @@ void Div(const Op& op, utility::DeviceView<const Real, 2> fx, utility::DeviceVie
 namespace operation_detail {
 void CheckFilterArgs(std::size_t np, utility::DeviceView<const Real, 2> q, utility::DeviceView<Real, 2> out,
                      utility::DeviceView<Real, 2> work, bool use_work);
+
+#ifndef _OPENACC
+//! One 1D pass of the host tensor-product filter over an element:
+//!   out(i, j, k) = sum_l F(a, l) in(...)   with a = i (x), j (y) or k (z),
+//! as out(m, c) = sum_l F(r, l) in(m + s*l + c0) on the loops given by the caller.
+//! The __restrict parameters let the compiler keep the coefficients in registers
+//! (the buffers and the matrices are separate arrays).
+template <typename NH, typename NV>
+inline void FilterPassX(NH nh, NV nv, const Real* __restrict fh, const Real* __restrict in, Real* __restrict out)
+{
+    for (std::size_t jk = 0; jk < nh * nv; ++jk) {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+        for (std::size_t i = 0; i < nh; ++i) {
+            Real s = 0;
+            for (std::size_t l = 0; l < nh; ++l) s += fh[i + nh * l] * in[l + nh * jk];
+            out[i + nh * jk] = s;
+        }
+    }
+}
+template <typename NH, typename NV>
+inline void FilterPassY(NH nh, NV nv, const Real* __restrict fh, const Real* __restrict in, Real* __restrict out)
+{
+    for (std::size_t k = 0; k < nv; ++k) {
+        for (std::size_t j = 0; j < nh; ++j) {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+            for (std::size_t i = 0; i < nh; ++i) {
+                Real s = 0;
+                for (std::size_t l = 0; l < nh; ++l) s += fh[j + nh * l] * in[i + nh * l + nh * nh * k];
+                out[i + nh * j + nh * nh * k] = s;
+            }
+        }
+    }
+}
+template <typename NH, typename NV>
+inline void FilterPassZ(NH nh, NV nv, const Real* __restrict fv, const Real* __restrict in, Real* __restrict out)
+{
+    for (std::size_t k = 0; k < nv; ++k) {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+        for (std::size_t ij = 0; ij < nh * nh; ++ij) {
+            Real s = 0;
+            for (std::size_t l = 0; l < nv; ++l) s += fv[k + nv * l] * in[ij + nh * nh * l];
+            out[ij + nh * nh * k] = s;
+        }
+    }
+}
+
+//! Host version of the tensor-product filter: the three passes of one element in a row
+//! through a per-thread buffer (2 Np), as the Fortran CPU kernel
+//! (element_operation_kernel_matvec_ModalFilter_P*). q and out are each accessed once
+//! (the three batched passes move the data three times), and the loops over i (x, y)
+//! and ij (z) are vectorized.
+template <typename O>
+void ModalFilterTensorProdHost(const O& o, utility::DeviceView<const Real, 2> q, utility::DeviceView<Real, 2> out)
+{
+    const std::size_t ne = q.extent(1), np = o.Np();
+#ifdef _OPENMP
+#pragma omp parallel if (np * ne >= utility::kHostParallelMinPoints)
+#endif
+    {
+        std::vector<Real> buf(2 * np);
+        Real* const t1 = buf.data();
+        Real* const t2 = t1 + np;
+#ifdef _OPENMP
+#pragma omp for
+#endif
+        for (std::size_t ke = 0; ke < ne; ++ke) {
+            FilterPassX(o.nh, o.nv, o.Fh.data(), &q(0, ke), t1);
+            FilterPassY(o.nh, o.nv, o.Fh.data(), t1, t2);
+            FilterPassZ(o.nh, o.nv, o.Fv.data(), t2, &out(0, ke));
+        }
+    }
+}
+#endif
 }  // namespace operation_detail
 
 //! out = FilterMat q (Fortran: ModalFilter_tracer, and ModalFilter_var5 for each variable).
 //! The tensor-product filter runs three kernels, q -> out -> work -> out; work (Np, Ne) is
-//! scratch. The general filter runs one kernel and does not touch work.
+//! scratch. On the host (built without OpenACC) it runs the three passes element by
+//! element instead (ModalFilterTensorProdHost) and does not touch work. The general
+//! filter runs one kernel and does not touch work.
 //! @throws std::invalid_argument on a shape mismatch, or if out shares memory with q
 //!         (or, for the tensor-product filter, work with q or out).
 template <typename MemSpace>
@@ -454,6 +536,10 @@ void ApplyModalFilter(const ModalFilter3DTensorProdOp<std::size_t, std::size_t, 
                       utility::DeviceView<Real, 2> work, utility::Queue queue = utility::kQueueDefault)
 {
     operation_detail::CheckFilterArgs(op.Np(), q, out, work, true);
+#ifndef _OPENACC
+    (void)queue;
+    DispatchExtents(op, [&](const auto& o) { operation_detail::ModalFilterTensorProdHost(o, q, out); });
+#else
     const std::size_t ne = q.extent(1);
     const utility::DeviceView<const Real, 2> outc = out, workc = work;
     operation_detail::ForEachNode(op, ne, queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
@@ -468,6 +554,7 @@ void ApplyModalFilter(const ModalFilter3DTensorProdOp<std::size_t, std::size_t, 
         const Real* qe = &workc(0, ke);
         out(ij + k * o.nh * o.nh, ke) = o.FilterZ([&](std::size_t n) { return qe[n]; }, ij % o.nh, ij / o.nh, k);
     });
+#endif
 }
 
 template <typename MemSpace>
