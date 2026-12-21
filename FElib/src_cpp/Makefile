@@ -14,7 +14,7 @@ include $(TOPDIR)/Mkinclude
 LIBNAME = libScaleFECoreCpp$(POSTFIX).a
 
 VPATH = \
-	common:element:mesh:
+	common:element:mesh:data:
 
 OBJS_NAME_COMMON = \
 	scale_sparsemat.o   \
@@ -52,10 +52,15 @@ OBJS_NAME_MESH = \
 	scale_mesh_cubedom3d.o \
 	scale_mesh_bndinfo.o
 
+OBJS_NAME_DATA = \
+	scale_localmeshfield_base.o \
+	scale_meshfield_base.o
+
 OBJS_NAME = \
 	$(OBJS_NAME_COMMON) \
 	$(OBJS_NAME_ELEMENT) \
-	$(OBJS_NAME_MESH)
+	$(OBJS_NAME_MESH) \
+	$(OBJS_NAME_DATA)
 
 # Unit tests of the C++ library (FElib/test/*/*_cpp), run by `make test`
 CPP_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(SCALEFELIBDIR)/test/*/*_cpp/Makefile)))
