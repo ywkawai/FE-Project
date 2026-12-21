@@ -1,0 +1,320 @@
+/*
+ * @par Description
+ * Elementwise operations on 3D (hexahedral) elements: differentiation in
+ * x1/x2/x3, lifting of face values, and the vertical filter removing the
+ * highest vertical mode. Ported from FElib/src/element/scale_element_operation_*.F90.
+ *
+ * Two operators with the same interface:
+ *  - TensorProd3DOp: uses the tensor-product structure (1D matrices only;
+ *    O(Np * Nnode) per element for D, O(Np) for Lift). The extents may be
+ *    compile-time constants (Fixed<N>) or run-time values, from one source;
+ *    the batched functions below dispatch p_h == p_v in [1, kTensorProdMaxOrder]
+ *    to the compile-time version (Fortran generates p = 1..15 with erb) and run
+ *    the others (p_h != p_v, p > 15) with run-time extents.
+ *  - General3DOp: uses the full matrices as ELL SparseMats (Fortran's
+ *    ElementOperationGeneral). Works for any 3D element; also a reference
+ *    for the tensor-product operator.
+ *
+ * Both are trivially copyable bundles of device views. Their member functions
+ * compute ONE output node (i, j, k) of one element and can be called in
+ * kernels: q is a callable giving the element's value at a node index
+ * (q(n), n in [0, Np)) or at a face node index (fq(fp), fp in [0, NfpTot)), e.g.
+ *     op.Dx([&](std::size_t n) { return qd(n, ke); }, i, j, k)
+ * so a kernel can combine several operations and its own terms (metric
+ * factors, several variables) without temporary arrays. The batched
+ * functions (ApplyDx, ..., Div) run such kernels over all elements.
+ *
+ * Node n = i + j*nh + k*nh*nh (nh = Nnode_h1D, nv = Nnode_v); face nodes as in
+ * HexahedralElement (scale_element_hexahedral.hpp).
+ *
+ * The owners (ElementOperationTensorProd3D, ElementOperationGeneral) build the
+ * matrices from an element in their constructors (the Fortran Init) and keep
+ * them on the host and the device; DeviceOp()
+ * returns the operator for kernels. They do not keep a reference to the element.
+ *
+ * Not ported yet: the modal filters (Setup_ModalFilter*, ModalFilter_*), which
+ * need scale_element_modalfilter. The fused variants of the Fortran version
+ * (Div_var5, Div_var5_2, Lift_var5, DxDyDzLift and the GPU driver's kplane /
+ * metric-weighted kernels) are left to the solvers, written with the
+ * operators' member functions.
+ *
+ * @author Yuta Kawai, Team SCALE
+ */
+#pragma once
+
+#include <cstddef>
+#include <type_traits>
+#include <utility>
+
+#include "scale_element_base.hpp"
+#include "scale_sparsemat.hpp"
+#include "utility/dual_array.hpp"
+#include "utility/parallel_for.hpp"
+#include "utility/view.hpp"
+
+namespace FElib {
+namespace element {
+
+//! A compile-time extent (an empty type converting to std::size_t).
+template <std::size_t N>
+using Fixed = std::integral_constant<std::size_t, N>;
+
+//! Highest order (p_h == p_v) with a compile-time specialization of TensorProd3DOp.
+inline constexpr int kTensorProdMaxOrder = 15;
+
+// ---------------------------------------------------------------------------
+// Tensor-product operator
+// ---------------------------------------------------------------------------
+
+//! NH, NV: std::size_t (run-time extents) or Fixed<N>.
+template <typename NH = std::size_t, typename NV = std::size_t, typename MemSpace = utility::DeviceSpace>
+struct TensorProd3DOp {
+    template <typename T, int R>
+    using V = utility::View<const T, R, MemSpace>;
+
+    NH nh{};                   //< Nnode_h1D
+    NV nv{};                   //< Nnode_v
+    V<Real, 2> Dh;             //< (nh, nh) 1D differential matrix, horizontal: Dh(i, l) = dL_l/dx (x_i)
+    V<Real, 2> Dv;             //< (nv, nv) 1D differential matrix, vertical
+    V<Real, 2> LiftH;          //< (nh, 2) lifting coefficients along the normal of the lateral faces (0: at -1, 1: at +1)
+    V<Real, 2> LiftV;          //< (nv, 2) lifting coefficients along the normal of the bottom (0) and top (1) faces
+    V<Real, 2> VFilter;        //< (nv, nv) 1D vertical filter removing the highest mode
+
+    std::size_t Np() const { return nh * nh * nv; }
+    std::size_t NfpTot() const { return 4 * nh * nv + 2 * nh * nh; }
+
+    template <typename Q>
+    Real Dx(Q&& q, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t base = j * nh + k * nh * nh;
+        Real s = 0;
+        for (std::size_t l = 0; l < nh; ++l) s += Dh(i, l) * q(base + l);
+        return s;
+    }
+    template <typename Q>
+    Real Dy(Q&& q, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t base = i + k * nh * nh;
+        Real s = 0;
+        for (std::size_t l = 0; l < nh; ++l) s += Dh(j, l) * q(base + l * nh);
+        return s;
+    }
+    template <typename Q>
+    Real Dz(Q&& q, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t base = i + j * nh;
+        Real s = 0;
+        for (std::size_t l = 0; l < nv; ++l) s += Dv(k, l) * q(base + l * nh * nh);
+        return s;
+    }
+
+    //! Lift of the face values fq (fp in [0, NfpTot)) at node (i, j, k).
+    //! Only the face nodes on the lines through (i, j, k) normal to each face contribute.
+    template <typename FQ>
+    Real Lift(FQ&& fq, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t nfph = nh * nv;
+        return LiftH(j, 0) * fq(i + k * nh) + LiftH(i, 1) * fq(nfph + j + k * nh) + LiftH(j, 1) * fq(2 * nfph + i + k * nh) +
+               LiftH(i, 0) * fq(3 * nfph + j + k * nh) + LiftVertical(fq, i, j, k);
+    }
+    //! Lift with the bottom and top faces only (the lateral face values are ignored).
+    template <typename FQ>
+    Real LiftVertical(FQ&& fq, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t is = 4 * nh * nv;
+        return LiftV(k, 0) * fq(is + i + j * nh) + LiftV(k, 1) * fq(is + nh * nh + i + j * nh);
+    }
+
+    //! The vertical filter removing the highest vertical mode (Fortran: VFilterPM1).
+    template <typename Q>
+    Real VFilterPM1(Q&& q, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t base = i + j * nh;
+        Real s = 0;
+        for (std::size_t l = 0; l < nv; ++l) s += VFilter(k, l) * q(base + l * nh * nh);
+        return s;
+    }
+
+    //! The same operator with compile-time extents (nh == NH2, nv == NV2 must hold).
+    template <std::size_t NH2, std::size_t NV2>
+    TensorProd3DOp<Fixed<NH2>, Fixed<NV2>, MemSpace> WithFixedExtents() const
+    {
+        return {Fixed<NH2>{}, Fixed<NV2>{}, Dh, Dv, LiftH, LiftV, VFilter};
+    }
+};
+
+// ---------------------------------------------------------------------------
+// General operator (full matrices as ELL SparseMats)
+// ---------------------------------------------------------------------------
+
+template <typename MemSpace = utility::DeviceSpace>
+struct General3DOp {
+    std::size_t nh = 0;
+    std::size_t nv = 0;
+    common::EllView<MemSpace> DxMat, DyMat, DzMat, LiftMat;  //< (Np, Np) x 3, (Np, NfpTot)
+    utility::View<const Real, 2, MemSpace> VFilterMat;        //< (Np, Np), dense
+
+    std::size_t Np() const { return nh * nh * nv; }
+    std::size_t NfpTot() const { return 4 * nh * nv + 2 * nh * nh; }
+    std::size_t Node(std::size_t i, std::size_t j, std::size_t k) const { return i + j * nh + k * nh * nh; }
+
+    template <typename Q>
+    Real Dx(Q&& q, std::size_t i, std::size_t j, std::size_t k) const { return DxMat.RowDot(Node(i, j, k), q); }
+    template <typename Q>
+    Real Dy(Q&& q, std::size_t i, std::size_t j, std::size_t k) const { return DyMat.RowDot(Node(i, j, k), q); }
+    template <typename Q>
+    Real Dz(Q&& q, std::size_t i, std::size_t j, std::size_t k) const { return DzMat.RowDot(Node(i, j, k), q); }
+    template <typename FQ>
+    Real Lift(FQ&& fq, std::size_t i, std::size_t j, std::size_t k) const { return LiftMat.RowDot(Node(i, j, k), fq); }
+    //! Lift with the bottom and top faces only (Fortran: ElementOperationBase_LiftV, which zeroes the lateral faces).
+    template <typename FQ>
+    Real LiftVertical(FQ&& fq, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t is = 4 * nh * nv;
+        return LiftMat.RowDot(Node(i, j, k), [&](std::size_t fp) { return fp >= is ? fq(fp) : Real(0); });
+    }
+    template <typename Q>
+    Real VFilterPM1(Q&& q, std::size_t i, std::size_t j, std::size_t k) const
+    {
+        const std::size_t n = Node(i, j, k);
+        Real s = 0;
+        for (std::size_t m = 0; m < Np(); ++m) s += VFilterMat(n, m) * q(m);
+        return s;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Dispatch to compile-time extents
+// ---------------------------------------------------------------------------
+
+namespace operation_detail {
+template <typename MemSpace, typename F, std::size_t... P>
+void DispatchFixed(const TensorProd3DOp<std::size_t, std::size_t, MemSpace>& op, F& f, std::index_sequence<P...>)
+{
+    // P = 0, 1, ... -> Nnode = P + 2 (p = P + 1)
+    const bool done = op.nh == op.nv && ((op.nh == P + 2 && (f(op.template WithFixedExtents<P + 2, P + 2>()), true)) || ...);
+    if (!done) f(op);
+}
+}  // namespace operation_detail
+
+//! Calls f(op') with op' = op with compile-time extents if p_h == p_v <= kTensorProdMaxOrder, else f(op).
+template <typename MemSpace, typename F>
+void DispatchExtents(const TensorProd3DOp<std::size_t, std::size_t, MemSpace>& op, F&& f)
+{
+    operation_detail::DispatchFixed(op, f, std::make_index_sequence<kTensorProdMaxOrder>{});
+}
+//! General3DOp: f(op).
+template <typename MemSpace, typename F>
+void DispatchExtents(const General3DOp<MemSpace>& op, F&& f)
+{
+    f(op);
+}
+
+// ---------------------------------------------------------------------------
+// Owners
+// ---------------------------------------------------------------------------
+
+//! Builds and keeps the matrices of TensorProd3DOp (Fortran: ElementOperationTensorProd3D_P*).
+class ElementOperationTensorProd3D {
+public:
+    explicit ElementOperationTensorProd3D(const ElementBase3D& elem);
+
+    TensorProd3DOp<std::size_t, std::size_t, utility::DeviceSpace> DeviceOp() const;
+    TensorProd3DOp<std::size_t, std::size_t, utility::HostSpace> HostOp() const;
+
+private:
+    std::size_t nh_ = 0, nv_ = 0;
+    utility::DualArray<Real> Dh_, Dv_, LiftH_, LiftV_, VFilter_;
+};
+
+//! Builds and keeps the matrices of General3DOp (Fortran: ElementOperationGeneral, which
+//! receives the SparseMats from its caller; here they are built from elem, in ELL format).
+class ElementOperationGeneral {
+public:
+    explicit ElementOperationGeneral(const ElementBase3D& elem);
+
+    General3DOp<utility::DeviceSpace> DeviceOp() const;
+    General3DOp<utility::HostSpace> HostOp() const;
+
+private:
+    std::size_t nh_ = 0, nv_ = 0;
+    common::SparseMat Dx_, Dy_, Dz_, Lift_;
+    utility::DualArray<Real> VFilter_;
+};
+
+// ---------------------------------------------------------------------------
+// Batched operations over all elements: q, out (Np, Ne); fq (NfpTot, Ne).
+// Op is TensorProd3DOp<std::size_t, std::size_t> or General3DOp (device).
+// Launched on queue `queue`; call utility::Fence(queue) before reading on the host.
+// ---------------------------------------------------------------------------
+
+namespace operation_detail {
+void CheckShape(std::size_t np, std::size_t nfptot, std::size_t q0, std::size_t q1, std::size_t out0, std::size_t out1,
+                bool is_face_input, const char* who);
+
+//! Runs body(op', ij, k, ke) over all nodes ((ij, k): ij = i + j*nh) of Ne elements.
+template <typename Op, typename Body>
+void ForEachNode(const Op& op, std::size_t ne, utility::Queue queue, Body body)
+{
+    DispatchExtents(op, [&](const auto& o) {
+        utility::ParallelForGangVector(
+            o.nh * o.nh, o.nv, ne, [=](std::size_t ij, std::size_t k, std::size_t ke) { body(o, ij, k, ke); }, queue);
+    });
+}
+}  // namespace operation_detail
+
+#define FELIB_ELEMENT_OPERATION_APPLY(NAME, MEMBER, FACE)                                                               \
+    template <typename Op>                                                                                              \
+    void NAME(const Op& op, utility::DeviceView<const Real, 2> q, utility::DeviceView<Real, 2> out,                     \
+              utility::Queue queue = utility::kQueueDefault)                                                            \
+    {                                                                                                                   \
+        operation_detail::CheckShape(op.Np(), op.NfpTot(), q.extent(0), q.extent(1), out.extent(0), out.extent(1), FACE, \
+                                     #NAME);                                                                            \
+        operation_detail::ForEachNode(op, q.extent(1), queue,                                                           \
+                                      [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {               \
+                                          const std::size_t i = ij % o.nh, j = ij / o.nh;                               \
+                                          out(ij + k * o.nh * o.nh, ke) =                                               \
+                                              o.MEMBER([&](std::size_t n) { return q(n, ke); }, i, j, k);              \
+                                      });                                                                               \
+    }
+
+//! out = Dx q
+FELIB_ELEMENT_OPERATION_APPLY(ApplyDx, Dx, false)
+//! out = Dy q
+FELIB_ELEMENT_OPERATION_APPLY(ApplyDy, Dy, false)
+//! out = Dz q
+FELIB_ELEMENT_OPERATION_APPLY(ApplyDz, Dz, false)
+//! out = VFilterPM1 q
+FELIB_ELEMENT_OPERATION_APPLY(ApplyVFilterPM1, VFilterPM1, false)
+//! out = Lift fq   (q is the face values, (NfpTot, Ne))
+FELIB_ELEMENT_OPERATION_APPLY(ApplyLift, Lift, true)
+//! out = Lift fq with the bottom and top faces only (Fortran: LiftV)
+FELIB_ELEMENT_OPERATION_APPLY(ApplyLiftVertical, LiftVertical, true)
+
+#undef FELIB_ELEMENT_OPERATION_APPLY
+
+//! out = Dx fx + Dy fy + Dz fz + Lift fq: the divergence in the reference
+//! coordinates with the face term. (Fortran's Div returns the four terms
+//! separately so that the solvers can weight them; use the member functions
+//! for that.)
+template <typename Op>
+void Div(const Op& op, utility::DeviceView<const Real, 2> fx, utility::DeviceView<const Real, 2> fy,
+         utility::DeviceView<const Real, 2> fz, utility::DeviceView<const Real, 2> fq, utility::DeviceView<Real, 2> out,
+         utility::Queue queue = utility::kQueueDefault)
+{
+    const std::size_t ne = out.extent(1);
+    for (auto f : {fx, fy, fz}) {
+        operation_detail::CheckShape(op.Np(), op.NfpTot(), f.extent(0), f.extent(1), out.extent(0), ne, false, "Div");
+    }
+    operation_detail::CheckShape(op.Np(), op.NfpTot(), fq.extent(0), fq.extent(1), out.extent(0), ne, true, "Div");
+    operation_detail::ForEachNode(op, ne, queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
+        const std::size_t i = ij % o.nh, j = ij / o.nh;
+        out(ij + k * o.nh * o.nh, ke) = o.Dx([&](std::size_t n) { return fx(n, ke); }, i, j, k) +
+                                        o.Dy([&](std::size_t n) { return fy(n, ke); }, i, j, k) +
+                                        o.Dz([&](std::size_t n) { return fz(n, ke); }, i, j, k) +
+                                        o.Lift([&](std::size_t fp) { return fq(fp, ke); }, i, j, k);
+    });
+}
+
+}  // namespace element
+}  // namespace FElib

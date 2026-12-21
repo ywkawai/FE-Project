@@ -30,7 +30,8 @@ OBJS_NAME_ELEMENT = \
 	scale_element_base.o \
 	scale_element_line.o \
 	scale_element_quadrilateral.o \
-	scale_element_hexahedral.o
+	scale_element_hexahedral.o \
+	scale_element_operation.o
 
 OBJS_NAME = \
 	$(OBJS_NAME_COMMON) \
