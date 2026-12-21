@@ -158,8 +158,10 @@ void TestDualArrayZeroFill()
 {
     namespace dd = FElib::utility::dual_array_detail;
     for (const size_t bytes : {size_t(100), dd::kParallelFillMinBytes + 13, 3 * dd::kParallelFillMinBytes + 7}) {
-        std::vector<unsigned char> buf(bytes + 64, 0xFF);
-        dd::ZeroFill(buf.data(), bytes);
+        constexpr size_t kGuard = 64;  // bytes after the range, which must stay untouched
+        std::vector<unsigned char> buf(bytes, 0xFF);
+        buf.insert(buf.end(), kGuard, 0xFF);
+        dd::ZeroFill(buf.data(), buf.size() - kGuard);
         bool zero = true, untouched = true;
         for (size_t i = 0; i < bytes; ++i) zero = zero && buf[i] == 0;
         for (size_t i = bytes; i < buf.size(); ++i) untouched = untouched && buf[i] == 0xFF;

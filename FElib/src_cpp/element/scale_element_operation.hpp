@@ -19,8 +19,10 @@
  * compute ONE output node (i, j, k) of one element and can be called in
  * kernels: q is a callable giving the element's value at a node index
  * (q(n), n in [0, Np)) or at a face node index (fq(fp), fp in [0, NfpTot)), e.g.
- *     op.Dx([&](std::size_t n) { return qd(n, ke); }, i, j, k)
- * so a kernel can combine several operations and its own terms (metric
+ *     const Real* qe = &qd(0, ke);   // element ke of qd (Np, Ne)
+ *     op.Dx([&](std::size_t n) { return qe[n]; }, i, j, k)
+ * (reading through a pointer to the element's column avoids the 2D index
+ * arithmetic with the run-time extent in every access), so a kernel can combine several operations and its own terms (metric
  * factors, several variables) without temporary arrays. The batched
  * functions (ApplyDx, ..., Div) run such kernels over all elements.
  *
@@ -392,8 +394,8 @@ void ForEachNode(const Op& op, std::size_t ne, utility::Queue queue, Body body)
         operation_detail::ForEachNode(op, q.extent(1), queue,                                                           \
                                       [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {               \
                                           const std::size_t i = ij % o.nh, j = ij / o.nh;                               \
-                                          out(ij + k * o.nh * o.nh, ke) =                                               \
-                                              o.MEMBER([&](std::size_t n) { return q(n, ke); }, i, j, k);              \
+                                          const Real* qe = &q(0, ke);                                                   \
+                                          out(ij + k * o.nh * o.nh, ke) = o.MEMBER([&](std::size_t n) { return qe[n]; }, i, j, k); \
                                       });                                                                               \
     }
 
@@ -428,10 +430,11 @@ void Div(const Op& op, utility::DeviceView<const Real, 2> fx, utility::DeviceVie
     operation_detail::CheckShape(op.Np(), op.NfpTot(), fq.extent(0), fq.extent(1), out.extent(0), ne, true, "Div");
     operation_detail::ForEachNode(op, ne, queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
         const std::size_t i = ij % o.nh, j = ij / o.nh;
-        out(ij + k * o.nh * o.nh, ke) = o.Dx([&](std::size_t n) { return fx(n, ke); }, i, j, k) +
-                                        o.Dy([&](std::size_t n) { return fy(n, ke); }, i, j, k) +
-                                        o.Dz([&](std::size_t n) { return fz(n, ke); }, i, j, k) +
-                                        o.Lift([&](std::size_t fp) { return fq(fp, ke); }, i, j, k);
+        const Real *fxe = &fx(0, ke), *fye = &fy(0, ke), *fze = &fz(0, ke), *fqe = &fq(0, ke);
+        out(ij + k * o.nh * o.nh, ke) = o.Dx([&](std::size_t n) { return fxe[n]; }, i, j, k) +
+                                        o.Dy([&](std::size_t n) { return fye[n]; }, i, j, k) +
+                                        o.Dz([&](std::size_t n) { return fze[n]; }, i, j, k) +
+                                        o.Lift([&](std::size_t fp) { return fqe[fp]; }, i, j, k);
     });
 }
 
@@ -454,13 +457,16 @@ void ApplyModalFilter(const ModalFilter3DTensorProdOp<std::size_t, std::size_t, 
     const std::size_t ne = q.extent(1);
     const utility::DeviceView<const Real, 2> outc = out, workc = work;
     operation_detail::ForEachNode(op, ne, queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
-        out(ij + k * o.nh * o.nh, ke) = o.FilterX([&](std::size_t n) { return q(n, ke); }, ij % o.nh, ij / o.nh, k);
+        const Real* qe = &q(0, ke);
+        out(ij + k * o.nh * o.nh, ke) = o.FilterX([&](std::size_t n) { return qe[n]; }, ij % o.nh, ij / o.nh, k);
     });
     operation_detail::ForEachNode(op, ne, queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
-        work(ij + k * o.nh * o.nh, ke) = o.FilterY([&](std::size_t n) { return outc(n, ke); }, ij % o.nh, ij / o.nh, k);
+        const Real* qe = &outc(0, ke);
+        work(ij + k * o.nh * o.nh, ke) = o.FilterY([&](std::size_t n) { return qe[n]; }, ij % o.nh, ij / o.nh, k);
     });
     operation_detail::ForEachNode(op, ne, queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
-        out(ij + k * o.nh * o.nh, ke) = o.FilterZ([&](std::size_t n) { return workc(n, ke); }, ij % o.nh, ij / o.nh, k);
+        const Real* qe = &workc(0, ke);
+        out(ij + k * o.nh * o.nh, ke) = o.FilterZ([&](std::size_t n) { return qe[n]; }, ij % o.nh, ij / o.nh, k);
     });
 }
 
@@ -471,7 +477,8 @@ void ApplyModalFilter(const ModalFilter3DGeneralOp<MemSpace>& op, utility::Devic
 {
     operation_detail::CheckFilterArgs(op.Np(), q, out, work, false);
     operation_detail::ForEachNode(op, q.extent(1), queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
-        out(ij + k * o.nh * o.nh, ke) = o.Filter([&](std::size_t n) { return q(n, ke); }, ij % o.nh, ij / o.nh, k);
+        const Real* qe = &q(0, ke);
+        out(ij + k * o.nh * o.nh, ke) = o.Filter([&](std::size_t n) { return qe[n]; }, ij % o.nh, ij / o.nh, k);
     });
 }
 

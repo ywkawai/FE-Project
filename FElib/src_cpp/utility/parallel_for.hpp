@@ -23,7 +23,14 @@
  * Rules for the lambda:
  *   - Capture by value ([=]). Views must be DeviceSpace views (or raw device
  *     pointers): the launcher runs on the device when built with OpenACC.
- *   - Iterations must be independent (no reductions yet).
+ *   - Iterations must be independent (no reductions yet). On the host the
+ *     innermost loop is an `omp simd` loop, which relies on this too.
+ *
+ * Host (OpenMP or serial): each thread works on its own copy of the lambda,
+ * so that the compiler sees the captured views as local values; reading them
+ * through the shared lambda object, it cannot rule out that the stores of the
+ * loop body change them and reloads them in every iteration, which keeps the
+ * innermost loop from being vectorized.
  *
  * Every launch is enqueued on queue q (default kQueueDefault = 1; async).
  * Call Fence(q) before reading the results on the host.
@@ -58,10 +65,16 @@ void ParallelFor(std::size_t n0, F f, Queue q = kQueueDefault)
 #else
     (void)q;
 #ifdef _OPENMP
-#pragma omp parallel for if (n0 >= kHostParallelMinPoints)
+#pragma omp parallel if (n0 >= kHostParallelMinPoints)
 #endif
-    for (std::size_t i0 = 0; i0 < n0; ++i0) {
-        f(i0);
+    {
+        const F fl = f;
+#ifdef _OPENMP
+#pragma omp for simd
+#endif
+        for (std::size_t i0 = 0; i0 < n0; ++i0) {
+            fl(i0);
+        }
     }
 #endif
 }
@@ -82,11 +95,20 @@ void ParallelFor(std::size_t n0, std::size_t n1, F f, Queue q = kQueueDefault)
     // The innermost loop is left out of the OpenMP work sharing so that each
     // thread runs contiguous, vectorizable runs.
 #ifdef _OPENMP
-#pragma omp parallel for if (n0 * n1 >= kHostParallelMinPoints)
+#pragma omp parallel if (n0 * n1 >= kHostParallelMinPoints)
 #endif
-    for (std::size_t i1 = 0; i1 < n1; ++i1) {
-        for (std::size_t i0 = 0; i0 < n0; ++i0) {
-            f(i0, i1);
+    {
+        const F fl = f;
+#ifdef _OPENMP
+#pragma omp for
+#endif
+        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                fl(i0, i1);
+            }
         }
     }
 #endif
@@ -108,12 +130,21 @@ void ParallelFor(std::size_t n0, std::size_t n1, std::size_t n2, F f, Queue q = 
 #else
     (void)q;
 #ifdef _OPENMP
-#pragma omp parallel for collapse(2) if (n0 * n1 * n2 >= kHostParallelMinPoints)
+#pragma omp parallel if (n0 * n1 * n2 >= kHostParallelMinPoints)
 #endif
-    for (std::size_t i2 = 0; i2 < n2; ++i2) {
-        for (std::size_t i1 = 0; i1 < n1; ++i1) {
-            for (std::size_t i0 = 0; i0 < n0; ++i0) {
-                f(i0, i1, i2);
+    {
+        const F fl = f;
+#ifdef _OPENMP
+#pragma omp for collapse(2)
+#endif
+        for (std::size_t i2 = 0; i2 < n2; ++i2) {
+            for (std::size_t i1 = 0; i1 < n1; ++i1) {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                    fl(i0, i1, i2);
+                }
             }
         }
     }
