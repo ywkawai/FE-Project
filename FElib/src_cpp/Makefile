@@ -14,7 +14,7 @@ include $(TOPDIR)/Mkinclude
 LIBNAME = libScaleFECoreCpp$(POSTFIX).a
 
 VPATH = \
-	common:element:mesh:data:
+	common:element:mesh:data:fluid_dyn_solver:
 
 OBJS_NAME_COMMON = \
 	scale_sparsemat.o   \
@@ -50,7 +50,8 @@ OBJS_NAME_MESH = \
 	scale_mesh_linedom1d.o \
 	scale_mesh_rectdom2d.o \
 	scale_mesh_cubedom3d.o \
-	scale_mesh_bndinfo.o
+	scale_mesh_bndinfo.o \
+	scale_meshutil_vcoord.o
 
 OBJS_NAME_DATA = \
 	scale_localmeshfield_base.o \
@@ -60,11 +61,15 @@ OBJS_NAME_DATA = \
 	scale_meshfieldcomm_rectdom2d.o \
 	scale_meshfieldcomm_cubedom3d.o
 
+OBJS_NAME_FLUID_DYN_SOLVER = \
+	scale_atm_dyn_dgm_nonhydro3d_common.o
+
 OBJS_NAME = \
 	$(OBJS_NAME_COMMON) \
 	$(OBJS_NAME_ELEMENT) \
 	$(OBJS_NAME_MESH) \
-	$(OBJS_NAME_DATA)
+	$(OBJS_NAME_DATA) \
+	$(OBJS_NAME_FLUID_DYN_SOLVER)
 
 # Tests of the C++ library: FElib/test_cpp/{unit,cbind,bench}/<group>/<name>
 CPP_TESTROOT = $(SCALEFELIBDIR)/test_cpp

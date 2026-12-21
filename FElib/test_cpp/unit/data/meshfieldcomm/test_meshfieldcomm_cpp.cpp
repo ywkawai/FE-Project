@@ -25,12 +25,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
 
-#include "cpp_test_harness.hpp"
+#include "cpp_test_harness_mpi.hpp"
 #include "data/scale_meshfield_base.hpp"
 #include "data/scale_meshfieldcomm_1d.hpp"
 #include "data/scale_meshfieldcomm_cubedom3d.hpp"
@@ -414,28 +413,10 @@ void TestErrors()
 
 int main(int argc, char** argv)
 {
-    MPI_Init(&argc, &argv);
-    int rank = 0, size = 1;
-    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-    MPI_Comm_size(MPI_COMM_WORLD, &size);
-    // Only rank 0 reports the passed checks; every rank reports its failures.
-    std::ofstream devnull;
-    std::streambuf* cout_buf = std::cout.rdbuf();
-    if (rank != 0) {
-        devnull.open("/dev/null");
-        std::cout.rdbuf(devnull.rdbuf());
-    }
-    const std::string name = "test_meshfieldcomm_cpp (" + std::to_string(size) + " processes)";
-    const int ret = RunTestMain(name, [&] {
+    return RunMPITestMain("test_meshfieldcomm_cpp", argc, argv, [] {
         Test1D();
         Test2D();
         Test3D();
         TestErrors();
-        int total = 0;
-        MPI_Allreduce(&g_failures, &total, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
-        g_failures = total;
     });
-    std::cout.rdbuf(cout_buf);
-    MPI_Finalize();
-    return ret;
 }
