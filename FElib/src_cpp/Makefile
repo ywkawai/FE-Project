@@ -48,6 +48,11 @@ CPP_TEST_BUILD_TARGETS = $(patsubst $(SCALEFELIBDIR)/test/%, test_build/%, $(CPP
 # SCALE library built, so `make test` does not run them.
 CBIND_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(SCALEFELIBDIR)/test/*/*_cbind/Makefile)))
 
+# Performance comparisons with the Fortran version (FElib/test/*/*_bench), built by
+# `make bench_build` and run by hand (`make -C <dir> run`, on a GPU node for an
+# OpenACC build). Like the C binding tests, they need FElib (Fortran) built.
+BENCH_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(SCALEFELIBDIR)/test/*/*_bench/Makefile)))
+
 #------------------------------------------
 OBJS = $(patsubst %, $(BUILD_DIR)/%, $(OBJS_NAME))
 DEPS = $(OBJS:.o=.d)
@@ -110,8 +115,13 @@ test_cbind:
 	if [ -n "$$failed" ]; then echo "C binding tests FAILED:$$failed"; exit 1; \
 	else echo "All C binding tests passed ($(words $(CBIND_TEST_DIRS)) tests)."; fi
 
+bench_build:
+	$(MAKE) build
+	$(MAKE) install
+	@for d in $(BENCH_DIRS); do $(MAKE) -C $$d build || exit 1; done
+
 test_clean:
-	@for d in $(CPP_TEST_DIRS) $(CBIND_TEST_DIRS); do $(MAKE) -C $$d distclean; done
+	@for d in $(CPP_TEST_DIRS) $(CBIND_TEST_DIRS) $(BENCH_DIRS); do $(MAKE) -C $$d distclean; done
 
 clean:
 	rm -rf $(BUILD_DIR)
@@ -129,6 +139,6 @@ allclean: distclean
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -o $@ -c $<
 
-.PHONY : all build install test test_build $(CPP_TEST_BUILD_TARGETS) test_cbind test_clean clean distclean allclean
+.PHONY : all build install test test_build $(CPP_TEST_BUILD_TARGETS) test_cbind bench_build test_clean clean distclean allclean
 
 -include $(DEPS)
