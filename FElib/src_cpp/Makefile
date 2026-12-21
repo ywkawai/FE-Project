@@ -40,6 +40,8 @@ OBJS_NAME = \
 
 # Unit tests of the C++ library (FElib/test/*/*_cpp), run by `make test`
 CPP_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(SCALEFELIBDIR)/test/*/*_cpp/Makefile)))
+# One target per test directory (test_build/<dir under FElib/test>), so that `make -jN` builds them in parallel
+CPP_TEST_BUILD_TARGETS = $(patsubst $(SCALEFELIBDIR)/test/%, test_build/%, $(CPP_TEST_DIRS))
 
 # Tests of the C binding to the SCALE library (FElib/test/*/*_cbind), run by
 # `make test_cbind`. They also need FElib (Fortran, libScaleFECore) and the
@@ -60,7 +62,8 @@ build:
 	$(MAKE) $(LIBNAME)
 	@echo "Complete making $(LIBNAME)."
 
-install:
+# Depends on build so that `make -jN build install` does not install before the library is built.
+install: build
 	mkdir -p $(LIBDIR)
 	install $(LIBNAME) $(LIBDIR)
 
@@ -72,10 +75,14 @@ $(BUILD_DIR):
 	mkdir -p $@
 
 # Build and install the library, then build and run every C++ unit test.
+# With `make -jN test`, the library and the tests are compiled in parallel
+# (N jobs at most); the tests are then run one at a time. A test that fails to
+# build is built again in the run loop, which reports it with the failures.
 # Keeps going after a failing test and reports all failures at the end.
 test:
 	$(MAKE) build
 	$(MAKE) install
+	-$(MAKE) test_build
 	@failed=""; \
 	for d in $(CPP_TEST_DIRS); do \
 	  echo; echo "### $$(basename $$d)"; \
@@ -84,6 +91,12 @@ test:
 	echo; \
 	if [ -n "$$failed" ]; then echo "C++ unit tests FAILED:$$failed"; exit 1; \
 	else echo "All C++ unit tests passed ($(words $(CPP_TEST_DIRS)) tests)."; fi
+
+# Build every C++ unit test (the library must be installed); parallel with -jN.
+test_build: $(CPP_TEST_BUILD_TARGETS)
+
+$(CPP_TEST_BUILD_TARGETS): test_build/%:
+	$(MAKE) -C $(SCALEFELIBDIR)/test/$* build
 
 test_cbind:
 	$(MAKE) build
@@ -116,6 +129,6 @@ allclean: distclean
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -o $@ -c $<
 
-.PHONY : all build install test test_cbind test_clean clean distclean allclean
+.PHONY : all build install test test_build $(CPP_TEST_BUILD_TARGETS) test_cbind test_clean clean distclean allclean
 
 -include $(DEPS)
