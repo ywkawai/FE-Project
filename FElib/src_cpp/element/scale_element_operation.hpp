@@ -102,7 +102,7 @@ struct TensorProd3DOp {
     {
         const std::size_t base = j * nh + k * nh * nh;
         Real s = 0;
-        for (std::size_t l = 0; l < nh; ++l) s += Dh(i, l) * q(base + l);
+        for (std::size_t l = 0; l < nh; ++l) s += Dh.data()[i + nh * l] * q(base + l);
         return s;
     }
     template <typename Q>
@@ -110,7 +110,7 @@ struct TensorProd3DOp {
     {
         const std::size_t base = i + k * nh * nh;
         Real s = 0;
-        for (std::size_t l = 0; l < nh; ++l) s += Dh(j, l) * q(base + l * nh);
+        for (std::size_t l = 0; l < nh; ++l) s += Dh.data()[j + nh * l] * q(base + l * nh);
         return s;
     }
     template <typename Q>
@@ -118,7 +118,7 @@ struct TensorProd3DOp {
     {
         const std::size_t base = i + j * nh;
         Real s = 0;
-        for (std::size_t l = 0; l < nv; ++l) s += Dv(k, l) * q(base + l * nh * nh);
+        for (std::size_t l = 0; l < nv; ++l) s += Dv.data()[k + nv * l] * q(base + l * nh * nh);
         return s;
     }
 
@@ -128,15 +128,17 @@ struct TensorProd3DOp {
     Real Lift(FQ&& fq, std::size_t i, std::size_t j, std::size_t k) const
     {
         const std::size_t nfph = nh * nv;
-        return LiftH(j, 0) * fq(i + k * nh) + LiftH(i, 1) * fq(nfph + j + k * nh) + LiftH(j, 1) * fq(2 * nfph + i + k * nh) +
-               LiftH(i, 0) * fq(3 * nfph + j + k * nh) + LiftVertical(fq, i, j, k);
+        const Real* lh = LiftH.data();  // (nh, 2), with the compile-time stride if nh is Fixed
+        return lh[j] * fq(i + k * nh) + lh[i + nh] * fq(nfph + j + k * nh) + lh[j + nh] * fq(2 * nfph + i + k * nh) +
+               lh[i] * fq(3 * nfph + j + k * nh) + LiftVertical(fq, i, j, k);
     }
     //! Lift with the bottom and top faces only (the lateral face values are ignored).
     template <typename FQ>
     Real LiftVertical(FQ&& fq, std::size_t i, std::size_t j, std::size_t k) const
     {
         const std::size_t is = 4 * nh * nv;
-        return LiftV(k, 0) * fq(is + i + j * nh) + LiftV(k, 1) * fq(is + nh * nh + i + j * nh);
+        const Real* lv = LiftV.data();  // (nv, 2)
+        return lv[k] * fq(is + i + j * nh) + lv[k + nv] * fq(is + nh * nh + i + j * nh);
     }
 
     //! The vertical filter removing the highest vertical mode (Fortran: VFilterPM1).
@@ -145,7 +147,7 @@ struct TensorProd3DOp {
     {
         const std::size_t base = i + j * nh;
         Real s = 0;
-        for (std::size_t l = 0; l < nv; ++l) s += VFilter(k, l) * q(base + l * nh * nh);
+        for (std::size_t l = 0; l < nv; ++l) s += VFilter.data()[k + nv * l] * q(base + l * nh * nh);
         return s;
     }
 
@@ -218,7 +220,7 @@ struct ModalFilter3DTensorProdOp {
     {
         const std::size_t base = j * nh + k * nh * nh;
         Real s = 0;
-        for (std::size_t l = 0; l < nh; ++l) s += Fh(i, l) * q(base + l);
+        for (std::size_t l = 0; l < nh; ++l) s += Fh.data()[i + nh * l] * q(base + l);
         return s;
     }
     template <typename Q>
@@ -226,7 +228,7 @@ struct ModalFilter3DTensorProdOp {
     {
         const std::size_t base = i + k * nh * nh;
         Real s = 0;
-        for (std::size_t l = 0; l < nh; ++l) s += Fh(j, l) * q(base + l * nh);
+        for (std::size_t l = 0; l < nh; ++l) s += Fh.data()[j + nh * l] * q(base + l * nh);
         return s;
     }
     template <typename Q>
@@ -234,7 +236,7 @@ struct ModalFilter3DTensorProdOp {
     {
         const std::size_t base = i + j * nh;
         Real s = 0;
-        for (std::size_t l = 0; l < nv; ++l) s += Fv(k, l) * q(base + l * nh * nh);
+        for (std::size_t l = 0; l < nv; ++l) s += Fv.data()[k + nv * l] * q(base + l * nh * nh);
         return s;
     }
 
@@ -269,6 +271,41 @@ struct ModalFilter3DGeneralOp {
 // ---------------------------------------------------------------------------
 
 namespace operation_detail {
+template <typename T>
+struct IsFixedExtent : std::false_type {};
+template <std::size_t N>
+struct IsFixedExtent<Fixed<N>> : std::true_type {};
+
+//! Runs f(ij, k, ke) over all nodes of Ne elements of operator o.
+//! Device (OpenACC) with compile-time extents: one flat loop over all Np * Ne nodes
+//! (the indices by divisions by compile-time constants), so that every thread works;
+//! gangs over (k, ke) keep only nh * nh lanes of each busy, too few for the light
+//! (memory-bound) kernels at low orders. Otherwise gangs over (k, ke) and vector over
+//! ij (on the host: threads over (k, ke), a vectorized loop over ij).
+template <typename O, typename F>
+void LaunchNodes(const O& o, std::size_t ne, utility::Queue queue, F f)
+{
+    using NH = std::decay_t<decltype(o.nh)>;
+    using NV = std::decay_t<decltype(o.nv)>;
+#ifdef _OPENACC
+    constexpr bool kFlat = IsFixedExtent<NH>::value && IsFixedExtent<NV>::value;
+#else
+    constexpr bool kFlat = false;
+#endif
+    if constexpr (kFlat) {
+        constexpr std::size_t nh2 = NH::value * NH::value, npe = nh2 * NV::value;
+        utility::ParallelFor(
+            npe * ne,
+            [=](std::size_t t) {
+                const std::size_t ke = t / npe, r = t - ke * npe, k = r / nh2;
+                f(r - k * nh2, k, ke);
+            },
+            queue);
+    } else {
+        utility::ParallelForGangVector(o.nh * o.nh, o.nv, ne, f, queue);
+    }
+}
+
 //! Op: an operator template instance with run-time extents (nh, nv) and WithFixedExtents<NH, NV>().
 template <typename Op, typename F, std::size_t... P>
 void DispatchFixed(const Op& op, F& f, std::index_sequence<P...>)
@@ -382,8 +419,7 @@ template <typename Op, typename Body>
 void ForEachNode(const Op& op, std::size_t ne, utility::Queue queue, Body body)
 {
     DispatchExtents(op, [&](const auto& o) {
-        utility::ParallelForGangVector(
-            o.nh * o.nh, o.nv, ne, [=](std::size_t ij, std::size_t k, std::size_t ke) { body(o, ij, k, ke); }, queue);
+        LaunchNodes(o, ne, queue, [=](std::size_t ij, std::size_t k, std::size_t ke) { body(o, ij, k, ke); });
     });
 }
 }  // namespace operation_detail
@@ -472,37 +508,32 @@ template <std::size_t NVar, typename O, typename FluxFn, typename TendFn>
 void FusedDivPerNode(const O& o, std::size_t ne, FluxFn flux, utility::DeviceView<const Real, 3> fq,
                      const DivMetric& mt, TendFn tend, utility::DeviceView<Real, 4> work, utility::Queue queue)
 {
-    utility::ParallelForGangVector(
-        o.nh * o.nh, o.nv, ne,
-        [=](std::size_t ij, std::size_t k, std::size_t ke) {
-            const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
-            Real f[3][NVar];
-            flux(o, nd, f);
-            for (std::size_t v = 0; v < NVar; ++v)
-                for (std::size_t d = 0; d < 3; ++d) work(nd.n, d, v, ke) = f[d][v];
-        },
-        queue);
+    LaunchNodes(o, ne, queue, [=](std::size_t ij, std::size_t k, std::size_t ke) {
+        const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
+        Real f[3][NVar];
+        flux(o, nd, f);
+        for (std::size_t v = 0; v < NVar; ++v)
+            for (std::size_t d = 0; d < 3; ++d) work(nd.n, d, v, ke) = f[d][v];
+    });
     const utility::DeviceView<const Real, 4> wc = work;
-    utility::ParallelForGangVector(
-        o.nh * o.nh, o.nv, ne,
-        [=](std::size_t ij, std::size_t k, std::size_t ke) {
-            const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
-            const std::size_t i = ij % o.nh, j = ij / o.nh;
-            const Real e11 = mt.e11(nd.n, ke), e22 = mt.e22(nd.n, ke), e33 = mt.e33(nd.n, ke);
-            const Real rg = 1.0 / mt.gsqrt(nd.n, ke);
-            Real div[NVar];
-            for (std::size_t v = 0; v < NVar; ++v) {
-                const Real *fx = &wc(0, 0, v, ke), *fy = &wc(0, 1, v, ke), *fz = &wc(0, 2, v, ke);
-                const Real* fqe = &fq(0, v, ke);
-                div[v] = (e11 * o.Dx([&](std::size_t m) { return fx[m]; }, i, j, k) +
-                          e22 * o.Dy([&](std::size_t m) { return fy[m]; }, i, j, k) +
-                          e33 * o.Dz([&](std::size_t m) { return fz[m]; }, i, j, k) +
-                          o.Lift([&](std::size_t fp) { return fqe[fp]; }, i, j, k)) *
-                         rg;
-            }
-            tend(o, nd, div);
-        },
-        queue);
+    // div at a node for variable v
+    const auto div_v = [=](const NodeIndex& nd, std::size_t v, std::size_t i, std::size_t j) {
+        const std::size_t k = nd.k, ke = nd.ke;
+        const Real *fx = &wc(0, 0, v, ke), *fy = &wc(0, 1, v, ke), *fz = &wc(0, 2, v, ke);
+        const Real* fqe = &fq(0, v, ke);
+        return (mt.e11(nd.n, ke) * o.Dx([&](std::size_t m) { return fx[m]; }, i, j, k) +
+                mt.e22(nd.n, ke) * o.Dy([&](std::size_t m) { return fy[m]; }, i, j, k) +
+                mt.e33(nd.n, ke) * o.Dz([&](std::size_t m) { return fz[m]; }, i, j, k) +
+                o.Lift([&](std::size_t fp) { return fqe[fp]; }, i, j, k)) /
+               mt.gsqrt(nd.n, ke);
+    };
+    LaunchNodes(o, ne, queue, [=](std::size_t ij, std::size_t k, std::size_t ke) {
+        const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
+        const std::size_t i = ij % o.nh, j = ij / o.nh;
+        Real div[NVar];
+        for (std::size_t v = 0; v < NVar; ++v) div[v] = div_v(nd, v, i, j);
+        tend(o, nd, div);
+    });
 }
 
 #ifndef _OPENACC

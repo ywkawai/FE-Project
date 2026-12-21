@@ -26,6 +26,11 @@
  *   - Iterations must be independent (no reductions yet). On the host the
  *     innermost loop is an `omp simd` loop, which relies on this too.
  *
+ * Device (OpenACC): the lambda is copied to device memory once per launch
+ * (copyin) and read from there. With firstprivate, nvc++ copied it into the
+ * shared memory of every gang (or the local memory of every thread for the flat
+ * mapping), which made the kernels with many captured views several times slower.
+ *
  * Host (OpenMP or serial): each thread works on its own copy of the lambda,
  * so that the compiler sees the captured views as local values; reading them
  * through the shared lambda object, it cannot rule out that the stores of the
@@ -40,6 +45,7 @@
 #pragma once
 
 #include <cstddef>
+#include <type_traits>
 
 #include "utility/device.hpp"
 
@@ -58,7 +64,7 @@ void ParallelFor(std::size_t n0, F f, Queue q = kQueueDefault)
 {
 #ifdef _OPENACC
     const int aq = ToAccQueue(q);
-#pragma acc parallel loop gang vector firstprivate(f) async(aq)
+#pragma acc parallel loop gang vector copyin(f) async(aq)
     for (std::size_t i0 = 0; i0 < n0; ++i0) {
         f(i0);
     }
@@ -84,7 +90,7 @@ void ParallelFor(std::size_t n0, std::size_t n1, F f, Queue q = kQueueDefault)
 {
 #ifdef _OPENACC
     const int aq = ToAccQueue(q);
-#pragma acc parallel loop gang vector collapse(2) firstprivate(f) async(aq)
+#pragma acc parallel loop gang vector collapse(2) copyin(f) async(aq)
     for (std::size_t i1 = 0; i1 < n1; ++i1) {
         for (std::size_t i0 = 0; i0 < n0; ++i0) {
             f(i0, i1);
@@ -119,7 +125,7 @@ void ParallelFor(std::size_t n0, std::size_t n1, std::size_t n2, F f, Queue q = 
 {
 #ifdef _OPENACC
     const int aq = ToAccQueue(q);
-#pragma acc parallel loop gang vector collapse(3) firstprivate(f) async(aq)
+#pragma acc parallel loop gang vector collapse(3) copyin(f) async(aq)
     for (std::size_t i2 = 0; i2 < n2; ++i2) {
         for (std::size_t i1 = 0; i1 < n1; ++i1) {
             for (std::size_t i0 = 0; i0 < n0; ++i0) {
@@ -160,7 +166,7 @@ void ParallelForGangVector(std::size_t n0, std::size_t n1, F f, Queue q = kQueue
 {
 #ifdef _OPENACC
     const int aq = ToAccQueue(q);
-#pragma acc parallel loop gang firstprivate(f) async(aq)
+#pragma acc parallel loop gang copyin(f) async(aq)
     for (std::size_t i1 = 0; i1 < n1; ++i1) {
 #pragma acc loop vector
         for (std::size_t i0 = 0; i0 < n0; ++i0) {
@@ -177,7 +183,7 @@ void ParallelForGangVector(std::size_t n0, std::size_t n1, std::size_t n2, F f, 
 {
 #ifdef _OPENACC
     const int aq = ToAccQueue(q);
-#pragma acc parallel loop gang collapse(2) firstprivate(f) async(aq)
+#pragma acc parallel loop gang collapse(2) copyin(f) async(aq)
     for (std::size_t i2 = 0; i2 < n2; ++i2) {
         for (std::size_t i1 = 0; i1 < n1; ++i1) {
 #pragma acc loop vector
@@ -188,6 +194,33 @@ void ParallelForGangVector(std::size_t n0, std::size_t n1, std::size_t n2, F f, 
     }
 #else
     ParallelFor(n0, n1, n2, f, q);
+#endif
+}
+
+//! Vector length for N0 lanes known at compile time: the smallest multiple of 32
+//! (a warp) not less than N0, at most 128 (the default of nvc++).
+template <std::size_t N0>
+inline constexpr int kVectorLength = N0 >= 128 ? 128 : static_cast<int>((N0 + 31) / 32 * 32);
+
+//! The same with a compile-time n0 (e.g. nh * nh of an element with compile-time
+//! extents): the vector length fits n0 instead of 128 lanes, of which only n0 would work.
+template <std::size_t N0, typename F>
+void ParallelForGangVector(std::integral_constant<std::size_t, N0>, std::size_t n1, std::size_t n2, F f,
+                           Queue q = kQueueDefault)
+{
+#ifdef _OPENACC
+    const int aq = ToAccQueue(q);
+#pragma acc parallel loop gang collapse(2) vector_length(kVectorLength<N0>) copyin(f) async(aq)
+    for (std::size_t i2 = 0; i2 < n2; ++i2) {
+        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+#pragma acc loop vector
+            for (std::size_t i0 = 0; i0 < N0; ++i0) {
+                f(i0, i1, i2);
+            }
+        }
+    }
+#else
+    ParallelFor(N0, n1, n2, f, q);
 #endif
 }
 
