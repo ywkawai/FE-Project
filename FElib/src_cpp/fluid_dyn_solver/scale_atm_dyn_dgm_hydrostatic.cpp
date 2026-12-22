@@ -1,0 +1,54 @@
+#include "scale_atm_dyn_dgm_hydrostatic.hpp"
+
+#include <cmath>
+#include <stdexcept>
+#include <string>
+
+#include "common/scale_const.hpp"
+#include "mesh/scale_localmesh_3d.hpp"
+#include "utility/device.hpp"
+#include "utility/parallel_for.hpp"
+
+namespace FElib {
+namespace fluid_dyn_solver {
+namespace hydrostatic {
+
+void CalcBasicStateConstBVFreq(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real bv_freq, Real pt0,
+                               Real pres_sfc)
+{
+    if (&DENS_hyd.Mesh() != &PRES_hyd.Mesh() || DENS_hyd.DataType() != data::LocalMeshFieldType::kNodesVal ||
+        PRES_hyd.DataType() != data::LocalMeshFieldType::kNodesVal) {
+        throw std::invalid_argument(
+            "hydrostatic::CalcBasicStateConstBVFreq: the fields must be kNodesVal fields on one local mesh");
+    }
+    const auto m = DENS_hyd.Mesh().DeviceData();
+    const std::size_t np = static_cast<std::size_t>(DENS_hyd.Mesh().RefElem3D().Np());
+    const auto c = common::Const();
+    const Real grav = c.GRAV, rdry = c.Rdry, cpdry = c.CPdry, pre00 = c.PRE00;
+    const Real rovcp = rdry / cpdry, cpovr = cpdry / rdry;
+    const Real exner_sfc = std::pow(pres_sfc / pre00, rovcp);
+    const Real n2 = bv_freq * bv_freq;
+    const auto dens = DENS_hyd.DeviceData().val;
+    const auto pres = PRES_hyd.DeviceData().val;
+    utility::ParallelFor(np, m.Ne, [=](std::size_t p, std::size_t ke) {
+        const Real pt = pt0 * std::exp(n2 / grav * m.pos_en(p, ke, 2));
+        const Real exner = exner_sfc + grav * grav / (cpdry * n2) * (1.0 / pt - 1.0 / pt0);
+        pres(p, ke) = pre00 * std::pow(exner, cpovr);
+        dens(p, ke) = pres(p, ke) / (rdry * exner * pt);
+    });
+    utility::Fence();
+}
+
+void CalcBasicStateConstBVFreq(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real bv_freq, Real pt0, Real pres_sfc)
+{
+    if (&DENS_hyd.Mesh() != &PRES_hyd.Mesh()) {
+        throw std::invalid_argument("hydrostatic::CalcBasicStateConstBVFreq: the fields are on different meshes");
+    }
+    for (int n = 0; n < DENS_hyd.LocalMeshNum(); ++n) {
+        CalcBasicStateConstBVFreq(DENS_hyd.Local(n), PRES_hyd.Local(n), bv_freq, pt0, pres_sfc);
+    }
+}
+
+}  // namespace hydrostatic
+}  // namespace fluid_dyn_solver
+}  // namespace FElib
