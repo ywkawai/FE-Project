@@ -199,7 +199,7 @@ allclean: distclean
 $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_common.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -o $@ -c $<
+	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -MT $@ -o $@ -c $<
 
 .PHONY : all build install test test_build $(CPP_TEST_BUILD_TARGETS) test_cbind test_compare bench_build test_clean clean distclean allclean
 
