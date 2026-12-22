@@ -49,6 +49,10 @@ CXX  = mpicxx
 CXXFLAGS_FAST  = -O3 -m64 -std=c++17
 CXXFLAGS_DEBUG = -O0 -m64 -std=c++17 -g -Wall -Wextra
 
+# For the C++ files that use the vector math functions (FElib/src_cpp/utility/simd_math.hpp):
+# no errno from them, as in gfortran, so that GCC can vectorize the loops that call them
+CXXFLAGS_NOMATHERRNO = -fno-math-errno
+
 # For linking a C++ main program with the Fortran driver ($(LD)): the C++
 # runtime, and no Fortran main (gfortran needs no option for this)
 CXX_RUNTIME_LIBS = -lstdc++

@@ -195,6 +195,9 @@ allclean: distclean
 .SUFFIXES:
 .SUFFIXES: .o .cpp .d
 
+# The files that include utility/simd_math.hpp (CXXFLAGS_NOMATHERRNO: set in Makedef for GCC)
+$(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_common.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -o $@ -c $<
 
