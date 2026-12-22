@@ -31,6 +31,10 @@
  * shared memory of every gang (or the local memory of every thread for the flat
  * mapping), which made the kernels with many captured views several times slower.
  *
+ * Host (OpenMP): every launch opens a parallel region, however small the index
+ * space, as the Fortran OpenMP loops do (with a lower bound, the meshes of
+ * ~10^4 nodes per process ran on one thread).
+ *
  * Host (OpenMP or serial): each thread works on its own copy of the lambda,
  * so that the compiler sees the captured views as local values; reading them
  * through the shared lambda object, it cannot rule out that the stores of the
@@ -52,9 +56,6 @@
 namespace FElib {
 namespace utility {
 
-//! Below this many points, host (OpenMP) launches run serially.
-inline constexpr std::size_t kHostParallelMinPoints = 10000;
-
 // ---------------------------------------------------------------------------
 // Flat mapping
 // ---------------------------------------------------------------------------
@@ -71,7 +72,7 @@ void ParallelFor(std::size_t n0, F f, Queue q = kQueueDefault)
 #else
     (void)q;
 #ifdef _OPENMP
-#pragma omp parallel if (n0 >= kHostParallelMinPoints)
+#pragma omp parallel
 #endif
     {
         const F fl = f;
@@ -101,7 +102,7 @@ void ParallelFor(std::size_t n0, std::size_t n1, F f, Queue q = kQueueDefault)
     // The innermost loop is left out of the OpenMP work sharing so that each
     // thread runs contiguous, vectorizable runs.
 #ifdef _OPENMP
-#pragma omp parallel if (n0 * n1 >= kHostParallelMinPoints)
+#pragma omp parallel
 #endif
     {
         const F fl = f;
@@ -136,7 +137,7 @@ void ParallelFor(std::size_t n0, std::size_t n1, std::size_t n2, F f, Queue q = 
 #else
     (void)q;
 #ifdef _OPENMP
-#pragma omp parallel if (n0 * n1 * n2 >= kHostParallelMinPoints)
+#pragma omp parallel
 #endif
     {
         const F fl = f;

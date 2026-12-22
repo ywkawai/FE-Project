@@ -610,7 +610,7 @@ void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::De
 {
     const std::size_t np = o.Np();
 #ifdef _OPENMP
-#pragma omp parallel if (np * ne >= utility::kHostParallelMinPoints)
+#pragma omp parallel
 #endif
     {
         const FluxFn fl = flux;  // per-thread copies (no reloads through a shared functor)
@@ -773,7 +773,7 @@ void ModalFilterTensorProdHost(const O& o, utility::DeviceView<const Real, 2> q,
 {
     const std::size_t ne = q.extent(1), np = o.Np();
 #ifdef _OPENMP
-#pragma omp parallel if (np * ne >= utility::kHostParallelMinPoints)
+#pragma omp parallel
 #endif
     {
         std::vector<Real> buf(2 * np);
