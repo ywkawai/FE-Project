@@ -537,6 +537,15 @@ void FusedDivPerNode(const O& o, std::size_t ne, FluxFn flux, utility::DeviceVie
 }
 
 #ifndef _OPENACC
+//! A work buffer of the calling thread (host), at least n reals, kept between calls:
+//! allocating it in every call cost up to 5 % of the tendency on the CPU (S4f).
+inline Real* HostThreadBuffer(std::size_t n)
+{
+    static thread_local std::vector<Real> buf;
+    if (buf.size() < n) buf.resize(n);
+    return buf.data();
+}
+
 //! out = (E11 Dx fx + E22 Dy fy + E33 Dz fz + Lift fq) / g for one element and one
 //! variable (host, tensor-product), by 1D passes with i (or ij) innermost, as the
 //! Fortran CPU kernels. The __restrict parameters let the compiler keep the
@@ -615,8 +624,7 @@ void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::De
     {
         const FluxFn fl = flux;  // per-thread copies (no reloads through a shared functor)
         const TendFn tl = tend;
-        std::vector<Real> buf(4 * NVar * np);
-        Real* const fb = buf.data();            // fb[(v * 3 + d) * np + n]
+        Real* const fb = HostThreadBuffer(4 * NVar * np);  // fb[(v * 3 + d) * np + n]
         Real* const db = fb + 3 * NVar * np;  // db[v * np + n]
 #ifdef _OPENMP
 #pragma omp for
@@ -776,8 +784,7 @@ void ModalFilterTensorProdHost(const O& o, utility::DeviceView<const Real, 2> q,
 #pragma omp parallel
 #endif
     {
-        std::vector<Real> buf(2 * np);
-        Real* const t1 = buf.data();
+        Real* const t1 = HostThreadBuffer(2 * np);
         Real* const t2 = t1 + np;
 #ifdef _OPENMP
 #pragma omp for
