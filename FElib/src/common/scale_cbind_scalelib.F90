@@ -4,8 +4,9 @@
 !! @par Description
 !!      bind(C) entry points through which the C++ version of FElib
 !!      (FElib/src_cpp, common/scale_cbind_scalelib.hpp) sets up and uses
-!!      the SCALE library: process/IO/log/constant setup, finalization, and
-!!      the values of scale_const.
+!!      the SCALE library: process/IO/log/profiler/constant setup,
+!!      finalization, the values of scale_const, the log (LOG_INFO etc.),
+!!      the profiler (PROF_rapstart etc.) and PRC_abort.
 !!
 !! @author Yuta Kawai, Team SCALE
 !<
@@ -49,13 +50,28 @@ module scale_cbind_scalelib
   public :: FElib_cbind_SCALE_setup
   public :: FElib_cbind_SCALE_finalize
   public :: FElib_cbind_CONST_get
+  public :: FElib_cbind_LOG_write
+  public :: FElib_cbind_PROF_rapstart
+  public :: FElib_cbind_PROF_rapend
+  public :: FElib_cbind_PROF_rapreport
+  public :: FElib_cbind_PROF_get_rap_level
+  public :: FElib_cbind_PRC_abort
+
+  !> Kinds of a log message (FElib_cbind_LOG_write). The values must match
+  !! FElib::common::LogKind (src_cpp/common/scale_cbind_scalelib.hpp).
+  integer(c_int), parameter :: LOGKIND_INFO     = 0
+  integer(c_int), parameter :: LOGKIND_WARN     = 1
+  integer(c_int), parameter :: LOGKIND_ERROR    = 2
+  integer(c_int), parameter :: LOGKIND_PROGRESS = 3
 
 contains
 
   !> Set up the SCALE library for a C++ main program: MPI (PRC_MPIstart),
   !! the single-communicator process layout, the error handler, scale_io with
-  !! the configuration file, the log, and scale_const (CONST_setup).
-  !! This mirrors UNITTEST_init (scale_unittest_util.F90) with use_const=.true.
+  !! the configuration file, the log, the profiler (PROF_setup, which reads
+  !! PARAM_PROF) and scale_const (CONST_setup).
+  !! This mirrors UNITTEST_init (scale_unittest_util.F90) with use_const=.true.,
+  !! plus PROF_setup as in the model drivers (e.g. mod_dg_driver.F90).
   !!
   !! @param app_name   NUL-terminated application name
   !! @param conf_fname NUL-terminated configuration file name; an empty string
@@ -68,6 +84,7 @@ contains
   subroutine FElib_cbind_SCALE_setup( app_name, conf_fname, comm, myrank, nprocs, ismaster ) &
       bind(C, name="felib_cbind_scale_setup")
     use scale_const, only: CONST_setup
+    use scale_prof, only: PROF_setup
     implicit none
     character(kind=c_char), intent(in) :: app_name(*)
     character(kind=c_char), intent(in) :: conf_fname(*)
@@ -93,6 +110,7 @@ contains
     call IO_setup( trim(app_name_), trim(conf_fname_) )
     call IO_LOG_setup( myrank_, ismaster_ )
 
+    call PROF_setup
     call CONST_setup
 
     LOG_INFO("FElib_cbind_SCALE_setup",*) 'SCALE library is set up for the C++ main: ', trim(app_name_)
@@ -179,6 +197,150 @@ contains
     ok = 1_c_int
     return
   end subroutine FElib_cbind_CONST_get
+
+  !> Write a message to the log of the SCALE library with the LOG_* macros
+  !! (scale_log.h): INFO and PROGRESS go to the log file (if this process
+  !! writes one), WARN and ERROR to IO_FID_DIAG (standard output, or the log
+  !! file with IO_WARN_ERROR_TO_LOG).
+  !! @param kind     LOGKIND_INFO, LOGKIND_WARN, LOGKIND_ERROR or LOGKIND_PROGRESS
+  !! @param where    NUL-terminated name of the caller (unused for PROGRESS)
+  !! @param msg      message (not NUL-terminated)
+  !! @param msg_len  length of msg
+  subroutine FElib_cbind_LOG_write( kind, where, msg, msg_len ) &
+      bind(C, name="felib_cbind_log_write")
+    implicit none
+    integer(c_int), value, intent(in) :: kind
+    character(kind=c_char), intent(in) :: where(*)
+    integer(c_int), value, intent(in) :: msg_len
+    character(kind=c_char), intent(in) :: msg(msg_len)
+
+    character(len=H_MID) :: where_
+    character(len=:), allocatable :: msg_
+    integer :: i
+    !--------------------------------------------------
+
+    call cstr_to_fstr( where, where_ )
+    allocate( character(len=max(msg_len,0)) :: msg_ )
+    do i = 1, msg_len
+      msg_(i:i) = msg(i)
+    end do
+
+    select case( kind )
+    case( LOGKIND_WARN )
+      LOG_WARN(trim(where_),'(1x,A)') msg_
+    case( LOGKIND_ERROR )
+      LOG_ERROR(trim(where_),'(1x,A)') msg_
+    case( LOGKIND_PROGRESS )
+      LOG_PROGRESS('(1x,A)') msg_
+    case default
+      LOG_INFO(trim(where_),'(1x,A)') msg_
+    end select
+    return
+  end subroutine FElib_cbind_LOG_write
+
+  !> Start the time measurement of an item (PROF_rapstart).
+  !! The C++ side calls this only if level <= PROF_rap_level
+  !! (FElib_cbind_PROF_get_rap_level), so an item that is not measured costs
+  !! no call. The name is truncated to H_SHORT characters, as in the Fortran callers.
+  !! @param name      name of the item (not NUL-terminated)
+  !! @param name_len  length of name
+  !! @param level     level of the item
+  subroutine FElib_cbind_PROF_rapstart( name, name_len, level ) &
+      bind(C, name="felib_cbind_prof_rapstart")
+    use scale_prof, only: PROF_rapstart
+    implicit none
+    integer(c_int), value, intent(in) :: name_len
+    character(kind=c_char), intent(in) :: name(name_len)
+    integer(c_int), value, intent(in) :: level
+    character(len=H_SHORT) :: name_
+    integer :: n, i
+    !--------------------------------------------------
+    n = min( int(name_len), H_SHORT )
+    do i = 1, n
+      name_(i:i) = name(i)
+    end do
+    call PROF_rapstart( name_(1:n), int(level) )
+    return
+  end subroutine FElib_cbind_PROF_rapstart
+
+  !> End the time measurement of an item (PROF_rapend). See FElib_cbind_PROF_rapstart.
+  subroutine FElib_cbind_PROF_rapend( name, name_len, level ) &
+      bind(C, name="felib_cbind_prof_rapend")
+    use scale_prof, only: PROF_rapend
+    implicit none
+    integer(c_int), value, intent(in) :: name_len
+    character(kind=c_char), intent(in) :: name(name_len)
+    integer(c_int), value, intent(in) :: level
+    character(len=H_SHORT) :: name_
+    integer :: n, i
+    !--------------------------------------------------
+    n = min( int(name_len), H_SHORT )
+    do i = 1, n
+      name_(i:i) = name(i)
+    end do
+    call PROF_rapend( name_(1:n), int(level) )
+    return
+  end subroutine FElib_cbind_PROF_rapend
+
+  !> Write the report of the time measurement to the log (PROF_rapreport).
+  !! Every process of the communicator must call it (it gathers the times).
+  subroutine FElib_cbind_PROF_rapreport() &
+      bind(C, name="felib_cbind_prof_rapreport")
+    use scale_prof, only: PROF_rapreport
+    implicit none
+    !--------------------------------------------------
+    call PROF_rapreport
+    return
+  end subroutine FElib_cbind_PROF_rapreport
+
+  !> Get PROF_rap_level (items of a higher level are not measured), so that
+  !! the C++ side can skip PROF_rapstart/PROF_rapend (and the device fence)
+  !! of such items without calling Fortran.
+  !! scale_prof does not make PROF_rap_level public, and scalelib is not
+  !! changed for the C++ version, so PARAM_PROF is read again here with the
+  !! same members and defaults as PROF_setup (scale_prof.F90). If it cannot be
+  !! read (e.g. a member is added to PARAM_PROF in a later SCALE), level is
+  !! set to huge(level): the C++ side then calls Fortran for every item, which
+  !! is always correct. PROF_setup must have been called (ScaleSetup does).
+  !! @param level [out] PROF_rap_level, or huge(level) if unknown
+  subroutine FElib_cbind_PROF_get_rap_level( level ) &
+      bind(C, name="felib_cbind_prof_get_rap_level")
+    implicit none
+    integer(c_int), intent(out) :: level
+
+    integer :: PROF_rap_level
+    logical :: PROF_mpi_barrier
+    logical :: PROF_count_bytes
+    namelist / PARAM_PROF / &
+         PROF_rap_level, &
+         PROF_mpi_barrier, &
+         PROF_count_bytes
+    integer :: ierr
+    !--------------------------------------------------
+
+    PROF_rap_level   = 2       ! the defaults of scale_prof.F90
+    PROF_mpi_barrier = .false.
+    PROF_count_bytes = .false.
+
+    rewind(IO_FID_CONF)
+    read(IO_FID_CONF,nml=PARAM_PROF,iostat=ierr)
+    if ( ierr > 0 ) then
+      LOG_WARN("FElib_cbind_PROF_get_rap_level",*) 'PARAM_PROF cannot be read here; every PROF item is passed to PROF_rapstart'
+      level = huge(level)
+    else
+      level = int( PROF_rap_level, c_int )  ! ierr < 0: no PARAM_PROF, the default
+    end if
+    return
+  end subroutine FElib_cbind_PROF_get_rap_level
+
+  !> Abort all the processes (PRC_abort).
+  subroutine FElib_cbind_PRC_abort() &
+      bind(C, name="felib_cbind_prc_abort")
+    implicit none
+    !--------------------------------------------------
+    call PRC_abort
+    return
+  end subroutine FElib_cbind_PRC_abort
 
 !- private ------------------------------------------------
 
