@@ -1,0 +1,87 @@
+################################################################################
+#
+# Makefile for the comparison of the history files written by the C++ layer
+# (FElib/src_cpp/file/scale_file_history_meshfield) with those of FElib Fortran
+# (C++ main program compare_file_history.cpp, Fortran bind(C) wrappers
+# compare_file_history_f.F90). The files are read with netCDF-C
+# ($(SCALE_NETCDF_INCLUDE), $(SCALE_NETCDF_LIBS)).
+#
+# Like the C binding tests (FElib/test_cpp/cbind), it needs FElib (Fortran,
+# libScaleFECore; its modules in $(MODDIR)) and the SCALE library besides the
+# C++ library. It is run by `make -C FElib/src_cpp test_compare`, not by
+# `make test`.
+#
+################################################################################
+
+TOPDIR           = $(abspath ../../../..)
+SCALEFELIBDIR    := $(TOPDIR)/FElib
+SYSDEP_DIR       := $(TOPDIR)/sysdep
+
+BINNAME = compare_file_history
+FOBJ    = compare_file_history_f
+
+BUILD_DIR = "undefined"
+include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
+include $(TOPDIR)/Mkinclude
+
+LIBCPP = $(LIBDIR)/libScaleFECoreCpp$(POSTFIX).a
+LIBFE  = $(LIBDIR)/libScaleFECore$(POSTFIX).a
+
+LINK_LIBS = $(LIBCPP) $(LIBFE) $(CONTRIB_LIBS) $(SCALE_NETCDF_LIBS) $(SCALE_MATHLIB_LIBS) $(CXX_RUNTIME_LIBS)
+
+all: build
+
+build: $(BINNAME)
+	@echo "Complete making $(BINNAME)."
+
+$(BINNAME): $(BUILD_DIR)/$(BINNAME).o $(BUILD_DIR)/$(FOBJ).o $(LIBCPP) $(LIBFE)
+	$(LD) $(LDFLAGS) $(LDFLAGS_CXXMAIN) -o $@ $(BUILD_DIR)/$(BINNAME).o $(BUILD_DIR)/$(FOBJ).o $(LINK_LIBS)
+
+$(BUILD_DIR)/$(BINNAME).o: $(BINNAME).cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -I$(SCALEFELIBDIR)/test_cpp $(SCALE_NETCDF_INCLUDE) -MMD -MP -MT $@ -o $@ -c $<
+
+$(BUILD_DIR)/$(FOBJ).o: $(FOBJ).F90 $(LIBFE) | $(BUILD_DIR)
+	$(FC) $(FFLAGS) -I$(BUILD_DIR) -I$(MODDIR) -I$(SCALEFELIBDIR)/include $(MODDIROPT) $(BUILD_DIR) -o $@ -c $<
+
+$(BUILD_DIR):
+	mkdir -p $@
+
+$(LIBCPP):
+	@echo "$(LIBCPP) not found -- build and install it first:"
+	@echo "  make -C $(SCALEFELIBDIR)/src_cpp build install"
+	@exit 1
+
+$(LIBFE):
+	@echo "$(LIBFE) not found -- build FElib (Fortran) first:"
+	@echo "  make -C $(SCALEFELIBDIR)/src"
+	@exit 1
+
+# The launcher is $(MPIEXEC) of sysdep/Makedef.* (written there with quotes for
+# the job scripts). Each version writes the files, then they are compared.
+# One process: the 1D history of FElib Fortran is for one process only (each
+# process has the whole NeG*Np buffer, File_common_meshfield_get_axis1D reads
+# pos_en beyond the local elements and the buffer of put1D is not initialized).
+MPIRUN = $(subst ",,$(MPIEXEC))
+NPROCS = 1
+
+run: $(BINNAME)
+	rm -f history_cpp.pe*.nc history_f.pe*.nc LOG_cpp* LOG_f*
+	$(MPIRUN) $(NPROCS) ./$(BINNAME) cpp test_cpp.conf
+	$(MPIRUN) $(NPROCS) ./$(BINNAME) f test_f.conf
+	$(MPIRUN) 1 ./$(BINNAME) cmp $(NPROCS)
+
+check: run
+
+clean:
+	rm -rf $(BUILD_DIR)
+	rm -f LOG* history_*.nc
+
+distclean: clean
+	rm -f $(BINNAME)
+
+.SUFFIXES:
+.SUFFIXES: .o .cpp .F90 .d
+
+.PHONY : all build run check clean distclean
+
+-include $(BUILD_DIR)/$(BINNAME).d

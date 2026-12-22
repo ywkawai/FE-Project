@@ -6,7 +6,8 @@
 !!      (FElib/src_cpp, common/scale_cbind_scalelib.hpp) sets up and uses
 !!      the SCALE library: process/IO/log/profiler/constant setup,
 !!      finalization, the values of scale_const, the log (LOG_INFO etc.),
-!!      the profiler (PROF_rapstart etc.) and PRC_abort.
+!!      the profiler (PROF_rapstart etc.), PRC_abort, and the calendar and the
+!!      time manager (CALENDAR_setup, TIME_manager_* of scale_time_manager).
 !!
 !! @author Yuta Kawai, Team SCALE
 !<
@@ -56,6 +57,29 @@ module scale_cbind_scalelib
   public :: FElib_cbind_PROF_rapreport
   public :: FElib_cbind_PROF_get_rap_level
   public :: FElib_cbind_PRC_abort
+  public :: FElib_cbind_CALENDAR_setup
+  public :: FElib_cbind_TIME_manager_init
+  public :: FElib_cbind_TIME_manager_final
+  public :: FElib_cbind_TIME_manager_checkstate
+  public :: FElib_cbind_TIME_manager_advance
+  public :: FElib_cbind_TIME_manager_report_timeintervals
+  public :: FElib_cbind_TIME_get_state
+  public :: FElib_cbind_cstr_to_fstr
+
+  !> State of the time manager passed to C++. The layout must match
+  !! FElib::common::TimeState (src_cpp/common/scale_cbind_scalelib.hpp).
+  type, public, bind(C) :: FElib_TimeState
+    real(c_double) :: dtsec        !< time step [s] (TIME_DTSEC)
+    real(c_double) :: nowsec       !< current time [s] since the start day (TIME_NOWSEC)
+    real(c_double) :: nowsubsec    !< sub-second part of the current date (TIME_NOWSUBSEC)
+    real(c_double) :: startsec     !< start time [s] (TIME_STARTSEC)
+    real(c_double) :: durationsec  !< duration [s] (TIME_DURATIONSEC)
+    integer(c_int) :: nowdate(6)   !< current date (TIME_NOWDATE)
+    integer(c_int) :: nowstep      !< current step, from 1 (TIME_NOWSTEP)
+    integer(c_int) :: nstep        !< number of steps (TIME_NSTEP)
+    integer(c_int) :: doresume     !< 1 if the initial state is to be set (TIME_DOresume)
+    integer(c_int) :: doend        !< 1 if the last step has been done (TIME_DOend)
+  end type FElib_TimeState
 
   !> Kinds of a log message (FElib_cbind_LOG_write). The values must match
   !! FElib::common::LogKind (src_cpp/common/scale_cbind_scalelib.hpp).
@@ -98,8 +122,8 @@ contains
     character(len=H_LONG) :: app_name_, conf_fname_
     !--------------------------------------------------
 
-    call cstr_to_fstr( app_name, app_name_ )
-    call cstr_to_fstr( conf_fname, conf_fname_ )
+    call FElib_cbind_cstr_to_fstr( app_name, app_name_ )
+    call FElib_cbind_cstr_to_fstr( conf_fname, conf_fname_ )
     if ( len_trim(conf_fname_) == 0 ) conf_fname_ = '/dev/null'
 
     call PRC_MPIstart( comm_ )
@@ -219,7 +243,7 @@ contains
     integer :: i
     !--------------------------------------------------
 
-    call cstr_to_fstr( where, where_ )
+    call FElib_cbind_cstr_to_fstr( where, where_ )
     allocate( character(len=max(msg_len,0)) :: msg_ )
     do i = 1, msg_len
       msg_(i:i) = msg(i)
@@ -342,11 +366,97 @@ contains
     return
   end subroutine FElib_cbind_PRC_abort
 
-!- private ------------------------------------------------
+!- calendar and time manager --------------------------------
+
+  !> CALENDAR_setup (reads PARAM_CALENDAR).
+  subroutine FElib_cbind_CALENDAR_setup() &
+      bind(C, name="felib_cbind_calendar_setup")
+    use scale_calendar, only: CALENDAR_setup
+    implicit none
+    !--------------------------------------------------
+    call CALENDAR_setup
+    return
+  end subroutine FElib_cbind_CALENDAR_setup
+
+  !> TIME_manager_Init (reads PARAM_TIME). CALENDAR_setup must have been called.
+  subroutine FElib_cbind_TIME_manager_init() &
+      bind(C, name="felib_cbind_time_manager_init")
+    use scale_time_manager, only: TIME_manager_Init
+    implicit none
+    !--------------------------------------------------
+    call TIME_manager_Init
+    return
+  end subroutine FElib_cbind_TIME_manager_init
+
+  !> TIME_manager_Final.
+  subroutine FElib_cbind_TIME_manager_final() &
+      bind(C, name="felib_cbind_time_manager_final")
+    use scale_time_manager, only: TIME_manager_Final
+    implicit none
+    !--------------------------------------------------
+    call TIME_manager_Final
+    return
+  end subroutine FElib_cbind_TIME_manager_final
+
+  !> TIME_manager_checkstate: report the current time to the log and set TIME_DOresume.
+  subroutine FElib_cbind_TIME_manager_checkstate() &
+      bind(C, name="felib_cbind_time_manager_checkstate")
+    use scale_time_manager, only: TIME_manager_checkstate
+    implicit none
+    !--------------------------------------------------
+    call TIME_manager_checkstate
+    return
+  end subroutine FElib_cbind_TIME_manager_checkstate
+
+  !> TIME_manager_advance: advance the current time by one step (sets TIME_DOend).
+  subroutine FElib_cbind_TIME_manager_advance() &
+      bind(C, name="felib_cbind_time_manager_advance")
+    use scale_time_manager, only: TIME_manager_advance
+    implicit none
+    !--------------------------------------------------
+    call TIME_manager_advance
+    return
+  end subroutine FElib_cbind_TIME_manager_advance
+
+  !> TIME_manager_report_timeintervals.
+  subroutine FElib_cbind_TIME_manager_report_timeintervals() &
+      bind(C, name="felib_cbind_time_manager_report_timeintervals")
+    use scale_time_manager, only: TIME_manager_report_timeintervals
+    implicit none
+    !--------------------------------------------------
+    call TIME_manager_report_timeintervals
+    return
+  end subroutine FElib_cbind_TIME_manager_report_timeintervals
+
+  !> Copy the state of the time manager into st.
+  subroutine FElib_cbind_TIME_get_state( st ) &
+      bind(C, name="felib_cbind_time_get_state")
+    use scale_time_manager, only: &
+      TIME_NOWDATE, TIME_NOWSEC, TIME_NOWSUBSEC, TIME_NOWSTEP, TIME_NSTEP, &
+      TIME_DTSEC, TIME_STARTSEC, TIME_DURATIONSEC, TIME_DOresume, TIME_DOend
+    implicit none
+    type(FElib_TimeState), intent(out) :: st
+    !--------------------------------------------------
+    st%dtsec       = real( TIME_DTSEC, c_double )
+    st%nowsec      = real( TIME_NOWSEC, c_double )
+    st%nowsubsec   = real( TIME_NOWSUBSEC, c_double )
+    st%startsec    = real( TIME_STARTSEC, c_double )
+    st%durationsec = real( TIME_DURATIONSEC, c_double )
+    st%nowdate(:)  = int( TIME_NOWDATE(1:6), c_int )
+    st%nowstep     = int( TIME_NOWSTEP, c_int )
+    st%nstep       = int( TIME_NSTEP, c_int )
+    st%doresume    = merge( 1_c_int, 0_c_int, TIME_DOresume )
+    st%doend       = merge( 1_c_int, 0_c_int, TIME_DOend )
+    return
+  end subroutine FElib_cbind_TIME_get_state
+
+!- strings ---------------------------------------------------
+
+
 
   !> Convert a NUL-terminated C string into a blank-padded Fortran string
-  !! (truncated to len(fstr)).
-  subroutine cstr_to_fstr( cstr, fstr )
+  !! (truncated to len(fstr)). Also used by the other C binding modules.
+  subroutine FElib_cbind_cstr_to_fstr( cstr, fstr )
     implicit none
     character(kind=c_char), intent(in) :: cstr(*)
     character(len=*), intent(out) :: fstr
@@ -358,6 +468,6 @@ contains
       fstr(i:i) = cstr(i)
     end do
     return
-  end subroutine cstr_to_fstr
+  end subroutine FElib_cbind_cstr_to_fstr
 
 end module scale_cbind_scalelib

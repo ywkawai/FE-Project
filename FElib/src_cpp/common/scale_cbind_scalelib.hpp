@@ -100,6 +100,50 @@ int ProfSyncFromFortran();
 void ProfReport();
 
 //------------------------------------------------------------------------------
+// Calendar and time manager (CALENDAR_setup and scale_time_manager of FElib Fortran)
+//
+// The time manager is the Fortran one (scale_time_manager), so that the time
+// steps, the dates and the log messages are those of the Fortran programs:
+//   CalendarSetup(); TimeManagerInit();          // PARAM_CALENDAR, PARAM_TIME
+//   while (true) {
+//     TimeManagerCheckState();                   // log the time; sets doresume
+//     if (TimeManagerState().doresume) ...       // set the initial state
+//     TimeManagerAdvance();                      // nowstep + 1; sets doend
+//     ...                                        // one step
+//     if (TimeManagerState().doend) break;
+//   }
+//   TimeManagerFinal();
+
+//! State of the time manager. The layout must match FElib_TimeState of scale_cbind_scalelib.F90.
+struct TimeState {
+    double dtsec = 0.0;        //!< time step [s]
+    double nowsec = 0.0;       //!< current time [s] since the start day
+    double nowsubsec = 0.0;    //!< sub-second part of the current date
+    double startsec = 0.0;     //!< start time [s]
+    double durationsec = 0.0;  //!< duration [s]
+    int nowdate[6] = {};       //!< current date (year, month, day, hour, minute, second)
+    int nowstep = 0;           //!< current step, from 1
+    int nstep = 0;             //!< number of steps
+    int doresume = 0;          //!< 1 if the initial state is to be set (TIME_DOresume)
+    int doend = 0;             //!< 1 if the last step has been done (TIME_DOend)
+};
+
+//! CALENDAR_setup (reads PARAM_CALENDAR).
+void CalendarSetup();
+//! TIME_manager_Init (reads PARAM_TIME). CalendarSetup must have been called.
+void TimeManagerInit();
+//! TIME_manager_Final.
+void TimeManagerFinal();
+//! TIME_manager_checkstate: log the current time and set doresume.
+void TimeManagerCheckState();
+//! TIME_manager_advance: advance the current time by one step and set doend.
+void TimeManagerAdvance();
+//! TIME_manager_report_timeintervals.
+void TimeManagerReportIntervals();
+//! The current state of the time manager.
+TimeState TimeManagerState();
+
+//------------------------------------------------------------------------------
 // Abort
 
 //! Write msg with LOG_ERROR and abort all the processes (PRC_abort).

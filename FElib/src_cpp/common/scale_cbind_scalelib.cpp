@@ -17,6 +17,13 @@ void felib_cbind_prof_rapend(const char* name, int name_len, int level);
 void felib_cbind_prof_rapreport();
 void felib_cbind_prof_get_rap_level(int* level);
 void felib_cbind_prc_abort();
+void felib_cbind_calendar_setup();
+void felib_cbind_time_manager_init();
+void felib_cbind_time_manager_final();
+void felib_cbind_time_manager_checkstate();
+void felib_cbind_time_manager_advance();
+void felib_cbind_time_manager_report_timeintervals();
+void felib_cbind_time_get_state(FElib::common::TimeState* st);
 }
 
 namespace FElib {
@@ -68,6 +75,19 @@ void ScaleAbort(const std::string& where, const std::string& msg)
     LogError(where, msg);
     felib_cbind_prc_abort();
     std::abort();  // PRC_abort does not return
+}
+
+void CalendarSetup() { felib_cbind_calendar_setup(); }
+void TimeManagerInit() { felib_cbind_time_manager_init(); }
+void TimeManagerFinal() { felib_cbind_time_manager_final(); }
+void TimeManagerCheckState() { felib_cbind_time_manager_checkstate(); }
+void TimeManagerAdvance() { felib_cbind_time_manager_advance(); }
+void TimeManagerReportIntervals() { felib_cbind_time_manager_report_timeintervals(); }
+TimeState TimeManagerState()
+{
+    TimeState st;
+    felib_cbind_time_get_state(&st);
+    return st;
 }
 
 }  // namespace common
