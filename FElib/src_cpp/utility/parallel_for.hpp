@@ -27,9 +27,12 @@
  *     innermost loop is an `omp simd` loop, which relies on this too.
  *
  * Device (OpenACC): the lambda is copied to device memory once per launch
- * (copyin) and read from there. With firstprivate, nvc++ copied it into the
- * shared memory of every gang (or the local memory of every thread for the flat
- * mapping), which made the kernels with many captured views several times slower.
+ * and read from there: into a slot of a ring kept on the device (one
+ * asynchronous transfer, see detail::StageLaunchArgBytes), or with copyin if it
+ * does not fit (larger than 8 KiB, or not trivially copyable). With
+ * firstprivate, nvc++ copied it into the shared memory of every gang (or the
+ * local memory of every thread for the flat mapping), which made the kernels
+ * with many captured views several times slower.
  *
  * Host (OpenMP): every launch opens a parallel region, however small the index
  * space, as the Fortran OpenMP loops do (with a lower bound, the meshes of
@@ -49,12 +52,75 @@
 #pragma once
 
 #include <cstddef>
+#include <cstring>
 #include <type_traits>
 
 #include "utility/device.hpp"
 
 namespace FElib {
 namespace utility {
+
+namespace detail {
+
+#ifdef _OPENACC
+//! Ring of device slots holding the lambdas of the launches on one queue: the
+//! lambda is copied into a slot with one asynchronous transfer, and the kernel
+//! reads it through deviceptr. With copyin(f), every launch also allocated and
+//! freed the device copy and looked up the pointers it captures in the present
+//! table: about 15 us more per launch on A100 (S4f), which bounded the time of
+//! the small meshes. The slots are reused in order; before the ring wraps
+//! around, the queue is waited for, so that no kernel or transfer still uses
+//! the slot. Host launches from one thread at a time only.
+inline constexpr std::size_t kLaunchArgSlotBytes = 8192;
+inline constexpr int kLaunchArgSlots = 256;
+inline constexpr int kLaunchArgQueues = 16;  //!< rings for the sync queue and queues 0..14
+
+//! Copies bytes at src to a device slot of queue aq; nullptr if there is no
+//! ring for aq or the slot is too small (the caller then uses copyin).
+inline void* StageLaunchArgBytes(const void* src, std::size_t bytes, int aq)
+{
+    struct Ring {
+        char* h = nullptr;  // host copies: valid until the slot is reused
+        char* d = nullptr;
+        int next = 0;
+    };
+    static Ring rings[kLaunchArgQueues];
+    const bool sync = (aq == acc_async_sync);
+    const int r = sync ? 0 : aq + 1;
+    if (bytes > kLaunchArgSlotBytes || r < 0 || r >= kLaunchArgQueues) return nullptr;
+    Ring& ring = rings[r];
+    if (ring.d == nullptr) {
+        ring.d = static_cast<char*>(acc_malloc(kLaunchArgSlots * kLaunchArgSlotBytes));
+        if (ring.d == nullptr) return nullptr;
+        ring.h = new char[kLaunchArgSlots * kLaunchArgSlotBytes];
+    }
+    if (ring.next == kLaunchArgSlots) {
+        if (!sync) acc_wait(aq);
+        ring.next = 0;
+    }
+    const std::size_t off = static_cast<std::size_t>(ring.next++) * kLaunchArgSlotBytes;
+    std::memcpy(ring.h + off, src, bytes);
+    if (sync) {
+        acc_memcpy_to_device(ring.d + off, ring.h + off, bytes);
+    } else {
+        acc_memcpy_to_device_async(ring.d + off, ring.h + off, bytes, aq);
+    }
+    return ring.d + off;
+}
+
+//! The device copy of lambda f for a launch on queue aq, or nullptr (use copyin).
+template <typename F>
+const F* StageLaunchArg(const F& f, int aq)
+{
+    if constexpr (std::is_trivially_copyable_v<F>) {
+        return static_cast<const F*>(StageLaunchArgBytes(&f, sizeof(F), aq));
+    } else {
+        return nullptr;
+    }
+}
+#endif
+
+}  // namespace detail
 
 // ---------------------------------------------------------------------------
 // Flat mapping
@@ -65,9 +131,16 @@ void ParallelFor(std::size_t n0, F f, Queue q = kQueueDefault)
 {
 #ifdef _OPENACC
     const int aq = ToAccQueue(q);
+    if (const F* const fp = detail::StageLaunchArg(f, aq)) {
+#pragma acc parallel loop gang vector deviceptr(fp) async(aq)
+        for (std::size_t i0 = 0; i0 < n0; ++i0) {
+            (*fp)(i0);
+        }
+    } else {
 #pragma acc parallel loop gang vector copyin(f) async(aq)
-    for (std::size_t i0 = 0; i0 < n0; ++i0) {
-        f(i0);
+        for (std::size_t i0 = 0; i0 < n0; ++i0) {
+            f(i0);
+        }
     }
 #else
     (void)q;
@@ -91,10 +164,19 @@ void ParallelFor(std::size_t n0, std::size_t n1, F f, Queue q = kQueueDefault)
 {
 #ifdef _OPENACC
     const int aq = ToAccQueue(q);
+    if (const F* const fp = detail::StageLaunchArg(f, aq)) {
+#pragma acc parallel loop gang vector collapse(2) deviceptr(fp) async(aq)
+        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                (*fp)(i0, i1);
+            }
+        }
+    } else {
 #pragma acc parallel loop gang vector collapse(2) copyin(f) async(aq)
-    for (std::size_t i1 = 0; i1 < n1; ++i1) {
-        for (std::size_t i0 = 0; i0 < n0; ++i0) {
-            f(i0, i1);
+        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                f(i0, i1);
+            }
         }
     }
 #else
@@ -126,11 +208,22 @@ void ParallelFor(std::size_t n0, std::size_t n1, std::size_t n2, F f, Queue q = 
 {
 #ifdef _OPENACC
     const int aq = ToAccQueue(q);
+    if (const F* const fp = detail::StageLaunchArg(f, aq)) {
+#pragma acc parallel loop gang vector collapse(3) deviceptr(fp) async(aq)
+        for (std::size_t i2 = 0; i2 < n2; ++i2) {
+            for (std::size_t i1 = 0; i1 < n1; ++i1) {
+                for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                    (*fp)(i0, i1, i2);
+                }
+            }
+        }
+    } else {
 #pragma acc parallel loop gang vector collapse(3) copyin(f) async(aq)
-    for (std::size_t i2 = 0; i2 < n2; ++i2) {
-        for (std::size_t i1 = 0; i1 < n1; ++i1) {
-            for (std::size_t i0 = 0; i0 < n0; ++i0) {
-                f(i0, i1, i2);
+        for (std::size_t i2 = 0; i2 < n2; ++i2) {
+            for (std::size_t i1 = 0; i1 < n1; ++i1) {
+                for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                    f(i0, i1, i2);
+                }
             }
         }
     }
@@ -167,11 +260,21 @@ void ParallelForGangVector(std::size_t n0, std::size_t n1, F f, Queue q = kQueue
 {
 #ifdef _OPENACC
     const int aq = ToAccQueue(q);
-#pragma acc parallel loop gang copyin(f) async(aq)
-    for (std::size_t i1 = 0; i1 < n1; ++i1) {
+    if (const F* const fp = detail::StageLaunchArg(f, aq)) {
+#pragma acc parallel loop gang deviceptr(fp) async(aq)
+        for (std::size_t i1 = 0; i1 < n1; ++i1) {
 #pragma acc loop vector
-        for (std::size_t i0 = 0; i0 < n0; ++i0) {
-            f(i0, i1);
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                (*fp)(i0, i1);
+            }
+        }
+    } else {
+#pragma acc parallel loop gang copyin(f) async(aq)
+        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+#pragma acc loop vector
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                f(i0, i1);
+            }
         }
     }
 #else
@@ -184,12 +287,24 @@ void ParallelForGangVector(std::size_t n0, std::size_t n1, std::size_t n2, F f, 
 {
 #ifdef _OPENACC
     const int aq = ToAccQueue(q);
-#pragma acc parallel loop gang collapse(2) copyin(f) async(aq)
-    for (std::size_t i2 = 0; i2 < n2; ++i2) {
-        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+    if (const F* const fp = detail::StageLaunchArg(f, aq)) {
+#pragma acc parallel loop gang collapse(2) deviceptr(fp) async(aq)
+        for (std::size_t i2 = 0; i2 < n2; ++i2) {
+            for (std::size_t i1 = 0; i1 < n1; ++i1) {
 #pragma acc loop vector
-            for (std::size_t i0 = 0; i0 < n0; ++i0) {
-                f(i0, i1, i2);
+                for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                    (*fp)(i0, i1, i2);
+                }
+            }
+        }
+    } else {
+#pragma acc parallel loop gang collapse(2) copyin(f) async(aq)
+        for (std::size_t i2 = 0; i2 < n2; ++i2) {
+            for (std::size_t i1 = 0; i1 < n1; ++i1) {
+#pragma acc loop vector
+                for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                    f(i0, i1, i2);
+                }
             }
         }
     }
@@ -211,12 +326,24 @@ void ParallelForGangVector(std::integral_constant<std::size_t, N0>, std::size_t 
 {
 #ifdef _OPENACC
     const int aq = ToAccQueue(q);
-#pragma acc parallel loop gang collapse(2) vector_length(kVectorLength<N0>) copyin(f) async(aq)
-    for (std::size_t i2 = 0; i2 < n2; ++i2) {
-        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+    if (const F* const fp = detail::StageLaunchArg(f, aq)) {
+#pragma acc parallel loop gang collapse(2) vector_length(kVectorLength<N0>) deviceptr(fp) async(aq)
+        for (std::size_t i2 = 0; i2 < n2; ++i2) {
+            for (std::size_t i1 = 0; i1 < n1; ++i1) {
 #pragma acc loop vector
-            for (std::size_t i0 = 0; i0 < N0; ++i0) {
-                f(i0, i1, i2);
+                for (std::size_t i0 = 0; i0 < N0; ++i0) {
+                    (*fp)(i0, i1, i2);
+                }
+            }
+        }
+    } else {
+#pragma acc parallel loop gang collapse(2) vector_length(kVectorLength<N0>) copyin(f) async(aq)
+        for (std::size_t i2 = 0; i2 < n2; ++i2) {
+            for (std::size_t i1 = 0; i1 < n1; ++i1) {
+#pragma acc loop vector
+                for (std::size_t i0 = 0; i0 < N0; ++i0) {
+                    f(i0, i1, i2);
+                }
             }
         }
     }
