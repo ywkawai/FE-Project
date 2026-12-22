@@ -1,0 +1,185 @@
+/*
+ * @par Description
+ * Driver of the regional atmospheric nonhydrostatic 3D dynamical core (DGM):
+ * advances the prognostic variables by one time step with the explicit RK
+ * scheme, the halo exchange, the boundary conditions and the modal filter.
+ * Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_driver_nonhydro3d.F90
+ * (AtmDynDGMDriver_nonhydro3d: Init, update, update_phyd_hgrad, Final), for the
+ * RHOT HEVE scheme without the hiding of the halo exchange.
+ *
+ * One step (Update), as in Fortran update:
+ *   for each RK stage:
+ *     exchange the halos of the prognostic variables  (PROF ATM_DYN_exchange_prgv)
+ *     PRES, DPRES (CalcPressure)                       (ATM_DYN_cal_pres)
+ *     exchange the halo of DPRES                       (ATM_DYN_exchange_prgv)
+ *     for each local mesh: boundary conditions         (ATM_DYN_applyBC_prgv)
+ *     for each local mesh: tendencies into the tendency buffers of the RK scheme
+ *                          (RhotHeve::CalTend)         (ATM_DYN_update_caltend_ex)
+ *                          and the stage update        (ATM_DYN_update_advance)
+ *   modal filter, if enabled                           (ATM_DYN_update_modalfilter)
+ *   PRES, DPRES of the new state                       (ATM_DYN_update_post)
+ * The items are measured with common::ProfStart/ProfEnd (level 2), with the
+ * same names as Fortran, so that the reports can be compared; they need the
+ * profiler of the SCALE library (scale_cbind_scalelib), i.e. a program using
+ * this driver links the Fortran FElib and the SCALE library.
+ *
+ * The element operation is chosen at run time (ElemOpRef, as the Fortran
+ * Element_Operation_Type): Update dispatches once (std::visit) to the code of
+ * the element operation, whose kernels are the same as with a compile-time type.
+ *
+ * Data: the fields stay on the device (DeviceData().val; the host arrays without
+ * OpenACC). The caller owns the prognostic, auxiliary and physical-tendency
+ * fields (PrgVars, AuxVars, PhyTends; to be revisited with the variable managers
+ * in S5); the driver owns the auxiliary variables of the dynamical core (DPRES,
+ * DPhydDx, DPhydDy), the halo exchange, the RK schemes of the local meshes, the
+ * scheme, the boundary conditions and the modal filter.
+ *
+ * Differences from the Fortran version:
+ *  - Only the RHOT HEVE scheme (EQS_TYPE NONHYDRO3D_HEVE / NONHYDRO3D_RHOT_HEVE),
+ *    explicit RK schemes, no hiding of the halo exchange, no sponge layer, no
+ *    tracer mass fluxes: other settings throw std::invalid_argument.
+ *  - The parameters are given (DriverParams) instead of read from the namelists.
+ *  - The halos of the hydrostatic fields are exchanged by SetHydrostaticState
+ *    (in Fortran, by the variable managers of the model), which also computes
+ *    DPhydDx and DPhydDy (Fortran update_phyd_hgrad).
+ *  - The communicator is given (common::ProcContext) instead of PRC_LOCAL_COMM_WORLD.
+ *    The driver holds halo-exchange objects: destroy it before MPI_Finalize.
+ *
+ * @author Yuta Kawai, Team SCALE
+ */
+#pragma once
+
+#include <array>
+#include <initializer_list>
+#include <memory>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "common/scale_proc_context.hpp"
+#include "common/scale_timeint_rk.hpp"
+#include "data/scale_meshfield_base.hpp"
+#include "data/scale_meshfieldcomm_cubedom3d.hpp"
+#include "element/scale_element_modalfilter.hpp"
+#include "element/scale_element_operation.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_bnd.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_modalfilter.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_heve.hpp"
+#include "mesh/scale_mesh_cubedom3d.hpp"
+
+namespace FElib {
+namespace fluid_dyn_solver {
+
+using data::MeshField2D;
+using data::MeshField3D;
+
+//! The element operation, chosen at run time (not owned; must outlive the driver).
+using ElemOpRef = std::variant<const element::ElementOperationTensorProd3D*, const element::ElementOperationGeneral*>;
+
+//! Parameters of the driver (the Fortran namelists PARAM_ATMOS_DYN,
+//! PARAM_ATMOS_DYN_MODALFILTER and PARAM_ATMOS_DYN_BND).
+struct DriverNonhydro3DParams {
+    std::string eqs_type = "NONHYDRO3D_HEVE";  //< EQS_TYPE (only the RHOT HEVE scheme)
+    std::string tint_type = "ERK_SSP_4s3o";    //< TINTEG_TYPE (explicit schemes)
+    Real dt = 0.0;                             //< TIME_DT [s] (> 0)
+    bool modal_filter_flag = false;            //< MODALFILTER_FLAG
+    //! MF_ETAC_h, MF_ALPHA_h, MF_ORDER_h and the vertical ones (defaults as in Fortran).
+    element::ModalFilterParams mf_h{2.0 / 3.0, 36.0, 16}, mf_v{2.0 / 3.0, 36.0, 16};
+    AtmDynBndParams bnd;  //< boundary conditions
+};
+
+//! The prognostic variables (kNodesVal fields on the mesh of the driver).
+struct PrgVars {
+    MeshField3D& DDENS;
+    MeshField3D& MOMX;
+    MeshField3D& MOMY;
+    MeshField3D& MOMZ;
+    MeshField3D& THERM;  //< DRHOT
+};
+
+//! The auxiliary variables of the model (Fortran AUX_VARS) used by the dynamical core.
+struct AuxVars {
+    MeshField3D& PRES_hyd;
+    MeshField3D& DENS_hyd;
+    MeshField3D& THERM_hyd;
+    MeshField3D& PRES_hyd_ref;  //< reference for DPhydDx/DPhydDy (continuous across the elements)
+    MeshField3D& PRES;          //< output: the pressure
+    MeshField3D& Rtot;
+    MeshField3D& CVtot;
+    MeshField3D& CPtot;
+};
+
+//! The tendencies of physical processes (Fortran PHYTENDS).
+struct PhyTends {
+    const MeshField3D& DENS_tp;
+    const MeshField3D& MOMX_tp;
+    const MeshField3D& MOMY_tp;
+    const MeshField3D& MOMZ_tp;
+    const MeshField3D& RHOT_tp;
+    const MeshField3D& RHOH_p;
+};
+
+class AtmDynDGMDriverNonhydro3D {
+public:
+    //! Fortran Init: the RK schemes of the local meshes, the auxiliary variables of
+    //! the dynamical core, the halo exchange (collective over proc.comm), the
+    //! boundary conditions and the modal filter.
+    //! @param proc communicator of the processes of mesh (its size and rank must equal the mesh's).
+    //! @param mesh mesh; must outlive the driver.
+    //! @param op element operation for the element of mesh; must outlive the driver.
+    //! @throws std::invalid_argument for an unsupported setting, a non-positive dt,
+    //!         an op that does not match the element, or proc that does not match mesh.
+    AtmDynDGMDriverNonhydro3D(const common::ProcContext& proc, const mesh::MeshCubeDom3D& mesh, ElemOpRef op,
+                              const DriverNonhydro3DParams& params);
+    ~AtmDynDGMDriverNonhydro3D();
+
+    AtmDynDGMDriverNonhydro3D(const AtmDynDGMDriverNonhydro3D&) = delete;
+    AtmDynDGMDriverNonhydro3D& operator=(const AtmDynDGMDriverNonhydro3D&) = delete;
+
+    //! Exchanges the halos of PRES_hyd, DENS_hyd, THERM_hyd and PRES_hyd_ref (read
+    //! through VMapP) and computes DPhydDx and DPhydDy (Fortran update_phyd_hgrad).
+    //! Call it after setting the hydrostatic state and whenever it changes, before Update.
+    //! @throws std::invalid_argument if a field is not on the mesh of the driver.
+    void SetHydrostaticState(AuxVars& aux);
+
+    //! Advances prg by one time step dt (Fortran update); also sets aux.PRES and
+    //! DPRES() of the new state. Rtot, CVtot and CPtot are read in the interior only.
+    //! @throws std::invalid_argument if a field is not on the mesh of the driver;
+    //!         std::logic_error if SetHydrostaticState has not been called.
+    void Update(PrgVars& prg, AuxVars& aux, const PhyTends& tp, const MeshField2D& coriolis);
+
+    Real Dt() const noexcept { return params_.dt; }
+    int Nstage() const;
+    const DriverNonhydro3DParams& Params() const noexcept { return params_; }
+    const MeshField3D& DPRES() const noexcept { return DPRES_; }
+    const MeshField3D& DPhydDx() const noexcept { return DPhydDx_; }
+    const MeshField3D& DPhydDy() const noexcept { return DPhydDy_; }
+
+private:
+    template <typename ElemOp, typename Filter>
+    void UpdateImpl(const ElemOp& op, const Filter* filter, PrgVars& prg, AuxVars& aux, const PhyTends& tp,
+                    const MeshField2D& coriolis);
+    void CheckOnMesh(const char* who, std::initializer_list<const data::MeshFieldBase*> fields) const;
+    void CheckOnMesh2D(const char* who, const MeshField2D& f) const;
+
+    common::ProcContext proc_;
+    const mesh::MeshCubeDom3D* mesh_ = nullptr;
+    ElemOpRef op_;
+    DriverNonhydro3DParams params_;
+
+    MeshField3D DPRES_, DPhydDx_, DPhydDy_;
+    std::vector<common::TimeIntRK<2>> tint_;  //< one per local mesh
+    nonhydro3d::RhotHeve heve_;
+    AtmDynBnd bnd_;
+    AtmDynModalFilter filter_apply_;
+    //! The modal filter (matching the element operation), if enabled.
+    std::variant<std::monostate, element::ModalFilter3DTensorProd, element::ModalFilter3DGeneral> filter_;
+
+    std::unique_ptr<data::MeshFieldCommCubeDom3D> comm_prg_;    //< DDENS, THERM, MOMZ (scalars), MOMX/MOMY (h-vector)
+    std::unique_ptr<data::MeshFieldCommCubeDom3D> comm_dpres_;  //< DPRES
+    std::unique_ptr<data::MeshFieldCommCubeDom3D> comm_hyd_;    //< PRES_hyd, DENS_hyd, THERM_hyd, PRES_hyd_ref
+    bool hyd_set_ = false;
+};
+
+}  // namespace fluid_dyn_solver
+}  // namespace FElib

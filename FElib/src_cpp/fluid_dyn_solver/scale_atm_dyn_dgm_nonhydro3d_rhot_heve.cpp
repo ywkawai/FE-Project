@@ -199,10 +199,27 @@ void RhotHeve::CalTend(LocalMeshField3D& DENS_dt, LocalMeshField3D& MOMX_dt, Loc
                        const LocalMeshField3D& MOMZ_tp, const LocalMeshField3D& RHOT_tp,
                        const LocalMeshField3D& RHOH_p, const ElemOp& op)
 {
+    CheckFields("nonhydro3d::RhotHeve::CalTend", {&DDENS, &DENS_dt, &MOMX_dt, &MOMY_dt, &MOMZ_dt, &RHOT_dt});
+    const TendViews dt{DENS_dt.DeviceData().val, MOMX_dt.DeviceData().val, MOMY_dt.DeviceData().val,
+                       MOMZ_dt.DeviceData().val, RHOT_dt.DeviceData().val};
+    CalTend(dt, DDENS, MOMX, MOMY, MOMZ, DRHOT, DPRES, DENS_hyd, PRES_hyd, THERM_hyd, CORIOLIS, Rtot, CPtot, DPhydDx,
+            DPhydDy, DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, op);
+}
+
+template <typename ElemOp>
+void RhotHeve::CalTend(const TendViews& dt, const LocalMeshField3D& DDENS, const LocalMeshField3D& MOMX,
+                       const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ, const LocalMeshField3D& DRHOT,
+                       const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd,
+                       const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& THERM_hyd,
+                       const LocalMeshField2D& CORIOLIS, const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot,
+                       const LocalMeshField3D& DPhydDx, const LocalMeshField3D& DPhydDy,
+                       const LocalMeshField3D& DENS_tp, const LocalMeshField3D& MOMX_tp,
+                       const LocalMeshField3D& MOMY_tp, const LocalMeshField3D& MOMZ_tp,
+                       const LocalMeshField3D& RHOT_tp, const LocalMeshField3D& RHOH_p, const ElemOp& op)
+{
     CheckFields("nonhydro3d::RhotHeve::CalTend",
-                {&DENS_dt, &MOMX_dt, &MOMY_dt, &MOMZ_dt, &RHOT_dt, &DDENS, &MOMX, &MOMY, &MOMZ, &DRHOT, &DPRES,
-                 &DENS_hyd, &PRES_hyd, &THERM_hyd, &Rtot, &CPtot, &DPhydDx, &DPhydDy, &DENS_tp, &MOMX_tp, &MOMY_tp,
-                 &MOMZ_tp, &RHOT_tp, &RHOH_p});
+                {&DDENS, &MOMX, &MOMY, &MOMZ, &DRHOT, &DPRES, &DENS_hyd, &PRES_hyd, &THERM_hyd, &Rtot, &CPtot,
+                 &DPhydDx, &DPhydDy, &DENS_tp, &MOMX_tp, &MOMY_tp, &MOMZ_tp, &RHOT_tp, &RHOH_p});
     const mesh::LocalMesh3D& lc = DDENS.Mesh();
     if (lc.LcMesh2D() == nullptr || &CORIOLIS.Mesh() != lc.LcMesh2D() ||
         CORIOLIS.DataType() != LocalMeshFieldType::kNodesVal) {
@@ -215,6 +232,11 @@ void RhotHeve::CalTend(LocalMeshField3D& DENS_dt, LocalMeshField3D& MOMX_dt, Loc
     const auto o = op.DeviceOp();
     if (o.Np() != np || o.NfpTot() != nfptot) {
         throw std::invalid_argument("nonhydro3d::RhotHeve::CalTend: the element operator does not match the element");
+    }
+    for (const auto* v : {&dt.DENS_dt, &dt.MOMX_dt, &dt.MOMY_dt, &dt.MOMZ_dt, &dt.RHOT_dt}) {
+        if (v->extent(0) != np || v->extent(1) < ne || (ne > 0 && v->data() == nullptr)) {
+            throw std::invalid_argument("nonhydro3d::RhotHeve::CalTend: a tendency array is not (Np, n >= Ne)");
+        }
     }
     if (ne == 0) return;
 
@@ -260,9 +282,8 @@ void RhotHeve::CalTend(LocalMeshField3D& DENS_dt, LocalMeshField3D& MOMX_dt, Loc
                 CORIOLIS.DeviceData().val,
                 m.EMap3Dto2D,
                 common::Const().GRAV};
-    const utility::DeviceView<Real, 2> dens_dt = DENS_dt.DeviceData().val, momx_dt = MOMX_dt.DeviceData().val,
-                                       momy_dt = MOMY_dt.DeviceData().val, momz_dt = MOMZ_dt.DeviceData().val,
-                                       rhot_dt = RHOT_dt.DeviceData().val;
+    const utility::DeviceView<Real, 2> dens_dt = dt.DENS_dt, momx_dt = dt.MOMX_dt, momy_dt = dt.MOMY_dt,
+                                       momz_dt = dt.MOMZ_dt, rhot_dt = dt.RHOT_dt;
 
     // The fluxes at a node (Fortran cal_tend: Flux(p,1:3,VID)).
     const auto flux = [=](const auto&, const element::NodeIndex& nd, Real(&F)[3][kPrgVarNum]) {
@@ -344,6 +365,20 @@ template void RhotHeve::CalTend<element::ElementOperationGeneral>(
     const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
     const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
     const element::ElementOperationGeneral&);
+template void RhotHeve::CalTend<element::ElementOperationTensorProd3D>(
+    const TendViews&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField2D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const element::ElementOperationTensorProd3D&);
+template void RhotHeve::CalTend<element::ElementOperationGeneral>(
+    const TendViews&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField2D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const element::ElementOperationGeneral&);
 
 }  // namespace nonhydro3d
 }  // namespace fluid_dyn_solver

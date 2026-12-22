@@ -76,6 +76,13 @@ void GetEbndFlux(utility::DeviceView<Real, 3> del_flux, const LocalMeshField3D& 
                  const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
                  const LocalMeshField3D& THERM_hyd);
 
+//! The arrays that receive the tendencies: (Np, n) device views with n >= Ne of the
+//! local mesh, e.g. the tendency buffers of TimeIntRK<2> (TendBufEx; (Np, NeA)) or
+//! the val of fields. Only the interior elements [0, Ne) are written.
+struct TendViews {
+    utility::DeviceView<Real, 2> DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt;
+};
+
 //! The RHOT HEVE scheme (Fortran atm_dyn_dgm_nonhydro3d_rhot_heve_Init/cal_tend/Final).
 class RhotHeve {
 public:
@@ -101,6 +108,20 @@ public:
                  const LocalMeshField3D& MOMX_tp, const LocalMeshField3D& MOMY_tp, const LocalMeshField3D& MOMZ_tp,
                  const LocalMeshField3D& RHOT_tp, const LocalMeshField3D& RHOH_p, const ElemOp& op);
 
+    //! The same, with the tendencies written into the arrays of dt (e.g. the
+    //! tendency buffers of TimeIntRK, as the Fortran driver passes tend_buf2D_ex),
+    //! which saves the copy from tendency fields.
+    //! @throws std::invalid_argument as above, or if a view of dt is not (Np, n >= Ne).
+    template <typename ElemOp>
+    void CalTend(const TendViews& dt, const LocalMeshField3D& DDENS, const LocalMeshField3D& MOMX,
+                 const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ, const LocalMeshField3D& DRHOT,
+                 const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
+                 const LocalMeshField3D& THERM_hyd, const LocalMeshField2D& CORIOLIS, const LocalMeshField3D& Rtot,
+                 const LocalMeshField3D& CPtot, const LocalMeshField3D& DPhydDx, const LocalMeshField3D& DPhydDy,
+                 const LocalMeshField3D& DENS_tp, const LocalMeshField3D& MOMX_tp, const LocalMeshField3D& MOMY_tp,
+                 const LocalMeshField3D& MOMZ_tp, const LocalMeshField3D& RHOT_tp, const LocalMeshField3D& RHOH_p,
+                 const ElemOp& op);
+
 private:
     //! Grows the work arrays to del_flux (NfpTot, 5, Ne) and, if use_work, the fluxes (Np, 3, 5, Ne).
     void Reserve(std::size_t np, std::size_t nfptot, std::size_t ne, bool use_work);
@@ -125,6 +146,20 @@ extern template void RhotHeve::CalTend<element::ElementOperationGeneral>(
     const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
     const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
     const element::ElementOperationGeneral&);
+extern template void RhotHeve::CalTend<element::ElementOperationTensorProd3D>(
+    const TendViews&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField2D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const element::ElementOperationTensorProd3D&);
+extern template void RhotHeve::CalTend<element::ElementOperationGeneral>(
+    const TendViews&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField2D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const LocalMeshField3D&, const element::ElementOperationGeneral&);
 
 }  // namespace nonhydro3d
 }  // namespace fluid_dyn_solver

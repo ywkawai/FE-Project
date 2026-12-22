@@ -41,6 +41,7 @@
 #include <utility>
 
 #include "scale_proc_context.hpp"
+#include "scale_prof.hpp"
 
 namespace FElib {
 namespace common {
@@ -82,73 +83,21 @@ inline void LogProgress(const std::string& msg) { LogWrite(LogKind::kProgress, "
 //------------------------------------------------------------------------------
 // Profiler (PROF_rapstart, PROF_rapend, PROF_rapreport of scale_prof)
 //
-// Item names are truncated to H_SHORT (32) characters by the SCALE library, as
-// for the Fortran callers; use the same names as the Fortran FElib to compare
-// the reports. An item is measured if level <= PROF_rap_level (PARAM_PROF,
-// default 2).
-//
-// The kernels of the library run asynchronously on the device. With fence =
-// true (default), ProfStart and ProfEnd wait for all the device queues
-// (utility::FenceAll) before reading the clock, so that an item contains the
-// device work launched inside it (the GPU versions of the Fortran FElib wait
-// at the end of their routines, e.g. !$acc wait in cal_tend). Without a
-// device, the fence does nothing.
-//
-// Cost of an item that is not measured (level > PROF_rap_level): ProfStart and
-// ProfEnd compare the level with a copy of PROF_rap_level held on the C++ side
-// (inline, no call): neither the fence nor the call to Fortran is made. The
-// copy is taken by ScaleSetup (or ProfSyncFromFortran, when a Fortran main
-// program has set up SCALE); until then, and if PROF_rap_level cannot be
-// obtained, every item is passed to Fortran (always correct, only slower).
-// The name is passed with its length (no std::string is built, no NUL search).
+// ProfStart, ProfEnd, ProfScope and ProfRapLevel are in scale_prof.hpp (no
+// dependency on the SCALE library, so that the library can call them). Here,
+// the SCALE library is registered as their backend.
 
-namespace prof_detail {
-//! Copy of PROF_rap_level (a large value = unknown: pass every item to Fortran).
-inline int g_rap_level = 0x7fffffff;
-void Start(std::string_view name, int level, bool fence);
-void End(std::string_view name, int level, bool fence);
-}  // namespace prof_detail
-
-//! Take the copy of PROF_rap_level from the Fortran side (PROF_setup must have
-//! been called). ScaleSetup calls it; call it yourself only when a Fortran main
-//! program has set up SCALE. @return the level (a large value if unknown).
+//! Registers PROF_rapstart / PROF_rapend of the SCALE library as the backend of
+//! ProfStart / ProfEnd (scale_prof.hpp), with the copy of PROF_rap_level, so
+//! that the items above that level cost no call (PROF_setup must have been
+//! called). ScaleSetup calls it; call it yourself only when a Fortran main
+//! program has set up SCALE. If PROF_rap_level cannot be obtained, every item
+//! is passed to the SCALE library (always correct, only slower).
+//! @return the level (a large value if unknown).
 int ProfSyncFromFortran();
-
-//! The level up to which the items are measured, as held on the C++ side.
-inline int ProfRapLevel() { return prof_detail::g_rap_level; }
-
-inline void ProfStart(std::string_view name, int level = 2, bool fence = true)
-{
-    if (level > prof_detail::g_rap_level) return;
-    prof_detail::Start(name, level, fence);
-}
-inline void ProfEnd(std::string_view name, int level = 2, bool fence = true)
-{
-    if (level > prof_detail::g_rap_level) return;
-    prof_detail::End(name, level, fence);
-}
 
 //! Write the report of the time measurement to the log. Every process must call it.
 void ProfReport();
-
-//! Measures the scope: ProfStart in the constructor, ProfEnd in the destructor.
-//! The name is not copied: it must outlive the scope (a string literal does).
-class ProfScope {
-public:
-    explicit ProfScope(std::string_view name, int level = 2, bool fence = true)
-        : name_(name), level_(level), fence_(fence)
-    {
-        ProfStart(name_, level_, fence_);
-    }
-    ~ProfScope() { ProfEnd(name_, level_, fence_); }
-    ProfScope(const ProfScope&) = delete;
-    ProfScope& operator=(const ProfScope&) = delete;
-
-private:
-    std::string_view name_;
-    int level_;
-    bool fence_;
-};
 
 //------------------------------------------------------------------------------
 // Abort

@@ -4,7 +4,6 @@
 #include <stdexcept>
 
 #include "scale_const.hpp"
-#include "utility/device.hpp"
 
 // bind(C) routines in FElib/src/common/scale_cbind_scalelib.F90
 extern "C" {
@@ -58,25 +57,9 @@ int ProfSyncFromFortran()
 {
     int level = 0;
     felib_cbind_prof_get_rap_level(&level);
-    prof_detail::g_rap_level = level;
+    SetProfBackend(ProfBackend{&felib_cbind_prof_rapstart, &felib_cbind_prof_rapend}, level);
     return level;
 }
-
-namespace prof_detail {
-
-void Start(std::string_view name, int level, bool fence)
-{
-    if (fence) utility::FenceAll();
-    felib_cbind_prof_rapstart(name.data(), static_cast<int>(name.size()), level);
-}
-
-void End(std::string_view name, int level, bool fence)
-{
-    if (fence) utility::FenceAll();
-    felib_cbind_prof_rapend(name.data(), static_cast<int>(name.size()), level);
-}
-
-}  // namespace prof_detail
 
 void ProfReport() { felib_cbind_prof_rapreport(); }
 
