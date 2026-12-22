@@ -60,6 +60,67 @@ void LaunchBox(const BoxRange<Rank>& box, Queue q, F f)
     }
 }
 
+// Runs f(m, i0[, i1[, i2]]) for m in [0, nvar) over every point of box on queue q.
+// Device: one kernel, every thread updates all the variables at its point (the
+// launches bound the time of small meshes). Host: one parallel region, in which
+// the variables are updated one after another, each loop vectorized over i0 (with
+// all the variables at a point, the loops streamed 4-5 arrays per variable at
+// once and were slower; one parallel region per variable was slower for small meshes).
+template <int Rank, typename F>
+void LaunchBoxVars(const BoxRange<Rank>& box, int nvar, Queue q, F f)
+{
+#ifdef _OPENACC
+    LaunchBox(box, q, [=](auto... i) {
+        for (int m = 0; m < nvar; ++m) f(m, i...);
+    });
+#else
+    (void)q;
+    std::size_t n[Rank], l[Rank];
+    for (int d = 0; d < Rank; ++d) {
+        if (box.hi[d] <= box.lo[d]) return;
+        n[d] = box.hi[d] - box.lo[d];
+        l[d] = box.lo[d];
+    }
+#ifdef _OPENMP
+#pragma omp parallel
+#endif
+    {
+        const F fl = f;  // per-thread copy (see utility/parallel_for.hpp)
+        for (int m = 0; m < nvar; ++m) {
+            // nowait: the variables are independent
+            if constexpr (Rank == 1) {
+#ifdef _OPENMP
+#pragma omp for simd nowait
+#endif
+                for (std::size_t i = 0; i < n[0]; ++i) fl(m, i + l[0]);
+            } else if constexpr (Rank == 2) {
+#ifdef _OPENMP
+#pragma omp for nowait
+#endif
+                for (std::size_t j = 0; j < n[1]; ++j) {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                    for (std::size_t i = 0; i < n[0]; ++i) fl(m, i + l[0], j + l[1]);
+                }
+            } else {
+#ifdef _OPENMP
+#pragma omp for collapse(2) nowait
+#endif
+                for (std::size_t k = 0; k < n[2]; ++k) {
+                    for (std::size_t j = 0; j < n[1]; ++j) {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                        for (std::size_t i = 0; i < n[0]; ++i) fl(m, i + l[0], j + l[1], k + l[2]);
+                    }
+                }
+            }
+        }
+    }
+#endif
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -492,9 +553,7 @@ void TimeIntRK<Rank>::RunStageList(const StagePlan& plan, const FieldView* qs, c
     }
     const Queue qu = queue_;
     RunStageForms(plan, [&](auto body) {
-        LaunchBox(box, qu, [=](auto... i) {
-            for (int m = 0; m < l.n; ++m) body(l.v[m], i...);
-        });
+        LaunchBoxVars(box, l.n, qu, [=](int m, auto... i) { body(l.v[m], i...); });
     });
 }
 
@@ -617,8 +676,7 @@ void TimeIntRK<Rank>::AdvanceVarlist(int nowstage, const std::vector<FieldView>&
         throw std::invalid_argument("TimeIntRK::AdvanceVarlist: vars and varIDs differ in size");
     }
     for (std::size_t i = 0; i < vars.size(); ++i) CheckArgs("TimeIntRK::AdvanceVarlist", vars[i], varIDs[i], box);
-    // Up to kMaxFusedVars variables in one kernel: the launches, not the memory
-    // traffic, bound the time on a GPU for small meshes.
+    // Up to kMaxFusedVars variables in one launch (LaunchBoxVars).
     const StagePlan& plan = plan_.at(nowstage);
     for (std::size_t i0 = 0; i0 < vars.size(); i0 += kMaxFusedVars) {
         const int n = static_cast<int>(std::min<std::size_t>(kMaxFusedVars, vars.size() - i0));
