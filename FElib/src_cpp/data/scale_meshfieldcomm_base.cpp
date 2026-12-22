@@ -13,6 +13,16 @@ namespace FElib {
 namespace data {
 
 namespace {
+
+//! Maximum number of fields packed or unpacked by one kernel in Put/Get: the
+//! launches, not the memory traffic, bound the time on a GPU for small meshes.
+constexpr std::size_t kMaxFusedFields = 16;
+
+//! The arrays of the fields of one kernel. Trivially copyable: captured by value.
+template <typename T>
+struct FieldPtrs {
+    T* p[kMaxFusedFields];
+};
 void Require(bool cond, const char* who, const std::string& what)
 {
     if (!cond) throw std::invalid_argument(std::string(who) + ": " + what);
@@ -207,10 +217,15 @@ void MeshFieldCommBase::Put(const std::vector<const MeshFieldBase*>& fields, int
             VMapB2_.empty() ? lcmeshes_[nn]->DeviceData().VMapB.data() : VMapB2_d_.DeviceData();
         const int* const base = node_base_.DeviceData() + node_ofs_[nn];
         const int* const stride = node_stride_.DeviceData() + node_ofs_[nn];
-        for (std::size_t i = 0; i < fields.size(); ++i) {
-            const Real* const val = fields[i]->LocalField(n).DeviceData().val.data();
-            const int v = varid_s + static_cast<int>(i);
-            utility::ParallelFor(nall, [=](std::size_t j) { send[base[j] + v * stride[j]] = val[vmapB[j]]; });
+        for (std::size_t i0 = 0; i0 < fields.size(); i0 += kMaxFusedFields) {
+            const int nf = static_cast<int>(std::min(kMaxFusedFields, fields.size() - i0));
+            FieldPtrs<const Real> val{};
+            for (int m = 0; m < nf; ++m) val.p[m] = fields[i0 + m]->LocalField(n).DeviceData().val.data();
+            const int v0 = varid_s + static_cast<int>(i0);
+            utility::ParallelFor(nall, [=](std::size_t j) {
+                const int b = base[j], st = stride[j], src = vmapB[j];
+                for (int m = 0; m < nf; ++m) send[b + (v0 + m) * st] = val.p[m][src];
+            });
         }
     }
     utility::Fence();
@@ -279,10 +294,15 @@ void MeshFieldCommBase::Get(const std::vector<MeshFieldBase*>& fields, int varid
         const std::size_t halo0 = static_cast<std::size_t>(lc.RefElem().Np()) * static_cast<std::size_t>(lc.Ne());
         const int* const base = node_base_.DeviceData() + node_ofs_[nn];
         const int* const stride = node_stride_.DeviceData() + node_ofs_[nn];
-        for (std::size_t i = 0; i < fields.size(); ++i) {
-            Real* const val = fields[i]->LocalField(n).DeviceData().val.data() + halo0;
-            const int v = varid_s + static_cast<int>(i);
-            utility::ParallelFor(nall, [=](std::size_t j) { val[j] = recv[base[j] + v * stride[j]]; });
+        for (std::size_t i0 = 0; i0 < fields.size(); i0 += kMaxFusedFields) {
+            const int nf = static_cast<int>(std::min(kMaxFusedFields, fields.size() - i0));
+            FieldPtrs<Real> val{};
+            for (int m = 0; m < nf; ++m) val.p[m] = fields[i0 + m]->LocalField(n).DeviceData().val.data() + halo0;
+            const int v0 = varid_s + static_cast<int>(i0);
+            utility::ParallelFor(nall, [=](std::size_t j) {
+                const int b = base[j], st = stride[j];
+                for (int m = 0; m < nf; ++m) val.p[m][j] = recv[b + (v0 + m) * st];
+            });
         }
     }
     utility::Fence();

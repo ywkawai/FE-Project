@@ -188,6 +188,9 @@ private:
     void BuildStagePlan();
     void CheckArgs(const char* where, FieldView q, int varID, const Box& box) const;
     void RunStage(const timeint_rk_detail::StagePlan& p, FieldView q, int varID, const Box& box);
+    //! RunStage for n (<= 8) variables in one kernel.
+    void RunStageList(const timeint_rk_detail::StagePlan& p, const FieldView* qs, const int* varIDs, int n,
+                      const Box& box);
     void RunStageWeighted(const timeint_rk_detail::StagePlan& p, FieldView q, int varID, const Box& box,
                           ConstFieldView dw, ConstFieldView dw0, ConstFieldView w_base);
 

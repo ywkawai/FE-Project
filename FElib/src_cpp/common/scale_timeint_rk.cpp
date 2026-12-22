@@ -1,5 +1,6 @@
 #include "scale_timeint_rk.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -294,159 +295,207 @@ void TimeIntRK<Rank>::BuildStagePlan()
 // Kernels of the stage update (one kernel per form)
 // ---------------------------------------------------------------------------
 
-template <int Rank>
-void TimeIntRK<Rank>::RunStage(const StagePlan& plan, FieldView q, int varID, const Box& box)
+namespace {
+
+//! Maximum number of variables updated by one kernel in AdvanceVarlist.
+constexpr int kMaxFusedVars = 8;
+
+//! Views of one variable at a stage update: the variable and its buffers.
+template <typename FV, typename TV>
+struct StageVars {
+    FV q, v0, vt;  //!< variable, var0, var_tmp
+    TV te, ti;     //!< tendency buffers (explicit, implicit)
+};
+
+//! Several variables updated by one kernel. Trivially copyable: captured by value.
+template <typename SV>
+struct StageVarList {
+    SV v[kMaxFusedVars];
+    int n = 0;
+};
+
+//! The stage update of plan: launch(body) runs body(s, i...) at every point i of
+//! the box, for the variables s it was made for (one kernel per call).
+template <typename Launch>
+void RunStageForms(const StagePlan& plan, Launch launch)
 {
     const StagePlan p = plan;
-    const FieldView v0 = Var0(varID);
-    const FieldView vt = VarTmp(varID);
-    const auto te = TendEx(varID);
-    const auto ti = imex_flag_ ? TendIm(varID) : te;  // not referenced for non-IMEX schemes
-    const Queue qu = queue_;
 
     switch (p.shape) {
     // -- Low-storage schemes
     case StageShape::kLsStep:
-        LaunchBox(box, qu, [=](auto... i) { q(i...) = q(i...) + p.c[2] * te(i..., p.kt[0]); });
+        launch([=](const auto& s, auto... i) { s.q(i...) = s.q(i...) + p.c[2] * s.te(i..., p.kt[0]); });
         break;
     case StageShape::kLsPlain:
-        LaunchBox(box, qu, [=](auto... i) {
-            q(i...) = p.c[0] * v0(i...) + p.c[1] * q(i...) + p.c[2] * te(i..., p.kt[0]);
+        launch([=](const auto& s, auto... i) {
+            s.q(i...) = p.c[0] * s.v0(i...) + p.c[1] * s.q(i...) + p.c[2] * s.te(i..., p.kt[0]);
         });
         break;
     case StageShape::kLsTmp:
-        LaunchBox(box, qu, [=](auto... i) {
-            const double q_ = q(i...);
-            const double t = te(i..., p.kt[0]);
-            vt(i...) = vt(i...) + p.c[3] * q_ + p.c[4] * t;
-            q(i...) = p.c[0] * v0(i...) + p.c[1] * q_ + p.c[2] * t;
+        launch([=](const auto& s, auto... i) {
+            const double q_ = s.q(i...);
+            const double t = s.te(i..., p.kt[0]);
+            s.vt(i...) = s.vt(i...) + p.c[3] * q_ + p.c[4] * t;
+            s.q(i...) = p.c[0] * s.v0(i...) + p.c[1] * q_ + p.c[2] * t;
         });
         break;
     case StageShape::kLsFirst:
-        LaunchBox(box, qu, [=](auto... i) {
-            const double q_ = q(i...);
-            v0(i...) = q_;
-            vt(i...) = 0.0;
-            q(i...) = p.c[0] * q_ + p.c[1] * q_ + p.c[2] * te(i..., p.kt[0]);
+        launch([=](const auto& s, auto... i) {
+            const double q_ = s.q(i...);
+            s.v0(i...) = q_;
+            s.vt(i...) = 0.0;
+            s.q(i...) = p.c[0] * q_ + p.c[1] * q_ + p.c[2] * s.te(i..., p.kt[0]);
         });
         break;
     case StageShape::kLsFirstTmp:
-        LaunchBox(box, qu, [=](auto... i) {
-            const double q_ = q(i...);
-            const double t = te(i..., p.kt[0]);
-            v0(i...) = q_;
-            vt(i...) = p.c[3] * q_ + p.c[4] * t;
-            q(i...) = p.c[0] * q_ + p.c[1] * q_ + p.c[2] * t;
+        launch([=](const auto& s, auto... i) {
+            const double q_ = s.q(i...);
+            const double t = s.te(i..., p.kt[0]);
+            s.v0(i...) = q_;
+            s.vt(i...) = p.c[3] * q_ + p.c[4] * t;
+            s.q(i...) = p.c[0] * q_ + p.c[1] * q_ + p.c[2] * t;
         });
         break;
     case StageShape::kLsLast:
-        LaunchBox(box, qu, [=](auto... i) {
-            q(i...) = vt(i...) + p.c[1] * q(i...) + p.c[2] * te(i..., p.kt[0]);
+        launch([=](const auto& s, auto... i) {
+            s.q(i...) = s.vt(i...) + p.c[1] * s.q(i...) + p.c[2] * s.te(i..., p.kt[0]);
         });
         break;
     // -- StoreVar0 / StoreImplicit
     case StageShape::kSave:
-        LaunchBox(box, qu, [=](auto... i) { v0(i...) = q(i...); });
+        launch([=](const auto& s, auto... i) { s.v0(i...) = s.q(i...); });
         break;
     case StageShape::kImpl:
-        LaunchBox(box, qu, [=](auto... i) { q(i...) = q(i...) + p.c[0] * ti(i..., p.kt[0]); });
+        launch([=](const auto& s, auto... i) { s.q(i...) = s.q(i...) + p.c[0] * s.ti(i..., p.kt[0]); });
         break;
     case StageShape::kSaveImpl:
-        LaunchBox(box, qu, [=](auto... i) {
-            const double q_ = q(i...);
-            v0(i...) = q_;
-            q(i...) = q_ + p.c[0] * ti(i..., p.kt[0]);
+        launch([=](const auto& s, auto... i) {
+            const double q_ = s.q(i...);
+            s.v0(i...) = q_;
+            s.q(i...) = q_ + p.c[0] * s.ti(i..., p.kt[0]);
         });
         break;
     // -- Explicit RK schemes
     case StageShape::kErkOne:
-        LaunchBox(box, qu, [=](auto... i) {
-            const double q_ = q(i...);
-            v0(i...) = q_;
-            q(i...) = q_ + p.c[0] * te(i..., p.kt[0]);
+        launch([=](const auto& s, auto... i) {
+            const double q_ = s.q(i...);
+            s.v0(i...) = q_;
+            s.q(i...) = q_ + p.c[0] * s.te(i..., p.kt[0]);
         });
         break;
     case StageShape::kErkLast:
-        LaunchBox(box, qu, [=](auto... i) { q(i...) = vt(i...) + p.c[0] * te(i..., p.kt[0]); });
+        launch([=](const auto& s, auto... i) { s.q(i...) = s.vt(i...) + p.c[0] * s.te(i..., p.kt[0]); });
         break;
     case StageShape::kErkFirst:
-        LaunchBox(box, qu, [=](auto... i) {
-            const double q_ = q(i...);
-            v0(i...) = q_;
-            vt(i...) = q_ + p.c[0] * te(i..., p.kt[0]);
-            q(i...) = q_ + p.c[1] * te(i..., p.kt[1]);
+        launch([=](const auto& s, auto... i) {
+            const double q_ = s.q(i...);
+            s.v0(i...) = q_;
+            s.vt(i...) = q_ + p.c[0] * s.te(i..., p.kt[0]);
+            s.q(i...) = q_ + p.c[1] * s.te(i..., p.kt[1]);
         });
         break;
     case StageShape::kErkTbs1:
-        LaunchBox(box, qu, [=](auto... i) {
-            vt(i...) = vt(i...) + p.c[0] * te(i..., p.kt[0]);
-            q(i...) = v0(i...) + p.c[1] * te(i..., p.kt[1]);
+        launch([=](const auto& s, auto... i) {
+            s.vt(i...) = s.vt(i...) + p.c[0] * s.te(i..., p.kt[0]);
+            s.q(i...) = s.v0(i...) + p.c[1] * s.te(i..., p.kt[1]);
         });
         break;
     case StageShape::kErkN2:
-        LaunchBox(box, qu, [=](auto... i) {
-            vt(i...) = vt(i...) + p.c[0] * te(i..., p.kt[0]);
-            const double acc = v0(i...) + p.c[1] * te(i..., p.kt[1]);
-            q(i...) = acc + p.c[2] * te(i..., p.kt[2]);
+        launch([=](const auto& s, auto... i) {
+            s.vt(i...) = s.vt(i...) + p.c[0] * s.te(i..., p.kt[0]);
+            const double acc = s.v0(i...) + p.c[1] * s.te(i..., p.kt[1]);
+            s.q(i...) = acc + p.c[2] * s.te(i..., p.kt[2]);
         });
         break;
     case StageShape::kErkN3:
-        LaunchBox(box, qu, [=](auto... i) {
-            vt(i...) = vt(i...) + p.c[0] * te(i..., p.kt[0]);
-            double acc = v0(i...) + p.c[1] * te(i..., p.kt[1]);
-            acc = acc + p.c[2] * te(i..., p.kt[2]);
-            q(i...) = acc + p.c[3] * te(i..., p.kt[3]);
+        launch([=](const auto& s, auto... i) {
+            s.vt(i...) = s.vt(i...) + p.c[0] * s.te(i..., p.kt[0]);
+            double acc = s.v0(i...) + p.c[1] * s.te(i..., p.kt[1]);
+            acc = acc + p.c[2] * s.te(i..., p.kt[2]);
+            s.q(i...) = acc + p.c[3] * s.te(i..., p.kt[3]);
         });
         break;
     case StageShape::kErkNg:
-        LaunchBox(box, qu, [=](auto... i) {
-            vt(i...) = vt(i...) + p.c[0] * te(i..., p.kt[0]);
-            double acc = v0(i...);
-            for (int m = 1; m <= p.nt; ++m) acc = acc + p.c[m] * te(i..., p.kt[m]);
-            q(i...) = acc;
+        launch([=](const auto& s, auto... i) {
+            s.vt(i...) = s.vt(i...) + p.c[0] * s.te(i..., p.kt[0]);
+            double acc = s.v0(i...);
+            for (int m = 1; m <= p.nt; ++m) acc = acc + p.c[m] * s.te(i..., p.kt[m]);
+            s.q(i...) = acc;
         });
         break;
     // -- IMEX schemes
     case StageShape::kImexLast:
-        LaunchBox(box, qu, [=](auto... i) {
-            q(i...) = vt(i...) + p.c[0] * te(i..., p.kt[0]) + p.c[1] * ti(i..., p.kt[0]);
+        launch([=](const auto& s, auto... i) {
+            s.q(i...) = s.vt(i...) + p.c[0] * s.te(i..., p.kt[0]) + p.c[1] * s.ti(i..., p.kt[0]);
         });
         break;
     case StageShape::kImexFirst:
-        LaunchBox(box, qu, [=](auto... i) {
-            const double v0_ = v0(i...);
-            vt(i...) = v0_ + (p.c[1] * ti(i..., p.kt[0]) + p.c[0] * te(i..., p.kt[0]));
-            q(i...) = v0_ + (p.c[2] * ti(i..., p.kt[1]) + p.c[3] * te(i..., p.kt[1]));
+        launch([=](const auto& s, auto... i) {
+            const double v0_ = s.v0(i...);
+            s.vt(i...) = v0_ + (p.c[1] * s.ti(i..., p.kt[0]) + p.c[0] * s.te(i..., p.kt[0]));
+            s.q(i...) = v0_ + (p.c[2] * s.ti(i..., p.kt[1]) + p.c[3] * s.te(i..., p.kt[1]));
         });
         break;
     case StageShape::kImexN2:
-        LaunchBox(box, qu, [=](auto... i) {
-            vt(i...) = vt(i...) + (p.c[1] * ti(i..., p.kt[0]) + p.c[0] * te(i..., p.kt[0]));
-            const double acc = v0(i...) + (p.c[2] * ti(i..., p.kt[1]) + p.c[3] * te(i..., p.kt[1]));
-            q(i...) = acc + (p.c[4] * ti(i..., p.kt[2]) + p.c[5] * te(i..., p.kt[2]));
+        launch([=](const auto& s, auto... i) {
+            s.vt(i...) = s.vt(i...) + (p.c[1] * s.ti(i..., p.kt[0]) + p.c[0] * s.te(i..., p.kt[0]));
+            const double acc = s.v0(i...) + (p.c[2] * s.ti(i..., p.kt[1]) + p.c[3] * s.te(i..., p.kt[1]));
+            s.q(i...) = acc + (p.c[4] * s.ti(i..., p.kt[2]) + p.c[5] * s.te(i..., p.kt[2]));
         });
         break;
     case StageShape::kImexN3:
-        LaunchBox(box, qu, [=](auto... i) {
-            vt(i...) = vt(i...) + (p.c[1] * ti(i..., p.kt[0]) + p.c[0] * te(i..., p.kt[0]));
-            double acc = v0(i...) + (p.c[2] * ti(i..., p.kt[1]) + p.c[3] * te(i..., p.kt[1]));
-            acc = acc + (p.c[4] * ti(i..., p.kt[2]) + p.c[5] * te(i..., p.kt[2]));
-            q(i...) = acc + (p.c[6] * ti(i..., p.kt[3]) + p.c[7] * te(i..., p.kt[3]));
+        launch([=](const auto& s, auto... i) {
+            s.vt(i...) = s.vt(i...) + (p.c[1] * s.ti(i..., p.kt[0]) + p.c[0] * s.te(i..., p.kt[0]));
+            double acc = s.v0(i...) + (p.c[2] * s.ti(i..., p.kt[1]) + p.c[3] * s.te(i..., p.kt[1]));
+            acc = acc + (p.c[4] * s.ti(i..., p.kt[2]) + p.c[5] * s.te(i..., p.kt[2]));
+            s.q(i...) = acc + (p.c[6] * s.ti(i..., p.kt[3]) + p.c[7] * s.te(i..., p.kt[3]));
         });
         break;
     case StageShape::kImexNg:
-        LaunchBox(box, qu, [=](auto... i) {
-            vt(i...) = vt(i...) + (p.c[1] * ti(i..., p.kt[0]) + p.c[0] * te(i..., p.kt[0]));
-            double acc = v0(i...);
+        launch([=](const auto& s, auto... i) {
+            s.vt(i...) = s.vt(i...) + (p.c[1] * s.ti(i..., p.kt[0]) + p.c[0] * s.te(i..., p.kt[0]));
+            double acc = s.v0(i...);
             for (int m = 1; m <= p.nt; ++m) {
-                acc = acc + (p.c[2 * m] * ti(i..., p.kt[m]) + p.c[2 * m + 1] * te(i..., p.kt[m]));
+                acc = acc + (p.c[2 * m] * s.ti(i..., p.kt[m]) + p.c[2 * m + 1] * s.te(i..., p.kt[m]));
             }
-            q(i...) = acc;
+            s.q(i...) = acc;
         });
         break;
     default:
         throw std::logic_error("TimeIntRK: unexpected form of the stage update");
     }
+}
+
+
+}  // namespace
+
+template <int Rank>
+void TimeIntRK<Rank>::RunStage(const StagePlan& plan, FieldView q, int varID, const Box& box)
+{
+    const auto te = TendEx(varID);
+    const auto ti = imex_flag_ ? TendIm(varID) : te;  // not referenced for non-IMEX schemes
+    const StageVars<FieldView, decltype(te)> sv{q, Var0(varID), VarTmp(varID), te, ti};
+    const Queue qu = queue_;
+    RunStageForms(plan, [&](auto body) { LaunchBox(box, qu, [=](auto... i) { body(sv, i...); }); });
+}
+
+template <int Rank>
+void TimeIntRK<Rank>::RunStageList(const StagePlan& plan, const FieldView* qs, const int* varIDs, int n,
+                                   const Box& box)
+{
+    using TV = decltype(TendEx(0));
+    StageVarList<StageVars<FieldView, TV>> l;
+    l.n = n;
+    for (int m = 0; m < n; ++m) {
+        const TV te = TendEx(varIDs[m]);
+        l.v[m] = {qs[m], Var0(varIDs[m]), VarTmp(varIDs[m]), te, imex_flag_ ? TendIm(varIDs[m]) : te};
+    }
+    const Queue qu = queue_;
+    RunStageForms(plan, [&](auto body) {
+        LaunchBox(box, qu, [=](auto... i) {
+            for (int m = 0; m < l.n; ++m) body(l.v[m], i...);
+        });
+    });
 }
 
 template <int Rank>
@@ -567,9 +616,14 @@ void TimeIntRK<Rank>::AdvanceVarlist(int nowstage, const std::vector<FieldView>&
     if (vars.size() != varIDs.size()) {
         throw std::invalid_argument("TimeIntRK::AdvanceVarlist: vars and varIDs differ in size");
     }
-    // One kernel per variable, enqueued one after another on the same queue
-    // (as the GPU path of the Fortran source).
-    for (std::size_t i = 0; i < vars.size(); ++i) Advance(nowstage, vars[i], varIDs[i], box);
+    for (std::size_t i = 0; i < vars.size(); ++i) CheckArgs("TimeIntRK::AdvanceVarlist", vars[i], varIDs[i], box);
+    // Up to kMaxFusedVars variables in one kernel: the launches, not the memory
+    // traffic, bound the time on a GPU for small meshes.
+    const StagePlan& plan = plan_.at(nowstage);
+    for (std::size_t i0 = 0; i0 < vars.size(); i0 += kMaxFusedVars) {
+        const int n = static_cast<int>(std::min<std::size_t>(kMaxFusedVars, vars.size() - i0));
+        RunStageList(plan, vars.data() + i0, varIDs.data() + i0, n, box);
+    }
 }
 
 template <int Rank>

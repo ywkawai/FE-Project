@@ -321,6 +321,13 @@ void Test2D()
                 CheckExchange<FElib::data::MeshField2D>(name, meshes, w.myrank, comm, 2, b, halo == 1);
               }
             }
+            // More fields than one kernel packs or unpacks (16): Put/Get of 19 fields in one call.
+            if (per) {
+                FElib::data::MeshFieldCommRectDom2D comm(w.comm, 20, 0, 0, mesh, 1);
+                const std::string name = "2D " + Label(w) + " periodic 20 fields";
+                Check(comm.FieldNumTot() == 20, name + ": counts");
+                CheckExchange<FElib::data::MeshField2D>(name, meshes, w.myrank, comm, 2, b, true);
+            }
         }
     }
 }

@@ -4,7 +4,8 @@
 // convergence-rate checks for every ERK/IMEX scheme, plus the Shu-Osher ->
 // Butcher conversion check), and adds:
 //   - the forms of the stage update planned in the constructor,
-//   - multi-point fields of Rank 1/2/3, sub-boxes and AdvanceVarlist,
+//   - multi-point fields of Rank 1/2/3, sub-boxes and AdvanceVarlist (also of
+//     more variables than one kernel updates),
 //   - StoreVar0 before the first stage of an IMEX scheme,
 //   - AdvanceTracerVar: equivalence to Advance of the weighted variable for a
 //     constant weight, and mass conservation under a zero tendency.
@@ -380,8 +381,70 @@ void TestMultiPoint()
         CheckMultiPoint<3>(scheme, {4, 3, 5}, sub, false, "Rank=3, sub-box");
         CheckMultiPoint<3>(scheme, {4, 3, 5}, sub, true, "Rank=3, sub-box, varlist");
     }
-    // Large enough for the host OpenMP path (>= kHostParallelMinPoints points)
+    // Many points: every OpenMP thread gets a share
     CheckMultiPoint<3>("ERK_SSP_3s3o", {16, 8, 100}, FullBox<3>({16, 8, 100}), true, "Rank=3, 12800 points");
+}
+
+//! AdvanceVarlist of nv variables (more than one kernel updates, 8) in a
+//! sub-box, the variables listed in reverse order of their IDs, gives the same
+//! values, bit for bit, as Advance of each variable.
+void CheckVarlistManyVars(std::string_view scheme, int nv)
+{
+    const double dt = 0.05;
+    const std::array<size_t, 2> ext = {5, 4};
+    BoxRange<2> box;
+    box.lo = {1, 0};
+    box.hi = {4, 3};
+    const size_t np = Product<2>(ext);
+    TimeIntRK<2> ta(scheme, dt, nv, ext), tb(scheme, dt, nv, ext);
+    std::vector<Field<2>> fa, fb;
+    for (int v = 0; v < nv; ++v) {
+        fa.emplace_back(ext);
+        fb.emplace_back(ext);
+    }
+    for (int v = 0; v < nv; ++v) {
+        for (size_t p = 0; p < np; ++p) fa[v].H()[p] = fb[v].H()[p] = 1.0 + 0.1 * v + 0.01 * static_cast<double>(p);
+        fa[v].a.UpdateDevice();
+        fb[v].a.UpdateDevice();
+    }
+    std::vector<View<double, 2, DeviceSpace>> vb;
+    std::vector<int> ids;
+    for (int v = nv - 1; v >= 0; --v) {
+        vb.push_back(fb[v].D());
+        ids.push_back(v);
+    }
+    for (int n = 0; n < 3; ++n) {
+        for (int s = 0; s < ta.Nstage(); ++s) {
+            const int slot = ta.TendBufIndex(s);
+            for (int v = 0; v < nv; ++v) {
+                const double k = 0.3 + 0.1 * v;
+                const auto qa = fa[v].Flat(), qb = fb[v].Flat();
+                const auto tea = Flat<2>(ta.TendBufEx(v, slot)), teb = Flat<2>(tb.TendBufEx(v, slot));
+                ParallelFor(np, [=](size_t p) {
+                    tea(p) = -k * qa(p) + 0.01 * s;
+                    teb(p) = -k * qb(p) + 0.01 * s;
+                });
+                ta.Advance(s, fa[v].D(), v, box);
+            }
+            tb.AdvanceVarlist(s, vb, ids, box);
+        }
+    }
+    Fence();
+    bool same = true;
+    for (int v = 0; v < nv; ++v) {
+        fa[v].a.UpdateHost();
+        fb[v].a.UpdateHost();
+        for (size_t p = 0; p < np; ++p) same = same && (fa[v].H()[p] == fb[v].H()[p]);
+    }
+    Check(same, std::string(scheme) + ": AdvanceVarlist of " + std::to_string(nv) + " variables == Advance of each");
+}
+
+void TestVarlistManyVars()
+{
+    for (const char* scheme : {"ERK_SSP_3s3o", "ERK_SSP_4s3o", "ERK_4s4o", "ERK_SSP_10s4o_2N", "IMEX_ARK324"}) {
+        CheckVarlistManyVars(scheme, 11);
+    }
+    CheckVarlistManyVars("ERK_4s4o", 16);
 }
 
 // ---------------------------------------------------------------------------
@@ -512,6 +575,7 @@ int main()
         TestShuOsherToButcher();
         TestStagePlan();
         TestMultiPoint();
+        TestVarlistManyVars();
         TestTracer();
         TestBuffersAndArgs();
         Fence();
