@@ -62,6 +62,15 @@ module scale_atm_dyn_dgm_nonhydro3d_numdiff
     logical :: mul_dens    !< Whether the flux is multiplied by DENS in the final tendency
   end type NumdiffTarget
 
+  !> Information on the boundary face points for the boundary conditions of a local mesh.
+  !! It depends only on the types of the boundary conditions, and is set up once at the first call of Apply.
+  type :: NumdiffBndInfo
+    logical, allocatable :: is_bound_even(:,:) !< (NfpTot,Ne): is_bound given by ApplyBC_numdiff_even_lc
+    logical, allocatable :: is_bound_odd(:,:)  !< (NfpTot,Ne): is_bound given by ApplyBC_numdiff_odd_lc
+    integer, allocatable :: fp_list(:)         !< Face points where is_bound_even or is_bound_odd is true;
+                                               !! the boundary conditions change the values only at these points
+  end type NumdiffBndInfo
+
   integer, parameter :: ND_TGT_PROG = 1
   integer, parameter :: ND_TGT_PT   = 2
   integer, parameter :: ND_TGT_QTRC = 3
@@ -79,6 +88,8 @@ module scale_atm_dyn_dgm_nonhydro3d_numdiff
     logical :: calc_v                       !< Whether the vertical diffusion is calculated (ND_COEF_v /= 0)
     class(ModelMesh3D), pointer :: model_mesh3D => null() !< Used to create the communicators in setup_targets
     logical :: is_setup_targets = .false.   !< Whether setup_targets has been called
+    logical :: is_setup_bndinfo = .false.   !< Whether setup_bndinfo has been called
+    type(NumdiffBndInfo), allocatable :: bnd(:) !< (LOCAL_MESH_NUM): Information on the boundary face points
 
     integer :: nvar                                    !< Number of diffused quantities
     type(NumdiffTarget), allocatable :: tgt(:)         !< Diffused quantities (in the order of the update)
@@ -153,6 +164,7 @@ module scale_atm_dyn_dgm_nonhydro3d_numdiff
   end type MeshField3DPtr
 
   private :: setup_targets
+  private :: setup_bndinfo
   private :: regist_fields
   private :: apply_numfilter_batch
   private :: numdiff_cal_final_tend
@@ -374,6 +386,10 @@ contains
       deallocate( this%tgt, this%flx_id, this%lap_id )
       this%is_setup_targets = .false.
     end if
+    if ( this%is_setup_bndinfo ) then
+      deallocate( this%bnd )
+      this%is_setup_bndinfo = .false.
+    end if
     nullify( this%model_mesh3D )
 
     return
@@ -402,6 +418,7 @@ contains
     !--------------------------------------------
 
     if ( .not. this%is_setup_targets ) call setup_targets( this )
+    if ( .not. this%is_setup_bndinfo ) call setup_bndinfo( this, boundary_cond, mesh )
 
     if ( this%ND_THERM_PT ) then
       if ( .not. present(is_therm_rhot) ) then
@@ -440,6 +457,69 @@ contains
   end subroutine atm_dyn_dgm_nonhydro3d_numdiff_Apply
 
   !- private ------------------------------
+
+!> Set up the information on the boundary face points (is_bound and the list of the points)
+!!
+!! is_bound given by ApplyBC_numdiff_even_lc / ApplyBC_numdiff_odd_lc depends only on the types of
+!! the boundary conditions (not on the variable or its values), so it is obtained here once
+!! by applying them to dummy fields at all the face points. The boundary conditions change the values
+!! only at the points where is_bound is true, so later they are applied only at these points.
+!OCL SERIAL
+  subroutine setup_bndinfo( this, boundary_cond, mesh )
+    implicit none
+    class(AtmDyn_Nonhydro3D_Numdiff), intent(inout) :: this
+    class(AtmDynBnd), intent(in) :: boundary_cond
+    class(MeshBase3D), intent(in), target :: mesh
+
+    class(LocalMesh3D), pointer :: lcmesh
+    class(ElementBase3D), pointer :: elem
+    real(RP), allocatable :: dummy(:,:)
+    integer, allocatable :: all_list(:)
+    logical, allocatable :: is_bnd(:)
+    integer :: n, i, nfp, nb
+    !-----------------------------------------
+
+    allocate( this%bnd(mesh%LOCAL_MESH_NUM) )
+
+    do n = 1, mesh%LOCAL_MESH_NUM
+      lcmesh => mesh%lcmesh_list(n)
+      elem => lcmesh%refElem3D
+      nfp = elem%NfpTot * lcmesh%Ne
+
+      allocate( all_list(nfp), is_bnd(nfp) )
+      allocate( dummy(elem%Np*lcmesh%NeA,3) )
+      do i = 1, nfp
+        all_list(i) = i
+      end do
+      dummy(:,:) = 0.0_RP
+
+      allocate( this%bnd(n)%is_bound_even(elem%NfpTot,lcmesh%Ne) )
+      allocate( this%bnd(n)%is_bound_odd (elem%NfpTot,lcmesh%Ne) )
+      this%bnd(n)%is_bound_even(:,:) = .false.
+      this%bnd(n)%is_bound_odd (:,:) = .false.
+
+      call boundary_cond%ApplyBC_numdiff_even_lc( dummy(:,1), this%bnd(n)%is_bound_even, THERM_VID, n, &
+        lcmesh%normal_fn(:,:,1), lcmesh%normal_fn(:,:,2), lcmesh%normal_fn(:,:,3),                    &
+        lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, elem, all_list                              )
+      call boundary_cond%ApplyBC_numdiff_odd_lc( dummy(:,1), dummy(:,2), dummy(:,3),                   &
+        this%bnd(n)%is_bound_odd, THERM_VID, n,                                                       &
+        lcmesh%normal_fn(:,:,1), lcmesh%normal_fn(:,:,2), lcmesh%normal_fn(:,:,3),                    &
+        lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, elem, all_list                              )
+
+      is_bnd(:) = reshape( this%bnd(n)%is_bound_even(:,:) .or. this%bnd(n)%is_bound_odd(:,:), (/ nfp /) )
+      nb = count( is_bnd(:) )
+      allocate( this%bnd(n)%fp_list(nb) )
+      this%bnd(n)%fp_list(:) = pack( all_list(:), is_bnd(:) )
+
+      LOG_INFO("ATMOS_DYN_numdiff_setup_bndinfo",*) 'Number of boundary face points (domain ', n, '): ', nb
+
+      deallocate( all_list, is_bnd, dummy )
+    end do
+
+    this%is_setup_bndinfo = .true.
+
+    return
+  end subroutine setup_bndinfo
 
 !> Allocate work fields and create a communicator for the first ncomm fields.
 !! With add_zero, a field filled with zero is added at the end (not communicated).
@@ -521,7 +601,6 @@ contains
     integer :: iv, j, n, ke
     integer :: nw
     integer :: nd_itr
-    logical, allocatable :: is_bound(:,:)
     real(RP), allocatable :: tmp_tend(:,:)
     type(NumdiffTarget) :: tg
     !-----------------------------------------
@@ -585,21 +664,19 @@ contains
       do n=1, mesh%LOCAL_MESH_NUM
         lcmesh => mesh%lcmesh_list(n)
 
-        allocate( is_bound(lcmesh%refElem%NfpTot,lcmesh%Ne) )
         call PROF_rapstart('ND_bc', 3)
-        call boundary_cond%ApplyBC_numdiff_even_lc( q(j)%ptr%local(n)%val, is_bound, tg%bc_varid, n, &
-          lcmesh%normal_fn(:,:,1), lcmesh%normal_fn(:,:,2), lcmesh%normal_fn(:,:,3),                 &
-          lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, lcmesh%refElem3D )
+        call boundary_cond%ApplyBC_numdiff_even_lc( q(j)%ptr%local(n)%val, this%bnd(n)%is_bound_even, tg%bc_varid, n, &
+          lcmesh%normal_fn(:,:,1), lcmesh%normal_fn(:,:,2), lcmesh%normal_fn(:,:,3),                                   &
+          lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, lcmesh%refElem3D, this%bnd(n)%fp_list                      )
         if ( tg%wall_copy ) &
-          call set_wall_val_even( q(j)%ptr%local(n)%val, is_bound, lcmesh%vmapM, lcmesh%vmapP, lcmesh, lcmesh%refElem3D )
+          call set_wall_val_even( q(j)%ptr%local(n)%val, this%bnd(n)%is_bound_even, this%bnd(n)%fp_list, &
+            lcmesh%vmapM, lcmesh%vmapP, lcmesh, lcmesh%refElem3D )
         call PROF_rapend('ND_bc', 3)
 
         call numdiff_cal_flx( &
           ND_flx_x%local(n)%val, ND_flx_y%local(n)%val, ND_flx_z%local(n)%val,               &
           q(j)%ptr%local(n)%val, q(j)%ptr%local(n)%val, DDENS%local(n)%val, DENS_hyd%local(n)%val, &
-          elemop, lcmesh, lcmesh%refElem3D, is_bound, tg%divide_dens, this%calc_v   )
-
-        deallocate( is_bound )
+          elemop, lcmesh, lcmesh%refElem3D, this%bnd(n)%is_bound_even, tg%divide_dens, this%calc_v   )
       end do
     end do
     !* Exchange halo data
@@ -623,20 +700,18 @@ contains
         do n = 1, mesh%LOCAL_MESH_NUM
           lcmesh => mesh%lcmesh_list(n)
 
-          allocate( is_bound(lcmesh%refElem%NfpTot,lcmesh%Ne) )
           call PROF_rapstart('ND_bc', 3)
           call boundary_cond%ApplyBC_numdiff_odd_lc( &
-            ND_flx_x%local(n)%val, ND_flx_y%local(n)%val, ND_flx_z%local(n)%val, is_bound, tg%bc_varid, n, &
-            lcmesh%normal_fn(:,:,1), lcmesh%normal_fn(:,:,2), lcmesh%normal_fn(:,:,3),                     &
-            lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, lcmesh%refElem3D )
+            ND_flx_x%local(n)%val, ND_flx_y%local(n)%val, ND_flx_z%local(n)%val, &
+            this%bnd(n)%is_bound_odd, tg%bc_varid, n,                            &
+            lcmesh%normal_fn(:,:,1), lcmesh%normal_fn(:,:,2), lcmesh%normal_fn(:,:,3),               &
+            lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, lcmesh%refElem3D, this%bnd(n)%fp_list  )
           call PROF_rapend('ND_bc', 3)
 
           call numdiff_cal_laplacian( &
             ND_lapla_h%local(n)%val, ND_lapla_v%local(n)%val,                    &
             ND_flx_x%local(n)%val, ND_flx_y%local(n)%val, ND_flx_z%local(n)%val, &
-            elemop, lcmesh, lcmesh%refElem3D, is_bound, this%calc_v              )
-
-          deallocate( is_bound )
+            elemop, lcmesh, lcmesh%refElem3D, this%bnd(n)%is_bound_odd, this%calc_v )
         end do
       end do
       !* Exchange halo data
@@ -658,15 +733,16 @@ contains
         do n = 1, mesh%LOCAL_MESH_NUM
           lcmesh => mesh%lcmesh_list(n)
 
-          allocate( is_bound(lcmesh%refElem%NfpTot,lcmesh%Ne) )
           call PROF_rapstart('ND_bc', 3)
           call boundary_cond%ApplyBC_numdiff_even_lc( &
-            ND_lapla_h%local(n)%val, is_bound, tg%bc_varid, n,                         &
-            lcmesh%normal_fn(:,:,1), lcmesh%normal_fn(:,:,2), lcmesh%normal_fn(:,:,3), &
-            lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, lcmesh%refElem3D         )
+            ND_lapla_h%local(n)%val, this%bnd(n)%is_bound_even, tg%bc_varid, n,                     &
+            lcmesh%normal_fn(:,:,1), lcmesh%normal_fn(:,:,2), lcmesh%normal_fn(:,:,3),              &
+            lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, lcmesh%refElem3D, this%bnd(n)%fp_list )
           if ( tg%wall_copy ) then
-            call set_wall_val_even( ND_lapla_h%local(n)%val, is_bound, lcmesh%vmapM, lcmesh%vmapP, lcmesh, lcmesh%refElem3D )
-            call set_wall_val_even( ND_lapla_v%local(n)%val, is_bound, lcmesh%vmapM, lcmesh%vmapP, lcmesh, lcmesh%refElem3D )
+            call set_wall_val_even( ND_lapla_h%local(n)%val, this%bnd(n)%is_bound_even, this%bnd(n)%fp_list, &
+              lcmesh%vmapM, lcmesh%vmapP, lcmesh, lcmesh%refElem3D )
+            call set_wall_val_even( ND_lapla_v%local(n)%val, this%bnd(n)%is_bound_even, this%bnd(n)%fp_list, &
+              lcmesh%vmapM, lcmesh%vmapP, lcmesh, lcmesh%refElem3D )
           end if
           call PROF_rapend('ND_bc', 3)
 
@@ -674,9 +750,7 @@ contains
             ND_flx_x%local(n)%val, ND_flx_y%local(n)%val, ND_flx_z%local(n)%val, &
             ND_lapla_h%local(n)%val, ND_lapla_v%local(n)%val,                    &
             DDENS%local(n)%val, DENS_hyd%local(n)%val,                           &
-            elemop, lcmesh, lcmesh%refElem3D, is_bound, .false., this%calc_v     )
-
-          deallocate( is_bound )
+            elemop, lcmesh, lcmesh%refElem3D, this%bnd(n)%is_bound_even, .false., this%calc_v )
         end do
       end do
       !* Exchange halo data
@@ -745,19 +819,16 @@ contains
     class(ElementOperationBase3D), intent(in) :: elemop !< Element operations (tensor-product kernels)
 
     real(RP) :: nd_sign
-    logical, allocatable :: is_bound(:,:)
     !-----------------------------------------
 
     nd_sign = (-1)**(mod(this%ND_LAPLACIAN_NUM+1,2))
 
-    allocate( is_bound(lcmesh%refElem%NfpTot,lcmesh%Ne) )
-
     call PROF_rapstart('ND_bc', 3)
     call boundary_cond%ApplyBC_numdiff_odd_lc( &
       ND_flx_x%local(n)%val, ND_flx_y%local(n)%val, ND_flx_z%local(n)%val,       &
-      is_bound, bc_varid, n,                                                     &
+      this%bnd(n)%is_bound_odd, bc_varid, n,                                     &
       lcmesh%normal_fn(:,:,1), lcmesh%normal_fn(:,:,2), lcmesh%normal_fn(:,:,3), &
-      lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, lcmesh%refElem3D )
+      lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, lcmesh%refElem3D, this%bnd(n)%fp_list )
     call PROF_rapend('ND_bc', 3)
 
     tend(:,:) = 0.0_RP
@@ -765,29 +836,31 @@ contains
       ND_flx_x%local(n)%val, ND_flx_y%local(n)%val, ND_flx_z%local(n)%val,   &
       DDENS%local(n)%val, DENS_hyd%local(n)%val,                             &
       nd_sign * this%ND_COEF_H, nd_sign * this%ND_COEF_V,                    &
-      elemop, lcmesh, lcmesh%refElem3D, is_bound, mul_dens_flag    )
-
-    deallocate( is_bound )
+      elemop, lcmesh, lcmesh%refElem3D, this%bnd(n)%is_bound_odd, mul_dens_flag )
 
     return
   end subroutine numdiff_cal_final_tend
 
 !> Copy the values on the inner side of the walls to the boundary region (zero jump at the walls)
 !OCL SERIAL
-  subroutine set_wall_val_even( var, is_bound, vmapM, vmapP, lmesh, elem )
+  subroutine set_wall_val_even( var, is_bound, fp_list, vmapM, vmapP, lmesh, elem )
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
     real(RP), intent(inout) :: var(elem%Np*lmesh%NeA)
     logical, intent(in) :: is_bound(elem%NfpTot*lmesh%Ne)
+    integer, intent(in) :: fp_list(:) !< Face points where is_bound can be true
     integer, intent(in) :: vmapM(elem%NfpTot*lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot*lmesh%Ne)
 
-    integer :: i
+    integer :: i, j
     !-----------------------------------------
 
-    !$omp parallel do
-    do i=1, elem%NfpTot*lmesh%Ne
+    if ( size(fp_list) == 0 ) return
+
+    !$omp parallel do private(i)
+    do j=1, size(fp_list)
+      i = fp_list(j)
       if ( is_bound(i) ) var(vmapP(i)) = var(vmapM(i))
     end do
 
