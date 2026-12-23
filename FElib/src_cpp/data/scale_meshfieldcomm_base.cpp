@@ -209,6 +209,30 @@ void MeshFieldCommBase::Put(const std::vector<const MeshFieldBase*>& fields, int
     CheckOrder(false, "MeshFieldComm::Put");
     CheckFields(fields, varid_s, "MeshFieldComm::Put");
     Real* const send = send_buf_.DeviceData();
+#ifndef _OPENACC
+    // Host: face by face and field by field, as the CPU version of Fortran
+    // (put_facebuf): the buffer of a field on a face is contiguous, so the
+    // loop over its nodes is a vectorizable gather.
+    for (int n = 0; n < LocalMeshNum(); ++n) {
+        const std::size_t nn = static_cast<std::size_t>(n);
+        const int* const vmapB = VMapB2_.empty() ? lcmeshes_[nn]->DeviceData().VMapB.data() : VMapB2_.data();
+        const int nf = static_cast<int>(fields.size());
+        const int nfc = nfaces_comm_;
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) schedule(static) if (nfc * nf > 1)
+#endif
+        for (int f = 0; f < nfc; ++f) {
+            for (int m = 0; m < nf; ++m) {
+                const std::size_t fi = FaceIndex(f, n);
+                const int nnode = faces_[fi].Nnode;
+                const Real* __restrict const val = fields[static_cast<std::size_t>(m)]->LocalField(n).DeviceData().val.data();
+                const int* __restrict const vm = vmapB + is_f_[fi];
+                Real* __restrict const buf = send + off_[fi] + static_cast<std::size_t>(varid_s + m) * static_cast<std::size_t>(nnode);
+                for (int i = 0; i < nnode; ++i) buf[i] = val[vm[i]];
+            }
+        }
+    }
+#else
     for (int n = 0; n < LocalMeshNum(); ++n) {
         const std::size_t nn = static_cast<std::size_t>(n);
         const std::size_t nall = node_ofs_[nn + 1] - node_ofs_[nn];
@@ -228,6 +252,7 @@ void MeshFieldCommBase::Put(const std::vector<const MeshFieldBase*>& fields, int
             });
         }
     }
+#endif
     utility::Fence();
 }
 
@@ -281,6 +306,35 @@ void MeshFieldCommBase::Get(const std::vector<MeshFieldBase*>& fields, int varid
 
     const Real* const send = send_buf_.DeviceData();
     Real* const recv = recv_buf_.DeviceData();
+#ifndef _OPENACC
+    // Host: face by face and field by field, contiguous copies (Fortran
+    // get_facebuf). A face whose neighbor is on this process is read from the
+    // send buffer of the neighbor face (the face across it), without the copy
+    // into the receive buffer.
+    for (int n = 0; n < LocalMeshNum(); ++n) {
+        const mesh::LocalMeshBase& lc = *lcmeshes_[static_cast<std::size_t>(n)];
+        const std::size_t halo0 = static_cast<std::size_t>(lc.RefElem().Np()) * static_cast<std::size_t>(lc.Ne());
+        const int nf = static_cast<int>(fields.size());
+        const int nfc = nfaces_comm_;
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) schedule(static) if (nfc * nf > 1)
+#endif
+        for (int f = 0; f < nfc; ++f) {
+            for (int m = 0; m < nf; ++m) {
+                const std::size_t fi = FaceIndex(f, n);
+                const LocalMeshCommFace& face = faces_[fi];
+                const std::size_t slot = static_cast<std::size_t>(varid_s + m) * static_cast<std::size_t>(face.Nnode);
+                const Real* __restrict const src =
+                    (face.s_rank == myrank_)
+                        ? send + off_[FaceIndex(std::abs(face.s_faceID), face.s_tilelocalID)] + slot
+                        : recv + off_[fi] + slot;
+                Real* __restrict const val =
+                    fields[static_cast<std::size_t>(m)]->LocalField(n).DeviceData().val.data() + halo0 + is_f_[fi];
+                for (int i = 0; i < face.Nnode; ++i) val[i] = src[i];
+            }
+        }
+    }
+#else
     if (local_dst_.size() > 0) {
         const int* const dst = local_dst_.DeviceData();
         const int* const src = local_src_.DeviceData();
@@ -305,6 +359,7 @@ void MeshFieldCommBase::Get(const std::vector<MeshFieldBase*>& fields, int varid
             });
         }
     }
+#endif
     utility::Fence();
 }
 
