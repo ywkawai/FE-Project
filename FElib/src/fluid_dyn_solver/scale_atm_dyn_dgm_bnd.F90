@@ -413,9 +413,10 @@ contains
 !OCL SERIAL
   subroutine ATMOS_dyn_bnd_applyBC_numdiff_odd_lc(  this, & ! (in)
     GxVar, GyVar, GzVar,                                  & ! (inout)
-    is_bound,                                             & ! (out)
+    is_bound,                                             & ! (inout)
     VarID, domID,                                         & ! (in)
-    nx, ny, nz, vmapM, vmapP, vmapB, lmesh, elem )          ! (in)
+    nx, ny, nz, vmapM, vmapP, vmapB, lmesh, elem,         & ! (in)
+    fp_list                                               ) ! (in)
 
     use scale_mesh_bndinfo, only: &
       BND_TYPE_SLIP_ID, BND_TYPE_NOSLIP_ID, &
@@ -429,7 +430,7 @@ contains
     real(RP), intent(inout) :: GxVar(elem%Np*lmesh%NeA)
     real(RP), intent(inout) :: GyVar(elem%Np*lmesh%NeA)
     real(RP), intent(inout) :: GzVar(elem%Np*lmesh%NeA)
-    logical, intent(out) :: is_bound(elem%NfpTot*lmesh%Ne)
+    logical, intent(inout) :: is_bound(elem%NfpTot*lmesh%Ne) !< Set at the points in fp_list
     integer, intent(in) :: VarID
     integer, intent(in) :: domID
     real(RP), intent(in) :: nx(elem%NfpTot*lmesh%Ne)
@@ -438,13 +439,18 @@ contains
     integer, intent(in) :: vmapM(elem%NfpTot*lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot*lmesh%Ne)
     integer, intent(in) :: vmapB(:)
+    integer, intent(in) :: fp_list(:) !< Indices of the face points to be processed
+                                      !! (the other points are not changed)
 
-    integer :: i, i_, iM, iP
+    integer :: i, i_, iM, iP, j
     real(RP) :: grad_normal
     !-----------------------------------------------
 
-    !$omp parallel do private(i_, iM, iP, grad_normal)
-    do i=1, elem%NfpTot*lmesh%Ne
+    if ( size(fp_list) == 0 ) return
+
+    !$omp parallel do private(i, i_, iM, iP, grad_normal)
+    do j=1, size(fp_list)
+      i = fp_list(j)
       iP = vmapP(i)
       i_ = iP - elem%Np*lmesh%NeE
       is_bound(i) = .false.
@@ -489,9 +495,10 @@ contains
 !OCL SERIAL
   subroutine ATMOS_dyn_bnd_applyBC_numdiff_even_lc(  this, & ! (in)
     Var,                                                   & ! (inout)
-    is_bound,                                              & ! (out)
+    is_bound,                                              & ! (inout)
     VarID, domID,                                          & ! (in)
-    nx, ny, nz, vmapM, vmapP, vmapB, lmesh, elem )           ! (in)
+    nx, ny, nz, vmapM, vmapP, vmapB, lmesh, elem,          & ! (in)
+    fp_list                                                ) ! (in)
 
     use scale_mesh_bndinfo, only: &
       BND_TYPE_SLIP_ID, BND_TYPE_NOSLIP_ID, &
@@ -502,7 +509,7 @@ contains
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem    
     real(RP), intent(inout) :: Var(elem%Np*lmesh%NeA)
-    logical, intent(out) :: is_bound(elem%NfpTot*lmesh%Ne)
+    logical, intent(inout) :: is_bound(elem%NfpTot*lmesh%Ne) !< Set at the points in fp_list
     integer, intent(in) :: VarID
     integer, intent(in) :: domID
     real(RP), intent(in) :: nx(elem%NfpTot*lmesh%Ne)
@@ -511,13 +518,18 @@ contains
     integer, intent(in) :: vmapM(elem%NfpTot*lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot*lmesh%Ne)
     integer, intent(in) :: vmapB(:)
+    integer, intent(in) :: fp_list(:) !< Indices of the face points to be processed
+                                      !! (the other points are not changed)
 
-    integer :: i, i_, iM, iP
+    integer :: i, i_, iM, iP, j
     real(RP) :: grad_normal
     !-----------------------------------------------
 
-    !$omp parallel do private(i_, iM, iP, grad_normal)
-    do i=1, elem%NfpTot*lmesh%Ne
+    if ( size(fp_list) == 0 ) return
+
+    !$omp parallel do private(i, i_, iM, iP, grad_normal)
+    do j=1, size(fp_list)
+      i = fp_list(j)
       iP = vmapP(i)
       i_ = iP - elem%Np*lmesh%NeE
       is_bound(i) = .false.

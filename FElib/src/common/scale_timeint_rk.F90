@@ -31,6 +31,40 @@ module scale_timeint_rk
   !++ Public type, procedures
   !
 
+  ! Forms of the stage update (see rk_kernel_stage, rk_kernel_stage_w, rk_kernel_stage<d>D_acc and rk_build_stage_plan)
+  integer, parameter :: RK_SHAPE_LS_STEP      =  1 !< q = q + gam_ss*tend (sig_ss = 1)
+  integer, parameter :: RK_SHAPE_LS_PLAIN     =  2 !< q = (1-sig_ss)*var0 + sig_ss*q + gam_ss*tend
+  integer, parameter :: RK_SHAPE_LS_TMP       =  3 !< PLAIN with the update of varTmp
+  integer, parameter :: RK_SHAPE_LS_FIRST     =  4 !< PLAIN with the saving of var0 and the reset of varTmp
+  integer, parameter :: RK_SHAPE_LS_FIRST_TMP =  5 !< FIRST with the update of varTmp
+  integer, parameter :: RK_SHAPE_LS_LAST      =  6 !< q = varTmp + sig_ss*q + gam_ss*tend
+  integer, parameter :: RK_SHAPE_SAVE         =  7 !< var0 = q
+  integer, parameter :: RK_SHAPE_IMPL         =  8 !< q = q + dt*a_im(s,s)*tend_im
+  integer, parameter :: RK_SHAPE_SAVE_IMPL    =  9 !< SAVE and IMPL
+  integer, parameter :: RK_SHAPE_ERK_ONE      = 10 !< one-stage scheme (the first stage is also the last stage)
+  integer, parameter :: RK_SHAPE_ERK_LAST     = 11 !< last stage
+  integer, parameter :: RK_SHAPE_ERK_FIRST    = 12 !< first stage
+  integer, parameter :: RK_SHAPE_ERK_TBS1     = 13 !< only the tendency at the current stage is kept (c2=dt*a(s+1,s), kt2=1)
+  integer, parameter :: RK_SHAPE_ERK_N2       = 14 !< second stage
+  integer, parameter :: RK_SHAPE_ERK_N3       = 15 !< third stage
+  integer, parameter :: RK_SHAPE_ERK_NG       = 16 !< general stage (nt = s terms)
+  integer, parameter :: RK_SHAPE_IMEX_LAST    = 17 !< last stage
+  integer, parameter :: RK_SHAPE_IMEX_FIRST   = 18 !< first stage
+  integer, parameter :: RK_SHAPE_IMEX_N2      = 19 !< second stage
+  integer, parameter :: RK_SHAPE_IMEX_N3      = 20 !< third stage
+  integer, parameter :: RK_SHAPE_IMEX_NG      = 21 !< general stage (nt = s terms)
+  integer, parameter :: RK_SHAPE_W_LS_PLAIN   = 22 !< weighted LS_PLAIN (also for LS_STEP)
+  integer, parameter :: RK_SHAPE_W_LS_TMP     = 23 !< weighted LS_TMP
+  integer, parameter :: RK_SHAPE_W_LS_FIRST   = 24 !< weighted LS_FIRST
+  integer, parameter :: RK_SHAPE_W_LS_FIRST_TMP = 25 !< weighted LS_FIRST_TMP
+  integer, parameter :: RK_SHAPE_W_LS_LAST    = 26 !< weighted LS_LAST
+  integer, parameter :: RK_SHAPE_W_ERK_ONE    = 27 !< weighted ERK_ONE
+  integer, parameter :: RK_SHAPE_W_ERK_LAST   = 28 !< weighted ERK_LAST
+  integer, parameter :: RK_SHAPE_W_ERK_FIRST  = 29 !< weighted ERK_FIRST
+  integer, parameter :: RK_SHAPE_W_ERK_TBS1   = 30 !< weighted ERK_TBS1
+  integer, parameter :: RK_SHAPE_W_ERK_NG     = 31 !< weighted ERK_N2, ERK_N3 and ERK_NG (nt = s terms)
+  integer, parameter :: RK_SHAPE_NOEVAL_BEGIN = 10 !< The forms from this one are compiled with NOEVAL
+
   !> Derived type to provide RK scheme   
   type, public :: timeint_rk
     real(RP), private :: dt               !< Timestep
@@ -76,6 +110,19 @@ module scale_timeint_rk
 
     logical, private :: low_storage_flag
     logical, public :: imex_flag
+    logical, private, allocatable :: var0_stored(:)    !< Whether var0 of each variable has been stored by StoreVar0 in the current step
+    ! Plan of the stage update at each stage, which is shared by all the variables (built in Init).
+    ! Note: It is kept as arrays of intrinsic types. A component of a derived type with allocatable components
+    !       makes each call of the type-bound procedures from a non-polymorphic object slow with the Fujitsu compiler.
+    integer, private :: tend_buf_stride                         !< Stride between the tendency buffers (= size of a variable * var_num)
+    integer, private :: plan_nc                                 !< Maximum number of the coefficients at a stage
+    integer, private, allocatable :: plan_shape(:)              !< (nstage) Form of the stage update (RK_SHAPE_*)
+    integer, private, allocatable :: plan_nterm(:)              !< (nstage) Number of the terms (general forms)
+    real(RP), private, allocatable :: plan_coef(:,:)            !< (plan_nc,nstage) Coefficients c(:)
+    integer, private, allocatable :: plan_tbuf(:,:)             !< (plan_nc,nstage) Indices of the tendency buffers kt(:)
+    real(RP), private, allocatable :: plan_coef_impl(:)         !< (nstage) Coefficient of StoreImplicit (dt*a_im(s,s))
+    integer, private, allocatable :: plan_wshape(:)             !< (nstage) Form of the stage update of a weighted variable (Advance_trcvar)
+    real(RP), private, allocatable :: plan_wcoef(:,:)           !< (2,nstage) Times of the weights cw(:) (Advance_trcvar)
     integer, public :: ndim
   contains
     procedure, public :: Init => timeint_rk_Init
@@ -119,13 +166,6 @@ module scale_timeint_rk
   !
   !++ Private parameters & variables
   !
-  ! Types of a stage in the low-storage RK scheme (see rk_advance_low_storage*D_varlist)
-  integer, parameter :: RK_LS_STAGE_STEP      = 0 !< q = q + gam_ss*tend (sig_ss = 1)
-  integer, parameter :: RK_LS_STAGE_PLAIN     = 1 !< q = (1-sig_ss)*var0 + sig_ss*q + gam_ss*tend
-  integer, parameter :: RK_LS_STAGE_TMP       = 2 !< PLAIN with the update of varTmp
-  integer, parameter :: RK_LS_STAGE_FIRST     = 3 !< PLAIN with the saving of var0 (and the reset of varTmp)
-  integer, parameter :: RK_LS_STAGE_FIRST_TMP = 4 !< FIRST with the update of varTmp
-  integer, parameter :: RK_LS_STAGE_LAST      = 5 !< q = varTmp + sig_ss*q + gam_ss*tend
 
   !-----------------------------------------------------------------------------
   !
@@ -138,12 +178,6 @@ contains
 !----------------
 
 !> Initialize a object to provide RK scheme 
-!!
-!! @param rk_scheme_name Name of RK scheme
-!! @param dt Timestep
-!! @param ndim Number of spatial Dimension
-!! @param var_num Number of variables
-!! @param size_each_var Array to store size of each dimension
   subroutine timeint_rk_Init( this,                  &
     rk_scheme_name, dt, var_num, ndim, size_each_var )
 
@@ -152,11 +186,11 @@ contains
       timeint_rk_butcher_tab_get      
     implicit none
     class(timeint_rk), intent(inout) :: this
-    character(*), intent(in) :: rk_scheme_name
-    real(RP), intent(in) :: dt
-    integer, intent(in) :: var_num
-    integer, intent(in) :: ndim
-    integer, intent(in) :: size_each_var(ndim)
+    character(*), intent(in) :: rk_scheme_name !< Name of RK scheme
+    real(RP), intent(in) :: dt                 !< Timestep
+    integer, intent(in) :: var_num             !< Number of variables
+    integer, intent(in) :: ndim                !< Number of spatial Dimension
+    integer, intent(in) :: size_each_var(ndim) !< Array to store size of each dimension
     !----------------------------------------
 
     !$acc enter data create(this)
@@ -218,6 +252,8 @@ contains
       !$acc enter data create( this%var0_3D, this%varTmp_3D )
     end select
     allocate( this%tend_buf_indmap(this%nstage) )
+    allocate( this%var0_stored(var_num) )
+    this%var0_stored(:) = .false.
 
     call timeint_rk_butcher_tab_get( &
       rk_scheme_name, this%nstage, this%imex_flag,    & ! (in)
@@ -225,6 +261,11 @@ contains
       this%coef_sig_ex, this%coef_gam_ex,             & ! (out)
       this%coef_a_im, this%coef_b_im, this%coef_c_im, & ! (out)
       this%tend_buf_indmap                            ) ! (out)
+
+    ! Plan of the stage update
+    call rk_build_stage_plan( this )
+    this%tend_buf_stride = product( size_each_var(:) ) * var_num
+    !$acc enter data copyin( this%plan_coef, this%plan_tbuf, this%plan_coef_impl, this%plan_wcoef )
 
     !$acc enter data copyin( this%coef_a_ex, this%coef_b_ex, this%coef_c_ex, &
     !$acc this%coef_sig_ex, this%coef_gam_ex,                                &
@@ -259,6 +300,10 @@ contains
 
     !$acc exit data delete( this%size_each_var, this%tend_buf_indmap )
     deallocate( this%size_each_var, this%tend_buf_indmap )  
+    if ( allocated(this%var0_stored) ) deallocate( this%var0_stored )
+    !$acc exit data delete( this%plan_coef, this%plan_tbuf, this%plan_coef_impl, this%plan_wcoef )
+    if ( allocated(this%plan_shape) ) deallocate( this%plan_shape, this%plan_nterm, this%plan_coef, this%plan_tbuf, this%plan_coef_impl )
+    if ( allocated(this%plan_wshape) ) deallocate( this%plan_wshape, this%plan_wcoef )
 
     select case(this%ndim)
     case(1)
@@ -311,12 +356,10 @@ contains
   end function timeint_rk_Get_DelTime
 
 !> Get a diagonal component of coefficient matrix at a stage for implicit RK scheme 
-!!
-!! @param nowstage Current stage
   elemental function timeint_rk_Get_implicit_diagfac( this, nowstage ) result(fac)
     implicit none
     class(timeint_rk), intent(in) :: this
-    integer, intent(in) :: nowstage
+    integer, intent(in) :: nowstage !< Current stage
     real(RP) :: fac
     !-----------------------------------------------------
     
@@ -328,54 +371,46 @@ contains
 
 
 !> Advance a variable at the current stage with explicit RK part
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
   subroutine timeint_rk_advance1D( this, nowstage, q, varID, is, ie )
     implicit none  
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    real(RP), intent(inout) :: q(:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie 
-    !----------------------------------------  
-    
+    integer, intent(in) :: nowstage                  !< Current stage
+    real(RP), intent(inout) :: q(:) !< Array to store variable data
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie    !< Start and end indices of the loop for the corresponding direction
+
+    !----------------------------------------
+
+    ! CPU: the same kernel as Advance_varlist is used (a varlist with one variable)
     if (this%low_storage_flag) then
-      call PROF_rapstart( 'rk_advance_low_storage1D', 3) 
-      call rk_advance_low_storage1D( this, nowstage, q, varID, is, ie , this%size_each_var(1), this%var_num, &
-            this%var0_1D, this%varTmp_1d, this%tend_buf1D_ex )
-      call PROF_rapend( 'rk_advance_low_storage1D', 3) 
+      call PROF_rapstart( 'rk_advance_low_storage1D', 3)
     else
-      if ( this%imex_flag ) then
-        call rk_advance_general1D( this, nowstage, q, varID, is, ie , this%size_each_var(1), this%var_num, &
-            this%var0_1D, this%varTmp_1d, this%tend_buf1D_ex, this%tend_buf1D_im )
-      else
-        call rk_advance_general1D( this, nowstage, q, varID, is, ie , this%size_each_var(1), this%var_num, &
-            this%var0_1D, this%varTmp_1d, this%tend_buf1D_ex )
-      end if
+      call PROF_rapstart( 'rk_advance_general1D', 3)
+    end if
+#ifndef _OPENACC
+    call rk_advance1D_one( this, nowstage, q, varID, is, ie , this%size_each_var(1) )
+#else
+    call rk_advance1D_acc( this, nowstage, q, varID, is, ie , this%size_each_var(1) )
+    !$acc wait(1)
+#endif
+    if (this%low_storage_flag) then
+      call PROF_rapend( 'rk_advance_low_storage1D', 3)
+    else
+      call PROF_rapend( 'rk_advance_general1D', 3)
     end if
 
     return
   end subroutine timeint_rk_advance1D
 
 !> Advance variables at the current stage with explicit RK part
-!!
-!! @param nowstage Current stage
-!! @param var_list Array of timeint_rk_var object which saves pointer to variable data
-!! @param varIDs Indices of the targeting variables
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
 !OCL SERIAL
   subroutine timeint_rk_advance1D_varlist( this, nowstage, var_list, varIDs, is, ie )
     implicit none  
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: varIDs(:)
-    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs))
-    integer, intent(in) :: is, ie 
+    integer, intent(in) :: nowstage                               !< Current stage
+    integer, intent(in) :: varIDs(:)                              !< Indices of the targeting variables
+    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs)) !< Array of timeint_rk_var object which saves pointer to variable data
+    integer, intent(in) :: is, ie                 !< Start and end indices of the loop for the corresponding direction
 
     integer :: i
     integer :: n
@@ -384,29 +419,23 @@ contains
     n = size(varIDs)
 
     if (this%low_storage_flag) then
-      call PROF_rapstart( 'rk_advance_varlist_low_storage1D', 3) 
-#ifndef _OPENACC
-      call rk_advance_low_storage1D_varlist( this, nowstage, var_list, varIDs, is, ie , this%size_each_var(1) )
-#else
-      i = 1
-      do while(i <= n)
-         if ( i+1 <= n ) then
-          call rk_advance_low_storage1D_var2( this, nowstage, var_list(i)%var1D, var_list(i+1)%var1D, varIDs(i), varIDs(i+1), is, ie , this%size_each_var(1), this%var_num, &
-                 this%var0_1D, this%varTmp_1d, this%tend_buf1D_ex )
-          i = i + 2
-        else
-          call rk_advance_low_storage1D( this, nowstage, var_list(n)%var1D, varIDs(n), is, ie , this%size_each_var(1), this%var_num, &
-                 this%var0_1D, this%varTmp_1d, this%tend_buf1D_ex )
-          i = i + 1
-        end if
-      end do
-      !$acc wait(1)
-#endif
-      call PROF_rapend( 'rk_advance_varlist_low_storage1D', 3) 
+      call PROF_rapstart( 'rk_advance_varlist_low_storage1D', 3)
     else
-      do i=1, n
-        call this%Advance1D( nowstage, var_list(i)%var1D, varIDs(i), is, ie  )
-      end do
+      call PROF_rapstart( 'rk_advance_varlist_general1D', 3)
+    end if
+#ifndef _OPENACC
+    call rk_advance1D_varlist_cpu( this, nowstage, var_list, varIDs, is, ie , this%size_each_var(1) )
+#else
+    ! The kernels of the variables are launched one after another on the async queue 1
+    do i=1, n
+      call rk_advance1D_acc( this, nowstage, var_list(i)%var1D, varIDs(i), is, ie , this%size_each_var(1) )
+    end do
+    !$acc wait(1)
+#endif
+    if (this%low_storage_flag) then
+      call PROF_rapend( 'rk_advance_varlist_low_storage1D', 3)
+    else
+      call PROF_rapend( 'rk_advance_varlist_general1D', 3)
     end if
 
     return
@@ -414,148 +443,146 @@ contains
 
 !> Advance tracer variable data at the current stage with explicit RK part
 !!
-!! @param nowstage Current stage
-!! @param q Array to store tracer variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param DDENS  Array to store density perturbation data at the time level n+1
-!! @param DDENS0  Array to store density perturbation  data at the time level n
-!! @param DENS_hyd Array to hydrostatic part of density
+!! The weighted variable Q = w*q (tracer advection: the tracer mass with the weight of the density) is advanced
+!! with the tendency of Q in the tendency buffers, and q = Q/w is returned. The weight at the time of a stage is
+!! w_base + dw0 + c*(dw - dw0), where c is the time of the stage in the step (0: the time level n, 1: n+1).
+!! var0 stores Q at the time level n, i.e., q*(w_base + dw0).
+!! Only explicit RK schemes are supported.
   subroutine timeint_rk_advance_trcvar1D( this, nowstage, q, varID, is, ie , &
-      DDENS, DDENS0, DENS_hyd )
+      dw, dw0, w_base )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    real(RP), intent(inout) :: q(:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie 
-    real(RP), intent(in) :: DDENS (:)
-    real(RP), intent(in) :: DDENS0(:)
-    real(RP), intent(in) :: DENS_hyd(:)
-    !----------------------------------------    
- 
+    integer, intent(in) :: nowstage                    !< Current stage
+    real(RP), intent(inout) :: q(:)   !< Array to store tracer variable data
+    integer, intent(in) :: varID                       !< Index of the targeting variable
+    integer, intent(in) :: is, ie      !< Start and end indices of the loop for the corresponding direction
+    real(RP), intent(in) :: dw (:)    !< Perturbation of the weight at the time level n+1 (tracer advection: DDENS)
+    real(RP), intent(in) :: dw0(:)    !< Perturbation of the weight at the time level n (tracer advection: DDENS0)
+    real(RP), intent(in) :: w_base(:) !< Base part of the weight, which does not depend on time (tracer advection: DENS_hyd)
+    !----------------------------------------
+
     if ( this%imex_flag ) then
       if ( PRC_ismaster ) write(*,*) "timeint_rk_advence_trcvar: IMEX is not supported. Check!"
       call PRC_abort
     end if
 
     if (this%low_storage_flag) then
-      call rk_advance_trcvar_low_storage1D( this, nowstage, q, varID, is, ie , this%size_each_var(1), this%var_num, &
-        DDENS, DDENS0, DENS_hyd, this%var0_1D, this%varTmp_1d, this%tend_buf1D_ex )
+      call PROF_rapstart( 'rk_advance_trcvar_low_storage1D', 3)
     else
-      call rk_advance_trcvar_general1D( this, nowstage, q, varID, is, ie , this%size_each_var(1), this%var_num, &
-        DDENS, DDENS0, DENS_hyd, this%var0_1D, this%varTmp_1d, this%tend_buf1D_ex )
+      call PROF_rapstart( 'rk_advance_trcvar_general1D', 3)
+    end if
+#ifndef _OPENACC
+    call rk_advance_trcvar1D_cpu( this, nowstage, q, varID, is, ie , this%size_each_var(1), dw, dw0, w_base )
+#else
+    call rk_advance_trcvar1D_acc( this, nowstage, q, varID, is, ie , this%size_each_var(1), dw, dw0, w_base )
+    !$acc wait(1)
+#endif
+    if (this%low_storage_flag) then
+      call PROF_rapend( 'rk_advance_trcvar_low_storage1D', 3)
+    else
+      call PROF_rapend( 'rk_advance_trcvar_general1D', 3)
     end if
 
     return
   end subroutine timeint_rk_advance_trcvar1D
 
 !> Store variable data at the time level n for the case of IMEX RK scheme
-!!
-!! @param q Array to store variable data at the time level n 
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
   subroutine timeint_rk_store_var0_1D( this, q, varID, is, ie  )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    real(RP), intent(inout) :: q(:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie 
+    real(RP), intent(inout) :: q(:) !< Array to store variable data at the time level n
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie    !< Start and end indices of the loop for the corresponding direction
 
-    integer :: i
-    !----------------------------------------    
- 
-    !$omp parallel private(i)
-    !$acc parallel present( q, this%var0_1D )
-    !$omp do
-    !$acc loop
-    do i=is, ie
-      this%var0_1D(i,varID) = q(i)
-    end do
-    !$acc end parallel
-    !$omp end parallel
+    real(RP) :: c(1)
+    integer :: kt(1)
+    !----------------------------------------
+
+    c(1) = 0.0_RP
+    kt(1) = 1
+#ifndef _OPENACC
+    call rk_store1D_cpu( this, RK_SHAPE_SAVE, c, kt, q, varID, is, ie , this%size_each_var(1) )
+#else
+    call rk_store1D_acc( this, RK_SHAPE_SAVE, 1, q, varID, is, ie , this%size_each_var(1) )
+#endif
+    ! StoreImplicit at the first stage does not need to save var0 again
+    this%var0_stored(varID) = .true.
 
     return
   end subroutine timeint_rk_store_var0_1D
   
 !> Store variable data after the implicit part of current stage in IMEX RK scheme
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data after the implicit part of current stage
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
   subroutine timeint_rk_storeimpl1D( this, nowstage, q, varID, is, ie )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    real(RP), intent(inout) :: q(:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie 
+    integer, intent(in) :: nowstage                  !< Current stage
+    real(RP), intent(inout) :: q(:) !< Array to store variable data after the implicit part of current stage
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie    !< Start and end indices of the loop for the corresponding direction
 
-    !----------------------------------------    
- 
-    call rk_storeimpl_general1D( this, nowstage, q, varID, is, ie , this%size_each_var(1), this%var_num, &
-      this%var0_1D, this%varTmp_1d, this%tend_buf1D_im )
+    integer :: shape
+    real(RP) :: c(1)
+    integer :: kt(1)
+    !----------------------------------------
+
+    if (.not. this%imex_flag ) return
+
+    call rk_storeimpl_shape( this, nowstage, varID, & ! (in)
+      shape, c(1), kt(1)                            ) ! (out)
+    if ( shape == 0 ) return
+
+#ifndef _OPENACC
+    call rk_store1D_cpu( this, shape, c, kt, q, varID, is, ie , this%size_each_var(1) )
+#else
+    call rk_store1D_acc( this, shape, nowstage, q, varID, is, ie , this%size_each_var(1) )
+#endif
 
     return
   end subroutine timeint_rk_storeimpl1D
 
 !> Advance a variable at the current stage with explicit RK part
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
   subroutine timeint_rk_advance2D( this, nowstage, q, varID, is, ie ,js, je )
     implicit none  
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    real(RP), intent(inout) :: q(:,:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je 
-    !----------------------------------------  
-    
+    integer, intent(in) :: nowstage                  !< Current stage
+    real(RP), intent(inout) :: q(:,:) !< Array to store variable data
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie    !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je    !< Start and end indices of the loop for the corresponding direction
+
+    !----------------------------------------
+
+    ! CPU: the same kernel as Advance_varlist is used (a varlist with one variable)
     if (this%low_storage_flag) then
-      call PROF_rapstart( 'rk_advance_low_storage2D', 3) 
-      call rk_advance_low_storage2D( this, nowstage, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2), this%var_num, &
-            this%var0_2D, this%varTmp_2d, this%tend_buf2D_ex )
-      call PROF_rapend( 'rk_advance_low_storage2D', 3) 
+      call PROF_rapstart( 'rk_advance_low_storage2D', 3)
     else
-      if ( this%imex_flag ) then
-        call rk_advance_general2D( this, nowstage, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2), this%var_num, &
-            this%var0_2D, this%varTmp_2d, this%tend_buf2D_ex, this%tend_buf2D_im )
-      else
-        call rk_advance_general2D( this, nowstage, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2), this%var_num, &
-            this%var0_2D, this%varTmp_2d, this%tend_buf2D_ex )
-      end if
+      call PROF_rapstart( 'rk_advance_general2D', 3)
+    end if
+#ifndef _OPENACC
+    call rk_advance2D_one( this, nowstage, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2) )
+#else
+    call rk_advance2D_acc( this, nowstage, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2) )
+    !$acc wait(1)
+#endif
+    if (this%low_storage_flag) then
+      call PROF_rapend( 'rk_advance_low_storage2D', 3)
+    else
+      call PROF_rapend( 'rk_advance_general2D', 3)
     end if
 
     return
   end subroutine timeint_rk_advance2D
 
 !> Advance variables at the current stage with explicit RK part
-!!
-!! @param nowstage Current stage
-!! @param var_list Array of timeint_rk_var object which saves pointer to variable data
-!! @param varIDs Indices of the targeting variables
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
 !OCL SERIAL
   subroutine timeint_rk_advance2D_varlist( this, nowstage, var_list, varIDs, is, ie ,js, je )
     implicit none  
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: varIDs(:)
-    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs))
-    integer, intent(in) :: is, ie ,js, je 
+    integer, intent(in) :: nowstage                               !< Current stage
+    integer, intent(in) :: varIDs(:)                              !< Indices of the targeting variables
+    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs)) !< Array of timeint_rk_var object which saves pointer to variable data
+    integer, intent(in) :: is, ie                 !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je                 !< Start and end indices of the loop for the corresponding direction
 
     integer :: i
     integer :: n
@@ -564,29 +591,23 @@ contains
     n = size(varIDs)
 
     if (this%low_storage_flag) then
-      call PROF_rapstart( 'rk_advance_varlist_low_storage2D', 3) 
-#ifndef _OPENACC
-      call rk_advance_low_storage2D_varlist( this, nowstage, var_list, varIDs, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2) )
-#else
-      i = 1
-      do while(i <= n)
-         if ( i+1 <= n ) then
-          call rk_advance_low_storage2D_var2( this, nowstage, var_list(i)%var2D, var_list(i+1)%var2D, varIDs(i), varIDs(i+1), is, ie ,js, je , this%size_each_var(1),this%size_each_var(2), this%var_num, &
-                 this%var0_2D, this%varTmp_2d, this%tend_buf2D_ex )
-          i = i + 2
-        else
-          call rk_advance_low_storage2D( this, nowstage, var_list(n)%var2D, varIDs(n), is, ie ,js, je , this%size_each_var(1),this%size_each_var(2), this%var_num, &
-                 this%var0_2D, this%varTmp_2d, this%tend_buf2D_ex )
-          i = i + 1
-        end if
-      end do
-      !$acc wait(1)
-#endif
-      call PROF_rapend( 'rk_advance_varlist_low_storage2D', 3) 
+      call PROF_rapstart( 'rk_advance_varlist_low_storage2D', 3)
     else
-      do i=1, n
-        call this%Advance2D( nowstage, var_list(i)%var2D, varIDs(i), is, ie ,js, je  )
-      end do
+      call PROF_rapstart( 'rk_advance_varlist_general2D', 3)
+    end if
+#ifndef _OPENACC
+    call rk_advance2D_varlist_cpu( this, nowstage, var_list, varIDs, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2) )
+#else
+    ! The kernels of the variables are launched one after another on the async queue 1
+    do i=1, n
+      call rk_advance2D_acc( this, nowstage, var_list(i)%var2D, varIDs(i), is, ie ,js, je , this%size_each_var(1),this%size_each_var(2) )
+    end do
+    !$acc wait(1)
+#endif
+    if (this%low_storage_flag) then
+      call PROF_rapend( 'rk_advance_varlist_low_storage2D', 3)
+    else
+      call PROF_rapend( 'rk_advance_varlist_general2D', 3)
     end if
 
     return
@@ -594,160 +615,151 @@ contains
 
 !> Advance tracer variable data at the current stage with explicit RK part
 !!
-!! @param nowstage Current stage
-!! @param q Array to store tracer variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param DDENS  Array to store density perturbation data at the time level n+1
-!! @param DDENS0  Array to store density perturbation  data at the time level n
-!! @param DENS_hyd Array to hydrostatic part of density
+!! The weighted variable Q = w*q (tracer advection: the tracer mass with the weight of the density) is advanced
+!! with the tendency of Q in the tendency buffers, and q = Q/w is returned. The weight at the time of a stage is
+!! w_base + dw0 + c*(dw - dw0), where c is the time of the stage in the step (0: the time level n, 1: n+1).
+!! var0 stores Q at the time level n, i.e., q*(w_base + dw0).
+!! Only explicit RK schemes are supported.
   subroutine timeint_rk_advance_trcvar2D( this, nowstage, q, varID, is, ie ,js, je , &
-      DDENS, DDENS0, DENS_hyd )
+      dw, dw0, w_base )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    real(RP), intent(inout) :: q(:,:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je 
-    real(RP), intent(in) :: DDENS (:,:)
-    real(RP), intent(in) :: DDENS0(:,:)
-    real(RP), intent(in) :: DENS_hyd(:,:)
-    !----------------------------------------    
- 
+    integer, intent(in) :: nowstage                    !< Current stage
+    real(RP), intent(inout) :: q(:,:)   !< Array to store tracer variable data
+    integer, intent(in) :: varID                       !< Index of the targeting variable
+    integer, intent(in) :: is, ie      !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je      !< Start and end indices of the loop for the corresponding direction
+    real(RP), intent(in) :: dw (:,:)    !< Perturbation of the weight at the time level n+1 (tracer advection: DDENS)
+    real(RP), intent(in) :: dw0(:,:)    !< Perturbation of the weight at the time level n (tracer advection: DDENS0)
+    real(RP), intent(in) :: w_base(:,:) !< Base part of the weight, which does not depend on time (tracer advection: DENS_hyd)
+    !----------------------------------------
+
     if ( this%imex_flag ) then
       if ( PRC_ismaster ) write(*,*) "timeint_rk_advence_trcvar: IMEX is not supported. Check!"
       call PRC_abort
     end if
 
     if (this%low_storage_flag) then
-      call rk_advance_trcvar_low_storage2D( this, nowstage, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2), this%var_num, &
-        DDENS, DDENS0, DENS_hyd, this%var0_2D, this%varTmp_2d, this%tend_buf2D_ex )
+      call PROF_rapstart( 'rk_advance_trcvar_low_storage2D', 3)
     else
-      call rk_advance_trcvar_general2D( this, nowstage, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2), this%var_num, &
-        DDENS, DDENS0, DENS_hyd, this%var0_2D, this%varTmp_2d, this%tend_buf2D_ex )
+      call PROF_rapstart( 'rk_advance_trcvar_general2D', 3)
+    end if
+#ifndef _OPENACC
+    call rk_advance_trcvar2D_cpu( this, nowstage, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2), dw, dw0, w_base )
+#else
+    call rk_advance_trcvar2D_acc( this, nowstage, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2), dw, dw0, w_base )
+    !$acc wait(1)
+#endif
+    if (this%low_storage_flag) then
+      call PROF_rapend( 'rk_advance_trcvar_low_storage2D', 3)
+    else
+      call PROF_rapend( 'rk_advance_trcvar_general2D', 3)
     end if
 
     return
   end subroutine timeint_rk_advance_trcvar2D
 
 !> Store variable data at the time level n for the case of IMEX RK scheme
-!!
-!! @param q Array to store variable data at the time level n 
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
   subroutine timeint_rk_store_var0_2D( this, q, varID, is, ie ,js, je  )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    real(RP), intent(inout) :: q(:,:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je 
+    real(RP), intent(inout) :: q(:,:) !< Array to store variable data at the time level n
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie    !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je    !< Start and end indices of the loop for the corresponding direction
 
-    integer :: i,j
-    !----------------------------------------    
- 
-    !$omp parallel private(i,j)
-    !$acc parallel present( q, this%var0_2D )
-    !$omp do
-    !$acc loop collapse(2)
-    do j=js, je
-    do i=is, ie
-      this%var0_2D(i,j,varID) = q(i,j)
-    end do
-    end do
-    !$acc end parallel
-    !$omp end parallel
+    real(RP) :: c(1)
+    integer :: kt(1)
+    !----------------------------------------
+
+    c(1) = 0.0_RP
+    kt(1) = 1
+#ifndef _OPENACC
+    call rk_store2D_cpu( this, RK_SHAPE_SAVE, c, kt, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2) )
+#else
+    call rk_store2D_acc( this, RK_SHAPE_SAVE, 1, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2) )
+#endif
+    ! StoreImplicit at the first stage does not need to save var0 again
+    this%var0_stored(varID) = .true.
 
     return
   end subroutine timeint_rk_store_var0_2D
   
 !> Store variable data after the implicit part of current stage in IMEX RK scheme
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data after the implicit part of current stage
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
   subroutine timeint_rk_storeimpl2D( this, nowstage, q, varID, is, ie ,js, je )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    real(RP), intent(inout) :: q(:,:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je 
+    integer, intent(in) :: nowstage                  !< Current stage
+    real(RP), intent(inout) :: q(:,:) !< Array to store variable data after the implicit part of current stage
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie    !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je    !< Start and end indices of the loop for the corresponding direction
 
-    !----------------------------------------    
- 
-    call rk_storeimpl_general2D( this, nowstage, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2), this%var_num, &
-      this%var0_2D, this%varTmp_2d, this%tend_buf2D_im )
+    integer :: shape
+    real(RP) :: c(1)
+    integer :: kt(1)
+    !----------------------------------------
+
+    if (.not. this%imex_flag ) return
+
+    call rk_storeimpl_shape( this, nowstage, varID, & ! (in)
+      shape, c(1), kt(1)                            ) ! (out)
+    if ( shape == 0 ) return
+
+#ifndef _OPENACC
+    call rk_store2D_cpu( this, shape, c, kt, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2) )
+#else
+    call rk_store2D_acc( this, shape, nowstage, q, varID, is, ie ,js, je , this%size_each_var(1),this%size_each_var(2) )
+#endif
 
     return
   end subroutine timeint_rk_storeimpl2D
 
 !> Advance a variable at the current stage with explicit RK part
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
   subroutine timeint_rk_advance3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke )
     implicit none  
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    real(RP), intent(inout) :: q(:,:,:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je ,ks, ke 
-    !----------------------------------------  
-    
+    integer, intent(in) :: nowstage                  !< Current stage
+    real(RP), intent(inout) :: q(:,:,:) !< Array to store variable data
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie    !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je    !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: ks, ke    !< Start and end indices of the loop for the corresponding direction
+
+    !----------------------------------------
+
+    ! CPU: the same kernel as Advance_varlist is used (a varlist with one variable)
     if (this%low_storage_flag) then
-      call PROF_rapstart( 'rk_advance_low_storage3D', 3) 
-      call rk_advance_low_storage3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3), this%var_num, &
-            this%var0_3D, this%varTmp_3d, this%tend_buf3D_ex )
-      call PROF_rapend( 'rk_advance_low_storage3D', 3) 
+      call PROF_rapstart( 'rk_advance_low_storage3D', 3)
     else
-      if ( this%imex_flag ) then
-        call rk_advance_general3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3), this%var_num, &
-            this%var0_3D, this%varTmp_3d, this%tend_buf3D_ex, this%tend_buf3D_im )
-      else
-        call rk_advance_general3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3), this%var_num, &
-            this%var0_3D, this%varTmp_3d, this%tend_buf3D_ex )
-      end if
+      call PROF_rapstart( 'rk_advance_general3D', 3)
+    end if
+#ifndef _OPENACC
+    call rk_advance3D_one( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3) )
+#else
+    call rk_advance3D_acc( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3) )
+    !$acc wait(1)
+#endif
+    if (this%low_storage_flag) then
+      call PROF_rapend( 'rk_advance_low_storage3D', 3)
+    else
+      call PROF_rapend( 'rk_advance_general3D', 3)
     end if
 
     return
   end subroutine timeint_rk_advance3D
 
 !> Advance variables at the current stage with explicit RK part
-!!
-!! @param nowstage Current stage
-!! @param var_list Array of timeint_rk_var object which saves pointer to variable data
-!! @param varIDs Indices of the targeting variables
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
 !OCL SERIAL
   subroutine timeint_rk_advance3D_varlist( this, nowstage, var_list, varIDs, is, ie ,js, je ,ks, ke )
     implicit none  
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: varIDs(:)
-    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs))
-    integer, intent(in) :: is, ie ,js, je ,ks, ke 
+    integer, intent(in) :: nowstage                               !< Current stage
+    integer, intent(in) :: varIDs(:)                              !< Indices of the targeting variables
+    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs)) !< Array of timeint_rk_var object which saves pointer to variable data
+    integer, intent(in) :: is, ie                 !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je                 !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: ks, ke                 !< Start and end indices of the loop for the corresponding direction
 
     integer :: i
     integer :: n
@@ -756,29 +768,23 @@ contains
     n = size(varIDs)
 
     if (this%low_storage_flag) then
-      call PROF_rapstart( 'rk_advance_varlist_low_storage3D', 3) 
-#ifndef _OPENACC
-      call rk_advance_low_storage3D_varlist( this, nowstage, var_list, varIDs, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3) )
-#else
-      i = 1
-      do while(i <= n)
-         if ( i+1 <= n ) then
-          call rk_advance_low_storage3D_var2( this, nowstage, var_list(i)%var3D, var_list(i+1)%var3D, varIDs(i), varIDs(i+1), is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3), this%var_num, &
-                 this%var0_3D, this%varTmp_3d, this%tend_buf3D_ex )
-          i = i + 2
-        else
-          call rk_advance_low_storage3D( this, nowstage, var_list(n)%var3D, varIDs(n), is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3), this%var_num, &
-                 this%var0_3D, this%varTmp_3d, this%tend_buf3D_ex )
-          i = i + 1
-        end if
-      end do
-      !$acc wait(1)
-#endif
-      call PROF_rapend( 'rk_advance_varlist_low_storage3D', 3) 
+      call PROF_rapstart( 'rk_advance_varlist_low_storage3D', 3)
     else
-      do i=1, n
-        call this%Advance3D( nowstage, var_list(i)%var3D, varIDs(i), is, ie ,js, je ,ks, ke  )
-      end do
+      call PROF_rapstart( 'rk_advance_varlist_general3D', 3)
+    end if
+#ifndef _OPENACC
+    call rk_advance3D_varlist_cpu( this, nowstage, var_list, varIDs, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3) )
+#else
+    ! The kernels of the variables are launched one after another on the async queue 1
+    do i=1, n
+      call rk_advance3D_acc( this, nowstage, var_list(i)%var3D, varIDs(i), is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3) )
+    end do
+    !$acc wait(1)
+#endif
+    if (this%low_storage_flag) then
+      call PROF_rapend( 'rk_advance_varlist_low_storage3D', 3)
+    else
+      call PROF_rapend( 'rk_advance_varlist_general3D', 3)
     end if
 
     return
@@ -786,2638 +792,2646 @@ contains
 
 !> Advance tracer variable data at the current stage with explicit RK part
 !!
-!! @param nowstage Current stage
-!! @param q Array to store tracer variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
-!! @param DDENS  Array to store density perturbation data at the time level n+1
-!! @param DDENS0  Array to store density perturbation  data at the time level n
-!! @param DENS_hyd Array to hydrostatic part of density
+!! The weighted variable Q = w*q (tracer advection: the tracer mass with the weight of the density) is advanced
+!! with the tendency of Q in the tendency buffers, and q = Q/w is returned. The weight at the time of a stage is
+!! w_base + dw0 + c*(dw - dw0), where c is the time of the stage in the step (0: the time level n, 1: n+1).
+!! var0 stores Q at the time level n, i.e., q*(w_base + dw0).
+!! Only explicit RK schemes are supported.
   subroutine timeint_rk_advance_trcvar3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , &
-      DDENS, DDENS0, DENS_hyd )
+      dw, dw0, w_base )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    real(RP), intent(inout) :: q(:,:,:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je ,ks, ke 
-    real(RP), intent(in) :: DDENS (:,:,:)
-    real(RP), intent(in) :: DDENS0(:,:,:)
-    real(RP), intent(in) :: DENS_hyd(:,:,:)
-    !----------------------------------------    
- 
+    integer, intent(in) :: nowstage                    !< Current stage
+    real(RP), intent(inout) :: q(:,:,:)   !< Array to store tracer variable data
+    integer, intent(in) :: varID                       !< Index of the targeting variable
+    integer, intent(in) :: is, ie      !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je      !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: ks, ke      !< Start and end indices of the loop for the corresponding direction
+    real(RP), intent(in) :: dw (:,:,:)    !< Perturbation of the weight at the time level n+1 (tracer advection: DDENS)
+    real(RP), intent(in) :: dw0(:,:,:)    !< Perturbation of the weight at the time level n (tracer advection: DDENS0)
+    real(RP), intent(in) :: w_base(:,:,:) !< Base part of the weight, which does not depend on time (tracer advection: DENS_hyd)
+    !----------------------------------------
+
     if ( this%imex_flag ) then
       if ( PRC_ismaster ) write(*,*) "timeint_rk_advence_trcvar: IMEX is not supported. Check!"
       call PRC_abort
     end if
 
     if (this%low_storage_flag) then
-      call rk_advance_trcvar_low_storage3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3), this%var_num, &
-        DDENS, DDENS0, DENS_hyd, this%var0_3D, this%varTmp_3d, this%tend_buf3D_ex )
+      call PROF_rapstart( 'rk_advance_trcvar_low_storage3D', 3)
     else
-      call rk_advance_trcvar_general3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3), this%var_num, &
-        DDENS, DDENS0, DENS_hyd, this%var0_3D, this%varTmp_3d, this%tend_buf3D_ex )
+      call PROF_rapstart( 'rk_advance_trcvar_general3D', 3)
+    end if
+#ifndef _OPENACC
+    call rk_advance_trcvar3D_cpu( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3), dw, dw0, w_base )
+#else
+    call rk_advance_trcvar3D_acc( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3), dw, dw0, w_base )
+    !$acc wait(1)
+#endif
+    if (this%low_storage_flag) then
+      call PROF_rapend( 'rk_advance_trcvar_low_storage3D', 3)
+    else
+      call PROF_rapend( 'rk_advance_trcvar_general3D', 3)
     end if
 
     return
   end subroutine timeint_rk_advance_trcvar3D
 
 !> Store variable data at the time level n for the case of IMEX RK scheme
-!!
-!! @param q Array to store variable data at the time level n 
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
   subroutine timeint_rk_store_var0_3D( this, q, varID, is, ie ,js, je ,ks, ke  )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    real(RP), intent(inout) :: q(:,:,:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je ,ks, ke 
+    real(RP), intent(inout) :: q(:,:,:) !< Array to store variable data at the time level n
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie    !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je    !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: ks, ke    !< Start and end indices of the loop for the corresponding direction
 
-    integer :: i,j,k
-    !----------------------------------------    
- 
-    !$omp parallel private(i,j,k)
-    !$acc parallel present( q, this%var0_3D )
-    !$omp do collapse(2)
-    !$acc loop collapse(3)
-    do k=ks, ke
-    do j=js, je
-    do i=is, ie
-      this%var0_3D(i,j,k,varID) = q(i,j,k)
-    end do
-    end do
-    end do
-    !$acc end parallel
-    !$omp end parallel
+    real(RP) :: c(1)
+    integer :: kt(1)
+    !----------------------------------------
+
+    c(1) = 0.0_RP
+    kt(1) = 1
+#ifndef _OPENACC
+    call rk_store3D_cpu( this, RK_SHAPE_SAVE, c, kt, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3) )
+#else
+    call rk_store3D_acc( this, RK_SHAPE_SAVE, 1, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3) )
+#endif
+    ! StoreImplicit at the first stage does not need to save var0 again
+    this%var0_stored(varID) = .true.
 
     return
   end subroutine timeint_rk_store_var0_3D
   
 !> Store variable data after the implicit part of current stage in IMEX RK scheme
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data after the implicit part of current stage
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
   subroutine timeint_rk_storeimpl3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    real(RP), intent(inout) :: q(:,:,:)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je ,ks, ke 
+    integer, intent(in) :: nowstage                  !< Current stage
+    real(RP), intent(inout) :: q(:,:,:) !< Array to store variable data after the implicit part of current stage
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie    !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je    !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: ks, ke    !< Start and end indices of the loop for the corresponding direction
 
-    !----------------------------------------    
- 
-    call rk_storeimpl_general3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3), this%var_num, &
-      this%var0_3D, this%varTmp_3d, this%tend_buf3D_im )
+    integer :: shape
+    real(RP) :: c(1)
+    integer :: kt(1)
+    !----------------------------------------
+
+    if (.not. this%imex_flag ) return
+
+    call rk_storeimpl_shape( this, nowstage, varID, & ! (in)
+      shape, c(1), kt(1)                            ) ! (out)
+    if ( shape == 0 ) return
+
+#ifndef _OPENACC
+    call rk_store3D_cpu( this, shape, c, kt, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3) )
+#else
+    call rk_store3D_acc( this, shape, nowstage, q, varID, is, ie ,js, je ,ks, ke , this%size_each_var(1),this%size_each_var(2),this%size_each_var(3) )
+#endif
 
     return
   end subroutine timeint_rk_storeimpl3D
 
-!-------------------
-
-
-!> Advance variable data at the current stage with explicit RK part (low-storage case)
+!> Build the plan of the stage update at each stage, which is shared by all the variables (CPU)
 !!
-!! @param nowstage Current stage
-!! @param q Array to store variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_advance_low_storage1D( this, nowstage, q, varID, is, ie , IA, var_num, &
-      var0_1D, varTmp_1d, tend_buf1D_ex )
-    use scale_const, only: &
-      EPS => CONST_EPS
-    implicit none      
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA
-    real(RP), intent(inout) :: q(IA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_1d(IA,var_num)
-    real(RP), intent(inout) :: varTmp_1d(IA,var_num)
-    real(RP), intent(inout) :: tend_buf1D_ex(IA,var_num,this%tend_buf_size)
-
-    integer :: i
-    real(RP) :: sig_ss
-    real(RP) :: gam_ss
-    real(RP) :: one_Minus_sig_ss
-    real(RP) :: sig_Ns
-    real(RP) :: gam_Ns
-
-    !----------------------------------------    
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
-
-    if ( nowstage == this%nstage ) then
-      !$omp parallel private(i)
-      !$omp do
-      !$acc parallel present( q, varTmp_1d, tend_buf1D_ex ) async(1)
-      !$acc loop
-      do i=is, ie
-        q(i) =  varTmp_1d(i,varID)                                             &
-                + sig_ss * q(i) + gam_ss * tend_buf1D_ex(i,varID,1)
-      end do
-      !$acc end parallel
-      !$omp end parallel
-
-      return
-    end if
-      
-    !$omp parallel private(i)
-    !$acc parallel present( q, var0_1D, varTmp_1D, tend_buf1D_ex ) async(1)
-    if (nowstage == 1) then
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        var0_1D(i,varID)   = q(i)
-        varTmp_1D(i,varID) = 0.0_RP
-      end do
-    end if
-
-    if ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS ) then
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        varTmp_1d(i,varID) = varTmp_1d(i,varID)      &
-            + sig_Ns * q(i) + gam_Ns * tend_buf1D_ex(i,varID,1)
-      end do
-    end if
-
-    !$omp do
-    !$acc loop
-    do i=is, ie
-      q(i) = one_Minus_sig_ss * var0_1d(i,varID)                &
-              + sig_ss * q(i) + gam_ss * tend_buf1D_ex(i,varID,1)
-    end do
-    !$acc end parallel
-    !$omp end parallel
-
-    return
-  end subroutine rk_advance_low_storage1D
-
-!> Advance variable data at the current stage with explicit RK part (low-storage case)
+!! The plan of a stage consists of the form of the update (RK_SHAPE_*), the coefficients c(:),
+!! the indices of the tendency buffers kt(:), and the number of the terms nt (general forms).
+!! See the table of the forms (rk_shapes) for the meaning of c(:) and kt(:) in each form.
 !!
-!! @param nowstage Current stage
-!! @param q1 Array to store variable data
-!! @param q2 Array to store variable data
-!! @param varID1 Index of the targeting variable
-!! @param varID2 Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_advance_low_storage1D_var2( this, nowstage, q1, q2, varID1, varID2, is, ie , IA, var_num, &
-      var0_1D, varTmp_1d, tend_buf1D_ex )
-    use scale_const, only: &
-      EPS => CONST_EPS
-    implicit none      
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA
-    real(RP), intent(inout) :: q1(IA)
-    real(RP), intent(inout) :: q2(IA)
-    integer, intent(in) :: varID1
-    integer, intent(in) :: varID2
-    integer, intent(in) :: is, ie 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_1d(IA,var_num)
-    real(RP), intent(inout) :: varTmp_1d(IA,var_num)
-    real(RP), intent(inout) :: tend_buf1D_ex(IA,var_num,this%tend_buf_size)
-
-    integer :: i
-    real(RP) :: sig_ss
-    real(RP) :: gam_ss
-    real(RP) :: one_Minus_sig_ss
-    real(RP) :: sig_Ns
-    real(RP) :: gam_Ns
-
-    !----------------------------------------    
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
-
-    if ( nowstage == this%nstage ) then
-      !$omp parallel private(i)
-      !$omp do
-      !$acc parallel present( q1, q2, varTmp_1d, tend_buf1D_ex ) async(1)
-      !$acc loop
-      do i=is, ie
-        q1(i) =  varTmp_1d(i,varID1)                                             &
-                + sig_ss * q1(i) + gam_ss * tend_buf1D_ex(i,varID1,1)
-        q2(i) =  varTmp_1d(i,varID2)                                             &
-                + sig_ss * q2(i) + gam_ss * tend_buf1D_ex(i,varID2,1)
-      end do
-      !$acc end parallel
-      !$omp end parallel
-
-      return
-    end if
-      
-    !$omp parallel private(i)
-    !$acc parallel present( q1, q2, var0_1D, varTmp_1D, tend_buf1D_ex ) async(1)
-    if (nowstage == 1) then
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        var0_1D(i,varID1)   = q1(i)
-        var0_1D(i,varID2)   = q2(i)
-
-        varTmp_1D(i,varID1) = 0.0_RP
-        varTmp_1D(i,varID2) = 0.0_RP
-      end do
-    end if
-
-    if ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS ) then
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        varTmp_1d(i,varID1) = varTmp_1d(i,varID1)      &
-            + sig_Ns * q1(i) + gam_Ns * tend_buf1D_ex(i,varID1,1)
-        varTmp_1d(i,varID2) = varTmp_1d(i,varID2)      &
-            + sig_Ns * q2(i) + gam_Ns * tend_buf1D_ex(i,varID2,1)
-      end do
-    end if
-
-    !$omp do
-    !$acc loop
-    do i=is, ie
-      q1(i) = one_Minus_sig_ss * var0_1d(i,varID1)                &
-              + sig_ss * q1(i) + gam_ss * tend_buf1D_ex(i,varID1,1)
-      q2(i) = one_Minus_sig_ss * var0_1d(i,varID2)                &
-              + sig_ss * q2(i) + gam_ss * tend_buf1D_ex(i,varID2,1)
-    end do
-    !$acc end parallel
-    !$omp end parallel
-
-    return
-  end subroutine rk_advance_low_storage1D_var2
-
-!> Advance variables in var_list at the current stage with explicit RK part (low-storage case)
-!!
-!! All the variables are advanced within one parallel region, and each variable is updated with a single loop
-!! (the saving of the initial value, the update of the accumulated value varTmp, and the update of the variable).
-!! The arithmetic at each point is the same as that in rk_advance_low_storage1D(_var2),
-!! except that the term of var0 is skipped when its coefficient (1 - sig_ss) vanishes.
-!!
-!! @param nowstage Current stage
-!! @param var_list Array of timeint_rk_var object which saves pointer to variable data
-!! @param varIDs Indices of the targeting variables
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_advance_low_storage1D_varlist( this, nowstage, var_list, varIDs, is, ie , IA )
+  subroutine rk_build_stage_plan( this )
     use scale_const, only: &
       EPS => CONST_EPS
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: varIDs(:)
-    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs))
+
+    integer :: nowstage, m
+    integer :: nstage, nc
+    real(RP) :: sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns
+    logical :: do_tmp
+    real(RP), allocatable :: c(:)
+    integer, allocatable :: kt(:)
+    integer :: shape, nt
+    !----------------------------------------
+
+    nstage = this%nstage
+    nc = max( 5, 2 + 2*nstage )
+    this%plan_nc = nc
+    allocate( this%plan_shape(nstage), this%plan_nterm(nstage) )
+    allocate( this%plan_coef(nc,nstage), this%plan_tbuf(nc,nstage) )
+    allocate( this%plan_coef_impl(nstage) )
+    allocate( c(nc), kt(nc) )
+
+    do nowstage=1, nstage
+      c(:) = 0.0_RP
+      kt(:) = 1
+      nt = 0
+
+      if ( this%low_storage_flag ) then
+        ! Low-storage scheme (Shu-Osher form)
+        sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
+        sig_Ns = this%coef_sig_ex(nstage+1,nowstage)
+        one_Minus_sig_ss = 1.0_RP - sig_ss
+        gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
+        gam_Ns = this%dt * this%coef_gam_ex(nstage+1,nowstage)
+        do_tmp = ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS )
+        c(1) = one_Minus_sig_ss; c(2) = sig_ss; c(3) = gam_ss
+        c(4) = sig_Ns;           c(5) = gam_Ns
+        kt(1) = 1
+
+        if ( nowstage == nstage ) then
+          shape = RK_SHAPE_LS_LAST
+        else if ( nowstage == 1 ) then
+          if ( do_tmp ) then
+            shape = RK_SHAPE_LS_FIRST_TMP
+          else
+            shape = RK_SHAPE_LS_FIRST
+          end if
+        else if ( do_tmp ) then
+          shape = RK_SHAPE_LS_TMP
+        else if ( one_Minus_sig_ss == 0.0_RP ) then
+          shape = RK_SHAPE_LS_STEP
+        else
+          shape = RK_SHAPE_LS_PLAIN
+        end if
+
+      else if ( this%imex_flag ) then
+        ! IMEX scheme
+        c(1) = this%coef_b_ex(nowstage) * this%dt
+        c(2) = this%coef_b_im(nowstage) * this%dt
+        kt(1) = this%tend_buf_indmap(nowstage)
+        if ( nowstage < nstage ) then
+          do m=1, nowstage
+            c(2*m+1) = this%dt * this%coef_a_im(nowstage+1,m)
+            c(2*m+2) = this%dt * this%coef_a_ex(nowstage+1,m)
+            kt(1+m) = m
+          end do
+        end if
+
+        if ( nowstage == nstage ) then
+          shape = RK_SHAPE_IMEX_LAST
+        else if ( nowstage == 1 ) then
+          shape = RK_SHAPE_IMEX_FIRST
+        else if ( nowstage == 2 ) then
+          shape = RK_SHAPE_IMEX_N2
+        else if ( nowstage == 3 ) then
+          shape = RK_SHAPE_IMEX_N3
+        else
+          shape = RK_SHAPE_IMEX_NG
+          nt = nowstage
+        end if
+
+      else
+        ! Explicit RK scheme (Butcher form)
+        c(1) = this%coef_b_ex(nowstage) * this%dt
+        kt(1) = this%tend_buf_indmap(nowstage)
+
+        if ( nowstage == nstage ) then
+          if ( nstage == 1 ) then
+            shape = RK_SHAPE_ERK_ONE
+          else
+            shape = RK_SHAPE_ERK_LAST
+          end if
+        else if ( nowstage == 1 ) then
+          shape = RK_SHAPE_ERK_FIRST
+          c(2) = this%dt * this%coef_a_ex(2,1)
+          kt(2) = 1
+        else if ( this%tend_buf_size == 1 ) then
+          ! Only the tendency at the current stage is kept
+          shape = RK_SHAPE_ERK_TBS1
+          c(2) = this%dt * this%coef_a_ex(nowstage+1,nowstage)
+          kt(2) = 1
+        else
+          do m=1, nowstage
+            c(1+m) = this%dt * this%coef_a_ex(nowstage+1,m)
+            kt(1+m) = m
+          end do
+          if ( nowstage == 2 ) then
+            shape = RK_SHAPE_ERK_N2
+          else if ( nowstage == 3 ) then
+            shape = RK_SHAPE_ERK_N3
+          else
+            shape = RK_SHAPE_ERK_NG
+            nt = nowstage
+          end if
+        end if
+      end if
+
+      this%plan_shape(nowstage) = shape
+      this%plan_nterm(nowstage) = nt
+      this%plan_coef(:,nowstage) = c(:)
+      this%plan_tbuf(:,nowstage) = kt(:)
+
+      ! StoreImplicit (IMEX)
+      if ( this%imex_flag ) then
+        this%plan_coef_impl(nowstage) = this%dt * this%coef_a_im(nowstage,nowstage)
+      else
+        this%plan_coef_impl(nowstage) = 0.0_RP
+      end if
+    end do
+
+    deallocate( c, kt )
+
+    ! Weighted variables (Advance_trcvar; not for IMEX schemes).
+    ! The forms correspond to those above, and use the same coefficients c(:) and kt(:).
+    allocate( this%plan_wshape(nstage), this%plan_wcoef(2,nstage) )
+    this%plan_wshape(:) = 0
+    this%plan_wcoef(:,:) = 0.0_RP
+    if ( .not. this%imex_flag ) then
+      do nowstage=1, nstage
+        if ( this%low_storage_flag ) then
+          this%plan_wcoef(1,nowstage) = this%coef_c_ex(nowstage)
+          if ( nowstage < nstage ) this%plan_wcoef(2,nowstage) = this%coef_c_ex(nowstage+1)
+          select case( this%plan_shape(nowstage) )
+          case( RK_SHAPE_LS_LAST )
+            shape = RK_SHAPE_W_LS_LAST
+          case( RK_SHAPE_LS_FIRST )
+            shape = RK_SHAPE_W_LS_FIRST
+          case( RK_SHAPE_LS_FIRST_TMP )
+            shape = RK_SHAPE_W_LS_FIRST_TMP
+          case( RK_SHAPE_LS_TMP )
+            shape = RK_SHAPE_W_LS_TMP
+          case default ! RK_SHAPE_LS_STEP, RK_SHAPE_LS_PLAIN
+            shape = RK_SHAPE_W_LS_PLAIN
+          end select
+        else
+          select case( this%plan_shape(nowstage) )
+          case( RK_SHAPE_ERK_ONE )
+            shape = RK_SHAPE_W_ERK_ONE
+          case( RK_SHAPE_ERK_LAST )
+            shape = RK_SHAPE_W_ERK_LAST
+          case( RK_SHAPE_ERK_FIRST )
+            shape = RK_SHAPE_W_ERK_FIRST
+            if ( this%tend_buf_size == 1 ) then
+              this%plan_wcoef(2,nowstage) = this%coef_a_ex(nowstage+1,nowstage)
+            else
+              this%plan_wcoef(2,nowstage) = this%coef_c_ex(nowstage+1)
+            end if
+          case( RK_SHAPE_ERK_TBS1 )
+            shape = RK_SHAPE_W_ERK_TBS1
+            this%plan_wcoef(2,nowstage) = this%coef_a_ex(nowstage+1,nowstage)
+          case default ! RK_SHAPE_ERK_N2, RK_SHAPE_ERK_N3, RK_SHAPE_ERK_NG
+            shape = RK_SHAPE_W_ERK_NG
+            this%plan_wcoef(2,nowstage) = this%coef_c_ex(nowstage+1)
+          end select
+        end if
+        this%plan_wshape(nowstage) = shape
+      end do
+    end if
+
+    return
+  end subroutine rk_build_stage_plan
+
+!> Form of the update in StoreImplicit at the current stage
+!!
+!! At the first stage, var0 is saved unless it has been stored by StoreVar0 in this step
+!! (varTmp is initialized in the advance at the first stage: varTmp = var0 + ...).
+!! q is not changed if the diagonal coefficient is zero (e.g., the first stage of ARK schemes).
+  subroutine rk_storeimpl_shape( this, nowstage, varID, shape, c, kt )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage !< Current stage
+    integer, intent(in) :: varID    !< Index of the targeting variable
+    integer, intent(out) :: shape   !< Form of the update (RK_SHAPE_SAVE, RK_SHAPE_IMPL or RK_SHAPE_SAVE_IMPL; 0 if nothing to do)
+    real(RP), intent(out) :: c      !< Coefficient (dt*a_im(s,s))
+    integer, intent(out) :: kt      !< Index of the tendency buffer
+
+    logical :: save_var0
+    !----------------------------------------
+
+    c = this%plan_coef_impl(nowstage)
+    kt = this%tend_buf_indmap(nowstage)
+
+    save_var0 = .false.
+    if ( nowstage == 1 ) then
+      save_var0 = .not. this%var0_stored(varID)
+      this%var0_stored(varID) = .false.
+    end if
+
+    if ( save_var0 .and. c /= 0.0_RP ) then
+      shape = RK_SHAPE_SAVE_IMPL
+    else if ( save_var0 ) then
+      shape = RK_SHAPE_SAVE
+    else if ( c /= 0.0_RP ) then
+      shape = RK_SHAPE_IMPL
+    else
+      shape = 0
+    end if
+
+    return
+  end subroutine rk_storeimpl_shape
+
+!-------------------
+! Kernels of the stage update for a segment of a variable (CPU)
+!
+! A segment of a variable consists of n2 blocks with n1 contiguous elements, and is passed by its first element
+! with the leading dimension ldb (the stride between the blocks): q(ldb,*), where q(i,j) is the element i of the block j.
+! The loops are parallelized over the blocks (e.g., the elements for the arrays of (Np,Ne) passed by the drivers),
+! as the other element-wise loops of the drivers.
+! The tendency buffers are passed as tend(ldb,nb,*), where nb*ldb is the stride between the buffers
+! (timeint_rk%tend_buf_stride), so that tend(i,j,s) is the element (i,j) of the buffer s.
+! The loop bodies are generated from the table of the forms (rk_shapes).
+! The kernels are called within a parallel region (orphaned "!$omp do").
+!-------------------
+
+!> Advance a segment of a variable at the current stage with the plan of the stage (CPU)
+!! Note: This subroutine is called within a parallel region.
+!OCL SERIAL
+  subroutine rk_advance_seg( this, nowstage, n1, n2, ldb, nb, q, var0, varTmp, tend_ex, tend_im )
+    implicit none
+    class(timeint_rk), intent(in) :: this
+    integer, intent(in) :: nowstage !< Current stage
+    integer, intent(in) :: n1       !< Number of contiguous elements in a block
+    integer, intent(in) :: n2       !< Number of blocks
+    integer, intent(in) :: ldb      !< Leading dimension (stride between the blocks)
+    integer, intent(in) :: nb       !< Number of blocks in a tendency buffer (= tend_buf_stride / ldb)
+    real(RP), intent(inout) :: q(ldb,*)
+    real(RP), intent(inout) :: var0(ldb,*)
+    real(RP), intent(inout) :: varTmp(ldb,*)
+    real(RP), intent(in) :: tend_ex(ldb,nb,*)
+    real(RP), intent(in) :: tend_im(ldb,nb,*)
+    !----------------------------------------
+
+    call rk_kernel_stage( n1, n2, ldb, nb,                                                     & ! (in)
+      this%plan_shape(nowstage), this%plan_nterm(nowstage), this%plan_nc,                    & ! (in)
+      this%plan_coef(:,nowstage), this%plan_tbuf(:,nowstage),                                & ! (in)
+      q, var0, varTmp, tend_ex, tend_im                                                      ) ! (inout, in)
+
+    return
+  end subroutine rk_advance_seg
+
+!> Kernel of the stage update with a form (CPU)
+!! The forms compiled with NOEVAL are passed to rk_kernel_stage_noeval.
+!! Note: This subroutine is called within a parallel region.
+!OCL SERIAL
+  subroutine rk_kernel_stage( n1, n2, ldb, nb, shape, nt, nc, c, kt, q, var0, varTmp, tend_ex, tend_im )
+    implicit none
+    integer, intent(in) :: n1, n2, ldb, nb
+    integer, intent(in) :: shape  !< Form of the update (RK_SHAPE_*)
+    integer, intent(in) :: nt     !< Number of the terms (general forms)
+    integer, intent(in) :: nc     !< Size of c and kt
+    real(RP), intent(in) :: c(nc) !< Coefficients
+    integer, intent(in) :: kt(nc) !< Indices of the tendency buffers
+    real(RP), intent(inout) :: q(ldb,*)
+    real(RP), intent(inout) :: var0(ldb,*)
+    real(RP), intent(inout) :: varTmp(ldb,*)
+    real(RP), intent(in) :: tend_ex(ldb,nb,*)
+    real(RP), intent(in) :: tend_im(ldb,nb,*)
+
+    integer :: i, j, s
+    real(RP) :: q_, acc_, zero_
+    !----------------------------------------
+
+    if ( shape >= RK_SHAPE_NOEVAL_BEGIN ) then
+      call rk_kernel_stage_noeval( n1, n2, ldb, nb, shape, nt, nc, c, kt, q, var0, varTmp, tend_ex, tend_im )
+      return
+    end if
+
+    select case( shape )
+    case( RK_SHAPE_LS_STEP ) ! q = q + gam_ss*tend (sig_ss = 1)
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q(i,j) = q(i,j) + c(3) * tend_ex(i,j,kt(1))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_LS_PLAIN ) ! q = (1-sig_ss)*var0 + sig_ss*q + gam_ss*tend
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q(i,j) = c(1) * var0(i,j) + c(2) * q(i,j) + c(3) * tend_ex(i,j,kt(1))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_LS_TMP ) ! PLAIN with the update of varTmp
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q_ = q(i,j)
+        varTmp(i,j) = varTmp(i,j) + c(4) * q_ + c(5) * tend_ex(i,j,kt(1))
+        q(i,j) = c(1) * var0(i,j) + c(2) * q_ + c(3) * tend_ex(i,j,kt(1))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_LS_FIRST ) ! PLAIN with the saving of var0 and the reset of varTmp
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q_ = q(i,j)
+        var0(i,j) = q_
+        varTmp(i,j) = 0.0_RP
+        q(i,j) = c(1) * q_ + c(2) * q_ + c(3) * tend_ex(i,j,kt(1))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_LS_FIRST_TMP ) ! FIRST with the update of varTmp
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q_ = q(i,j)
+        var0(i,j) = q_
+        zero_ = 0.0_RP
+        varTmp(i,j) = zero_ + c(4) * q_ + c(5) * tend_ex(i,j,kt(1))
+        q(i,j) = c(1) * q_ + c(2) * q_ + c(3) * tend_ex(i,j,kt(1))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_LS_LAST ) ! q = varTmp + sig_ss*q + gam_ss*tend
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q(i,j) = varTmp(i,j) + c(2) * q(i,j) + c(3) * tend_ex(i,j,kt(1))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_SAVE ) ! var0 = q
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        var0(i,j) = q(i,j)
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_IMPL ) ! q = q + dt*a_im(s,s)*tend_im
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q(i,j) = q(i,j) + c(1) * tend_im(i,j,kt(1))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_SAVE_IMPL ) ! SAVE and IMPL
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        var0(i,j) = q(i,j)
+        q(i,j) = q(i,j) + c(1) * tend_im(i,j,kt(1))
+      end do
+      end do
+      !$omp end do nowait
+    end select
+
+    return
+  end subroutine rk_kernel_stage
+
+!> Kernel of the stage update with a form compiled with NOEVAL (CPU)
+!! Note: This subroutine is called within a parallel region.
+!OCL SERIAL
+!OCL NOEVAL
+  subroutine rk_kernel_stage_noeval( n1, n2, ldb, nb, shape, nt, nc, c, kt, q, var0, varTmp, tend_ex, tend_im )
+    implicit none
+    integer, intent(in) :: n1, n2, ldb, nb
+    integer, intent(in) :: shape, nt, nc
+    real(RP), intent(in) :: c(nc)
+    integer, intent(in) :: kt(nc)
+    real(RP), intent(inout) :: q(ldb,*)
+    real(RP), intent(inout) :: var0(ldb,*)
+    real(RP), intent(inout) :: varTmp(ldb,*)
+    real(RP), intent(in) :: tend_ex(ldb,nb,*)
+    real(RP), intent(in) :: tend_im(ldb,nb,*)
+
+    integer :: i, j, s
+    real(RP) :: q_, acc_, zero_
+    !----------------------------------------
+
+    select case( shape )
+    case( RK_SHAPE_ERK_ONE ) ! one-stage scheme (the first stage is also the last stage)
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q_ = q(i,j)
+        var0(i,j) = q_
+        q(i,j) = q_ + c(1) * tend_ex(i,j,kt(1))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_ERK_LAST ) ! last stage
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q(i,j) = varTmp(i,j) + c(1) * tend_ex(i,j,kt(1))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_ERK_FIRST ) ! first stage
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q_ = q(i,j)
+        var0(i,j) = q_
+        varTmp(i,j) = q_ + c(1) * tend_ex(i,j,kt(1))
+        q(i,j) = q_ + c(2) * tend_ex(i,j,kt(2))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_ERK_TBS1 ) ! only the tendency at the current stage is kept (c2=dt*a(s+1,s), kt2=1)
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        varTmp(i,j) = varTmp(i,j) + c(1) * tend_ex(i,j,kt(1))
+        q(i,j) = var0(i,j) + c(2) * tend_ex(i,j,kt(2))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_ERK_N2 ) ! second stage
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        varTmp(i,j) = varTmp(i,j) + c(1) * tend_ex(i,j,kt(1))
+        acc_ = var0(i,j) + c(2) * tend_ex(i,j,kt(2))
+        q(i,j) = acc_ + c(3) * tend_ex(i,j,kt(3))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_ERK_N3 ) ! third stage
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        varTmp(i,j) = varTmp(i,j) + c(1) * tend_ex(i,j,kt(1))
+        acc_ = var0(i,j) + c(2) * tend_ex(i,j,kt(2))
+        acc_ = acc_ + c(3) * tend_ex(i,j,kt(3))
+        q(i,j) = acc_ + c(4) * tend_ex(i,j,kt(4))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_ERK_NG ) ! general stage (nt = s terms)
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        varTmp(i,j) = varTmp(i,j) + c(1) * tend_ex(i,j,kt(1))
+        acc_ = var0(i,j)
+        do s=2, nt+1
+          acc_ = acc_ + c(s) * tend_ex(i,j,kt(s))
+        end do
+        q(i,j) = acc_
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_IMEX_LAST ) ! last stage
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q(i,j) = varTmp(i,j) + c(1) * tend_ex(i,j,kt(1)) + c(2) * tend_im(i,j,kt(1))
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_IMEX_FIRST ) ! first stage
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        varTmp(i,j) = var0(i,j) + ( c(2) * tend_im(i,j,kt(1)) + c(1) * tend_ex(i,j,kt(1)) )
+        q(i,j) = var0(i,j) + ( c(3) * tend_im(i,j,kt(2)) + c(4) * tend_ex(i,j,kt(2)) )
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_IMEX_N2 ) ! second stage
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        varTmp(i,j) = varTmp(i,j) + ( c(2) * tend_im(i,j,kt(1)) + c(1) * tend_ex(i,j,kt(1)) )
+        acc_ = var0(i,j) + ( c(3) * tend_im(i,j,kt(2)) + c(4) * tend_ex(i,j,kt(2)) )
+        q(i,j) = acc_ + ( c(5) * tend_im(i,j,kt(3)) + c(6) * tend_ex(i,j,kt(3)) )
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_IMEX_N3 ) ! third stage
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        varTmp(i,j) = varTmp(i,j) + ( c(2) * tend_im(i,j,kt(1)) + c(1) * tend_ex(i,j,kt(1)) )
+        acc_ = var0(i,j) + ( c(3) * tend_im(i,j,kt(2)) + c(4) * tend_ex(i,j,kt(2)) )
+        acc_ = acc_ + ( c(5) * tend_im(i,j,kt(3)) + c(6) * tend_ex(i,j,kt(3)) )
+        q(i,j) = acc_ + ( c(7) * tend_im(i,j,kt(4)) + c(8) * tend_ex(i,j,kt(4)) )
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_IMEX_NG ) ! general stage (nt = s terms)
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        varTmp(i,j) = varTmp(i,j) + ( c(2) * tend_im(i,j,kt(1)) + c(1) * tend_ex(i,j,kt(1)) )
+        acc_ = var0(i,j)
+        do s=1, nt
+          acc_ = acc_ + ( c(2 * s+1) * tend_im(i,j,kt(1+s)) + c(2 * s+2) * tend_ex(i,j,kt(1+s)) )
+        end do
+        q(i,j) = acc_
+      end do
+      end do
+      !$omp end do nowait
+    end select
+
+    return
+  end subroutine rk_kernel_stage_noeval
+
+!> Kernel of the stage update of a weighted variable (CPU; Advance_trcvar)
+!! Note: This subroutine is called within a parallel region.
+!OCL SERIAL
+  subroutine rk_kernel_stage_w( n1, n2, ldb, nb, shape, nt, nc, c, kt, cw, q, var0, varTmp, tend_ex, w_base, dw0, dw )
+    implicit none
+    integer, intent(in) :: n1, n2, ldb, nb
+    integer, intent(in) :: shape, nt, nc
+    real(RP), intent(in) :: c(nc)
+    integer, intent(in) :: kt(nc)
+    real(RP), intent(in) :: cw(2)         !< Times of the weights (see the table of the forms)
+    real(RP), intent(inout) :: q(ldb,*)
+    real(RP), intent(inout) :: var0(ldb,*)
+    real(RP), intent(inout) :: varTmp(ldb,*)
+    real(RP), intent(in) :: tend_ex(ldb,nb,*)
+    real(RP), intent(in) :: w_base(ldb,*) !< Base part of the weight
+    real(RP), intent(in) :: dw0(ldb,*)    !< Perturbation of the weight at the time level n
+    real(RP), intent(in) :: dw(ldb,*)     !< Perturbation of the weight at the time level n+1
+
+    integer :: i, j, s
+    real(RP) :: q_, acc_, zero_, ds_, dn_
+    !----------------------------------------
+
+    select case( shape )
+    case( RK_SHAPE_W_LS_PLAIN ) ! weighted LS_PLAIN (also for LS_STEP)
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        dn_ = w_base(i,j) + dw0(i,j) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( c(1) * var0(i,j) + c(2) * q(i,j) * ds_ + c(3) * tend_ex(i,j,kt(1)) ) / dn_
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_W_LS_TMP ) ! weighted LS_TMP
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        varTmp(i,j) = varTmp(i,j) + c(4) * q(i,j) * ds_ + c(5) * tend_ex(i,j,kt(1))
+      end do
+      end do
+      !$omp end do
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        dn_ = w_base(i,j) + dw0(i,j) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( c(1) * var0(i,j) + c(2) * q(i,j) * ds_ + c(3) * tend_ex(i,j,kt(1)) ) / dn_
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_W_LS_FIRST ) ! weighted LS_FIRST
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q_ = q(i,j)
+        acc_ = q_ * ( w_base(i,j) + dw0(i,j) )
+        var0(i,j) = acc_
+        varTmp(i,j) = 0.0_RP
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        dn_ = w_base(i,j) + dw0(i,j) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( c(1) * acc_ + c(2) * q_ * ds_ + c(3) * tend_ex(i,j,kt(1)) ) / dn_
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_W_LS_FIRST_TMP ) ! weighted LS_FIRST_TMP
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q_ = q(i,j)
+        var0(i,j) = q_ * ( w_base(i,j) + dw0(i,j) )
+        zero_ = 0.0_RP
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        varTmp(i,j) = zero_ + c(4) * q_ * ds_ + c(5) * tend_ex(i,j,kt(1))
+      end do
+      end do
+      !$omp end do
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        dn_ = w_base(i,j) + dw0(i,j) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( c(1) * var0(i,j) + c(2) * q(i,j) * ds_ + c(3) * tend_ex(i,j,kt(1)) ) / dn_
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_W_LS_LAST ) ! weighted LS_LAST
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( varTmp(i,j) + c(2) * q(i,j) * ds_ + c(3) * tend_ex(i,j,kt(1)) ) / ( w_base(i,j) + dw(i,j) )
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_W_ERK_ONE ) ! weighted ERK_ONE
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        acc_ = q(i,j) * ( w_base(i,j) + dw0(i,j) )
+        varTmp(i,j) = acc_
+        q(i,j) = ( acc_ + c(1) * tend_ex(i,j,kt(1)) ) / ( w_base(i,j) + dw(i,j) )
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_W_ERK_LAST ) ! weighted ERK_LAST
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        q(i,j) = ( varTmp(i,j) + c(1) * tend_ex(i,j,kt(1)) ) / ( w_base(i,j) + dw(i,j) )
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_W_ERK_FIRST ) ! weighted ERK_FIRST
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        acc_ = q(i,j) * ( w_base(i,j) + dw0(i,j) )
+        var0(i,j) = acc_
+        varTmp(i,j) = acc_ + c(1) * tend_ex(i,j,kt(1))
+        dn_ = ( w_base(i,j) + dw0(i,j) ) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( acc_ + c(2) * tend_ex(i,j,kt(2)) ) / dn_
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_W_ERK_TBS1 ) ! weighted ERK_TBS1
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        varTmp(i,j) = varTmp(i,j) + c(1) * tend_ex(i,j,kt(1))
+        dn_ = ( w_base(i,j) + dw0(i,j) ) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( var0(i,j) + c(2) * tend_ex(i,j,kt(2)) ) / dn_
+      end do
+      end do
+      !$omp end do nowait
+    case( RK_SHAPE_W_ERK_NG ) ! weighted ERK_N2, ERK_N3 and ERK_NG (nt = s terms)
+      !$omp do
+      do j=1, n2
+      do i=1, n1
+        varTmp(i,j) = varTmp(i,j) + c(1) * tend_ex(i,j,kt(1))
+        acc_ = var0(i,j)
+        do s=2, nt+1
+          acc_ = acc_ + c(s) * tend_ex(i,j,kt(s))
+        end do
+        dn_ = w_base(i,j) + dw0(i,j) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = acc_ / dn_
+      end do
+      end do
+      !$omp end do nowait
+    end select
+
+    return
+  end subroutine rk_kernel_stage_w
+
+!-------------------
+
+
+#ifdef _OPENACC
+!> Advance a variable at the current stage with the plan of the stage (GPU)
+!! The kernel is launched on the async queue 1: the caller waits for its completion (!$acc wait(1)).
+  subroutine rk_advance1D_acc( this, nowstage, q, varID, is, ie , IA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                !< Current stage
+    integer, intent(in) :: IA
+    real(RP), intent(inout) :: q(IA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
+    integer, intent(in) :: is, ie  !< Start and end indices of the loop for the corresponding direction
+    !----------------------------------------
+
+    ! The coefficients of the plan are passed by their first elements (sequence association), so that
+    ! the device copies made in Init are used.
+    if ( this%imex_flag ) then
+      call rk_kernel_stage1D_acc( this%plan_shape(nowstage), this%plan_nterm(nowstage), this%plan_nc,     & ! (in)
+        this%plan_coef(1,nowstage), this%plan_tbuf(1,nowstage), is, ie , IA,               & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_1D, this%varTmp_1D, this%tend_buf1D_ex, this%tend_buf1D_im     ) ! (inout, in)
+    else
+      ! tend_buf_im is a dummy array for non-IMEX schemes and is not referenced
+      call rk_kernel_stage1D_acc( this%plan_shape(nowstage), this%plan_nterm(nowstage), this%plan_nc,     & ! (in)
+        this%plan_coef(1,nowstage), this%plan_tbuf(1,nowstage), is, ie , IA,               & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_1D, this%varTmp_1D, this%tend_buf1D_ex, this%tend_buf1D_ex     ) ! (inout, in)
+    end if
+
+    return
+  end subroutine rk_advance1D_acc
+
+!> Update a variable with a form of StoreVar0 or StoreImplicit (GPU)
+!! The kernel is completed before returning.
+  subroutine rk_store1D_acc( this, shape, nowstage, q, varID, is, ie , IA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: shape                   !< Form of the update (RK_SHAPE_SAVE, RK_SHAPE_IMPL or RK_SHAPE_SAVE_IMPL)
+    integer, intent(in) :: nowstage                !< Current stage (the coefficient and the tendency buffer of StoreImplicit at this stage are used)
+    integer, intent(in) :: IA
+    real(RP), intent(inout) :: q(IA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
     integer, intent(in) :: is, ie 
+    !----------------------------------------
+
+    ! The coefficient and the index of the buffer are passed by the elements of the device copies made in Init
+    if ( this%imex_flag ) then
+      call rk_kernel_stage1D_acc( shape, 0, 1, this%plan_coef_impl(nowstage), this%tend_buf_indmap(nowstage), & ! (in)
+        is, ie , IA,                                                                       & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_1D, this%varTmp_1D, this%tend_buf1D_ex, this%tend_buf1D_im     ) ! (inout, in)
+    else
+      call rk_kernel_stage1D_acc( shape, 0, 1, this%plan_coef_impl(nowstage), this%tend_buf_indmap(nowstage), & ! (in)
+        is, ie , IA,                                                                       & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_1D, this%varTmp_1D, this%tend_buf1D_ex, this%tend_buf1D_ex     ) ! (inout, in)
+    end if
+    !$acc wait(1)
+
+    return
+  end subroutine rk_store1D_acc
+
+!> Kernel of the stage update with a form (GPU)
+!! The loop bodies are generated from the same table of the forms as the CPU kernels (rk_shapes).
+  subroutine rk_kernel_stage1D_acc( shape, nt, nc, c, kt, is, ie , IA, var_num, tbs, &
+      q, varID, var0, varTmp, tend_ex, tend_im )
+    implicit none
+    integer, intent(in) :: shape  !< Form of the update (RK_SHAPE_*)
+    integer, intent(in) :: nt     !< Number of the terms (general forms)
+    integer, intent(in) :: nc     !< Size of c and kt
+    real(RP), intent(in) :: c(nc) !< Coefficients
+    integer, intent(in) :: kt(nc) !< Indices of the tendency buffers
+    integer, intent(in) :: is, ie 
+    integer, intent(in) :: IA
+    integer, intent(in) :: var_num, tbs
+    real(RP), intent(inout) :: q(IA)
+    integer, intent(in) :: varID
+    real(RP), intent(inout) :: var0(IA,var_num)
+    real(RP), intent(inout) :: varTmp(IA,var_num)
+    real(RP), intent(in) :: tend_ex(IA,var_num,tbs)
+    real(RP), intent(in) :: tend_im(IA,var_num,tbs)
+
+    integer :: i, s
+    real(RP) :: q_, acc_, zero_
+    !----------------------------------------
+
+    select case( shape )
+    case( RK_SHAPE_LS_STEP ) ! q = q + gam_ss*tend (sig_ss = 1)
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        q(i) = q(i) + c(3) * tend_ex(i,varID,kt(1))
+      end do
+    case( RK_SHAPE_LS_PLAIN ) ! q = (1-sig_ss)*var0 + sig_ss*q + gam_ss*tend
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        q(i) = c(1) * var0(i,varID) + c(2) * q(i) + c(3) * tend_ex(i,varID,kt(1))
+      end do
+    case( RK_SHAPE_LS_TMP ) ! PLAIN with the update of varTmp
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        q_ = q(i)
+        varTmp(i,varID) = varTmp(i,varID) + c(4) * q_ + c(5) * tend_ex(i,varID,kt(1))
+        q(i) = c(1) * var0(i,varID) + c(2) * q_ + c(3) * tend_ex(i,varID,kt(1))
+      end do
+    case( RK_SHAPE_LS_FIRST ) ! PLAIN with the saving of var0 and the reset of varTmp
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        q_ = q(i)
+        var0(i,varID) = q_
+        varTmp(i,varID) = 0.0_RP
+        q(i) = c(1) * q_ + c(2) * q_ + c(3) * tend_ex(i,varID,kt(1))
+      end do
+    case( RK_SHAPE_LS_FIRST_TMP ) ! FIRST with the update of varTmp
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        q_ = q(i)
+        var0(i,varID) = q_
+        zero_ = 0.0_RP
+        varTmp(i,varID) = zero_ + c(4) * q_ + c(5) * tend_ex(i,varID,kt(1))
+        q(i) = c(1) * q_ + c(2) * q_ + c(3) * tend_ex(i,varID,kt(1))
+      end do
+    case( RK_SHAPE_LS_LAST ) ! q = varTmp + sig_ss*q + gam_ss*tend
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        q(i) = varTmp(i,varID) + c(2) * q(i) + c(3) * tend_ex(i,varID,kt(1))
+      end do
+    case( RK_SHAPE_SAVE ) ! var0 = q
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        var0(i,varID) = q(i)
+      end do
+    case( RK_SHAPE_IMPL ) ! q = q + dt*a_im(s,s)*tend_im
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        q(i) = q(i) + c(1) * tend_im(i,varID,kt(1))
+      end do
+    case( RK_SHAPE_SAVE_IMPL ) ! SAVE and IMPL
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        var0(i,varID) = q(i)
+        q(i) = q(i) + c(1) * tend_im(i,varID,kt(1))
+      end do
+    case( RK_SHAPE_ERK_ONE ) ! one-stage scheme (the first stage is also the last stage)
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        q_ = q(i)
+        var0(i,varID) = q_
+        q(i) = q_ + c(1) * tend_ex(i,varID,kt(1))
+      end do
+    case( RK_SHAPE_ERK_LAST ) ! last stage
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        q(i) = varTmp(i,varID) + c(1) * tend_ex(i,varID,kt(1))
+      end do
+    case( RK_SHAPE_ERK_FIRST ) ! first stage
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        q_ = q(i)
+        var0(i,varID) = q_
+        varTmp(i,varID) = q_ + c(1) * tend_ex(i,varID,kt(1))
+        q(i) = q_ + c(2) * tend_ex(i,varID,kt(2))
+      end do
+    case( RK_SHAPE_ERK_TBS1 ) ! only the tendency at the current stage is kept (c2=dt*a(s+1,s), kt2=1)
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        varTmp(i,varID) = varTmp(i,varID) + c(1) * tend_ex(i,varID,kt(1))
+        q(i) = var0(i,varID) + c(2) * tend_ex(i,varID,kt(2))
+      end do
+    case( RK_SHAPE_ERK_N2 ) ! second stage
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        varTmp(i,varID) = varTmp(i,varID) + c(1) * tend_ex(i,varID,kt(1))
+        acc_ = var0(i,varID) + c(2) * tend_ex(i,varID,kt(2))
+        q(i) = acc_ + c(3) * tend_ex(i,varID,kt(3))
+      end do
+    case( RK_SHAPE_ERK_N3 ) ! third stage
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        varTmp(i,varID) = varTmp(i,varID) + c(1) * tend_ex(i,varID,kt(1))
+        acc_ = var0(i,varID) + c(2) * tend_ex(i,varID,kt(2))
+        acc_ = acc_ + c(3) * tend_ex(i,varID,kt(3))
+        q(i) = acc_ + c(4) * tend_ex(i,varID,kt(4))
+      end do
+    case( RK_SHAPE_ERK_NG ) ! general stage (nt = s terms)
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        varTmp(i,varID) = varTmp(i,varID) + c(1) * tend_ex(i,varID,kt(1))
+        acc_ = var0(i,varID)
+        !$acc loop seq
+        do s=2, nt+1
+          acc_ = acc_ + c(s) * tend_ex(i,varID,kt(s))
+        end do
+        q(i) = acc_
+      end do
+    case( RK_SHAPE_IMEX_LAST ) ! last stage
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        q(i) = varTmp(i,varID) + c(1) * tend_ex(i,varID,kt(1)) + c(2) * tend_im(i,varID,kt(1))
+      end do
+    case( RK_SHAPE_IMEX_FIRST ) ! first stage
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        varTmp(i,varID) = var0(i,varID) + ( c(2) * tend_im(i,varID,kt(1)) + c(1) * tend_ex(i,varID,kt(1)) )
+        q(i) = var0(i,varID) + ( c(3) * tend_im(i,varID,kt(2)) + c(4) * tend_ex(i,varID,kt(2)) )
+      end do
+    case( RK_SHAPE_IMEX_N2 ) ! second stage
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        varTmp(i,varID) = varTmp(i,varID) + ( c(2) * tend_im(i,varID,kt(1)) + c(1) * tend_ex(i,varID,kt(1)) )
+        acc_ = var0(i,varID) + ( c(3) * tend_im(i,varID,kt(2)) + c(4) * tend_ex(i,varID,kt(2)) )
+        q(i) = acc_ + ( c(5) * tend_im(i,varID,kt(3)) + c(6) * tend_ex(i,varID,kt(3)) )
+      end do
+    case( RK_SHAPE_IMEX_N3 ) ! third stage
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        varTmp(i,varID) = varTmp(i,varID) + ( c(2) * tend_im(i,varID,kt(1)) + c(1) * tend_ex(i,varID,kt(1)) )
+        acc_ = var0(i,varID) + ( c(3) * tend_im(i,varID,kt(2)) + c(4) * tend_ex(i,varID,kt(2)) )
+        acc_ = acc_ + ( c(5) * tend_im(i,varID,kt(3)) + c(6) * tend_ex(i,varID,kt(3)) )
+        q(i) = acc_ + ( c(7) * tend_im(i,varID,kt(4)) + c(8) * tend_ex(i,varID,kt(4)) )
+      end do
+    case( RK_SHAPE_IMEX_NG ) ! general stage (nt = s terms)
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do i=is, ie
+        varTmp(i,varID) = varTmp(i,varID) + ( c(2) * tend_im(i,varID,kt(1)) + c(1) * tend_ex(i,varID,kt(1)) )
+        acc_ = var0(i,varID)
+        !$acc loop seq
+        do s=1, nt
+          acc_ = acc_ + ( c(2 * s+1) * tend_im(i,varID,kt(1+s)) + c(2 * s+2) * tend_ex(i,varID,kt(1+s)) )
+        end do
+        q(i) = acc_
+      end do
+    end select
+
+    return
+  end subroutine rk_kernel_stage1D_acc
+
+!> Advance a weighted variable at the current stage (GPU; Advance_trcvar)
+!! The kernel is launched on the async queue 1: the caller waits for its completion (!$acc wait(1)).
+  subroutine rk_advance_trcvar1D_acc( this, nowstage, q, varID, is, ie , IA, dw, dw0, w_base )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                  !< Current stage
+    integer, intent(in) :: IA
+    real(RP), intent(inout) :: q(IA)   !< Array to store variable data
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie 
+    real(RP), intent(in) :: dw(IA)     !< Perturbation of the weight at the time level n+1
+    real(RP), intent(in) :: dw0(IA)    !< Perturbation of the weight at the time level n
+    real(RP), intent(in) :: w_base(IA) !< Base part of the weight
+    !----------------------------------------
+
+    call rk_kernel_stage1D_w_acc( this%plan_wshape(nowstage), nowstage, this%plan_nc,                      & ! (in)
+      this%plan_coef(1,nowstage), this%plan_tbuf(1,nowstage), this%plan_wcoef(1,nowstage),                    & ! (in)
+      is, ie , IA, this%var_num, this%tend_buf_size,                                       & ! (in)
+      q, varID, this%var0_1D, this%varTmp_1D, this%tend_buf1D_ex, w_base, dw0, dw               ) ! (inout, in)
+
+    return
+  end subroutine rk_advance_trcvar1D_acc
+
+!> Kernel of the stage update of a weighted variable (GPU; Advance_trcvar)
+  subroutine rk_kernel_stage1D_w_acc( shape, nt, nc, c, kt, cw, is, ie , IA, var_num, tbs, &
+      q, varID, var0, varTmp, tend_ex, w_base, dw0, dw )
+    implicit none
+    integer, intent(in) :: shape, nt, nc
+    real(RP), intent(in) :: c(nc)
+    integer, intent(in) :: kt(nc)
+    real(RP), intent(in) :: cw(2)
+    integer, intent(in) :: is, ie 
+    integer, intent(in) :: IA
+    integer, intent(in) :: var_num, tbs
+    real(RP), intent(inout) :: q(IA)
+    integer, intent(in) :: varID
+    real(RP), intent(inout) :: var0(IA,var_num)
+    real(RP), intent(inout) :: varTmp(IA,var_num)
+    real(RP), intent(in) :: tend_ex(IA,var_num,tbs)
+    real(RP), intent(in) :: w_base(IA)
+    real(RP), intent(in) :: dw0(IA)
+    real(RP), intent(in) :: dw(IA)
+
+    integer :: i, s
+    real(RP) :: q_, acc_, zero_, ds_, dn_
+    !----------------------------------------
+
+    select case( shape )
+    case( RK_SHAPE_W_LS_PLAIN ) ! weighted LS_PLAIN (also for LS_STEP)
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        ds_ = w_base(i) + dw0(i) + cw(1) * ( dw(i) - dw0(i) )
+        dn_ = w_base(i) + dw0(i) + cw(2) * ( dw(i) - dw0(i) )
+        q(i) = ( c(1) * var0(i,varID) + c(2) * q(i) * ds_ + c(3) * tend_ex(i,varID,kt(1)) ) / dn_
+      end do
+    case( RK_SHAPE_W_LS_TMP ) ! weighted LS_TMP
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        ds_ = w_base(i) + dw0(i) + cw(1) * ( dw(i) - dw0(i) )
+        varTmp(i,varID) = varTmp(i,varID) + c(4) * q(i) * ds_ + c(5) * tend_ex(i,varID,kt(1))
+      end do
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        ds_ = w_base(i) + dw0(i) + cw(1) * ( dw(i) - dw0(i) )
+        dn_ = w_base(i) + dw0(i) + cw(2) * ( dw(i) - dw0(i) )
+        q(i) = ( c(1) * var0(i,varID) + c(2) * q(i) * ds_ + c(3) * tend_ex(i,varID,kt(1)) ) / dn_
+      end do
+    case( RK_SHAPE_W_LS_FIRST ) ! weighted LS_FIRST
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        q_ = q(i)
+        acc_ = q_ * ( w_base(i) + dw0(i) )
+        var0(i,varID) = acc_
+        varTmp(i,varID) = 0.0_RP
+        ds_ = w_base(i) + dw0(i) + cw(1) * ( dw(i) - dw0(i) )
+        dn_ = w_base(i) + dw0(i) + cw(2) * ( dw(i) - dw0(i) )
+        q(i) = ( c(1) * acc_ + c(2) * q_ * ds_ + c(3) * tend_ex(i,varID,kt(1)) ) / dn_
+      end do
+    case( RK_SHAPE_W_LS_FIRST_TMP ) ! weighted LS_FIRST_TMP
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        q_ = q(i)
+        var0(i,varID) = q_ * ( w_base(i) + dw0(i) )
+        zero_ = 0.0_RP
+        ds_ = w_base(i) + dw0(i) + cw(1) * ( dw(i) - dw0(i) )
+        varTmp(i,varID) = zero_ + c(4) * q_ * ds_ + c(5) * tend_ex(i,varID,kt(1))
+      end do
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        ds_ = w_base(i) + dw0(i) + cw(1) * ( dw(i) - dw0(i) )
+        dn_ = w_base(i) + dw0(i) + cw(2) * ( dw(i) - dw0(i) )
+        q(i) = ( c(1) * var0(i,varID) + c(2) * q(i) * ds_ + c(3) * tend_ex(i,varID,kt(1)) ) / dn_
+      end do
+    case( RK_SHAPE_W_LS_LAST ) ! weighted LS_LAST
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        ds_ = w_base(i) + dw0(i) + cw(1) * ( dw(i) - dw0(i) )
+        q(i) = ( varTmp(i,varID) + c(2) * q(i) * ds_ + c(3) * tend_ex(i,varID,kt(1)) ) / ( w_base(i) + dw(i) )
+      end do
+    case( RK_SHAPE_W_ERK_ONE ) ! weighted ERK_ONE
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        acc_ = q(i) * ( w_base(i) + dw0(i) )
+        varTmp(i,varID) = acc_
+        q(i) = ( acc_ + c(1) * tend_ex(i,varID,kt(1)) ) / ( w_base(i) + dw(i) )
+      end do
+    case( RK_SHAPE_W_ERK_LAST ) ! weighted ERK_LAST
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        q(i) = ( varTmp(i,varID) + c(1) * tend_ex(i,varID,kt(1)) ) / ( w_base(i) + dw(i) )
+      end do
+    case( RK_SHAPE_W_ERK_FIRST ) ! weighted ERK_FIRST
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        acc_ = q(i) * ( w_base(i) + dw0(i) )
+        var0(i,varID) = acc_
+        varTmp(i,varID) = acc_ + c(1) * tend_ex(i,varID,kt(1))
+        dn_ = ( w_base(i) + dw0(i) ) + cw(2) * ( dw(i) - dw0(i) )
+        q(i) = ( acc_ + c(2) * tend_ex(i,varID,kt(2)) ) / dn_
+      end do
+    case( RK_SHAPE_W_ERK_TBS1 ) ! weighted ERK_TBS1
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        varTmp(i,varID) = varTmp(i,varID) + c(1) * tend_ex(i,varID,kt(1))
+        dn_ = ( w_base(i) + dw0(i) ) + cw(2) * ( dw(i) - dw0(i) )
+        q(i) = ( var0(i,varID) + c(2) * tend_ex(i,varID,kt(2)) ) / dn_
+      end do
+    case( RK_SHAPE_W_ERK_NG ) ! weighted ERK_N2, ERK_N3 and ERK_NG (nt = s terms)
+      !$acc parallel loop present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do i=is, ie
+        varTmp(i,varID) = varTmp(i,varID) + c(1) * tend_ex(i,varID,kt(1))
+        acc_ = var0(i,varID)
+        !$acc loop seq
+        do s=2, nt+1
+          acc_ = acc_ + c(s) * tend_ex(i,varID,kt(s))
+        end do
+        dn_ = w_base(i) + dw0(i) + cw(2) * ( dw(i) - dw0(i) )
+        q(i) = acc_ / dn_
+      end do
+    end select
+
+    return
+  end subroutine rk_kernel_stage1D_w_acc
+#endif
+
+!> Advance a variable at the current stage (CPU)
+!!
+!! The variable is advanced with the same kernel as Advance_varlist (a varlist with one variable).
+!OCL SERIAL
+  subroutine rk_advance1D_one( this, nowstage, q, varID, is, ie , IA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                !< Current stage
+    integer, intent(in) :: IA
+    real(RP), intent(inout) :: q(IA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
+    integer, intent(in) :: is, ie  !< Start and end indices of the loop for the corresponding direction
+    !----------------------------------------
+
+    !$omp parallel
+    call rk_advance1D_var( this, nowstage, q, varID, is, ie , IA )
+    !$omp end parallel
+
+    return
+  end subroutine rk_advance1D_one
+
+!> Advance variables in var_list at the current stage (CPU)
+!!
+!! All the variables are advanced within one parallel region, and each variable is updated with a single loop.
+!OCL SERIAL
+  subroutine rk_advance1D_varlist_cpu( this, nowstage, var_list, varIDs, is, ie , IA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                               !< Current stage
+    integer, intent(in) :: varIDs(:)                              !< Indices of the targeting variables
+    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs)) !< Array of timeint_rk_var object which saves pointer to variable data
+    integer, intent(in) :: is, ie                 !< Start and end indices of the loop for the corresponding direction
     integer, intent(in) :: IA
 
     integer :: iv
-    integer :: stage_type
-    real(RP) :: sig_ss, gam_ss, one_Minus_sig_ss, sig_Ns, gam_Ns
-    logical :: do_tmp
     real(RP), pointer, contiguous :: q(:)
     !----------------------------------------
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
-    do_tmp = ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS )
-
-    if ( nowstage == this%nstage ) then
-      stage_type = RK_LS_STAGE_LAST
-    else if ( nowstage == 1 ) then
-      if ( do_tmp ) then
-        stage_type = RK_LS_STAGE_FIRST_TMP
-      else
-        stage_type = RK_LS_STAGE_FIRST
-      end if
-    else if ( do_tmp ) then
-      stage_type = RK_LS_STAGE_TMP
-    else if ( one_Minus_sig_ss == 0.0_RP ) then
-      stage_type = RK_LS_STAGE_STEP
-    else
-      stage_type = RK_LS_STAGE_PLAIN
-    end if
 
     !$omp parallel private( iv, q )
     do iv=1, size(varIDs)
       q => var_list(iv)%var1D
-      call rk_advance_low_storage1D_var( q,                                                                 & ! (inout)
-        this%var0_1D(:,varIDs(iv)), this%varTmp_1D(:,varIDs(iv)),                & ! (inout)
-        this%tend_buf1D_ex(:,varIDs(iv),1),                                                    & ! (in)
-        stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie , IA ) ! (in)
+      call rk_advance1D_var( this, nowstage, q, varIDs(iv), is, ie , IA )
     end do
     !$omp end parallel
 
     return
-  end subroutine rk_advance_low_storage1D_varlist
+  end subroutine rk_advance1D_varlist_cpu
 
-!> Advance a variable at the current stage with explicit RK part (low-storage case)
+!> Advance a variable at the current stage (CPU)
+!! The index range is passed to the kernels as a segment of n2 blocks with n1 contiguous elements
+!! (e.g., the elements for (1:Np,NeS:NeE)).
 !! Note: This subroutine is called within a parallel region.
 !OCL SERIAL
-  subroutine rk_advance_low_storage1D_var( q, var0, varTmp, tend, &
-    stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie , IA )
+  subroutine rk_advance1D_var( this, nowstage, q, varID, is, ie , IA )
     implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                !< Current stage
     integer, intent(in) :: IA
-    real(RP), intent(inout) :: q(IA)
-    real(RP), intent(inout) :: var0(IA)
-    real(RP), intent(inout) :: varTmp(IA)
-    real(RP), intent(in) :: tend(IA)
-    integer, intent(in) :: stage_type
-    real(RP), intent(in) :: sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns
+    real(RP), intent(inout) :: q(IA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
     integer, intent(in) :: is, ie 
 
-    integer :: i
-    real(RP) :: q_, vt
+    integer :: n1, n2, ldb, nb
     !----------------------------------------
 
-    select case( stage_type )
-    case( RK_LS_STAGE_STEP )
-      !$omp do
+    n1 = 1
+    n2 = ie - is + 1
+    if ( n2 <= 0 ) return
+    ldb = 1
+    nb = this%tend_buf_stride
+      if ( this%imex_flag ) then
+        call rk_advance_seg( this, nowstage, n1, n2, ldb, nb,                                                       & ! (in)
+          q(is), this%var0_1D(is,varID), this%varTmp_1D(is,varID),           & ! (inout)
+          this%tend_buf1D_ex(is,varID,1), this%tend_buf1D_im(is,varID,1)               ) ! (in)
+      else
+        ! tend_buf_im is a dummy array for non-IMEX schemes and is not referenced
+        call rk_advance_seg( this, nowstage, n1, n2, ldb, nb,                                                       & ! (in)
+          q(is), this%var0_1D(is,varID), this%varTmp_1D(is,varID),           & ! (inout)
+          this%tend_buf1D_ex(is,varID,1), this%tend_buf1D_ex(is,varID,1)               ) ! (in)
+      end if
+
+    return
+  end subroutine rk_advance1D_var
+
+!> Update a variable with a form of StoreVar0 or StoreImplicit (CPU)
+!OCL SERIAL
+  subroutine rk_store1D_cpu( this, shape, c, kt, q, varID, is, ie , IA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: shape                   !< Form of the update (RK_SHAPE_SAVE, RK_SHAPE_IMPL or RK_SHAPE_SAVE_IMPL)
+    real(RP), intent(in) :: c(1)                   !< Coefficient (dt*a_im(s,s))
+    integer, intent(in) :: kt(1)                   !< Index of the tendency buffer
+    integer, intent(in) :: IA
+    real(RP), intent(inout) :: q(IA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
+    integer, intent(in) :: is, ie 
+
+    integer :: n1, n2, ldb, nb
+    !----------------------------------------
+
+    n1 = 1
+    n2 = ie - is + 1
+    if ( n2 <= 0 ) return
+    ldb = 1
+    nb = this%tend_buf_stride
+
+    !$omp parallel 
+      if ( this%imex_flag ) then
+        call rk_kernel_stage( n1, n2, ldb, nb, shape, 0, 1, c, kt,                                         & ! (in)
+          q(is), this%var0_1D(is,varID), this%varTmp_1D(is,varID),                & ! (inout)
+          this%tend_buf1D_ex(is,varID,1), this%tend_buf1D_im(is,varID,1)                    ) ! (in)
+      else
+        ! tend_buf_im is a dummy array for non-IMEX schemes and is not referenced
+        call rk_kernel_stage( n1, n2, ldb, nb, shape, 0, 1, c, kt,                                         & ! (in)
+          q(is), this%var0_1D(is,varID), this%varTmp_1D(is,varID),                & ! (inout)
+          this%tend_buf1D_ex(is,varID,1), this%tend_buf1D_ex(is,varID,1)                    ) ! (in)
+      end if
+    !$omp end parallel
+
+    return
+  end subroutine rk_store1D_cpu
+
+!> Advance a weighted variable at the current stage (CPU; Advance_trcvar)
+!OCL SERIAL
+  subroutine rk_advance_trcvar1D_cpu( this, nowstage, q, varID, is, ie , IA, dw, dw0, w_base )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                  !< Current stage
+    integer, intent(in) :: IA
+    real(RP), intent(inout) :: q(IA)   !< Array to store variable data
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie 
+    real(RP), intent(in) :: dw(IA)     !< Perturbation of the weight at the time level n+1
+    real(RP), intent(in) :: dw0(IA)    !< Perturbation of the weight at the time level n
+    real(RP), intent(in) :: w_base(IA) !< Base part of the weight
+
+    integer :: n1, n2, ldb, nb
+    !----------------------------------------
+
+    n1 = 1
+    n2 = ie - is + 1
+    if ( n2 <= 0 ) return
+    ldb = 1
+    nb = this%tend_buf_stride
+
+    !$omp parallel 
+      call rk_kernel_stage_w( n1, n2, ldb, nb,                                                             & ! (in)
+        this%plan_wshape(nowstage), nowstage, this%plan_nc,                                                   & ! (in)
+        this%plan_coef(:,nowstage), this%plan_tbuf(:,nowstage), this%plan_wcoef(:,nowstage),                  & ! (in)
+        q(is), this%var0_1D(is,varID), this%varTmp_1D(is,varID),                  & ! (inout)
+        this%tend_buf1D_ex(is,varID,1),                                                        & ! (in)
+        w_base(is), dw0(is), dw(is)                                                        ) ! (in)
+    !$omp end parallel
+
+    return
+  end subroutine rk_advance_trcvar1D_cpu
+  
+
+#ifdef _OPENACC
+!> Advance a variable at the current stage with the plan of the stage (GPU)
+!! The kernel is launched on the async queue 1: the caller waits for its completion (!$acc wait(1)).
+  subroutine rk_advance2D_acc( this, nowstage, q, varID, is, ie ,js, je , IA,JA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                !< Current stage
+    integer, intent(in) :: IA,JA
+    real(RP), intent(inout) :: q(IA,JA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
+    integer, intent(in) :: is, ie  !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je  !< Start and end indices of the loop for the corresponding direction
+    !----------------------------------------
+
+    ! The coefficients of the plan are passed by their first elements (sequence association), so that
+    ! the device copies made in Init are used.
+    if ( this%imex_flag ) then
+      call rk_kernel_stage2D_acc( this%plan_shape(nowstage), this%plan_nterm(nowstage), this%plan_nc,     & ! (in)
+        this%plan_coef(1,nowstage), this%plan_tbuf(1,nowstage), is, ie ,js, je , IA,JA,               & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_2D, this%varTmp_2D, this%tend_buf2D_ex, this%tend_buf2D_im     ) ! (inout, in)
+    else
+      ! tend_buf_im is a dummy array for non-IMEX schemes and is not referenced
+      call rk_kernel_stage2D_acc( this%plan_shape(nowstage), this%plan_nterm(nowstage), this%plan_nc,     & ! (in)
+        this%plan_coef(1,nowstage), this%plan_tbuf(1,nowstage), is, ie ,js, je , IA,JA,               & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_2D, this%varTmp_2D, this%tend_buf2D_ex, this%tend_buf2D_ex     ) ! (inout, in)
+    end if
+
+    return
+  end subroutine rk_advance2D_acc
+
+!> Update a variable with a form of StoreVar0 or StoreImplicit (GPU)
+!! The kernel is completed before returning.
+  subroutine rk_store2D_acc( this, shape, nowstage, q, varID, is, ie ,js, je , IA,JA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: shape                   !< Form of the update (RK_SHAPE_SAVE, RK_SHAPE_IMPL or RK_SHAPE_SAVE_IMPL)
+    integer, intent(in) :: nowstage                !< Current stage (the coefficient and the tendency buffer of StoreImplicit at this stage are used)
+    integer, intent(in) :: IA,JA
+    real(RP), intent(inout) :: q(IA,JA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
+    integer, intent(in) :: is, ie ,js, je 
+    !----------------------------------------
+
+    ! The coefficient and the index of the buffer are passed by the elements of the device copies made in Init
+    if ( this%imex_flag ) then
+      call rk_kernel_stage2D_acc( shape, 0, 1, this%plan_coef_impl(nowstage), this%tend_buf_indmap(nowstage), & ! (in)
+        is, ie ,js, je , IA,JA,                                                                       & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_2D, this%varTmp_2D, this%tend_buf2D_ex, this%tend_buf2D_im     ) ! (inout, in)
+    else
+      call rk_kernel_stage2D_acc( shape, 0, 1, this%plan_coef_impl(nowstage), this%tend_buf_indmap(nowstage), & ! (in)
+        is, ie ,js, je , IA,JA,                                                                       & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_2D, this%varTmp_2D, this%tend_buf2D_ex, this%tend_buf2D_ex     ) ! (inout, in)
+    end if
+    !$acc wait(1)
+
+    return
+  end subroutine rk_store2D_acc
+
+!> Kernel of the stage update with a form (GPU)
+!! The loop bodies are generated from the same table of the forms as the CPU kernels (rk_shapes).
+  subroutine rk_kernel_stage2D_acc( shape, nt, nc, c, kt, is, ie ,js, je , IA,JA, var_num, tbs, &
+      q, varID, var0, varTmp, tend_ex, tend_im )
+    implicit none
+    integer, intent(in) :: shape  !< Form of the update (RK_SHAPE_*)
+    integer, intent(in) :: nt     !< Number of the terms (general forms)
+    integer, intent(in) :: nc     !< Size of c and kt
+    real(RP), intent(in) :: c(nc) !< Coefficients
+    integer, intent(in) :: kt(nc) !< Indices of the tendency buffers
+    integer, intent(in) :: is, ie ,js, je 
+    integer, intent(in) :: IA,JA
+    integer, intent(in) :: var_num, tbs
+    real(RP), intent(inout) :: q(IA,JA)
+    integer, intent(in) :: varID
+    real(RP), intent(inout) :: var0(IA,JA,var_num)
+    real(RP), intent(inout) :: varTmp(IA,JA,var_num)
+    real(RP), intent(in) :: tend_ex(IA,JA,var_num,tbs)
+    real(RP), intent(in) :: tend_im(IA,JA,var_num,tbs)
+
+    integer :: i,j, s
+    real(RP) :: q_, acc_, zero_
+    !----------------------------------------
+
+    select case( shape )
+    case( RK_SHAPE_LS_STEP ) ! q = q + gam_ss*tend (sig_ss = 1)
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
       do i=is, ie
-        q(i) = q(i) + gam_ss * tend(i)
+        q(i,j) = q(i,j) + c(3) * tend_ex(i,j,varID,kt(1))
       end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_PLAIN )
-      !$omp do
+      end do
+    case( RK_SHAPE_LS_PLAIN ) ! q = (1-sig_ss)*var0 + sig_ss*q + gam_ss*tend
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
       do i=is, ie
-        q(i) = one_Minus_sig_ss * var0(i) + sig_ss * q(i) + gam_ss * tend(i)
+        q(i,j) = c(1) * var0(i,j,varID) + c(2) * q(i,j) + c(3) * tend_ex(i,j,varID,kt(1))
       end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_TMP )
-      !$omp do
+      end do
+    case( RK_SHAPE_LS_TMP ) ! PLAIN with the update of varTmp
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
       do i=is, ie
-        q_ = q(i)
-        varTmp(i) = varTmp(i) + sig_Ns * q_ + gam_Ns * tend(i)
-        q(i) = one_Minus_sig_ss * var0(i) + sig_ss * q_ + gam_ss * tend(i)
+        q_ = q(i,j)
+        varTmp(i,j,varID) = varTmp(i,j,varID) + c(4) * q_ + c(5) * tend_ex(i,j,varID,kt(1))
+        q(i,j) = c(1) * var0(i,j,varID) + c(2) * q_ + c(3) * tend_ex(i,j,varID,kt(1))
       end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_FIRST )
-      !$omp do
+      end do
+    case( RK_SHAPE_LS_FIRST ) ! PLAIN with the saving of var0 and the reset of varTmp
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
       do i=is, ie
-        q_ = q(i)
-        var0(i) = q_
-        varTmp(i) = 0.0_RP
-        q(i) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i)
+        q_ = q(i,j)
+        var0(i,j,varID) = q_
+        varTmp(i,j,varID) = 0.0_RP
+        q(i,j) = c(1) * q_ + c(2) * q_ + c(3) * tend_ex(i,j,varID,kt(1))
       end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_FIRST_TMP )
-      !$omp do
+      end do
+    case( RK_SHAPE_LS_FIRST_TMP ) ! FIRST with the update of varTmp
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
       do i=is, ie
-        q_ = q(i)
-        var0(i) = q_
-        vt = 0.0_RP
-        varTmp(i) = vt + sig_Ns * q_ + gam_Ns * tend(i)
-        q(i) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i)
+        q_ = q(i,j)
+        var0(i,j,varID) = q_
+        zero_ = 0.0_RP
+        varTmp(i,j,varID) = zero_ + c(4) * q_ + c(5) * tend_ex(i,j,varID,kt(1))
+        q(i,j) = c(1) * q_ + c(2) * q_ + c(3) * tend_ex(i,j,varID,kt(1))
       end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_LAST )
-      !$omp do
+      end do
+    case( RK_SHAPE_LS_LAST ) ! q = varTmp + sig_ss*q + gam_ss*tend
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
       do i=is, ie
-        q(i) = varTmp(i) + sig_ss * q(i) + gam_ss * tend(i)
+        q(i,j) = varTmp(i,j,varID) + c(2) * q(i,j) + c(3) * tend_ex(i,j,varID,kt(1))
       end do
-      !$omp end do nowait
+      end do
+    case( RK_SHAPE_SAVE ) ! var0 = q
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        var0(i,j,varID) = q(i,j)
+      end do
+      end do
+    case( RK_SHAPE_IMPL ) ! q = q + dt*a_im(s,s)*tend_im
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        q(i,j) = q(i,j) + c(1) * tend_im(i,j,varID,kt(1))
+      end do
+      end do
+    case( RK_SHAPE_SAVE_IMPL ) ! SAVE and IMPL
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        var0(i,j,varID) = q(i,j)
+        q(i,j) = q(i,j) + c(1) * tend_im(i,j,varID,kt(1))
+      end do
+      end do
+    case( RK_SHAPE_ERK_ONE ) ! one-stage scheme (the first stage is also the last stage)
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j)
+        var0(i,j,varID) = q_
+        q(i,j) = q_ + c(1) * tend_ex(i,j,varID,kt(1))
+      end do
+      end do
+    case( RK_SHAPE_ERK_LAST ) ! last stage
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        q(i,j) = varTmp(i,j,varID) + c(1) * tend_ex(i,j,varID,kt(1))
+      end do
+      end do
+    case( RK_SHAPE_ERK_FIRST ) ! first stage
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j)
+        var0(i,j,varID) = q_
+        varTmp(i,j,varID) = q_ + c(1) * tend_ex(i,j,varID,kt(1))
+        q(i,j) = q_ + c(2) * tend_ex(i,j,varID,kt(2))
+      end do
+      end do
+    case( RK_SHAPE_ERK_TBS1 ) ! only the tendency at the current stage is kept (c2=dt*a(s+1,s), kt2=1)
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,varID) = varTmp(i,j,varID) + c(1) * tend_ex(i,j,varID,kt(1))
+        q(i,j) = var0(i,j,varID) + c(2) * tend_ex(i,j,varID,kt(2))
+      end do
+      end do
+    case( RK_SHAPE_ERK_N2 ) ! second stage
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,varID) = varTmp(i,j,varID) + c(1) * tend_ex(i,j,varID,kt(1))
+        acc_ = var0(i,j,varID) + c(2) * tend_ex(i,j,varID,kt(2))
+        q(i,j) = acc_ + c(3) * tend_ex(i,j,varID,kt(3))
+      end do
+      end do
+    case( RK_SHAPE_ERK_N3 ) ! third stage
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,varID) = varTmp(i,j,varID) + c(1) * tend_ex(i,j,varID,kt(1))
+        acc_ = var0(i,j,varID) + c(2) * tend_ex(i,j,varID,kt(2))
+        acc_ = acc_ + c(3) * tend_ex(i,j,varID,kt(3))
+        q(i,j) = acc_ + c(4) * tend_ex(i,j,varID,kt(4))
+      end do
+      end do
+    case( RK_SHAPE_ERK_NG ) ! general stage (nt = s terms)
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,varID) = varTmp(i,j,varID) + c(1) * tend_ex(i,j,varID,kt(1))
+        acc_ = var0(i,j,varID)
+        !$acc loop seq
+        do s=2, nt+1
+          acc_ = acc_ + c(s) * tend_ex(i,j,varID,kt(s))
+        end do
+        q(i,j) = acc_
+      end do
+      end do
+    case( RK_SHAPE_IMEX_LAST ) ! last stage
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        q(i,j) = varTmp(i,j,varID) + c(1) * tend_ex(i,j,varID,kt(1)) + c(2) * tend_im(i,j,varID,kt(1))
+      end do
+      end do
+    case( RK_SHAPE_IMEX_FIRST ) ! first stage
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,varID) = var0(i,j,varID) + ( c(2) * tend_im(i,j,varID,kt(1)) + c(1) * tend_ex(i,j,varID,kt(1)) )
+        q(i,j) = var0(i,j,varID) + ( c(3) * tend_im(i,j,varID,kt(2)) + c(4) * tend_ex(i,j,varID,kt(2)) )
+      end do
+      end do
+    case( RK_SHAPE_IMEX_N2 ) ! second stage
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,varID) = varTmp(i,j,varID) + ( c(2) * tend_im(i,j,varID,kt(1)) + c(1) * tend_ex(i,j,varID,kt(1)) )
+        acc_ = var0(i,j,varID) + ( c(3) * tend_im(i,j,varID,kt(2)) + c(4) * tend_ex(i,j,varID,kt(2)) )
+        q(i,j) = acc_ + ( c(5) * tend_im(i,j,varID,kt(3)) + c(6) * tend_ex(i,j,varID,kt(3)) )
+      end do
+      end do
+    case( RK_SHAPE_IMEX_N3 ) ! third stage
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,varID) = varTmp(i,j,varID) + ( c(2) * tend_im(i,j,varID,kt(1)) + c(1) * tend_ex(i,j,varID,kt(1)) )
+        acc_ = var0(i,j,varID) + ( c(3) * tend_im(i,j,varID,kt(2)) + c(4) * tend_ex(i,j,varID,kt(2)) )
+        acc_ = acc_ + ( c(5) * tend_im(i,j,varID,kt(3)) + c(6) * tend_ex(i,j,varID,kt(3)) )
+        q(i,j) = acc_ + ( c(7) * tend_im(i,j,varID,kt(4)) + c(8) * tend_ex(i,j,varID,kt(4)) )
+      end do
+      end do
+    case( RK_SHAPE_IMEX_NG ) ! general stage (nt = s terms)
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,varID) = varTmp(i,j,varID) + ( c(2) * tend_im(i,j,varID,kt(1)) + c(1) * tend_ex(i,j,varID,kt(1)) )
+        acc_ = var0(i,j,varID)
+        !$acc loop seq
+        do s=1, nt
+          acc_ = acc_ + ( c(2 * s+1) * tend_im(i,j,varID,kt(1+s)) + c(2 * s+2) * tend_ex(i,j,varID,kt(1+s)) )
+        end do
+        q(i,j) = acc_
+      end do
+      end do
     end select
 
     return
-  end subroutine rk_advance_low_storage1D_var
+  end subroutine rk_kernel_stage2D_acc
 
-!> Advance tracer variable data at the current stage with explicit RK part (low-storage case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store tracer variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param DDENS  Array to store density perturbation data at the time level n+1
-!! @param DDENS0  Array to store density perturbation  data at the time level n
-!! @param DENS_hyd Array to hydrostatic part of density
-!OCL SERIAL
-  subroutine rk_advance_trcvar_low_storage1D( this, nowstage, q, varID, is, ie , IA, var_num, &
-    DDENS, DDENS0, DENS_hyd,                         &
-    var0_1D, varTmp_1d, tend_buf1D_ex )
-    use scale_const, only: &
-      EPS => CONST_EPS
+!> Advance a weighted variable at the current stage (GPU; Advance_trcvar)
+!! The kernel is launched on the async queue 1: the caller waits for its completion (!$acc wait(1)).
+  subroutine rk_advance_trcvar2D_acc( this, nowstage, q, varID, is, ie ,js, je , IA,JA, dw, dw0, w_base )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA
-    real(RP), intent(inout) :: q(IA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie 
-    integer, intent(in) :: var_num
-    real(RP), intent(in) :: DDENS (IA)
-    real(RP), intent(in) :: DDENS0(IA)
-    real(RP), intent(in) :: DENS_hyd(IA)
-    real(RP), intent(inout) :: var0_1d(IA,var_num)
-    real(RP), intent(inout) :: varTmp_1d(IA,var_num)
-    real(RP), intent(inout) :: tend_buf1D_ex(IA,var_num,this%tend_buf_size)
+    integer, intent(in) :: nowstage                  !< Current stage
+    integer, intent(in) :: IA,JA
+    real(RP), intent(inout) :: q(IA,JA)   !< Array to store variable data
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie ,js, je 
+    real(RP), intent(in) :: dw(IA,JA)     !< Perturbation of the weight at the time level n+1
+    real(RP), intent(in) :: dw0(IA,JA)    !< Perturbation of the weight at the time level n
+    real(RP), intent(in) :: w_base(IA,JA) !< Base part of the weight
+    !----------------------------------------
 
-    integer :: i
-    real(RP) :: sig_ss
-    real(RP) :: gam_ss
-    real(RP) :: one_Minus_sig_ss
-    real(RP) :: sig_Ns
-    real(RP) :: gam_Ns
-    real(RP) :: c_ssm1
-    real(RP) :: c_ss
-
-    real(RP) :: dens_ssm1
-    real(RP) :: dens_ss
-   
-    !----------------------------------------    
-
-    call PROF_rapstart( 'rk_advance_trcvar_low_storage1D', 3) 
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)   
-    c_ssm1 = this%coef_c_ex(nowstage)
-
-    if ( nowstage == this%nstage ) then
-      !$omp parallel private(i)
-      !$acc parallel present( q, varTmp_1d, tend_buf1D_ex, DDENS, DDENS0, DENS_hyd )
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        dens_ssm1 = DENS_hyd(i) + DDENS0(i) + c_ssm1 * ( DDENS(i) - DDENS0(i) )
-        q(i) =  ( varTmp_1d(i,varID)                                              &
-                + sig_ss * q(i) * dens_ssm1 + gam_ss * tend_buf1D_ex(i,varID,1) ) &
-                / ( DENS_hyd(i) + DDENS(i) )
-      end do
-      !$acc end parallel
-      !$omp end parallel
-      call PROF_rapend( 'rk_advance_trcvar_low_storage1D', 3)
-
-      return
-    end if
-
-    c_ss   = this%coef_c_ex(nowstage+1) 
-
-    !$omp parallel private(i,dens_ss,dens_ssm1)
-    !$acc parallel present( q, varTmp_1d, tend_buf1D_ex, DDENS, DDENS0, DENS_hyd )
-    if (nowstage == 1) then
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        var0_1D(i,varID)   = q(i) * ( DENS_hyd(i) + DDENS0(i) )
-        varTmp_1D(i,varID) = 0.0_RP
-      end do
-    end if
-
-    if ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS ) then
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        dens_ssm1 = DENS_hyd(i) + DDENS0(i) + c_ssm1 * ( DDENS(i) - DDENS0(i) )
-        varTmp_1d(i,varID) = varTmp_1d(i,varID)                      &
-            + sig_Ns * q(i) * dens_ssm1 + gam_Ns * tend_buf1D_ex(i,varID,1)
-      end do
-    end if
-
-    !$omp do
-      !$acc loop
-    do i=is, ie
-      dens_ssm1 = DENS_hyd(i) + DDENS0(i) + c_ssm1 * ( DDENS(i) - DDENS0(i) )
-      dens_ss   = DENS_hyd(i) + DDENS0(i) + c_ss   * ( DDENS(i) - DDENS0(i) )
-
-      q(i) = ( one_Minus_sig_ss * var0_1d(i,varID)                                &
-              + sig_ss * q(i) * dens_ssm1 + gam_ss * tend_buf1D_ex(i,varID,1) )   &
-              / dens_ss
-    end do
-    !$acc end parallel
-    !$omp end parallel
-
-    call PROF_rapend( 'rk_advance_trcvar_low_storage1D', 3)
+    call rk_kernel_stage2D_w_acc( this%plan_wshape(nowstage), nowstage, this%plan_nc,                      & ! (in)
+      this%plan_coef(1,nowstage), this%plan_tbuf(1,nowstage), this%plan_wcoef(1,nowstage),                    & ! (in)
+      is, ie ,js, je , IA,JA, this%var_num, this%tend_buf_size,                                       & ! (in)
+      q, varID, this%var0_2D, this%varTmp_2D, this%tend_buf2D_ex, w_base, dw0, dw               ) ! (inout, in)
 
     return
-  end subroutine rk_advance_trcvar_low_storage1D
-  
+  end subroutine rk_advance_trcvar2D_acc
 
-!> Advance variable data at the current stage with explicit RK part (low-storage case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_advance_low_storage2D( this, nowstage, q, varID, is, ie ,js, je , IA,JA, var_num, &
-      var0_2D, varTmp_2d, tend_buf2D_ex )
-    use scale_const, only: &
-      EPS => CONST_EPS
-    implicit none      
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
+!> Kernel of the stage update of a weighted variable (GPU; Advance_trcvar)
+  subroutine rk_kernel_stage2D_w_acc( shape, nt, nc, c, kt, cw, is, ie ,js, je , IA,JA, var_num, tbs, &
+      q, varID, var0, varTmp, tend_ex, w_base, dw0, dw )
+    implicit none
+    integer, intent(in) :: shape, nt, nc
+    real(RP), intent(in) :: c(nc)
+    integer, intent(in) :: kt(nc)
+    real(RP), intent(in) :: cw(2)
+    integer, intent(in) :: is, ie ,js, je 
     integer, intent(in) :: IA,JA
+    integer, intent(in) :: var_num, tbs
     real(RP), intent(inout) :: q(IA,JA)
     integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: varTmp_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: tend_buf2D_ex(IA,JA,var_num,this%tend_buf_size)
+    real(RP), intent(inout) :: var0(IA,JA,var_num)
+    real(RP), intent(inout) :: varTmp(IA,JA,var_num)
+    real(RP), intent(in) :: tend_ex(IA,JA,var_num,tbs)
+    real(RP), intent(in) :: w_base(IA,JA)
+    real(RP), intent(in) :: dw0(IA,JA)
+    real(RP), intent(in) :: dw(IA,JA)
 
-    integer :: i,j
-    real(RP) :: sig_ss
-    real(RP) :: gam_ss
-    real(RP) :: one_Minus_sig_ss
-    real(RP) :: sig_Ns
-    real(RP) :: gam_Ns
+    integer :: i,j, s
+    real(RP) :: q_, acc_, zero_, ds_, dn_
+    !----------------------------------------
 
-    !----------------------------------------    
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
-
-    if ( nowstage == this%nstage ) then
-      !$omp parallel private(i,j)
-      !$omp do
-      !$acc parallel present( q, varTmp_2d, tend_buf2D_ex ) async(1)
-      !$acc loop collapse(2)
+    select case( shape )
+    case( RK_SHAPE_W_LS_PLAIN ) ! weighted LS_PLAIN (also for LS_STEP)
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
       do j=js, je
       do i=is, ie
-        q(i,j) =  varTmp_2d(i,j,varID)                                             &
-                + sig_ss * q(i,j) + gam_ss * tend_buf2D_ex(i,j,varID,1)
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        dn_ = w_base(i,j) + dw0(i,j) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( c(1) * var0(i,j,varID) + c(2) * q(i,j) * ds_ + c(3) * tend_ex(i,j,varID,kt(1)) ) / dn_
       end do
       end do
-      !$acc end parallel
-      !$omp end parallel
-
-      return
-    end if
-      
-    !$omp parallel private(i,j)
-    !$acc parallel present( q, var0_2D, varTmp_2D, tend_buf2D_ex ) async(1)
-    if (nowstage == 1) then
-      !$omp do
-      !$acc loop collapse(2)
+    case( RK_SHAPE_W_LS_TMP ) ! weighted LS_TMP
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
       do j=js, je
       do i=is, ie
-        var0_2D(i,j,varID)   = q(i,j)
-        varTmp_2D(i,j,varID) = 0.0_RP
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        varTmp(i,j,varID) = varTmp(i,j,varID) + c(4) * q(i,j) * ds_ + c(5) * tend_ex(i,j,varID,kt(1))
       end do
       end do
-    end if
-
-    if ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS ) then
-      !$omp do
-      !$acc loop collapse(2)
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
       do j=js, je
       do i=is, ie
-        varTmp_2d(i,j,varID) = varTmp_2d(i,j,varID)      &
-            + sig_Ns * q(i,j) + gam_Ns * tend_buf2D_ex(i,j,varID,1)
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        dn_ = w_base(i,j) + dw0(i,j) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( c(1) * var0(i,j,varID) + c(2) * q(i,j) * ds_ + c(3) * tend_ex(i,j,varID,kt(1)) ) / dn_
       end do
       end do
-    end if
-
-    !$omp do
-    !$acc loop collapse(2)
-    do j=js, je
-    do i=is, ie
-      q(i,j) = one_Minus_sig_ss * var0_2d(i,j,varID)                &
-              + sig_ss * q(i,j) + gam_ss * tend_buf2D_ex(i,j,varID,1)
-    end do
-    end do
-    !$acc end parallel
-    !$omp end parallel
+    case( RK_SHAPE_W_LS_FIRST ) ! weighted LS_FIRST
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j)
+        acc_ = q_ * ( w_base(i,j) + dw0(i,j) )
+        var0(i,j,varID) = acc_
+        varTmp(i,j,varID) = 0.0_RP
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        dn_ = w_base(i,j) + dw0(i,j) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( c(1) * acc_ + c(2) * q_ * ds_ + c(3) * tend_ex(i,j,varID,kt(1)) ) / dn_
+      end do
+      end do
+    case( RK_SHAPE_W_LS_FIRST_TMP ) ! weighted LS_FIRST_TMP
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j)
+        var0(i,j,varID) = q_ * ( w_base(i,j) + dw0(i,j) )
+        zero_ = 0.0_RP
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        varTmp(i,j,varID) = zero_ + c(4) * q_ * ds_ + c(5) * tend_ex(i,j,varID,kt(1))
+      end do
+      end do
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        dn_ = w_base(i,j) + dw0(i,j) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( c(1) * var0(i,j,varID) + c(2) * q(i,j) * ds_ + c(3) * tend_ex(i,j,varID,kt(1)) ) / dn_
+      end do
+      end do
+    case( RK_SHAPE_W_LS_LAST ) ! weighted LS_LAST
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        ds_ = w_base(i,j) + dw0(i,j) + cw(1) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( varTmp(i,j,varID) + c(2) * q(i,j) * ds_ + c(3) * tend_ex(i,j,varID,kt(1)) ) / ( w_base(i,j) + dw(i,j) )
+      end do
+      end do
+    case( RK_SHAPE_W_ERK_ONE ) ! weighted ERK_ONE
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        acc_ = q(i,j) * ( w_base(i,j) + dw0(i,j) )
+        varTmp(i,j,varID) = acc_
+        q(i,j) = ( acc_ + c(1) * tend_ex(i,j,varID,kt(1)) ) / ( w_base(i,j) + dw(i,j) )
+      end do
+      end do
+    case( RK_SHAPE_W_ERK_LAST ) ! weighted ERK_LAST
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        q(i,j) = ( varTmp(i,j,varID) + c(1) * tend_ex(i,j,varID,kt(1)) ) / ( w_base(i,j) + dw(i,j) )
+      end do
+      end do
+    case( RK_SHAPE_W_ERK_FIRST ) ! weighted ERK_FIRST
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        acc_ = q(i,j) * ( w_base(i,j) + dw0(i,j) )
+        var0(i,j,varID) = acc_
+        varTmp(i,j,varID) = acc_ + c(1) * tend_ex(i,j,varID,kt(1))
+        dn_ = ( w_base(i,j) + dw0(i,j) ) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( acc_ + c(2) * tend_ex(i,j,varID,kt(2)) ) / dn_
+      end do
+      end do
+    case( RK_SHAPE_W_ERK_TBS1 ) ! weighted ERK_TBS1
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,varID) = varTmp(i,j,varID) + c(1) * tend_ex(i,j,varID,kt(1))
+        dn_ = ( w_base(i,j) + dw0(i,j) ) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = ( var0(i,j,varID) + c(2) * tend_ex(i,j,varID,kt(2)) ) / dn_
+      end do
+      end do
+    case( RK_SHAPE_W_ERK_NG ) ! weighted ERK_N2, ERK_N3 and ERK_NG (nt = s terms)
+      !$acc parallel loop collapse(2) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,varID) = varTmp(i,j,varID) + c(1) * tend_ex(i,j,varID,kt(1))
+        acc_ = var0(i,j,varID)
+        !$acc loop seq
+        do s=2, nt+1
+          acc_ = acc_ + c(s) * tend_ex(i,j,varID,kt(s))
+        end do
+        dn_ = w_base(i,j) + dw0(i,j) + cw(2) * ( dw(i,j) - dw0(i,j) )
+        q(i,j) = acc_ / dn_
+      end do
+      end do
+    end select
 
     return
-  end subroutine rk_advance_low_storage2D
+  end subroutine rk_kernel_stage2D_w_acc
+#endif
 
-!> Advance variable data at the current stage with explicit RK part (low-storage case)
+!> Advance a variable at the current stage (CPU)
 !!
-!! @param nowstage Current stage
-!! @param q1 Array to store variable data
-!! @param q2 Array to store variable data
-!! @param varID1 Index of the targeting variable
-!! @param varID2 Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
+!! The variable is advanced with the same kernel as Advance_varlist (a varlist with one variable).
 !OCL SERIAL
-  subroutine rk_advance_low_storage2D_var2( this, nowstage, q1, q2, varID1, varID2, is, ie ,js, je , IA,JA, var_num, &
-      var0_2D, varTmp_2d, tend_buf2D_ex )
-    use scale_const, only: &
-      EPS => CONST_EPS
-    implicit none      
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA,JA
-    real(RP), intent(inout) :: q1(IA,JA)
-    real(RP), intent(inout) :: q2(IA,JA)
-    integer, intent(in) :: varID1
-    integer, intent(in) :: varID2
-    integer, intent(in) :: is, ie ,js, je 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: varTmp_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: tend_buf2D_ex(IA,JA,var_num,this%tend_buf_size)
-
-    integer :: i,j
-    real(RP) :: sig_ss
-    real(RP) :: gam_ss
-    real(RP) :: one_Minus_sig_ss
-    real(RP) :: sig_Ns
-    real(RP) :: gam_Ns
-
-    !----------------------------------------    
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
-
-    if ( nowstage == this%nstage ) then
-      !$omp parallel private(i,j)
-      !$omp do
-      !$acc parallel present( q1, q2, varTmp_2d, tend_buf2D_ex ) async(1)
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        q1(i,j) =  varTmp_2d(i,j,varID1)                                             &
-                + sig_ss * q1(i,j) + gam_ss * tend_buf2D_ex(i,j,varID1,1)
-        q2(i,j) =  varTmp_2d(i,j,varID2)                                             &
-                + sig_ss * q2(i,j) + gam_ss * tend_buf2D_ex(i,j,varID2,1)
-      end do
-      end do
-      !$acc end parallel
-      !$omp end parallel
-
-      return
-    end if
-      
-    !$omp parallel private(i,j)
-    !$acc parallel present( q1, q2, var0_2D, varTmp_2D, tend_buf2D_ex ) async(1)
-    if (nowstage == 1) then
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        var0_2D(i,j,varID1)   = q1(i,j)
-        var0_2D(i,j,varID2)   = q2(i,j)
-
-        varTmp_2D(i,j,varID1) = 0.0_RP
-        varTmp_2D(i,j,varID2) = 0.0_RP
-      end do
-      end do
-    end if
-
-    if ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS ) then
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        varTmp_2d(i,j,varID1) = varTmp_2d(i,j,varID1)      &
-            + sig_Ns * q1(i,j) + gam_Ns * tend_buf2D_ex(i,j,varID1,1)
-        varTmp_2d(i,j,varID2) = varTmp_2d(i,j,varID2)      &
-            + sig_Ns * q2(i,j) + gam_Ns * tend_buf2D_ex(i,j,varID2,1)
-      end do
-      end do
-    end if
-
-    !$omp do
-    !$acc loop collapse(2)
-    do j=js, je
-    do i=is, ie
-      q1(i,j) = one_Minus_sig_ss * var0_2d(i,j,varID1)                &
-              + sig_ss * q1(i,j) + gam_ss * tend_buf2D_ex(i,j,varID1,1)
-      q2(i,j) = one_Minus_sig_ss * var0_2d(i,j,varID2)                &
-              + sig_ss * q2(i,j) + gam_ss * tend_buf2D_ex(i,j,varID2,1)
-    end do
-    end do
-    !$acc end parallel
-    !$omp end parallel
-
-    return
-  end subroutine rk_advance_low_storage2D_var2
-
-!> Advance variables in var_list at the current stage with explicit RK part (low-storage case)
-!!
-!! All the variables are advanced within one parallel region, and each variable is updated with a single loop
-!! (the saving of the initial value, the update of the accumulated value varTmp, and the update of the variable).
-!! The arithmetic at each point is the same as that in rk_advance_low_storage2D(_var2),
-!! except that the term of var0 is skipped when its coefficient (1 - sig_ss) vanishes.
-!!
-!! @param nowstage Current stage
-!! @param var_list Array of timeint_rk_var object which saves pointer to variable data
-!! @param varIDs Indices of the targeting variables
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_advance_low_storage2D_varlist( this, nowstage, var_list, varIDs, is, ie ,js, je , IA,JA )
-    use scale_const, only: &
-      EPS => CONST_EPS
+  subroutine rk_advance2D_one( this, nowstage, q, varID, is, ie ,js, je , IA,JA )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: varIDs(:)
-    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs))
-    integer, intent(in) :: is, ie ,js, je 
+    integer, intent(in) :: nowstage                !< Current stage
+    integer, intent(in) :: IA,JA
+    real(RP), intent(inout) :: q(IA,JA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
+    integer, intent(in) :: is, ie  !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je  !< Start and end indices of the loop for the corresponding direction
+    !----------------------------------------
+
+    !$omp parallel
+    call rk_advance2D_var( this, nowstage, q, varID, is, ie ,js, je , IA,JA )
+    !$omp end parallel
+
+    return
+  end subroutine rk_advance2D_one
+
+!> Advance variables in var_list at the current stage (CPU)
+!!
+!! All the variables are advanced within one parallel region, and each variable is updated with a single loop.
+!OCL SERIAL
+  subroutine rk_advance2D_varlist_cpu( this, nowstage, var_list, varIDs, is, ie ,js, je , IA,JA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                               !< Current stage
+    integer, intent(in) :: varIDs(:)                              !< Indices of the targeting variables
+    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs)) !< Array of timeint_rk_var object which saves pointer to variable data
+    integer, intent(in) :: is, ie                 !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je                 !< Start and end indices of the loop for the corresponding direction
     integer, intent(in) :: IA,JA
 
     integer :: iv
-    integer :: stage_type
-    real(RP) :: sig_ss, gam_ss, one_Minus_sig_ss, sig_Ns, gam_Ns
-    logical :: do_tmp
     real(RP), pointer, contiguous :: q(:,:)
     !----------------------------------------
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
-    do_tmp = ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS )
-
-    if ( nowstage == this%nstage ) then
-      stage_type = RK_LS_STAGE_LAST
-    else if ( nowstage == 1 ) then
-      if ( do_tmp ) then
-        stage_type = RK_LS_STAGE_FIRST_TMP
-      else
-        stage_type = RK_LS_STAGE_FIRST
-      end if
-    else if ( do_tmp ) then
-      stage_type = RK_LS_STAGE_TMP
-    else if ( one_Minus_sig_ss == 0.0_RP ) then
-      stage_type = RK_LS_STAGE_STEP
-    else
-      stage_type = RK_LS_STAGE_PLAIN
-    end if
 
     !$omp parallel private( iv, q )
     do iv=1, size(varIDs)
       q => var_list(iv)%var2D
-      call rk_advance_low_storage2D_var( q,                                                                 & ! (inout)
-        this%var0_2D(:,:,varIDs(iv)), this%varTmp_2D(:,:,varIDs(iv)),                & ! (inout)
-        this%tend_buf2D_ex(:,:,varIDs(iv),1),                                                    & ! (in)
-        stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie ,js, je , IA,JA ) ! (in)
+      call rk_advance2D_var( this, nowstage, q, varIDs(iv), is, ie ,js, je , IA,JA )
     end do
     !$omp end parallel
 
     return
-  end subroutine rk_advance_low_storage2D_varlist
+  end subroutine rk_advance2D_varlist_cpu
 
-!> Advance a variable at the current stage with explicit RK part (low-storage case)
+!> Advance a variable at the current stage (CPU)
+!! The index range is passed to the kernels as a segment of n2 blocks with n1 contiguous elements
+!! (e.g., the elements for (1:Np,NeS:NeE)).
 !! Note: This subroutine is called within a parallel region.
 !OCL SERIAL
-  subroutine rk_advance_low_storage2D_var( q, var0, varTmp, tend, &
-    stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie ,js, je , IA,JA )
+  subroutine rk_advance2D_var( this, nowstage, q, varID, is, ie ,js, je , IA,JA )
     implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                !< Current stage
     integer, intent(in) :: IA,JA
-    real(RP), intent(inout) :: q(IA,JA)
-    real(RP), intent(inout) :: var0(IA,JA)
-    real(RP), intent(inout) :: varTmp(IA,JA)
-    real(RP), intent(in) :: tend(IA,JA)
-    integer, intent(in) :: stage_type
-    real(RP), intent(in) :: sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns
+    real(RP), intent(inout) :: q(IA,JA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
     integer, intent(in) :: is, ie ,js, je 
 
-    integer :: i,j
-    real(RP) :: q_, vt
+    integer :: n1, n2, ldb, nb
     !----------------------------------------
 
-    select case( stage_type )
-    case( RK_LS_STAGE_STEP )
-      !$omp do
+    n1 = ie - is + 1
+    n2 = je - js + 1
+    if ( n1 <= 0 .or. n2 <= 0 ) return
+    ldb = IA
+    nb = this%tend_buf_stride / IA
+      if ( this%imex_flag ) then
+        call rk_advance_seg( this, nowstage, n1, n2, ldb, nb,                                                       & ! (in)
+          q(is,js), this%var0_2D(is,js,varID), this%varTmp_2D(is,js,varID),           & ! (inout)
+          this%tend_buf2D_ex(is,js,varID,1), this%tend_buf2D_im(is,js,varID,1)               ) ! (in)
+      else
+        ! tend_buf_im is a dummy array for non-IMEX schemes and is not referenced
+        call rk_advance_seg( this, nowstage, n1, n2, ldb, nb,                                                       & ! (in)
+          q(is,js), this%var0_2D(is,js,varID), this%varTmp_2D(is,js,varID),           & ! (inout)
+          this%tend_buf2D_ex(is,js,varID,1), this%tend_buf2D_ex(is,js,varID,1)               ) ! (in)
+      end if
+
+    return
+  end subroutine rk_advance2D_var
+
+!> Update a variable with a form of StoreVar0 or StoreImplicit (CPU)
+!OCL SERIAL
+  subroutine rk_store2D_cpu( this, shape, c, kt, q, varID, is, ie ,js, je , IA,JA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: shape                   !< Form of the update (RK_SHAPE_SAVE, RK_SHAPE_IMPL or RK_SHAPE_SAVE_IMPL)
+    real(RP), intent(in) :: c(1)                   !< Coefficient (dt*a_im(s,s))
+    integer, intent(in) :: kt(1)                   !< Index of the tendency buffer
+    integer, intent(in) :: IA,JA
+    real(RP), intent(inout) :: q(IA,JA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
+    integer, intent(in) :: is, ie ,js, je 
+
+    integer :: n1, n2, ldb, nb
+    !----------------------------------------
+
+    n1 = ie - is + 1
+    n2 = je - js + 1
+    if ( n1 <= 0 .or. n2 <= 0 ) return
+    ldb = IA
+    nb = this%tend_buf_stride / IA
+
+    !$omp parallel 
+      if ( this%imex_flag ) then
+        call rk_kernel_stage( n1, n2, ldb, nb, shape, 0, 1, c, kt,                                         & ! (in)
+          q(is,js), this%var0_2D(is,js,varID), this%varTmp_2D(is,js,varID),                & ! (inout)
+          this%tend_buf2D_ex(is,js,varID,1), this%tend_buf2D_im(is,js,varID,1)                    ) ! (in)
+      else
+        ! tend_buf_im is a dummy array for non-IMEX schemes and is not referenced
+        call rk_kernel_stage( n1, n2, ldb, nb, shape, 0, 1, c, kt,                                         & ! (in)
+          q(is,js), this%var0_2D(is,js,varID), this%varTmp_2D(is,js,varID),                & ! (inout)
+          this%tend_buf2D_ex(is,js,varID,1), this%tend_buf2D_ex(is,js,varID,1)                    ) ! (in)
+      end if
+    !$omp end parallel
+
+    return
+  end subroutine rk_store2D_cpu
+
+!> Advance a weighted variable at the current stage (CPU; Advance_trcvar)
+!OCL SERIAL
+  subroutine rk_advance_trcvar2D_cpu( this, nowstage, q, varID, is, ie ,js, je , IA,JA, dw, dw0, w_base )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                  !< Current stage
+    integer, intent(in) :: IA,JA
+    real(RP), intent(inout) :: q(IA,JA)   !< Array to store variable data
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie ,js, je 
+    real(RP), intent(in) :: dw(IA,JA)     !< Perturbation of the weight at the time level n+1
+    real(RP), intent(in) :: dw0(IA,JA)    !< Perturbation of the weight at the time level n
+    real(RP), intent(in) :: w_base(IA,JA) !< Base part of the weight
+
+    integer :: n1, n2, ldb, nb
+    !----------------------------------------
+
+    n1 = ie - is + 1
+    n2 = je - js + 1
+    if ( n1 <= 0 .or. n2 <= 0 ) return
+    ldb = IA
+    nb = this%tend_buf_stride / IA
+
+    !$omp parallel 
+      call rk_kernel_stage_w( n1, n2, ldb, nb,                                                             & ! (in)
+        this%plan_wshape(nowstage), nowstage, this%plan_nc,                                                   & ! (in)
+        this%plan_coef(:,nowstage), this%plan_tbuf(:,nowstage), this%plan_wcoef(:,nowstage),                  & ! (in)
+        q(is,js), this%var0_2D(is,js,varID), this%varTmp_2D(is,js,varID),                  & ! (inout)
+        this%tend_buf2D_ex(is,js,varID,1),                                                        & ! (in)
+        w_base(is,js), dw0(is,js), dw(is,js)                                                        ) ! (in)
+    !$omp end parallel
+
+    return
+  end subroutine rk_advance_trcvar2D_cpu
+  
+
+#ifdef _OPENACC
+!> Advance a variable at the current stage with the plan of the stage (GPU)
+!! The kernel is launched on the async queue 1: the caller waits for its completion (!$acc wait(1)).
+  subroutine rk_advance3D_acc( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                !< Current stage
+    integer, intent(in) :: IA,JA,KA
+    real(RP), intent(inout) :: q(IA,JA,KA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
+    integer, intent(in) :: is, ie  !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je  !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: ks, ke  !< Start and end indices of the loop for the corresponding direction
+    !----------------------------------------
+
+    ! The coefficients of the plan are passed by their first elements (sequence association), so that
+    ! the device copies made in Init are used.
+    if ( this%imex_flag ) then
+      call rk_kernel_stage3D_acc( this%plan_shape(nowstage), this%plan_nterm(nowstage), this%plan_nc,     & ! (in)
+        this%plan_coef(1,nowstage), this%plan_tbuf(1,nowstage), is, ie ,js, je ,ks, ke , IA,JA,KA,               & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_3D, this%varTmp_3D, this%tend_buf3D_ex, this%tend_buf3D_im     ) ! (inout, in)
+    else
+      ! tend_buf_im is a dummy array for non-IMEX schemes and is not referenced
+      call rk_kernel_stage3D_acc( this%plan_shape(nowstage), this%plan_nterm(nowstage), this%plan_nc,     & ! (in)
+        this%plan_coef(1,nowstage), this%plan_tbuf(1,nowstage), is, ie ,js, je ,ks, ke , IA,JA,KA,               & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_3D, this%varTmp_3D, this%tend_buf3D_ex, this%tend_buf3D_ex     ) ! (inout, in)
+    end if
+
+    return
+  end subroutine rk_advance3D_acc
+
+!> Update a variable with a form of StoreVar0 or StoreImplicit (GPU)
+!! The kernel is completed before returning.
+  subroutine rk_store3D_acc( this, shape, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: shape                   !< Form of the update (RK_SHAPE_SAVE, RK_SHAPE_IMPL or RK_SHAPE_SAVE_IMPL)
+    integer, intent(in) :: nowstage                !< Current stage (the coefficient and the tendency buffer of StoreImplicit at this stage are used)
+    integer, intent(in) :: IA,JA,KA
+    real(RP), intent(inout) :: q(IA,JA,KA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
+    integer, intent(in) :: is, ie ,js, je ,ks, ke 
+    !----------------------------------------
+
+    ! The coefficient and the index of the buffer are passed by the elements of the device copies made in Init
+    if ( this%imex_flag ) then
+      call rk_kernel_stage3D_acc( shape, 0, 1, this%plan_coef_impl(nowstage), this%tend_buf_indmap(nowstage), & ! (in)
+        is, ie ,js, je ,ks, ke , IA,JA,KA,                                                                       & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_3D, this%varTmp_3D, this%tend_buf3D_ex, this%tend_buf3D_im     ) ! (inout, in)
+    else
+      call rk_kernel_stage3D_acc( shape, 0, 1, this%plan_coef_impl(nowstage), this%tend_buf_indmap(nowstage), & ! (in)
+        is, ie ,js, je ,ks, ke , IA,JA,KA,                                                                       & ! (in)
+        this%var_num, this%tend_buf_size,                                                                     & ! (in)
+        q, varID, this%var0_3D, this%varTmp_3D, this%tend_buf3D_ex, this%tend_buf3D_ex     ) ! (inout, in)
+    end if
+    !$acc wait(1)
+
+    return
+  end subroutine rk_store3D_acc
+
+!> Kernel of the stage update with a form (GPU)
+!! The loop bodies are generated from the same table of the forms as the CPU kernels (rk_shapes).
+  subroutine rk_kernel_stage3D_acc( shape, nt, nc, c, kt, is, ie ,js, je ,ks, ke , IA,JA,KA, var_num, tbs, &
+      q, varID, var0, varTmp, tend_ex, tend_im )
+    implicit none
+    integer, intent(in) :: shape  !< Form of the update (RK_SHAPE_*)
+    integer, intent(in) :: nt     !< Number of the terms (general forms)
+    integer, intent(in) :: nc     !< Size of c and kt
+    real(RP), intent(in) :: c(nc) !< Coefficients
+    integer, intent(in) :: kt(nc) !< Indices of the tendency buffers
+    integer, intent(in) :: is, ie ,js, je ,ks, ke 
+    integer, intent(in) :: IA,JA,KA
+    integer, intent(in) :: var_num, tbs
+    real(RP), intent(inout) :: q(IA,JA,KA)
+    integer, intent(in) :: varID
+    real(RP), intent(inout) :: var0(IA,JA,KA,var_num)
+    real(RP), intent(inout) :: varTmp(IA,JA,KA,var_num)
+    real(RP), intent(in) :: tend_ex(IA,JA,KA,var_num,tbs)
+    real(RP), intent(in) :: tend_im(IA,JA,KA,var_num,tbs)
+
+    integer :: i,j,k, s
+    real(RP) :: q_, acc_, zero_
+    !----------------------------------------
+
+    select case( shape )
+    case( RK_SHAPE_LS_STEP ) ! q = q + gam_ss*tend (sig_ss = 1)
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
       do j=js, je
       do i=is, ie
-        q(i,j) = q(i,j) + gam_ss * tend(i,j)
+        q(i,j,k) = q(i,j,k) + c(3) * tend_ex(i,j,k,varID,kt(1))
       end do
       end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_PLAIN )
-      !$omp do
+      end do
+    case( RK_SHAPE_LS_PLAIN ) ! q = (1-sig_ss)*var0 + sig_ss*q + gam_ss*tend
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
       do j=js, je
       do i=is, ie
-        q(i,j) = one_Minus_sig_ss * var0(i,j) + sig_ss * q(i,j) + gam_ss * tend(i,j)
+        q(i,j,k) = c(1) * var0(i,j,k,varID) + c(2) * q(i,j,k) + c(3) * tend_ex(i,j,k,varID,kt(1))
       end do
       end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_TMP )
-      !$omp do
+      end do
+    case( RK_SHAPE_LS_TMP ) ! PLAIN with the update of varTmp
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
       do j=js, je
       do i=is, ie
-        q_ = q(i,j)
-        varTmp(i,j) = varTmp(i,j) + sig_Ns * q_ + gam_Ns * tend(i,j)
-        q(i,j) = one_Minus_sig_ss * var0(i,j) + sig_ss * q_ + gam_ss * tend(i,j)
+        q_ = q(i,j,k)
+        varTmp(i,j,k,varID) = varTmp(i,j,k,varID) + c(4) * q_ + c(5) * tend_ex(i,j,k,varID,kt(1))
+        q(i,j,k) = c(1) * var0(i,j,k,varID) + c(2) * q_ + c(3) * tend_ex(i,j,k,varID,kt(1))
       end do
       end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_FIRST )
-      !$omp do
+      end do
+    case( RK_SHAPE_LS_FIRST ) ! PLAIN with the saving of var0 and the reset of varTmp
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
       do j=js, je
       do i=is, ie
-        q_ = q(i,j)
-        var0(i,j) = q_
-        varTmp(i,j) = 0.0_RP
-        q(i,j) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i,j)
+        q_ = q(i,j,k)
+        var0(i,j,k,varID) = q_
+        varTmp(i,j,k,varID) = 0.0_RP
+        q(i,j,k) = c(1) * q_ + c(2) * q_ + c(3) * tend_ex(i,j,k,varID,kt(1))
       end do
       end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_FIRST_TMP )
-      !$omp do
+      end do
+    case( RK_SHAPE_LS_FIRST_TMP ) ! FIRST with the update of varTmp
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
       do j=js, je
       do i=is, ie
-        q_ = q(i,j)
-        var0(i,j) = q_
-        vt = 0.0_RP
-        varTmp(i,j) = vt + sig_Ns * q_ + gam_Ns * tend(i,j)
-        q(i,j) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i,j)
+        q_ = q(i,j,k)
+        var0(i,j,k,varID) = q_
+        zero_ = 0.0_RP
+        varTmp(i,j,k,varID) = zero_ + c(4) * q_ + c(5) * tend_ex(i,j,k,varID,kt(1))
+        q(i,j,k) = c(1) * q_ + c(2) * q_ + c(3) * tend_ex(i,j,k,varID,kt(1))
       end do
       end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_LAST )
-      !$omp do
+      end do
+    case( RK_SHAPE_LS_LAST ) ! q = varTmp + sig_ss*q + gam_ss*tend
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
       do j=js, je
       do i=is, ie
-        q(i,j) = varTmp(i,j) + sig_ss * q(i,j) + gam_ss * tend(i,j)
+        q(i,j,k) = varTmp(i,j,k,varID) + c(2) * q(i,j,k) + c(3) * tend_ex(i,j,k,varID,kt(1))
       end do
       end do
-      !$omp end do nowait
+      end do
+    case( RK_SHAPE_SAVE ) ! var0 = q
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        var0(i,j,k,varID) = q(i,j,k)
+      end do
+      end do
+      end do
+    case( RK_SHAPE_IMPL ) ! q = q + dt*a_im(s,s)*tend_im
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q(i,j,k) = q(i,j,k) + c(1) * tend_im(i,j,k,varID,kt(1))
+      end do
+      end do
+      end do
+    case( RK_SHAPE_SAVE_IMPL ) ! SAVE and IMPL
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        var0(i,j,k,varID) = q(i,j,k)
+        q(i,j,k) = q(i,j,k) + c(1) * tend_im(i,j,k,varID,kt(1))
+      end do
+      end do
+      end do
+    case( RK_SHAPE_ERK_ONE ) ! one-stage scheme (the first stage is also the last stage)
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j,k)
+        var0(i,j,k,varID) = q_
+        q(i,j,k) = q_ + c(1) * tend_ex(i,j,k,varID,kt(1))
+      end do
+      end do
+      end do
+    case( RK_SHAPE_ERK_LAST ) ! last stage
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q(i,j,k) = varTmp(i,j,k,varID) + c(1) * tend_ex(i,j,k,varID,kt(1))
+      end do
+      end do
+      end do
+    case( RK_SHAPE_ERK_FIRST ) ! first stage
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j,k)
+        var0(i,j,k,varID) = q_
+        varTmp(i,j,k,varID) = q_ + c(1) * tend_ex(i,j,k,varID,kt(1))
+        q(i,j,k) = q_ + c(2) * tend_ex(i,j,k,varID,kt(2))
+      end do
+      end do
+      end do
+    case( RK_SHAPE_ERK_TBS1 ) ! only the tendency at the current stage is kept (c2=dt*a(s+1,s), kt2=1)
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,k,varID) = varTmp(i,j,k,varID) + c(1) * tend_ex(i,j,k,varID,kt(1))
+        q(i,j,k) = var0(i,j,k,varID) + c(2) * tend_ex(i,j,k,varID,kt(2))
+      end do
+      end do
+      end do
+    case( RK_SHAPE_ERK_N2 ) ! second stage
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,k,varID) = varTmp(i,j,k,varID) + c(1) * tend_ex(i,j,k,varID,kt(1))
+        acc_ = var0(i,j,k,varID) + c(2) * tend_ex(i,j,k,varID,kt(2))
+        q(i,j,k) = acc_ + c(3) * tend_ex(i,j,k,varID,kt(3))
+      end do
+      end do
+      end do
+    case( RK_SHAPE_ERK_N3 ) ! third stage
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,k,varID) = varTmp(i,j,k,varID) + c(1) * tend_ex(i,j,k,varID,kt(1))
+        acc_ = var0(i,j,k,varID) + c(2) * tend_ex(i,j,k,varID,kt(2))
+        acc_ = acc_ + c(3) * tend_ex(i,j,k,varID,kt(3))
+        q(i,j,k) = acc_ + c(4) * tend_ex(i,j,k,varID,kt(4))
+      end do
+      end do
+      end do
+    case( RK_SHAPE_ERK_NG ) ! general stage (nt = s terms)
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,k,varID) = varTmp(i,j,k,varID) + c(1) * tend_ex(i,j,k,varID,kt(1))
+        acc_ = var0(i,j,k,varID)
+        !$acc loop seq
+        do s=2, nt+1
+          acc_ = acc_ + c(s) * tend_ex(i,j,k,varID,kt(s))
+        end do
+        q(i,j,k) = acc_
+      end do
+      end do
+      end do
+    case( RK_SHAPE_IMEX_LAST ) ! last stage
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q(i,j,k) = varTmp(i,j,k,varID) + c(1) * tend_ex(i,j,k,varID,kt(1)) + c(2) * tend_im(i,j,k,varID,kt(1))
+      end do
+      end do
+      end do
+    case( RK_SHAPE_IMEX_FIRST ) ! first stage
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,k,varID) = var0(i,j,k,varID) + ( c(2) * tend_im(i,j,k,varID,kt(1)) + c(1) * tend_ex(i,j,k,varID,kt(1)) )
+        q(i,j,k) = var0(i,j,k,varID) + ( c(3) * tend_im(i,j,k,varID,kt(2)) + c(4) * tend_ex(i,j,k,varID,kt(2)) )
+      end do
+      end do
+      end do
+    case( RK_SHAPE_IMEX_N2 ) ! second stage
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,k,varID) = varTmp(i,j,k,varID) + ( c(2) * tend_im(i,j,k,varID,kt(1)) + c(1) * tend_ex(i,j,k,varID,kt(1)) )
+        acc_ = var0(i,j,k,varID) + ( c(3) * tend_im(i,j,k,varID,kt(2)) + c(4) * tend_ex(i,j,k,varID,kt(2)) )
+        q(i,j,k) = acc_ + ( c(5) * tend_im(i,j,k,varID,kt(3)) + c(6) * tend_ex(i,j,k,varID,kt(3)) )
+      end do
+      end do
+      end do
+    case( RK_SHAPE_IMEX_N3 ) ! third stage
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,k,varID) = varTmp(i,j,k,varID) + ( c(2) * tend_im(i,j,k,varID,kt(1)) + c(1) * tend_ex(i,j,k,varID,kt(1)) )
+        acc_ = var0(i,j,k,varID) + ( c(3) * tend_im(i,j,k,varID,kt(2)) + c(4) * tend_ex(i,j,k,varID,kt(2)) )
+        acc_ = acc_ + ( c(5) * tend_im(i,j,k,varID,kt(3)) + c(6) * tend_ex(i,j,k,varID,kt(3)) )
+        q(i,j,k) = acc_ + ( c(7) * tend_im(i,j,k,varID,kt(4)) + c(8) * tend_ex(i,j,k,varID,kt(4)) )
+      end do
+      end do
+      end do
+    case( RK_SHAPE_IMEX_NG ) ! general stage (nt = s terms)
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, tend_im, c, kt ) private( q_, acc_, zero_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,k,varID) = varTmp(i,j,k,varID) + ( c(2) * tend_im(i,j,k,varID,kt(1)) + c(1) * tend_ex(i,j,k,varID,kt(1)) )
+        acc_ = var0(i,j,k,varID)
+        !$acc loop seq
+        do s=1, nt
+          acc_ = acc_ + ( c(2 * s+1) * tend_im(i,j,k,varID,kt(1+s)) + c(2 * s+2) * tend_ex(i,j,k,varID,kt(1+s)) )
+        end do
+        q(i,j,k) = acc_
+      end do
+      end do
+      end do
     end select
 
     return
-  end subroutine rk_advance_low_storage2D_var
+  end subroutine rk_kernel_stage3D_acc
 
-!> Advance tracer variable data at the current stage with explicit RK part (low-storage case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store tracer variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param DDENS  Array to store density perturbation data at the time level n+1
-!! @param DDENS0  Array to store density perturbation  data at the time level n
-!! @param DENS_hyd Array to hydrostatic part of density
-!OCL SERIAL
-  subroutine rk_advance_trcvar_low_storage2D( this, nowstage, q, varID, is, ie ,js, je , IA,JA, var_num, &
-    DDENS, DDENS0, DENS_hyd,                         &
-    var0_2D, varTmp_2d, tend_buf2D_ex )
-    use scale_const, only: &
-      EPS => CONST_EPS
+!> Advance a weighted variable at the current stage (GPU; Advance_trcvar)
+!! The kernel is launched on the async queue 1: the caller waits for its completion (!$acc wait(1)).
+  subroutine rk_advance_trcvar3D_acc( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA, dw, dw0, w_base )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA,JA
-    real(RP), intent(inout) :: q(IA,JA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je 
-    integer, intent(in) :: var_num
-    real(RP), intent(in) :: DDENS (IA,JA)
-    real(RP), intent(in) :: DDENS0(IA,JA)
-    real(RP), intent(in) :: DENS_hyd(IA,JA)
-    real(RP), intent(inout) :: var0_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: varTmp_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: tend_buf2D_ex(IA,JA,var_num,this%tend_buf_size)
+    integer, intent(in) :: nowstage                  !< Current stage
+    integer, intent(in) :: IA,JA,KA
+    real(RP), intent(inout) :: q(IA,JA,KA)   !< Array to store variable data
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie ,js, je ,ks, ke 
+    real(RP), intent(in) :: dw(IA,JA,KA)     !< Perturbation of the weight at the time level n+1
+    real(RP), intent(in) :: dw0(IA,JA,KA)    !< Perturbation of the weight at the time level n
+    real(RP), intent(in) :: w_base(IA,JA,KA) !< Base part of the weight
+    !----------------------------------------
 
-    integer :: i,j
-    real(RP) :: sig_ss
-    real(RP) :: gam_ss
-    real(RP) :: one_Minus_sig_ss
-    real(RP) :: sig_Ns
-    real(RP) :: gam_Ns
-    real(RP) :: c_ssm1
-    real(RP) :: c_ss
-
-    real(RP) :: dens_ssm1
-    real(RP) :: dens_ss
-   
-    !----------------------------------------    
-
-    call PROF_rapstart( 'rk_advance_trcvar_low_storage2D', 3) 
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)   
-    c_ssm1 = this%coef_c_ex(nowstage)
-
-    if ( nowstage == this%nstage ) then
-      !$omp parallel private(i,j)
-      !$acc parallel present( q, varTmp_2d, tend_buf2D_ex, DDENS, DDENS0, DENS_hyd )
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        dens_ssm1 = DENS_hyd(i,j) + DDENS0(i,j) + c_ssm1 * ( DDENS(i,j) - DDENS0(i,j) )
-        q(i,j) =  ( varTmp_2d(i,j,varID)                                              &
-                + sig_ss * q(i,j) * dens_ssm1 + gam_ss * tend_buf2D_ex(i,j,varID,1) ) &
-                / ( DENS_hyd(i,j) + DDENS(i,j) )
-      end do
-      end do
-      !$acc end parallel
-      !$omp end parallel
-      call PROF_rapend( 'rk_advance_trcvar_low_storage2D', 3)
-
-      return
-    end if
-
-    c_ss   = this%coef_c_ex(nowstage+1) 
-
-    !$omp parallel private(i,j,dens_ss,dens_ssm1)
-    !$acc parallel present( q, varTmp_2d, tend_buf2D_ex, DDENS, DDENS0, DENS_hyd )
-    if (nowstage == 1) then
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        var0_2D(i,j,varID)   = q(i,j) * ( DENS_hyd(i,j) + DDENS0(i,j) )
-        varTmp_2D(i,j,varID) = 0.0_RP
-      end do
-      end do
-    end if
-
-    if ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS ) then
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        dens_ssm1 = DENS_hyd(i,j) + DDENS0(i,j) + c_ssm1 * ( DDENS(i,j) - DDENS0(i,j) )
-        varTmp_2d(i,j,varID) = varTmp_2d(i,j,varID)                      &
-            + sig_Ns * q(i,j) * dens_ssm1 + gam_Ns * tend_buf2D_ex(i,j,varID,1)
-      end do
-      end do
-    end if
-
-    !$omp do
-      !$acc loop collapse(2)
-    do j=js, je
-    do i=is, ie
-      dens_ssm1 = DENS_hyd(i,j) + DDENS0(i,j) + c_ssm1 * ( DDENS(i,j) - DDENS0(i,j) )
-      dens_ss   = DENS_hyd(i,j) + DDENS0(i,j) + c_ss   * ( DDENS(i,j) - DDENS0(i,j) )
-
-      q(i,j) = ( one_Minus_sig_ss * var0_2d(i,j,varID)                                &
-              + sig_ss * q(i,j) * dens_ssm1 + gam_ss * tend_buf2D_ex(i,j,varID,1) )   &
-              / dens_ss
-    end do
-    end do
-    !$acc end parallel
-    !$omp end parallel
-
-    call PROF_rapend( 'rk_advance_trcvar_low_storage2D', 3)
+    call rk_kernel_stage3D_w_acc( this%plan_wshape(nowstage), nowstage, this%plan_nc,                      & ! (in)
+      this%plan_coef(1,nowstage), this%plan_tbuf(1,nowstage), this%plan_wcoef(1,nowstage),                    & ! (in)
+      is, ie ,js, je ,ks, ke , IA,JA,KA, this%var_num, this%tend_buf_size,                                       & ! (in)
+      q, varID, this%var0_3D, this%varTmp_3D, this%tend_buf3D_ex, w_base, dw0, dw               ) ! (inout, in)
 
     return
-  end subroutine rk_advance_trcvar_low_storage2D
-  
+  end subroutine rk_advance_trcvar3D_acc
 
-!> Advance variable data at the current stage with explicit RK part (low-storage case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_advance_low_storage3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA, var_num, &
-      var0_3D, varTmp_3d, tend_buf3D_ex )
-    use scale_const, only: &
-      EPS => CONST_EPS
-    implicit none      
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
+!> Kernel of the stage update of a weighted variable (GPU; Advance_trcvar)
+  subroutine rk_kernel_stage3D_w_acc( shape, nt, nc, c, kt, cw, is, ie ,js, je ,ks, ke , IA,JA,KA, var_num, tbs, &
+      q, varID, var0, varTmp, tend_ex, w_base, dw0, dw )
+    implicit none
+    integer, intent(in) :: shape, nt, nc
+    real(RP), intent(in) :: c(nc)
+    integer, intent(in) :: kt(nc)
+    real(RP), intent(in) :: cw(2)
+    integer, intent(in) :: is, ie ,js, je ,ks, ke 
     integer, intent(in) :: IA,JA,KA
+    integer, intent(in) :: var_num, tbs
     real(RP), intent(inout) :: q(IA,JA,KA)
     integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je ,ks, ke 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: varTmp_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: tend_buf3D_ex(IA,JA,KA,var_num,this%tend_buf_size)
+    real(RP), intent(inout) :: var0(IA,JA,KA,var_num)
+    real(RP), intent(inout) :: varTmp(IA,JA,KA,var_num)
+    real(RP), intent(in) :: tend_ex(IA,JA,KA,var_num,tbs)
+    real(RP), intent(in) :: w_base(IA,JA,KA)
+    real(RP), intent(in) :: dw0(IA,JA,KA)
+    real(RP), intent(in) :: dw(IA,JA,KA)
 
-    integer :: i,j,k
-    real(RP) :: sig_ss
-    real(RP) :: gam_ss
-    real(RP) :: one_Minus_sig_ss
-    real(RP) :: sig_Ns
-    real(RP) :: gam_Ns
+    integer :: i,j,k, s
+    real(RP) :: q_, acc_, zero_, ds_, dn_
+    !----------------------------------------
 
-    !----------------------------------------    
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
-
-    if ( nowstage == this%nstage ) then
-      !$omp parallel private(i,j,k)
-      !$omp do collapse(2)
-      !$acc parallel present( q, varTmp_3d, tend_buf3D_ex ) async(1)
-      !$acc loop collapse(3)
+    select case( shape )
+    case( RK_SHAPE_W_LS_PLAIN ) ! weighted LS_PLAIN (also for LS_STEP)
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
       do k=ks, ke
       do j=js, je
       do i=is, ie
-        q(i,j,k) =  varTmp_3d(i,j,k,varID)                                             &
-                + sig_ss * q(i,j,k) + gam_ss * tend_buf3D_ex(i,j,k,varID,1)
+        ds_ = w_base(i,j,k) + dw0(i,j,k) + cw(1) * ( dw(i,j,k) - dw0(i,j,k) )
+        dn_ = w_base(i,j,k) + dw0(i,j,k) + cw(2) * ( dw(i,j,k) - dw0(i,j,k) )
+        q(i,j,k) = ( c(1) * var0(i,j,k,varID) + c(2) * q(i,j,k) * ds_ + c(3) * tend_ex(i,j,k,varID,kt(1)) ) / dn_
       end do
       end do
       end do
-      !$acc end parallel
-      !$omp end parallel
-
-      return
-    end if
-      
-    !$omp parallel private(i,j,k)
-    !$acc parallel present( q, var0_3D, varTmp_3D, tend_buf3D_ex ) async(1)
-    if (nowstage == 1) then
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
+    case( RK_SHAPE_W_LS_TMP ) ! weighted LS_TMP
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
       do k=ks, ke
       do j=js, je
       do i=is, ie
-        var0_3D(i,j,k,varID)   = q(i,j,k)
-        varTmp_3D(i,j,k,varID) = 0.0_RP
+        ds_ = w_base(i,j,k) + dw0(i,j,k) + cw(1) * ( dw(i,j,k) - dw0(i,j,k) )
+        varTmp(i,j,k,varID) = varTmp(i,j,k,varID) + c(4) * q(i,j,k) * ds_ + c(5) * tend_ex(i,j,k,varID,kt(1))
       end do
       end do
       end do
-    end if
-
-    if ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS ) then
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
       do k=ks, ke
       do j=js, je
       do i=is, ie
-        varTmp_3d(i,j,k,varID) = varTmp_3d(i,j,k,varID)      &
-            + sig_Ns * q(i,j,k) + gam_Ns * tend_buf3D_ex(i,j,k,varID,1)
+        ds_ = w_base(i,j,k) + dw0(i,j,k) + cw(1) * ( dw(i,j,k) - dw0(i,j,k) )
+        dn_ = w_base(i,j,k) + dw0(i,j,k) + cw(2) * ( dw(i,j,k) - dw0(i,j,k) )
+        q(i,j,k) = ( c(1) * var0(i,j,k,varID) + c(2) * q(i,j,k) * ds_ + c(3) * tend_ex(i,j,k,varID,kt(1)) ) / dn_
       end do
       end do
       end do
-    end if
-
-    !$omp do collapse(2)
-    !$acc loop collapse(3)
-    do k=ks, ke
-    do j=js, je
-    do i=is, ie
-      q(i,j,k) = one_Minus_sig_ss * var0_3d(i,j,k,varID)                &
-              + sig_ss * q(i,j,k) + gam_ss * tend_buf3D_ex(i,j,k,varID,1)
-    end do
-    end do
-    end do
-    !$acc end parallel
-    !$omp end parallel
+    case( RK_SHAPE_W_LS_FIRST ) ! weighted LS_FIRST
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j,k)
+        acc_ = q_ * ( w_base(i,j,k) + dw0(i,j,k) )
+        var0(i,j,k,varID) = acc_
+        varTmp(i,j,k,varID) = 0.0_RP
+        ds_ = w_base(i,j,k) + dw0(i,j,k) + cw(1) * ( dw(i,j,k) - dw0(i,j,k) )
+        dn_ = w_base(i,j,k) + dw0(i,j,k) + cw(2) * ( dw(i,j,k) - dw0(i,j,k) )
+        q(i,j,k) = ( c(1) * acc_ + c(2) * q_ * ds_ + c(3) * tend_ex(i,j,k,varID,kt(1)) ) / dn_
+      end do
+      end do
+      end do
+    case( RK_SHAPE_W_LS_FIRST_TMP ) ! weighted LS_FIRST_TMP
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q_ = q(i,j,k)
+        var0(i,j,k,varID) = q_ * ( w_base(i,j,k) + dw0(i,j,k) )
+        zero_ = 0.0_RP
+        ds_ = w_base(i,j,k) + dw0(i,j,k) + cw(1) * ( dw(i,j,k) - dw0(i,j,k) )
+        varTmp(i,j,k,varID) = zero_ + c(4) * q_ * ds_ + c(5) * tend_ex(i,j,k,varID,kt(1))
+      end do
+      end do
+      end do
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        ds_ = w_base(i,j,k) + dw0(i,j,k) + cw(1) * ( dw(i,j,k) - dw0(i,j,k) )
+        dn_ = w_base(i,j,k) + dw0(i,j,k) + cw(2) * ( dw(i,j,k) - dw0(i,j,k) )
+        q(i,j,k) = ( c(1) * var0(i,j,k,varID) + c(2) * q(i,j,k) * ds_ + c(3) * tend_ex(i,j,k,varID,kt(1)) ) / dn_
+      end do
+      end do
+      end do
+    case( RK_SHAPE_W_LS_LAST ) ! weighted LS_LAST
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        ds_ = w_base(i,j,k) + dw0(i,j,k) + cw(1) * ( dw(i,j,k) - dw0(i,j,k) )
+        q(i,j,k) = ( varTmp(i,j,k,varID) + c(2) * q(i,j,k) * ds_ + c(3) * tend_ex(i,j,k,varID,kt(1)) ) / ( w_base(i,j,k) + dw(i,j,k) )
+      end do
+      end do
+      end do
+    case( RK_SHAPE_W_ERK_ONE ) ! weighted ERK_ONE
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        acc_ = q(i,j,k) * ( w_base(i,j,k) + dw0(i,j,k) )
+        varTmp(i,j,k,varID) = acc_
+        q(i,j,k) = ( acc_ + c(1) * tend_ex(i,j,k,varID,kt(1)) ) / ( w_base(i,j,k) + dw(i,j,k) )
+      end do
+      end do
+      end do
+    case( RK_SHAPE_W_ERK_LAST ) ! weighted ERK_LAST
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        q(i,j,k) = ( varTmp(i,j,k,varID) + c(1) * tend_ex(i,j,k,varID,kt(1)) ) / ( w_base(i,j,k) + dw(i,j,k) )
+      end do
+      end do
+      end do
+    case( RK_SHAPE_W_ERK_FIRST ) ! weighted ERK_FIRST
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        acc_ = q(i,j,k) * ( w_base(i,j,k) + dw0(i,j,k) )
+        var0(i,j,k,varID) = acc_
+        varTmp(i,j,k,varID) = acc_ + c(1) * tend_ex(i,j,k,varID,kt(1))
+        dn_ = ( w_base(i,j,k) + dw0(i,j,k) ) + cw(2) * ( dw(i,j,k) - dw0(i,j,k) )
+        q(i,j,k) = ( acc_ + c(2) * tend_ex(i,j,k,varID,kt(2)) ) / dn_
+      end do
+      end do
+      end do
+    case( RK_SHAPE_W_ERK_TBS1 ) ! weighted ERK_TBS1
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,k,varID) = varTmp(i,j,k,varID) + c(1) * tend_ex(i,j,k,varID,kt(1))
+        dn_ = ( w_base(i,j,k) + dw0(i,j,k) ) + cw(2) * ( dw(i,j,k) - dw0(i,j,k) )
+        q(i,j,k) = ( var0(i,j,k,varID) + c(2) * tend_ex(i,j,k,varID,kt(2)) ) / dn_
+      end do
+      end do
+      end do
+    case( RK_SHAPE_W_ERK_NG ) ! weighted ERK_N2, ERK_N3 and ERK_NG (nt = s terms)
+      !$acc parallel loop collapse(3) present( q, var0, varTmp, tend_ex, w_base, dw0, dw, c, kt, cw ) private( q_, acc_, zero_, ds_, dn_, s ) async(1)
+      do k=ks, ke
+      do j=js, je
+      do i=is, ie
+        varTmp(i,j,k,varID) = varTmp(i,j,k,varID) + c(1) * tend_ex(i,j,k,varID,kt(1))
+        acc_ = var0(i,j,k,varID)
+        !$acc loop seq
+        do s=2, nt+1
+          acc_ = acc_ + c(s) * tend_ex(i,j,k,varID,kt(s))
+        end do
+        dn_ = w_base(i,j,k) + dw0(i,j,k) + cw(2) * ( dw(i,j,k) - dw0(i,j,k) )
+        q(i,j,k) = acc_ / dn_
+      end do
+      end do
+      end do
+    end select
 
     return
-  end subroutine rk_advance_low_storage3D
+  end subroutine rk_kernel_stage3D_w_acc
+#endif
 
-!> Advance variable data at the current stage with explicit RK part (low-storage case)
+!> Advance a variable at the current stage (CPU)
 !!
-!! @param nowstage Current stage
-!! @param q1 Array to store variable data
-!! @param q2 Array to store variable data
-!! @param varID1 Index of the targeting variable
-!! @param varID2 Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
+!! The variable is advanced with the same kernel as Advance_varlist (a varlist with one variable).
 !OCL SERIAL
-  subroutine rk_advance_low_storage3D_var2( this, nowstage, q1, q2, varID1, varID2, is, ie ,js, je ,ks, ke , IA,JA,KA, var_num, &
-      var0_3D, varTmp_3d, tend_buf3D_ex )
-    use scale_const, only: &
-      EPS => CONST_EPS
-    implicit none      
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA,JA,KA
-    real(RP), intent(inout) :: q1(IA,JA,KA)
-    real(RP), intent(inout) :: q2(IA,JA,KA)
-    integer, intent(in) :: varID1
-    integer, intent(in) :: varID2
-    integer, intent(in) :: is, ie ,js, je ,ks, ke 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: varTmp_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: tend_buf3D_ex(IA,JA,KA,var_num,this%tend_buf_size)
-
-    integer :: i,j,k
-    real(RP) :: sig_ss
-    real(RP) :: gam_ss
-    real(RP) :: one_Minus_sig_ss
-    real(RP) :: sig_Ns
-    real(RP) :: gam_Ns
-
-    !----------------------------------------    
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
-
-    if ( nowstage == this%nstage ) then
-      !$omp parallel private(i,j,k)
-      !$omp do collapse(2)
-      !$acc parallel present( q1, q2, varTmp_3d, tend_buf3D_ex ) async(1)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q1(i,j,k) =  varTmp_3d(i,j,k,varID1)                                             &
-                + sig_ss * q1(i,j,k) + gam_ss * tend_buf3D_ex(i,j,k,varID1,1)
-        q2(i,j,k) =  varTmp_3d(i,j,k,varID2)                                             &
-                + sig_ss * q2(i,j,k) + gam_ss * tend_buf3D_ex(i,j,k,varID2,1)
-      end do
-      end do
-      end do
-      !$acc end parallel
-      !$omp end parallel
-
-      return
-    end if
-      
-    !$omp parallel private(i,j,k)
-    !$acc parallel present( q1, q2, var0_3D, varTmp_3D, tend_buf3D_ex ) async(1)
-    if (nowstage == 1) then
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        var0_3D(i,j,k,varID1)   = q1(i,j,k)
-        var0_3D(i,j,k,varID2)   = q2(i,j,k)
-
-        varTmp_3D(i,j,k,varID1) = 0.0_RP
-        varTmp_3D(i,j,k,varID2) = 0.0_RP
-      end do
-      end do
-      end do
-    end if
-
-    if ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS ) then
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        varTmp_3d(i,j,k,varID1) = varTmp_3d(i,j,k,varID1)      &
-            + sig_Ns * q1(i,j,k) + gam_Ns * tend_buf3D_ex(i,j,k,varID1,1)
-        varTmp_3d(i,j,k,varID2) = varTmp_3d(i,j,k,varID2)      &
-            + sig_Ns * q2(i,j,k) + gam_Ns * tend_buf3D_ex(i,j,k,varID2,1)
-      end do
-      end do
-      end do
-    end if
-
-    !$omp do collapse(2)
-    !$acc loop collapse(3)
-    do k=ks, ke
-    do j=js, je
-    do i=is, ie
-      q1(i,j,k) = one_Minus_sig_ss * var0_3d(i,j,k,varID1)                &
-              + sig_ss * q1(i,j,k) + gam_ss * tend_buf3D_ex(i,j,k,varID1,1)
-      q2(i,j,k) = one_Minus_sig_ss * var0_3d(i,j,k,varID2)                &
-              + sig_ss * q2(i,j,k) + gam_ss * tend_buf3D_ex(i,j,k,varID2,1)
-    end do
-    end do
-    end do
-    !$acc end parallel
-    !$omp end parallel
-
-    return
-  end subroutine rk_advance_low_storage3D_var2
-
-!> Advance variables in var_list at the current stage with explicit RK part (low-storage case)
-!!
-!! All the variables are advanced within one parallel region, and each variable is updated with a single loop
-!! (the saving of the initial value, the update of the accumulated value varTmp, and the update of the variable).
-!! The arithmetic at each point is the same as that in rk_advance_low_storage3D(_var2),
-!! except that the term of var0 is skipped when its coefficient (1 - sig_ss) vanishes.
-!!
-!! @param nowstage Current stage
-!! @param var_list Array of timeint_rk_var object which saves pointer to variable data
-!! @param varIDs Indices of the targeting variables
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_advance_low_storage3D_varlist( this, nowstage, var_list, varIDs, is, ie ,js, je ,ks, ke , IA,JA,KA )
-    use scale_const, only: &
-      EPS => CONST_EPS
+  subroutine rk_advance3D_one( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: varIDs(:)
-    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs))
-    integer, intent(in) :: is, ie ,js, je ,ks, ke 
+    integer, intent(in) :: nowstage                !< Current stage
+    integer, intent(in) :: IA,JA,KA
+    real(RP), intent(inout) :: q(IA,JA,KA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
+    integer, intent(in) :: is, ie  !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je  !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: ks, ke  !< Start and end indices of the loop for the corresponding direction
+    !----------------------------------------
+
+    !$omp parallel
+    call rk_advance3D_var( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA )
+    !$omp end parallel
+
+    return
+  end subroutine rk_advance3D_one
+
+!> Advance variables in var_list at the current stage (CPU)
+!!
+!! All the variables are advanced within one parallel region, and each variable is updated with a single loop.
+!OCL SERIAL
+  subroutine rk_advance3D_varlist_cpu( this, nowstage, var_list, varIDs, is, ie ,js, je ,ks, ke , IA,JA,KA )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                               !< Current stage
+    integer, intent(in) :: varIDs(:)                              !< Indices of the targeting variables
+    type(timeint_rk_var), intent(inout) :: var_list(size(varIDs)) !< Array of timeint_rk_var object which saves pointer to variable data
+    integer, intent(in) :: is, ie                 !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: js, je                 !< Start and end indices of the loop for the corresponding direction
+    integer, intent(in) :: ks, ke                 !< Start and end indices of the loop for the corresponding direction
     integer, intent(in) :: IA,JA,KA
 
     integer :: iv
-    integer :: stage_type
-    real(RP) :: sig_ss, gam_ss, one_Minus_sig_ss, sig_Ns, gam_Ns
-    logical :: do_tmp
     real(RP), pointer, contiguous :: q(:,:,:)
     !----------------------------------------
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)
-    do_tmp = ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS )
-
-    if ( nowstage == this%nstage ) then
-      stage_type = RK_LS_STAGE_LAST
-    else if ( nowstage == 1 ) then
-      if ( do_tmp ) then
-        stage_type = RK_LS_STAGE_FIRST_TMP
-      else
-        stage_type = RK_LS_STAGE_FIRST
-      end if
-    else if ( do_tmp ) then
-      stage_type = RK_LS_STAGE_TMP
-    else if ( one_Minus_sig_ss == 0.0_RP ) then
-      stage_type = RK_LS_STAGE_STEP
-    else
-      stage_type = RK_LS_STAGE_PLAIN
-    end if
 
     !$omp parallel private( iv, q )
     do iv=1, size(varIDs)
       q => var_list(iv)%var3D
-      call rk_advance_low_storage3D_var( q,                                                                 & ! (inout)
-        this%var0_3D(:,:,:,varIDs(iv)), this%varTmp_3D(:,:,:,varIDs(iv)),                & ! (inout)
-        this%tend_buf3D_ex(:,:,:,varIDs(iv),1),                                                    & ! (in)
-        stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie ,js, je ,ks, ke , IA,JA,KA ) ! (in)
+      call rk_advance3D_var( this, nowstage, q, varIDs(iv), is, ie ,js, je ,ks, ke , IA,JA,KA )
     end do
     !$omp end parallel
 
     return
-  end subroutine rk_advance_low_storage3D_varlist
+  end subroutine rk_advance3D_varlist_cpu
 
-!> Advance a variable at the current stage with explicit RK part (low-storage case)
+!> Advance a variable at the current stage (CPU)
+!! The index range is passed to the kernels as a segment of n2 blocks with n1 contiguous elements
+!! (e.g., the elements for (1:Np,NeS:NeE)).
 !! Note: This subroutine is called within a parallel region.
 !OCL SERIAL
-  subroutine rk_advance_low_storage3D_var( q, var0, varTmp, tend, &
-    stage_type, sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns, is, ie ,js, je ,ks, ke , IA,JA,KA )
+  subroutine rk_advance3D_var( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA )
     implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                !< Current stage
     integer, intent(in) :: IA,JA,KA
-    real(RP), intent(inout) :: q(IA,JA,KA)
-    real(RP), intent(inout) :: var0(IA,JA,KA)
-    real(RP), intent(inout) :: varTmp(IA,JA,KA)
-    real(RP), intent(in) :: tend(IA,JA,KA)
-    integer, intent(in) :: stage_type
-    real(RP), intent(in) :: sig_ss, one_Minus_sig_ss, gam_ss, sig_Ns, gam_Ns
+    real(RP), intent(inout) :: q(IA,JA,KA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
     integer, intent(in) :: is, ie ,js, je ,ks, ke 
 
-    integer :: i,j,k
-    real(RP) :: q_, vt
+    integer :: n1, n2, ldb, nb
+    integer :: k, ke_
     !----------------------------------------
 
-    select case( stage_type )
-    case( RK_LS_STAGE_STEP )
-      !$omp do collapse(2)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q(i,j,k) = q(i,j,k) + gam_ss * tend(i,j,k)
-      end do
-      end do
-      end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_PLAIN )
-      !$omp do collapse(2)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q(i,j,k) = one_Minus_sig_ss * var0(i,j,k) + sig_ss * q(i,j,k) + gam_ss * tend(i,j,k)
-      end do
-      end do
-      end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_TMP )
-      !$omp do collapse(2)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q_ = q(i,j,k)
-        varTmp(i,j,k) = varTmp(i,j,k) + sig_Ns * q_ + gam_Ns * tend(i,j,k)
-        q(i,j,k) = one_Minus_sig_ss * var0(i,j,k) + sig_ss * q_ + gam_ss * tend(i,j,k)
-      end do
-      end do
-      end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_FIRST )
-      !$omp do collapse(2)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q_ = q(i,j,k)
-        var0(i,j,k) = q_
-        varTmp(i,j,k) = 0.0_RP
-        q(i,j,k) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i,j,k)
-      end do
-      end do
-      end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_FIRST_TMP )
-      !$omp do collapse(2)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q_ = q(i,j,k)
-        var0(i,j,k) = q_
-        vt = 0.0_RP
-        varTmp(i,j,k) = vt + sig_Ns * q_ + gam_Ns * tend(i,j,k)
-        q(i,j,k) = one_Minus_sig_ss * q_ + sig_ss * q_ + gam_ss * tend(i,j,k)
-      end do
-      end do
-      end do
-      !$omp end do nowait
-    case( RK_LS_STAGE_LAST )
-      !$omp do collapse(2)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q(i,j,k) = varTmp(i,j,k) + sig_ss * q(i,j,k) + gam_ss * tend(i,j,k)
-      end do
-      end do
-      end do
-      !$omp end do nowait
-    end select
+    n1 = ie - is + 1
+    if ( n1 <= 0 .or. je < js .or. ke < ks ) return
+    ldb = IA
+    nb = this%tend_buf_stride / IA
+    if ( js == 1 .and. je == JA ) then
+      ! The blocks along the second and third dimensions are merged
+      n2 = JA * ( ke - ks + 1 )
+      ke_ = ks
+    else
+      n2 = je - js + 1
+      ke_ = ke
+    end if
+    do k=ks, ke_
+      if ( this%imex_flag ) then
+        call rk_advance_seg( this, nowstage, n1, n2, ldb, nb,                                                       & ! (in)
+          q(is,js,k), this%var0_3D(is,js,k,varID), this%varTmp_3D(is,js,k,varID),           & ! (inout)
+          this%tend_buf3D_ex(is,js,k,varID,1), this%tend_buf3D_im(is,js,k,varID,1)               ) ! (in)
+      else
+        ! tend_buf_im is a dummy array for non-IMEX schemes and is not referenced
+        call rk_advance_seg( this, nowstage, n1, n2, ldb, nb,                                                       & ! (in)
+          q(is,js,k), this%var0_3D(is,js,k,varID), this%varTmp_3D(is,js,k,varID),           & ! (inout)
+          this%tend_buf3D_ex(is,js,k,varID,1), this%tend_buf3D_ex(is,js,k,varID,1)               ) ! (in)
+      end if
+    end do
 
     return
-  end subroutine rk_advance_low_storage3D_var
+  end subroutine rk_advance3D_var
 
-!> Advance tracer variable data at the current stage with explicit RK part (low-storage case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store tracer variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
-!! @param DDENS  Array to store density perturbation data at the time level n+1
-!! @param DDENS0  Array to store density perturbation  data at the time level n
-!! @param DENS_hyd Array to hydrostatic part of density
+!> Update a variable with a form of StoreVar0 or StoreImplicit (CPU)
 !OCL SERIAL
-  subroutine rk_advance_trcvar_low_storage3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA, var_num, &
-    DDENS, DDENS0, DENS_hyd,                         &
-    var0_3D, varTmp_3d, tend_buf3D_ex )
-    use scale_const, only: &
-      EPS => CONST_EPS
+  subroutine rk_store3D_cpu( this, shape, c, kt, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA )
     implicit none
     class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
+    integer, intent(in) :: shape                   !< Form of the update (RK_SHAPE_SAVE, RK_SHAPE_IMPL or RK_SHAPE_SAVE_IMPL)
+    real(RP), intent(in) :: c(1)                   !< Coefficient (dt*a_im(s,s))
+    integer, intent(in) :: kt(1)                   !< Index of the tendency buffer
     integer, intent(in) :: IA,JA,KA
-    real(RP), intent(inout) :: q(IA,JA,KA)
-    integer, intent(in) :: varID
+    real(RP), intent(inout) :: q(IA,JA,KA) !< Array to store variable data
+    integer, intent(in) :: varID                   !< Index of the targeting variable
     integer, intent(in) :: is, ie ,js, je ,ks, ke 
-    integer, intent(in) :: var_num
-    real(RP), intent(in) :: DDENS (IA,JA,KA)
-    real(RP), intent(in) :: DDENS0(IA,JA,KA)
-    real(RP), intent(in) :: DENS_hyd(IA,JA,KA)
-    real(RP), intent(inout) :: var0_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: varTmp_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: tend_buf3D_ex(IA,JA,KA,var_num,this%tend_buf_size)
 
-    integer :: i,j,k
-    real(RP) :: sig_ss
-    real(RP) :: gam_ss
-    real(RP) :: one_Minus_sig_ss
-    real(RP) :: sig_Ns
-    real(RP) :: gam_Ns
-    real(RP) :: c_ssm1
-    real(RP) :: c_ss
+    integer :: n1, n2, ldb, nb
+    integer :: k, ke_
+    !----------------------------------------
 
-    real(RP) :: dens_ssm1
-    real(RP) :: dens_ss
-   
-    !----------------------------------------    
-
-    call PROF_rapstart( 'rk_advance_trcvar_low_storage3D', 3) 
-
-    sig_ss = this%coef_sig_ex(nowstage+1,nowstage)
-    sig_Ns = this%coef_sig_ex(this%nstage+1,nowstage)
-    one_Minus_sig_ss = 1.0_RP - sig_ss
-    gam_ss = this%dt * this%coef_gam_ex(nowstage+1,nowstage)
-    gam_Ns = this%dt * this%coef_gam_ex(this%nstage+1,nowstage)   
-    c_ssm1 = this%coef_c_ex(nowstage)
-
-    if ( nowstage == this%nstage ) then
-      !$omp parallel private(i,j,k)
-      !$acc parallel present( q, varTmp_3d, tend_buf3D_ex, DDENS, DDENS0, DENS_hyd )
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        dens_ssm1 = DENS_hyd(i,j,k) + DDENS0(i,j,k) + c_ssm1 * ( DDENS(i,j,k) - DDENS0(i,j,k) )
-        q(i,j,k) =  ( varTmp_3d(i,j,k,varID)                                              &
-                + sig_ss * q(i,j,k) * dens_ssm1 + gam_ss * tend_buf3D_ex(i,j,k,varID,1) ) &
-                / ( DENS_hyd(i,j,k) + DDENS(i,j,k) )
-      end do
-      end do
-      end do
-      !$acc end parallel
-      !$omp end parallel
-      call PROF_rapend( 'rk_advance_trcvar_low_storage3D', 3)
-
-      return
+    n1 = ie - is + 1
+    if ( n1 <= 0 .or. je < js .or. ke < ks ) return
+    ldb = IA
+    nb = this%tend_buf_stride / IA
+    if ( js == 1 .and. je == JA ) then
+      ! The blocks along the second and third dimensions are merged
+      n2 = JA * ( ke - ks + 1 )
+      ke_ = ks
+    else
+      n2 = je - js + 1
+      ke_ = ke
     end if
 
-    c_ss   = this%coef_c_ex(nowstage+1) 
-
-    !$omp parallel private(i,j,k,dens_ss,dens_ssm1)
-    !$acc parallel present( q, varTmp_3d, tend_buf3D_ex, DDENS, DDENS0, DENS_hyd )
-    if (nowstage == 1) then
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        var0_3D(i,j,k,varID)   = q(i,j,k) * ( DENS_hyd(i,j,k) + DDENS0(i,j,k) )
-        varTmp_3D(i,j,k,varID) = 0.0_RP
-      end do
-      end do
-      end do
-    end if
-
-    if ( abs(sig_Ns) > EPS .or. abs(gam_Ns) > EPS ) then
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        dens_ssm1 = DENS_hyd(i,j,k) + DDENS0(i,j,k) + c_ssm1 * ( DDENS(i,j,k) - DDENS0(i,j,k) )
-        varTmp_3d(i,j,k,varID) = varTmp_3d(i,j,k,varID)                      &
-            + sig_Ns * q(i,j,k) * dens_ssm1 + gam_Ns * tend_buf3D_ex(i,j,k,varID,1)
-      end do
-      end do
-      end do
-    end if
-
-    !$omp do collapse(2)
-      !$acc loop collapse(3)
-    do k=ks, ke
-    do j=js, je
-    do i=is, ie
-      dens_ssm1 = DENS_hyd(i,j,k) + DDENS0(i,j,k) + c_ssm1 * ( DDENS(i,j,k) - DDENS0(i,j,k) )
-      dens_ss   = DENS_hyd(i,j,k) + DDENS0(i,j,k) + c_ss   * ( DDENS(i,j,k) - DDENS0(i,j,k) )
-
-      q(i,j,k) = ( one_Minus_sig_ss * var0_3d(i,j,k,varID)                                &
-              + sig_ss * q(i,j,k) * dens_ssm1 + gam_ss * tend_buf3D_ex(i,j,k,varID,1) )   &
-              / dens_ss
+    !$omp parallel private( k )
+    do k=ks, ke_
+      if ( this%imex_flag ) then
+        call rk_kernel_stage( n1, n2, ldb, nb, shape, 0, 1, c, kt,                                         & ! (in)
+          q(is,js,k), this%var0_3D(is,js,k,varID), this%varTmp_3D(is,js,k,varID),                & ! (inout)
+          this%tend_buf3D_ex(is,js,k,varID,1), this%tend_buf3D_im(is,js,k,varID,1)                    ) ! (in)
+      else
+        ! tend_buf_im is a dummy array for non-IMEX schemes and is not referenced
+        call rk_kernel_stage( n1, n2, ldb, nb, shape, 0, 1, c, kt,                                         & ! (in)
+          q(is,js,k), this%var0_3D(is,js,k,varID), this%varTmp_3D(is,js,k,varID),                & ! (inout)
+          this%tend_buf3D_ex(is,js,k,varID,1), this%tend_buf3D_ex(is,js,k,varID,1)                    ) ! (in)
+      end if
     end do
-    end do
-    end do
-    !$acc end parallel
     !$omp end parallel
 
-    call PROF_rapend( 'rk_advance_trcvar_low_storage3D', 3)
+    return
+  end subroutine rk_store3D_cpu
+
+!> Advance a weighted variable at the current stage (CPU; Advance_trcvar)
+!OCL SERIAL
+  subroutine rk_advance_trcvar3D_cpu( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA, dw, dw0, w_base )
+    implicit none
+    class(timeint_rk), intent(inout) :: this
+    integer, intent(in) :: nowstage                  !< Current stage
+    integer, intent(in) :: IA,JA,KA
+    real(RP), intent(inout) :: q(IA,JA,KA)   !< Array to store variable data
+    integer, intent(in) :: varID                     !< Index of the targeting variable
+    integer, intent(in) :: is, ie ,js, je ,ks, ke 
+    real(RP), intent(in) :: dw(IA,JA,KA)     !< Perturbation of the weight at the time level n+1
+    real(RP), intent(in) :: dw0(IA,JA,KA)    !< Perturbation of the weight at the time level n
+    real(RP), intent(in) :: w_base(IA,JA,KA) !< Base part of the weight
+
+    integer :: n1, n2, ldb, nb
+    integer :: k, ke_
+    !----------------------------------------
+
+    n1 = ie - is + 1
+    if ( n1 <= 0 .or. je < js .or. ke < ks ) return
+    ldb = IA
+    nb = this%tend_buf_stride / IA
+    if ( js == 1 .and. je == JA ) then
+      ! The blocks along the second and third dimensions are merged
+      n2 = JA * ( ke - ks + 1 )
+      ke_ = ks
+    else
+      n2 = je - js + 1
+      ke_ = ke
+    end if
+
+    !$omp parallel private( k )
+    do k=ks, ke_
+      call rk_kernel_stage_w( n1, n2, ldb, nb,                                                             & ! (in)
+        this%plan_wshape(nowstage), nowstage, this%plan_nc,                                                   & ! (in)
+        this%plan_coef(:,nowstage), this%plan_tbuf(:,nowstage), this%plan_wcoef(:,nowstage),                  & ! (in)
+        q(is,js,k), this%var0_3D(is,js,k,varID), this%varTmp_3D(is,js,k,varID),                  & ! (inout)
+        this%tend_buf3D_ex(is,js,k,varID,1),                                                        & ! (in)
+        w_base(is,js,k), dw0(is,js,k), dw(is,js,k)                                                        ) ! (in)
+    end do
+    !$omp end parallel
 
     return
-  end subroutine rk_advance_trcvar_low_storage3D
+  end subroutine rk_advance_trcvar3D_cpu
   
 
-
-!> Advance variable data at the current stage with explicit RK part (general case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_advance_general1D( this, nowstage, q, varID, is, ie , IA, var_num, &
-    var0_1D, varTmp_1d, tend_buf1D_ex, tend_buf1D_im )
-    implicit none
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA
-    real(RP), intent(inout) :: q(IA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_1d(IA,var_num)
-    real(RP), intent(inout) :: varTmp_1d(IA,var_num)
-    real(RP), intent(inout) :: tend_buf1D_ex(IA,var_num,this%tend_buf_size)
-    real(RP), intent(inout), optional :: tend_buf1D_im(IA,var_num,this%tend_buf_size)
-
-    integer :: i
-    integer :: s
-    integer :: tintbuf_ind
-
-    real(RP) :: coef_a_ex_dt
-    real(RP) :: coef_a_im_dt
-    real(RP) :: coef_b_ex_dt
-    real(RP) :: coef_b_im_dt
-    !----------------------------------------    
-
-    call PROF_rapstart( 'rk_advance_general1D', 3)
-
-    tintbuf_ind = this%tend_buf_indmap(nowstage)
-
-    if ( nowstage == 1 .and. (.not. this%imex_flag) ) then
-      !$omp parallel do
-      !$acc parallel loop collapse(1) present( q, var0_1d, varTmp_1d )
-      do i=is, ie
-        var0_1d(i,varID) = q(i)
-        varTmp_1d(i,varID) = q(i)
-      end do
-    end if
-
-    if ( nowstage ==  this%nstage ) then
-      if ( this%imex_flag ) then
-        coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-        coef_b_im_dt = this%coef_b_im(nowstage) * this%dt
-        !$omp parallel do
-        !$acc parallel loop collapse(1) present( q, varTmp_1d, tend_buf1D_ex, tend_buf1D_im )
-        do i=is, ie
-          q(i) =  varTmp_1d(i,varID) &
-              + coef_b_ex_dt * tend_buf1D_ex(i,varID,tintbuf_ind) & 
-              + coef_b_im_dt * tend_buf1D_im(i,varID,tintbuf_ind)   
-        end do
-      else
-        coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-
-        !$omp parallel do
-        !$acc parallel loop collapse(1) present( q, varTmp_1d, tend_buf1D_ex )
-        do i=is, ie
-          q(i) =  varTmp_1d(i,varID)                       &
-                  + coef_b_ex_dt * tend_buf1D_ex(i,varID,tintbuf_ind)
-        end do
-      end if    
-      call PROF_rapend( 'rk_advance_general1D', 3)
-
-      return
-    end if 
-
-    !$omp parallel private( s, coef_a_ex_dt, coef_a_im_dt, coef_b_ex_dt, coef_b_im_dt ) &
-    !$omp private( i )
-    !$acc parallel present( q, var0_1D, varTmp_1D, tend_buf1D_ex, tend_buf1D_im )
-
-    if ( this%imex_flag ) then
-      coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-      coef_b_im_dt = this%coef_b_im(nowstage) * this%dt
-
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        q(i) = var0_1d(i,varID)
-        varTmp_1d(i,varID) =  varTmp_1d(i,varID)   &
-              + coef_b_ex_dt * tend_buf1D_ex(i,varID,tintbuf_ind)  & 
-              + coef_b_im_dt * tend_buf1D_im(i,varID,tintbuf_ind)
-      end do
-    else
-      coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        q(i) = var0_1d(i,varID)
-        varTmp_1d(i,varID) =  varTmp_1d(i,varID) &
-              + coef_b_ex_dt * tend_buf1D_ex(i,varID,tintbuf_ind)
-      end do
-    end if 
-
-    if ( this%tend_buf_size == 1 .and. (.not. this%imex_flag) ) then
-      coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,nowstage)
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        q(i) = var0_1d(i,varID)             &
-            +  coef_a_ex_dt * tend_buf1D_ex(i,varID,1)
-      end do
-    else if ( .not. this%imex_flag ) then      
-      do s=1, nowstage
-        coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,s)
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        q(i) = q(i)                            &
-            +  coef_a_ex_dt * tend_buf1D_ex(i,varID,s)
-      end do
-      end do
-    else ! IMEX   
-      do s=1, nowstage
-        coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,s)
-        coef_a_im_dt = this%dt * this%coef_a_im(nowstage+1,s)            
-      !$omp do
-      !$acc loop
-        do i=is, ie
-          q(i) = q(i)                                                 &
-            + coef_a_ex_dt * tend_buf1D_ex(i,varID,s) &
-            + coef_a_im_dt * tend_buf1D_im(i,varID,s)  
-        end do
-      end do
-    end if
-    !$acc end parallel
-    !$omp end parallel
-    call PROF_rapend( 'rk_advance_general1D', 3)
-
-    return
-  end subroutine rk_advance_general1D
-
-!> Advance tracer variable data at the current stage with explicit RK part (general case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store tracer variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param DDENS  Array to store density perturbation data at the time level n+1
-!! @param DDENS0  Array to store density perturbation  data at the time level n
-!! @param DENS_hyd Array to hydrostatic part of density  
-!OCL SERIAL
-  subroutine rk_advance_trcvar_general1D( this, nowstage, q, varID, is, ie , IA, var_num, &
-    DDENS, DDENS0, DENS_hyd,                         &
-    var0_1D, varTmp_1d, tend_buf1D_ex )
-    implicit none
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA
-    real(RP), intent(inout) :: q(IA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie 
-    integer, intent(in) :: var_num
-    real(RP), intent(in) :: DDENS (IA)
-    real(RP), intent(in) :: DDENS0(IA)
-    real(RP), intent(in) :: DENS_hyd(IA)
-    real(RP), intent(inout) :: var0_1d(IA,var_num)
-    real(RP), intent(inout) :: varTmp_1d(IA,var_num)
-    real(RP), intent(inout) :: tend_buf1D_ex(IA,var_num,this%tend_buf_size)
-
-    integer :: i
-    integer :: s
-    integer :: tintbuf_ind
-
-    real(RP) :: dens_
-
-    real(RP) :: coef_a_ex
-    real(RP) :: coef_a_ex_dt
-    real(RP) :: coef_b_ex_dt
-    real(RP) :: c_ss
-    !----------------------------------------    
-
-    call PROF_rapstart( 'rk_advance_trcvar_general1D', 3)
-
-    tintbuf_ind = this%tend_buf_indmap(nowstage)
-
-    if ( this%nstage == 1 ) then
-      !$omp parallel do
-      !$acc parallel loop present( q, varTmp_1d, DDENS0, DENS_hyd )
-      do i=is, ie
-        varTmp_1d(i,varID) = q(i) * ( DENS_hyd(i) + DDENS0(i) )
-      end do
-    end if
-
-    if ( nowstage ==  this%nstage ) then
-      coef_b_ex_dt = this%dt * this%coef_b_ex(nowstage)
-      !$omp parallel do
-      !$acc parallel loop present( q, varTmp_1d, DDENS, DENS_hyd )
-      do i=is, ie
-        q(i) =  ( varTmp_1d(i,varID)                    &
-            + coef_b_ex_dt * tend_buf1D_ex(i,varID,tintbuf_ind)  ) &
-            / ( DENS_hyd(i) + DDENS(i) )
-      end do
-      call PROF_rapend( 'rk_advance_trcvar_general1D', 3)
-
-      return
-    end if 
-
-    c_ss = this%coef_c_ex(nowstage+1) 
-
-    !$omp parallel private( s, dens_, coef_a_ex, coef_a_ex_dt, coef_b_ex_dt ) &
-    !$omp private( i )
-    !$acc parallel present( q, var0_1D, varTmp_1D, tend_buf1D_ex, DDENS, DDENS0, DENS_hyd )
-
-    if ( nowstage == 1 .and. (.not. this%imex_flag) ) then
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        var0_1D(i,varID) = q(i) * ( DENS_hyd(i) + DDENS0(i) )
-        varTmp_1D(i,varID) = var0_1D(i,varID)
-      end do
-    end if 
-
-    coef_b_ex_dt = this%dt * this%coef_b_ex(nowstage)
-    !$omp do
-    !$acc loop
-    do i=is, ie
-      q(i) = this%var0_1d(i,varID)
-      varTmp_1d(i,varID) =  varTmp_1d(i,varID)                                             &
-            + coef_b_ex_dt * tend_buf1D_ex(i,varID,tintbuf_ind)
-    end do
-
-    if ( this%tend_buf_size == 1 .and. (.not. this%imex_flag) ) then
-      coef_a_ex = this%coef_a_ex(nowstage+1,nowstage)
-      coef_b_ex_dt = this%dt * this%coef_a_ex(nowstage+1,nowstage)
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        dens_ = ( DENS_hyd(i) + DDENS0(i) ) &
-            + coef_a_ex * ( DDENS(i) - DDENS0(i) )
-        q(i) = ( var0_1d(i,varID)            &
-            + coef_b_ex_dt * tend_buf1D_ex(i,varID,1) ) &
-            / dens_
-      end do
-    else if ( .not. this%imex_flag ) then    
-      do s=1, nowstage
-        coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,s)
-        !$omp do
-        !$acc loop
-        do i=is, ie
-          q(i) = q(i)                           &
-            + coef_a_ex_dt * tend_buf1D_ex(i,varID,s)
-        end do
-      end do
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        dens_ = DENS_hyd(i) + DDENS0(i) + c_ss * ( DDENS(i) - DDENS0(i) )
-        q(i) = q(i) / dens_
-      end do
-    end if
-    !$acc end parallel
-    !$omp end parallel
-    call PROF_rapend( 'rk_advance_trcvar_generall1D', 3)
-
-    return
-  end subroutine rk_advance_trcvar_general1D
-
-!> Store variable data after the implicit part of current stage in IMEX RK scheme (general case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data after the implicit part of current stage
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_storeimpl_general1D( this, nowstage, q, varID, is, ie , IA, var_num, &
-    var0_1D, varTmp_1d, tend_buf1D_im )
-    implicit none
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA
-    real(RP), intent(inout) :: q(IA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_1d(IA,var_num)
-    real(RP), intent(inout) :: varTmp_1d(IA,var_num)
-    real(RP), intent(inout) :: tend_buf1D_im(IA,var_num,this%tend_buf_size)
-
-    integer :: i
-    integer :: tintbuf_ind
-    real(RP) :: coef_a_im_dt
-    !----------------------------------------    
-
-    if (.not. this%imex_flag ) return
-    
-    tintbuf_ind = this%tend_buf_indmap(nowstage)   
-    coef_a_im_dt = this%dt * this%coef_a_im(nowstage,nowstage)
-
-    !$omp parallel
-    !$acc parallel present( q, var0_1D, varTmp_1D, tend_buf1D_im )
-
-    if ( nowstage == 1 ) then
-      !$omp do
-      !$acc loop
-      do i=is, ie
-        var0_1D(i,varID) = q(i)
-        varTmp_1D(i,varID) = q(i)
-      end do
-    end if
-            
-    !$omp do
-    !$acc loop
-    do i=is, ie
-      q(i) = q(i)                                                                              &
-            + coef_a_im_dt * tend_buf1D_im(i,varID,tintbuf_ind)  
-    end do
-    !$acc end parallel
-    !$omp end parallel
-
-    return
-  end subroutine rk_storeimpl_general1D
- 
-
-!> Advance variable data at the current stage with explicit RK part (general case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_advance_general2D( this, nowstage, q, varID, is, ie ,js, je , IA,JA, var_num, &
-    var0_2D, varTmp_2d, tend_buf2D_ex, tend_buf2D_im )
-    implicit none
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA,JA
-    real(RP), intent(inout) :: q(IA,JA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: varTmp_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: tend_buf2D_ex(IA,JA,var_num,this%tend_buf_size)
-    real(RP), intent(inout), optional :: tend_buf2D_im(IA,JA,var_num,this%tend_buf_size)
-
-    integer :: i,j
-    integer :: s
-    integer :: tintbuf_ind
-
-    real(RP) :: coef_a_ex_dt
-    real(RP) :: coef_a_im_dt
-    real(RP) :: coef_b_ex_dt
-    real(RP) :: coef_b_im_dt
-    !----------------------------------------    
-
-    call PROF_rapstart( 'rk_advance_general2D', 3)
-
-    tintbuf_ind = this%tend_buf_indmap(nowstage)
-
-    if ( nowstage == 1 .and. (.not. this%imex_flag) ) then
-      !$omp parallel do
-      !$acc parallel loop collapse(2) present( q, var0_2d, varTmp_2d )
-      do j=js, je
-      do i=is, ie
-        var0_2d(i,j,varID) = q(i,j)
-        varTmp_2d(i,j,varID) = q(i,j)
-      end do
-      end do
-    end if
-
-    if ( nowstage ==  this%nstage ) then
-      if ( this%imex_flag ) then
-        coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-        coef_b_im_dt = this%coef_b_im(nowstage) * this%dt
-        !$omp parallel do
-        !$acc parallel loop collapse(2) present( q, varTmp_2d, tend_buf2D_ex, tend_buf2D_im )
-        do j=js, je
-        do i=is, ie
-          q(i,j) =  varTmp_2d(i,j,varID) &
-              + coef_b_ex_dt * tend_buf2D_ex(i,j,varID,tintbuf_ind) & 
-              + coef_b_im_dt * tend_buf2D_im(i,j,varID,tintbuf_ind)   
-        end do
-        end do
-      else
-        coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-
-        !$omp parallel do
-        !$acc parallel loop collapse(2) present( q, varTmp_2d, tend_buf2D_ex )
-        do j=js, je
-        do i=is, ie
-          q(i,j) =  varTmp_2d(i,j,varID)                       &
-                  + coef_b_ex_dt * tend_buf2D_ex(i,j,varID,tintbuf_ind)
-        end do
-        end do
-      end if    
-      call PROF_rapend( 'rk_advance_general2D', 3)
-
-      return
-    end if 
-
-    !$omp parallel private( s, coef_a_ex_dt, coef_a_im_dt, coef_b_ex_dt, coef_b_im_dt ) &
-    !$omp private( i,j )
-    !$acc parallel present( q, var0_2D, varTmp_2D, tend_buf2D_ex, tend_buf2D_im )
-
-    if ( this%imex_flag ) then
-      coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-      coef_b_im_dt = this%coef_b_im(nowstage) * this%dt
-
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        q(i,j) = var0_2d(i,j,varID)
-        varTmp_2d(i,j,varID) =  varTmp_2d(i,j,varID)   &
-              + coef_b_ex_dt * tend_buf2D_ex(i,j,varID,tintbuf_ind)  & 
-              + coef_b_im_dt * tend_buf2D_im(i,j,varID,tintbuf_ind)
-      end do
-      end do
-    else
-      coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        q(i,j) = var0_2d(i,j,varID)
-        varTmp_2d(i,j,varID) =  varTmp_2d(i,j,varID) &
-              + coef_b_ex_dt * tend_buf2D_ex(i,j,varID,tintbuf_ind)
-      end do
-      end do
-    end if 
-
-    if ( this%tend_buf_size == 1 .and. (.not. this%imex_flag) ) then
-      coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,nowstage)
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        q(i,j) = var0_2d(i,j,varID)             &
-            +  coef_a_ex_dt * tend_buf2D_ex(i,j,varID,1)
-      end do
-      end do
-    else if ( .not. this%imex_flag ) then      
-      do s=1, nowstage
-        coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,s)
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        q(i,j) = q(i,j)                            &
-            +  coef_a_ex_dt * tend_buf2D_ex(i,j,varID,s)
-      end do
-      end do
-      end do
-    else ! IMEX   
-      do s=1, nowstage
-        coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,s)
-        coef_a_im_dt = this%dt * this%coef_a_im(nowstage+1,s)            
-      !$omp do
-      !$acc loop collapse(2)
-        do j=js, je
-        do i=is, ie
-          q(i,j) = q(i,j)                                                 &
-            + coef_a_ex_dt * tend_buf2D_ex(i,j,varID,s) &
-            + coef_a_im_dt * tend_buf2D_im(i,j,varID,s)  
-        end do
-        end do
-      end do
-    end if
-    !$acc end parallel
-    !$omp end parallel
-    call PROF_rapend( 'rk_advance_general2D', 3)
-
-    return
-  end subroutine rk_advance_general2D
-
-!> Advance tracer variable data at the current stage with explicit RK part (general case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store tracer variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param DDENS  Array to store density perturbation data at the time level n+1
-!! @param DDENS0  Array to store density perturbation  data at the time level n
-!! @param DENS_hyd Array to hydrostatic part of density  
-!OCL SERIAL
-  subroutine rk_advance_trcvar_general2D( this, nowstage, q, varID, is, ie ,js, je , IA,JA, var_num, &
-    DDENS, DDENS0, DENS_hyd,                         &
-    var0_2D, varTmp_2d, tend_buf2D_ex )
-    implicit none
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA,JA
-    real(RP), intent(inout) :: q(IA,JA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je 
-    integer, intent(in) :: var_num
-    real(RP), intent(in) :: DDENS (IA,JA)
-    real(RP), intent(in) :: DDENS0(IA,JA)
-    real(RP), intent(in) :: DENS_hyd(IA,JA)
-    real(RP), intent(inout) :: var0_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: varTmp_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: tend_buf2D_ex(IA,JA,var_num,this%tend_buf_size)
-
-    integer :: i,j
-    integer :: s
-    integer :: tintbuf_ind
-
-    real(RP) :: dens_
-
-    real(RP) :: coef_a_ex
-    real(RP) :: coef_a_ex_dt
-    real(RP) :: coef_b_ex_dt
-    real(RP) :: c_ss
-    !----------------------------------------    
-
-    call PROF_rapstart( 'rk_advance_trcvar_general2D', 3)
-
-    tintbuf_ind = this%tend_buf_indmap(nowstage)
-
-    if ( this%nstage == 1 ) then
-      !$omp parallel do
-      !$acc parallel loop collapse(2) present( q, varTmp_2d, DDENS0, DENS_hyd )
-      do j=js, je
-      do i=is, ie
-        varTmp_2d(i,j,varID) = q(i,j) * ( DENS_hyd(i,j) + DDENS0(i,j) )
-      end do
-      end do
-    end if
-
-    if ( nowstage ==  this%nstage ) then
-      coef_b_ex_dt = this%dt * this%coef_b_ex(nowstage)
-      !$omp parallel do
-      !$acc parallel loop collapse(2) present( q, varTmp_2d, DDENS, DENS_hyd )
-      do j=js, je
-      do i=is, ie
-        q(i,j) =  ( varTmp_2d(i,j,varID)                    &
-            + coef_b_ex_dt * tend_buf2D_ex(i,j,varID,tintbuf_ind)  ) &
-            / ( DENS_hyd(i,j) + DDENS(i,j) )
-      end do
-      end do
-      call PROF_rapend( 'rk_advance_trcvar_general2D', 3)
-
-      return
-    end if 
-
-    c_ss = this%coef_c_ex(nowstage+1) 
-
-    !$omp parallel private( s, dens_, coef_a_ex, coef_a_ex_dt, coef_b_ex_dt ) &
-    !$omp private( i,j )
-    !$acc parallel present( q, var0_2D, varTmp_2D, tend_buf2D_ex, DDENS, DDENS0, DENS_hyd )
-
-    if ( nowstage == 1 .and. (.not. this%imex_flag) ) then
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        var0_2D(i,j,varID) = q(i,j) * ( DENS_hyd(i,j) + DDENS0(i,j) )
-        varTmp_2D(i,j,varID) = var0_2D(i,j,varID)
-      end do
-      end do
-    end if 
-
-    coef_b_ex_dt = this%dt * this%coef_b_ex(nowstage)
-    !$omp do
-      !$acc loop collapse(2)
-    do j=js, je
-    do i=is, ie
-      q(i,j) = this%var0_2d(i,j,varID)
-      varTmp_2d(i,j,varID) =  varTmp_2d(i,j,varID)                                             &
-            + coef_b_ex_dt * tend_buf2D_ex(i,j,varID,tintbuf_ind)
-    end do
-    end do
-
-    if ( this%tend_buf_size == 1 .and. (.not. this%imex_flag) ) then
-      coef_a_ex = this%coef_a_ex(nowstage+1,nowstage)
-      coef_b_ex_dt = this%dt * this%coef_a_ex(nowstage+1,nowstage)
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        dens_ = ( DENS_hyd(i,j) + DDENS0(i,j) ) &
-            + coef_a_ex * ( DDENS(i,j) - DDENS0(i,j) )
-        q(i,j) = ( var0_2d(i,j,varID)            &
-            + coef_b_ex_dt * tend_buf2D_ex(i,j,varID,1) ) &
-            / dens_
-      end do
-      end do
-    else if ( .not. this%imex_flag ) then    
-      do s=1, nowstage
-        coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,s)
-        !$omp do
-        !$acc loop collapse(2)
-        do j=js, je
-        do i=is, ie
-          q(i,j) = q(i,j)                           &
-            + coef_a_ex_dt * tend_buf2D_ex(i,j,varID,s)
-        end do
-        end do
-      end do
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        dens_ = DENS_hyd(i,j) + DDENS0(i,j) + c_ss * ( DDENS(i,j) - DDENS0(i,j) )
-        q(i,j) = q(i,j) / dens_
-      end do
-      end do
-    end if
-    !$acc end parallel
-    !$omp end parallel
-    call PROF_rapend( 'rk_advance_trcvar_generall2D', 3)
-
-    return
-  end subroutine rk_advance_trcvar_general2D
-
-!> Store variable data after the implicit part of current stage in IMEX RK scheme (general case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data after the implicit part of current stage
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_storeimpl_general2D( this, nowstage, q, varID, is, ie ,js, je , IA,JA, var_num, &
-    var0_2D, varTmp_2d, tend_buf2D_im )
-    implicit none
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA,JA
-    real(RP), intent(inout) :: q(IA,JA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: varTmp_2d(IA,JA,var_num)
-    real(RP), intent(inout) :: tend_buf2D_im(IA,JA,var_num,this%tend_buf_size)
-
-    integer :: i,j
-    integer :: tintbuf_ind
-    real(RP) :: coef_a_im_dt
-    !----------------------------------------    
-
-    if (.not. this%imex_flag ) return
-    
-    tintbuf_ind = this%tend_buf_indmap(nowstage)   
-    coef_a_im_dt = this%dt * this%coef_a_im(nowstage,nowstage)
-
-    !$omp parallel
-    !$acc parallel present( q, var0_2D, varTmp_2D, tend_buf2D_im )
-
-    if ( nowstage == 1 ) then
-      !$omp do
-      !$acc loop collapse(2)
-      do j=js, je
-      do i=is, ie
-        var0_2D(i,j,varID) = q(i,j)
-        varTmp_2D(i,j,varID) = q(i,j)
-      end do
-      end do
-    end if
-            
-    !$omp do
-    !$acc loop collapse(2)
-    do j=js, je
-    do i=is, ie
-      q(i,j) = q(i,j)                                                                              &
-            + coef_a_im_dt * tend_buf2D_im(i,j,varID,tintbuf_ind)  
-    end do
-    end do
-    !$acc end parallel
-    !$omp end parallel
-
-    return
-  end subroutine rk_storeimpl_general2D
- 
-
-!> Advance variable data at the current stage with explicit RK part (general case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_advance_general3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA, var_num, &
-    var0_3D, varTmp_3d, tend_buf3D_ex, tend_buf3D_im )
-    implicit none
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA,JA,KA
-    real(RP), intent(inout) :: q(IA,JA,KA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je ,ks, ke 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: varTmp_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: tend_buf3D_ex(IA,JA,KA,var_num,this%tend_buf_size)
-    real(RP), intent(inout), optional :: tend_buf3D_im(IA,JA,KA,var_num,this%tend_buf_size)
-
-    integer :: i,j,k
-    integer :: s
-    integer :: tintbuf_ind
-
-    real(RP) :: coef_a_ex_dt
-    real(RP) :: coef_a_im_dt
-    real(RP) :: coef_b_ex_dt
-    real(RP) :: coef_b_im_dt
-    !----------------------------------------    
-
-    call PROF_rapstart( 'rk_advance_general3D', 3)
-
-    tintbuf_ind = this%tend_buf_indmap(nowstage)
-
-    if ( nowstage == 1 .and. (.not. this%imex_flag) ) then
-      !$omp parallel do collapse(2)
-      !$acc parallel loop collapse(3) present( q, var0_3d, varTmp_3d )
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        var0_3d(i,j,k,varID) = q(i,j,k)
-        varTmp_3d(i,j,k,varID) = q(i,j,k)
-      end do
-      end do
-      end do
-    end if
-
-    if ( nowstage ==  this%nstage ) then
-      if ( this%imex_flag ) then
-        coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-        coef_b_im_dt = this%coef_b_im(nowstage) * this%dt
-        !$omp parallel do collapse(2)
-        !$acc parallel loop collapse(3) present( q, varTmp_3d, tend_buf3D_ex, tend_buf3D_im )
-        do k=ks, ke
-        do j=js, je
-        do i=is, ie
-          q(i,j,k) =  varTmp_3d(i,j,k,varID) &
-              + coef_b_ex_dt * tend_buf3D_ex(i,j,k,varID,tintbuf_ind) & 
-              + coef_b_im_dt * tend_buf3D_im(i,j,k,varID,tintbuf_ind)   
-        end do
-        end do
-        end do
-      else
-        coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-
-        !$omp parallel do collapse(2)
-        !$acc parallel loop collapse(3) present( q, varTmp_3d, tend_buf3D_ex )
-        do k=ks, ke
-        do j=js, je
-        do i=is, ie
-          q(i,j,k) =  varTmp_3d(i,j,k,varID)                       &
-                  + coef_b_ex_dt * tend_buf3D_ex(i,j,k,varID,tintbuf_ind)
-        end do
-        end do
-        end do
-      end if    
-      call PROF_rapend( 'rk_advance_general3D', 3)
-
-      return
-    end if 
-
-    !$omp parallel private( s, coef_a_ex_dt, coef_a_im_dt, coef_b_ex_dt, coef_b_im_dt ) &
-    !$omp private( i,j,k )
-    !$acc parallel present( q, var0_3D, varTmp_3D, tend_buf3D_ex, tend_buf3D_im )
-
-    if ( this%imex_flag ) then
-      coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-      coef_b_im_dt = this%coef_b_im(nowstage) * this%dt
-
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q(i,j,k) = var0_3d(i,j,k,varID)
-        varTmp_3d(i,j,k,varID) =  varTmp_3d(i,j,k,varID)   &
-              + coef_b_ex_dt * tend_buf3D_ex(i,j,k,varID,tintbuf_ind)  & 
-              + coef_b_im_dt * tend_buf3D_im(i,j,k,varID,tintbuf_ind)
-      end do
-      end do
-      end do
-    else
-      coef_b_ex_dt = this%coef_b_ex(nowstage) * this%dt
-
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q(i,j,k) = var0_3d(i,j,k,varID)
-        varTmp_3d(i,j,k,varID) =  varTmp_3d(i,j,k,varID) &
-              + coef_b_ex_dt * tend_buf3D_ex(i,j,k,varID,tintbuf_ind)
-      end do
-      end do
-      end do
-    end if 
-
-    if ( this%tend_buf_size == 1 .and. (.not. this%imex_flag) ) then
-      coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,nowstage)
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q(i,j,k) = var0_3d(i,j,k,varID)             &
-            +  coef_a_ex_dt * tend_buf3D_ex(i,j,k,varID,1)
-      end do
-      end do
-      end do
-    else if ( .not. this%imex_flag ) then      
-      do s=1, nowstage
-        coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,s)
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q(i,j,k) = q(i,j,k)                            &
-            +  coef_a_ex_dt * tend_buf3D_ex(i,j,k,varID,s)
-      end do
-      end do
-      end do
-      end do
-    else ! IMEX   
-      do s=1, nowstage
-        coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,s)
-        coef_a_im_dt = this%dt * this%coef_a_im(nowstage+1,s)            
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-        do k=ks, ke
-        do j=js, je
-        do i=is, ie
-          q(i,j,k) = q(i,j,k)                                                 &
-            + coef_a_ex_dt * tend_buf3D_ex(i,j,k,varID,s) &
-            + coef_a_im_dt * tend_buf3D_im(i,j,k,varID,s)  
-        end do
-        end do
-        end do
-      end do
-    end if
-    !$acc end parallel
-    !$omp end parallel
-    call PROF_rapend( 'rk_advance_general3D', 3)
-
-    return
-  end subroutine rk_advance_general3D
-
-!> Advance tracer variable data at the current stage with explicit RK part (general case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store tracer variable data
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
-!! @param DDENS  Array to store density perturbation data at the time level n+1
-!! @param DDENS0  Array to store density perturbation  data at the time level n
-!! @param DENS_hyd Array to hydrostatic part of density  
-!OCL SERIAL
-  subroutine rk_advance_trcvar_general3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA, var_num, &
-    DDENS, DDENS0, DENS_hyd,                         &
-    var0_3D, varTmp_3d, tend_buf3D_ex )
-    implicit none
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA,JA,KA
-    real(RP), intent(inout) :: q(IA,JA,KA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je ,ks, ke 
-    integer, intent(in) :: var_num
-    real(RP), intent(in) :: DDENS (IA,JA,KA)
-    real(RP), intent(in) :: DDENS0(IA,JA,KA)
-    real(RP), intent(in) :: DENS_hyd(IA,JA,KA)
-    real(RP), intent(inout) :: var0_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: varTmp_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: tend_buf3D_ex(IA,JA,KA,var_num,this%tend_buf_size)
-
-    integer :: i,j,k
-    integer :: s
-    integer :: tintbuf_ind
-
-    real(RP) :: dens_
-
-    real(RP) :: coef_a_ex
-    real(RP) :: coef_a_ex_dt
-    real(RP) :: coef_b_ex_dt
-    real(RP) :: c_ss
-    !----------------------------------------    
-
-    call PROF_rapstart( 'rk_advance_trcvar_general3D', 3)
-
-    tintbuf_ind = this%tend_buf_indmap(nowstage)
-
-    if ( this%nstage == 1 ) then
-      !$omp parallel do collapse(2)
-      !$acc parallel loop collapse(3) present( q, varTmp_3d, DDENS0, DENS_hyd )
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        varTmp_3d(i,j,k,varID) = q(i,j,k) * ( DENS_hyd(i,j,k) + DDENS0(i,j,k) )
-      end do
-      end do
-      end do
-    end if
-
-    if ( nowstage ==  this%nstage ) then
-      coef_b_ex_dt = this%dt * this%coef_b_ex(nowstage)
-      !$omp parallel do collapse(2)
-      !$acc parallel loop collapse(3) present( q, varTmp_3d, DDENS, DENS_hyd )
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        q(i,j,k) =  ( varTmp_3d(i,j,k,varID)                    &
-            + coef_b_ex_dt * tend_buf3D_ex(i,j,k,varID,tintbuf_ind)  ) &
-            / ( DENS_hyd(i,j,k) + DDENS(i,j,k) )
-      end do
-      end do
-      end do
-      call PROF_rapend( 'rk_advance_trcvar_general3D', 3)
-
-      return
-    end if 
-
-    c_ss = this%coef_c_ex(nowstage+1) 
-
-    !$omp parallel private( s, dens_, coef_a_ex, coef_a_ex_dt, coef_b_ex_dt ) &
-    !$omp private( i,j,k )
-    !$acc parallel present( q, var0_3D, varTmp_3D, tend_buf3D_ex, DDENS, DDENS0, DENS_hyd )
-
-    if ( nowstage == 1 .and. (.not. this%imex_flag) ) then
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        var0_3D(i,j,k,varID) = q(i,j,k) * ( DENS_hyd(i,j,k) + DDENS0(i,j,k) )
-        varTmp_3D(i,j,k,varID) = var0_3D(i,j,k,varID)
-      end do
-      end do
-      end do
-    end if 
-
-    coef_b_ex_dt = this%dt * this%coef_b_ex(nowstage)
-    !$omp do collapse(2)
-      !$acc loop collapse(3)
-    do k=ks, ke
-    do j=js, je
-    do i=is, ie
-      q(i,j,k) = this%var0_3d(i,j,k,varID)
-      varTmp_3d(i,j,k,varID) =  varTmp_3d(i,j,k,varID)                                             &
-            + coef_b_ex_dt * tend_buf3D_ex(i,j,k,varID,tintbuf_ind)
-    end do
-    end do
-    end do
-
-    if ( this%tend_buf_size == 1 .and. (.not. this%imex_flag) ) then
-      coef_a_ex = this%coef_a_ex(nowstage+1,nowstage)
-      coef_b_ex_dt = this%dt * this%coef_a_ex(nowstage+1,nowstage)
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        dens_ = ( DENS_hyd(i,j,k) + DDENS0(i,j,k) ) &
-            + coef_a_ex * ( DDENS(i,j,k) - DDENS0(i,j,k) )
-        q(i,j,k) = ( var0_3d(i,j,k,varID)            &
-            + coef_b_ex_dt * tend_buf3D_ex(i,j,k,varID,1) ) &
-            / dens_
-      end do
-      end do
-      end do
-    else if ( .not. this%imex_flag ) then    
-      do s=1, nowstage
-        coef_a_ex_dt = this%dt * this%coef_a_ex(nowstage+1,s)
-        !$omp do collapse(2)
-        !$acc loop collapse(3)
-        do k=ks, ke
-        do j=js, je
-        do i=is, ie
-          q(i,j,k) = q(i,j,k)                           &
-            + coef_a_ex_dt * tend_buf3D_ex(i,j,k,varID,s)
-        end do
-        end do
-        end do
-      end do
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        dens_ = DENS_hyd(i,j,k) + DDENS0(i,j,k) + c_ss * ( DDENS(i,j,k) - DDENS0(i,j,k) )
-        q(i,j,k) = q(i,j,k) / dens_
-      end do
-      end do
-      end do
-    end if
-    !$acc end parallel
-    !$omp end parallel
-    call PROF_rapend( 'rk_advance_trcvar_generall3D', 3)
-
-    return
-  end subroutine rk_advance_trcvar_general3D
-
-!> Store variable data after the implicit part of current stage in IMEX RK scheme (general case)
-!!
-!! @param nowstage Current stage
-!! @param q Array to store variable data after the implicit part of current stage
-!! @param varID Index of the targeting variable
-!! @param is Index at which begins the loop for the corresponding direction
-!! @param ie Index at which finishes the loop for the corresponding direction
-!! @param js Index at which begins the loop for the corresponding direction
-!! @param je Index at which finishes the loop for the corresponding direction
-!! @param ks Index at which begins the loop for the corresponding direction
-!! @param ke Index at which finishes the loop for the corresponding direction
-!OCL SERIAL
-  subroutine rk_storeimpl_general3D( this, nowstage, q, varID, is, ie ,js, je ,ks, ke , IA,JA,KA, var_num, &
-    var0_3D, varTmp_3d, tend_buf3D_im )
-    implicit none
-    class(timeint_rk), intent(inout) :: this
-    integer, intent(in) :: nowstage
-    integer, intent(in) :: IA,JA,KA
-    real(RP), intent(inout) :: q(IA,JA,KA)
-    integer, intent(in) :: varID
-    integer, intent(in) :: is, ie ,js, je ,ks, ke 
-    integer, intent(in) :: var_num
-    real(RP), intent(inout) :: var0_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: varTmp_3d(IA,JA,KA,var_num)
-    real(RP), intent(inout) :: tend_buf3D_im(IA,JA,KA,var_num,this%tend_buf_size)
-
-    integer :: i,j,k
-    integer :: tintbuf_ind
-    real(RP) :: coef_a_im_dt
-    !----------------------------------------    
-
-    if (.not. this%imex_flag ) return
-    
-    tintbuf_ind = this%tend_buf_indmap(nowstage)   
-    coef_a_im_dt = this%dt * this%coef_a_im(nowstage,nowstage)
-
-    !$omp parallel
-    !$acc parallel present( q, var0_3D, varTmp_3D, tend_buf3D_im )
-
-    if ( nowstage == 1 ) then
-      !$omp do collapse(2)
-      !$acc loop collapse(3)
-      do k=ks, ke
-      do j=js, je
-      do i=is, ie
-        var0_3D(i,j,k,varID) = q(i,j,k)
-        varTmp_3D(i,j,k,varID) = q(i,j,k)
-      end do
-      end do
-      end do
-    end if
-            
-    !$omp do collapse(2)
-    !$acc loop collapse(3)
-    do k=ks, ke
-    do j=js, je
-    do i=is, ie
-      q(i,j,k) = q(i,j,k)                                                                              &
-            + coef_a_im_dt * tend_buf3D_im(i,j,k,varID,tintbuf_ind)  
-    end do
-    end do
-    end do
-    !$acc end parallel
-    !$omp end parallel
-
-    return
-  end subroutine rk_storeimpl_general3D
- 
 end module scale_timeint_rk

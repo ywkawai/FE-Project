@@ -748,7 +748,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode2_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(4,6,6)
@@ -770,6 +771,10 @@ contains
     real(RP) :: bb(4,4,6)
     real(RP) :: tmpb(4,4)
     real(RP) :: tmp
+    real(RP) :: uu(4,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 6, KB
@@ -848,7 +853,42 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 6
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 6 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 6
+          do v=1, 4
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 6
         do i=k1+1, 6
           do v=1, 4
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -1350,7 +1390,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode3_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(9,9,9)
@@ -1372,6 +1413,10 @@ contains
     real(RP) :: bb(9,4,9)
     real(RP) :: tmpb(9,4)
     real(RP) :: tmp
+    real(RP) :: uu(9,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 9, KB
@@ -1450,7 +1495,42 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 9
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 9 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 9
+          do v=1, 9
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 9
         do i=k1+1, 9
           do v=1, 9
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -1952,7 +2032,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=4 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode4_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(16,12,12)
@@ -1974,6 +2055,10 @@ contains
     real(RP) :: bb(16,4,12)
     real(RP) :: tmpb(16,4)
     real(RP) :: tmp
+    real(RP) :: uu(16,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 12, KB
@@ -2052,7 +2137,47 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 12
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 12 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 12
+          do v=1, 16
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            l3 = A(v,i,k0+3)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1) &
+                            - l3 * uu(v,3,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2) &
+                            - l3 * uu(v,3,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3) &
+                            - l3 * uu(v,3,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4) &
+                            - l3 * uu(v,3,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 12
         do i=k1+1, 12
           do v=1, 16
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -2555,7 +2680,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode5_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(5,15,15)
@@ -2577,6 +2703,10 @@ contains
     real(RP) :: bb(5,4,15)
     real(RP) :: tmpb(5,4)
     real(RP) :: tmp
+    real(RP) :: uu(5,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 15, KB
@@ -2655,7 +2785,42 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 15
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 15 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 15
+          do v=1, 5
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 15
         do i=k1+1, 15
           do v=1, 5
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -3157,7 +3322,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode6_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(6,18,18)
@@ -3179,6 +3345,10 @@ contains
     real(RP) :: bb(6,4,18)
     real(RP) :: tmpb(6,4)
     real(RP) :: tmp
+    real(RP) :: uu(6,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 18, KB
@@ -3257,7 +3427,42 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 18
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 18 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 18
+          do v=1, 6
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 18
         do i=k1+1, 18
           do v=1, 6
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -3759,7 +3964,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode7_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(7,21,21)
@@ -3781,6 +3987,10 @@ contains
     real(RP) :: bb(7,4,21)
     real(RP) :: tmpb(7,4)
     real(RP) :: tmp
+    real(RP) :: uu(7,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 21, KB
@@ -3859,7 +4069,42 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 21
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 21 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 21
+          do v=1, 7
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 21
         do i=k1+1, 21
           do v=1, 7
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -4361,7 +4606,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=4 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode8_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(8,24,24)
@@ -4383,6 +4629,10 @@ contains
     real(RP) :: bb(8,4,24)
     real(RP) :: tmpb(8,4)
     real(RP) :: tmp
+    real(RP) :: uu(8,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 24, KB
@@ -4461,7 +4711,47 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 24
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 24 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 24
+          do v=1, 8
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            l3 = A(v,i,k0+3)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1) &
+                            - l3 * uu(v,3,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2) &
+                            - l3 * uu(v,3,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3) &
+                            - l3 * uu(v,3,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4) &
+                            - l3 * uu(v,3,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 24
         do i=k1+1, 24
           do v=1, 8
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -4964,7 +5254,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode9_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(9,27,27)
@@ -4986,6 +5277,10 @@ contains
     real(RP) :: bb(9,4,27)
     real(RP) :: tmpb(9,4)
     real(RP) :: tmp
+    real(RP) :: uu(9,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 27, KB
@@ -5064,7 +5359,42 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 27
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 27 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 27
+          do v=1, 9
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 27
         do i=k1+1, 27
           do v=1, 9
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -5566,7 +5896,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode10_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(10,30,30)
@@ -5588,6 +5919,10 @@ contains
     real(RP) :: bb(10,4,30)
     real(RP) :: tmpb(10,4)
     real(RP) :: tmp
+    real(RP) :: uu(10,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 30, KB
@@ -5666,7 +6001,42 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 30
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 30 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 30
+          do v=1, 10
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 30
         do i=k1+1, 30
           do v=1, 10
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -6168,7 +6538,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode11_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(22,33,33)
@@ -6190,6 +6561,10 @@ contains
     real(RP) :: bb(22,4,33)
     real(RP) :: tmpb(22,4)
     real(RP) :: tmp
+    real(RP) :: uu(22,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 33, KB
@@ -6268,7 +6643,42 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 33
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 33 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 33
+          do v=1, 22
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 33
         do i=k1+1, 33
           do v=1, 22
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -6770,7 +7180,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=4 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode12_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(24,36,36)
@@ -6792,6 +7203,10 @@ contains
     real(RP) :: bb(24,4,36)
     real(RP) :: tmpb(24,4)
     real(RP) :: tmp
+    real(RP) :: uu(24,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 36, KB
@@ -6870,7 +7285,47 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 36
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 36 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 36
+          do v=1, 24
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            l3 = A(v,i,k0+3)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1) &
+                            - l3 * uu(v,3,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2) &
+                            - l3 * uu(v,3,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3) &
+                            - l3 * uu(v,3,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4) &
+                            - l3 * uu(v,3,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 36
         do i=k1+1, 36
           do v=1, 24
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -7373,7 +7828,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode13_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(26,39,39)
@@ -7395,6 +7851,10 @@ contains
     real(RP) :: bb(26,4,39)
     real(RP) :: tmpb(26,4)
     real(RP) :: tmp
+    real(RP) :: uu(26,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 39, KB
@@ -7473,7 +7933,42 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 39
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 39 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 39
+          do v=1, 26
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 39
         do i=k1+1, 39
           do v=1, 26
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -7975,7 +8470,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode14_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(28,42,42)
@@ -7997,6 +8493,10 @@ contains
     real(RP) :: bb(28,4,42)
     real(RP) :: tmpb(28,4)
     real(RP) :: tmp
+    real(RP) :: uu(28,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 42, KB
@@ -8075,7 +8575,42 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 42
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 42 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 42
+          do v=1, 28
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 42
         do i=k1+1, 42
           do v=1, 28
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -8577,7 +9112,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode15_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(15,45,45)
@@ -8599,6 +9135,10 @@ contains
     real(RP) :: bb(15,4,45)
     real(RP) :: tmpb(15,4)
     real(RP) :: tmp
+    real(RP) :: uu(15,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 45, KB
@@ -8677,7 +9217,42 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 45
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 45 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 45
+          do v=1, 15
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 45
         do i=k1+1, 45
           do v=1, 15
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
@@ -9179,7 +9754,8 @@ contains
   !!  - k-blocking of the factorization: the rank-1 updates of KB=4 elimination
   !!    steps are applied to the trailing submatrix together. Every element still
   !!    receives the updates in ascending k (the same arithmetic as the unblocked
-  !!    algorithm; NOEVAL keeps the order).
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
   subroutine lu_block_Nnode16_var3( A, b, G, ipiv, is_top )
     implicit none
     real(RP), intent(inout) :: A(16,48,48)
@@ -9201,6 +9777,10 @@ contains
     real(RP) :: bb(16,4,48)
     real(RP) :: tmpb(16,4)
     real(RP) :: tmp
+    real(RP) :: uu(16,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
     do k0=1, 48, KB
@@ -9279,7 +9859,47 @@ contains
       !     explicitly: with array syntax and/or an inner loop over the KB updates, some
       !     compilers vectorize the short loop over the updates instead of the lanes
       !     (several times slower; e.g. FJ frtpx, Intel ifx).
-      do j=k1+1, 48
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 48 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 48
+          do v=1, 16
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            l3 = A(v,i,k0+3)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1) &
+                            - l3 * uu(v,3,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2) &
+                            - l3 * uu(v,3,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3) &
+                            - l3 * uu(v,3,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4) &
+                            - l3 * uu(v,3,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 48
         do i=k1+1, 48
           do v=1, 16
             A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
