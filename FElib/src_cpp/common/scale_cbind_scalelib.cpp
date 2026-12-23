@@ -24,6 +24,7 @@ void felib_cbind_time_manager_checkstate();
 void felib_cbind_time_manager_advance();
 void felib_cbind_time_manager_report_timeintervals();
 void felib_cbind_time_get_state(FElib::common::TimeState* st);
+void felib_cbind_time_gettimelabel(char* label, int len);
 }
 
 namespace FElib {
@@ -88,6 +89,13 @@ TimeState TimeManagerState()
     TimeState st;
     felib_cbind_time_get_state(&st);
     return st;
+}
+
+std::string TimeLabel()
+{
+    char label[32];
+    felib_cbind_time_gettimelabel(label, static_cast<int>(sizeof(label)));
+    return label;
 }
 
 }  // namespace common

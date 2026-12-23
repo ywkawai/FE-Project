@@ -76,7 +76,8 @@ OBJS_NAME_FILE = \
 	scale_file_common_meshfield.o \
 	scale_file_base_meshfield.o \
 	scale_file_history_meshfield.o \
-	scale_file_monitor_meshfield.o
+	scale_file_monitor_meshfield.o \
+	scale_file_restart_meshfield.o
 
 OBJS_NAME = \
 	$(OBJS_NAME_COMMON) \

@@ -121,6 +121,7 @@ struct TimeState {
     double nowsubsec = 0.0;    //!< sub-second part of the current date
     double startsec = 0.0;     //!< start time [s]
     double durationsec = 0.0;  //!< duration [s]
+    double nowdaysec = 0.0;    //!< current day and second combined [s] (TIME_NOWDAYSEC; the time of restart data)
     int nowdate[6] = {};       //!< current date (year, month, day, hour, minute, second)
     int nowstep = 0;           //!< current step, from 1
     int nstep = 0;             //!< number of steps
@@ -142,6 +143,8 @@ void TimeManagerAdvance();
 void TimeManagerReportIntervals();
 //! The current state of the time manager.
 TimeState TimeManagerState();
+//! The label of the current time, YYYYMMDD-hhmmss.sss (TIME_gettimelabel).
+std::string TimeLabel();
 
 //------------------------------------------------------------------------------
 // Abort
