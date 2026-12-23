@@ -4,18 +4,18 @@
 #
 # It needs the C++ library (libScaleFECoreCpp), FElib (Fortran, libScaleFECore)
 # and the SCALE library:
-#   make -C ../../FElib/src && make -C ../../FElib/src_cpp build install
+#   make -C ../../src && make -C ../../src_cpp build install
 #
 #   make             build test_advect1d
 #   make run         run it with test.conf (history.pe000000.nc, LOG.pe000000)
 #   make compare     compare history.pe000000.nc and LOG_NUMERROR.peall (the
 #                    numerical errors, with Do_NumErrorAnalysis) with those of
-#                    the Fortran version (FORTRAN_DIR, default ../../sample/advect1d,
+#                    the Fortran version (FORTRAN_DIR, default ../../../sample/advect1d,
 #                    which must have been run with the same test.conf)
 #
 ################################################################################
 
-TOPDIR           = $(abspath ../..)
+TOPDIR           = $(abspath ../../..)
 SCALEFELIBDIR    := $(TOPDIR)/FElib
 SYSDEP_DIR       := $(TOPDIR)/sysdep
 BUILD_DIR        = ./.libs
@@ -25,7 +25,7 @@ SRCS    = test_advect1d.cpp advect1d_kernel.cpp
 
 RUNCONF = test.conf
 TPROC   = 1
-FORTRAN_DIR = ../../sample/advect1d
+FORTRAN_DIR = $(TOPDIR)/sample/advect1d
 
 include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
 include $(TOPDIR)/Mkinclude
@@ -34,7 +34,7 @@ LIBCPP = $(LIBDIR)/libScaleFECoreCpp$(POSTFIX).a
 LIBFE  = $(LIBDIR)/libScaleFECore$(POSTFIX).a
 
 LINK_LIBS = $(LIBCPP) $(LIBFE) $(CONTRIB_LIBS) $(SCALE_NETCDF_LIBS) $(SCALE_MATHLIB_LIBS) $(CXX_RUNTIME_LIBS)
-CXXINC    = -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -I$(TOPDIR)/sample_cpp
+CXXINC    = -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -I$(SCALEFELIBDIR)/sample_cpp
 
 OBJS = $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(SRCS))
 

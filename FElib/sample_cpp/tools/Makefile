@@ -6,7 +6,7 @@
 #
 ################################################################################
 
-TOPDIR     = $(abspath ../..)
+TOPDIR     = $(abspath ../../..)
 SYSDEP_DIR := $(TOPDIR)/sysdep
 
 include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
