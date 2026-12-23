@@ -46,8 +46,12 @@ CFLAGS_DEBUG = -O0 -m64 -g
 
 CXX  = mpicxx
 
-CXXFLAGS_FAST  = -O3 -m64 -std=c++17
-CXXFLAGS_DEBUG = -O0 -m64 -std=c++17 -g -Wall -Wextra
+# Without the deprecated MPI C++ bindings, which Open MPI 4 (e.g. Ubuntu) enables by
+# default: they need libmpi_cxx, which is not linked when Fortran links the program
+CXXFLAGS_MPI   = -DOMPI_SKIP_MPICXX -DMPICH_SKIP_MPICXX
+
+CXXFLAGS_FAST  = -O3 -m64 -std=c++17 $(CXXFLAGS_MPI)
+CXXFLAGS_DEBUG = -O0 -m64 -std=c++17 -g -Wall -Wextra $(CXXFLAGS_MPI)
 
 # For the C++ files that use the vector math functions (FElib/src_cpp/utility/simd_math.hpp):
 # no errno from them, as in gfortran, so that GCC can vectorize the loops that call them
