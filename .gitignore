@@ -77,3 +77,4 @@ FElib/test_cpp/compare/*/compare_*
 !FElib/test_cpp/compare/*/compare_*.F90
 FElib/test_cpp/compare/*/LOG*
 FElib/test_cpp/compare/*/history_*.nc
+FElib/test_cpp/compare/*/monitor_*.peall
