@@ -8,6 +8,7 @@
 
 #include "scale_const.hpp"
 #include "scale_timeint_rk_butcher_tab.hpp"
+#include "utility/omp_pragma.hpp"
 #include "utility/parallel_for.hpp"
 
 namespace FElib {
@@ -81,37 +82,25 @@ void LaunchBoxVars(const BoxRange<Rank>& box, int nvar, Queue q, F f)
         n[d] = box.hi[d] - box.lo[d];
         l[d] = box.lo[d];
     }
-#ifdef _OPENMP
-#pragma omp parallel
-#endif
+    FELIB_OMP(omp parallel)
     {
         const F fl = f;  // per-thread copy (see utility/parallel_for.hpp)
         for (int m = 0; m < nvar; ++m) {
             // nowait: the variables are independent
             if constexpr (Rank == 1) {
-#ifdef _OPENMP
-#pragma omp for simd nowait
-#endif
+                FELIB_OMP(omp for simd nowait)
                 for (std::size_t i = 0; i < n[0]; ++i) fl(m, i + l[0]);
             } else if constexpr (Rank == 2) {
-#ifdef _OPENMP
-#pragma omp for nowait
-#endif
+                FELIB_OMP(omp for nowait)
                 for (std::size_t j = 0; j < n[1]; ++j) {
-#ifdef _OPENMP
-#pragma omp simd
-#endif
+                    FELIB_OMP(omp simd)
                     for (std::size_t i = 0; i < n[0]; ++i) fl(m, i + l[0], j + l[1]);
                 }
             } else {
-#ifdef _OPENMP
-#pragma omp for collapse(2) nowait
-#endif
+                FELIB_OMP(omp for collapse(2) nowait)
                 for (std::size_t k = 0; k < n[2]; ++k) {
                     for (std::size_t j = 0; j < n[1]; ++j) {
-#ifdef _OPENMP
-#pragma omp simd
-#endif
+                        FELIB_OMP(omp simd)
                         for (std::size_t i = 0; i < n[0]; ++i) fl(m, i + l[0], j + l[1], k + l[2]);
                     }
                 }

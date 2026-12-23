@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "utility/omp_pragma.hpp"
 #include "utility/parallel_for.hpp"
 
 namespace FElib {
@@ -218,9 +219,7 @@ void MeshFieldCommBase::Put(const std::vector<const MeshFieldBase*>& fields, int
         const int* const vmapB = VMapB2_.empty() ? lcmeshes_[nn]->DeviceData().VMapB.data() : VMapB2_.data();
         const int nf = static_cast<int>(fields.size());
         const int nfc = nfaces_comm_;
-#ifdef _OPENMP
-#pragma omp parallel for collapse(2) schedule(static) if (nfc * nf > 1)
-#endif
+        FELIB_OMP(omp parallel for collapse(2) schedule(static) if (nfc * nf > 1))
         for (int f = 0; f < nfc; ++f) {
             for (int m = 0; m < nf; ++m) {
                 const std::size_t fi = FaceIndex(f, n);
@@ -316,9 +315,7 @@ void MeshFieldCommBase::Get(const std::vector<MeshFieldBase*>& fields, int varid
         const std::size_t halo0 = static_cast<std::size_t>(lc.RefElem().Np()) * static_cast<std::size_t>(lc.Ne());
         const int nf = static_cast<int>(fields.size());
         const int nfc = nfaces_comm_;
-#ifdef _OPENMP
-#pragma omp parallel for collapse(2) schedule(static) if (nfc * nf > 1)
-#endif
+        FELIB_OMP(omp parallel for collapse(2) schedule(static) if (nfc * nf > 1))
         for (int f = 0; f < nfc; ++f) {
             for (int m = 0; m < nf; ++m) {
                 const std::size_t fi = FaceIndex(f, n);

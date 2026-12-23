@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "scale_meshutil_3d.hpp"
+#include "utility/omp_pragma.hpp"
 
 namespace FElib {
 namespace mesh {
@@ -259,9 +260,7 @@ void LocalMesh3D::GetVmapZ3D(HostView<int, 2> VMapM, HostView<int, 2> VMapP) con
     const std::size_t nfp_h = static_cast<std::size_t>(elem.Nfp_h()), nfp_v = this->nfp_v();
     const std::size_t vb = 4 * nfp_h, vt = 4 * nfp_h + nfp_v;
     const int below = -static_cast<int>(ne2D * np), above = static_cast<int>(ne2D * np);
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
+    FELIB_OMP(omp parallel for)
     for (std::size_t ke = 0; ke < ne; ++ke) {
         const std::size_t kz = ke / ne2D;
         const int off = static_cast<int>(ke * np);

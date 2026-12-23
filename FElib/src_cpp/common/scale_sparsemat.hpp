@@ -32,6 +32,7 @@
 
 #include "utility/device.hpp"
 #include "utility/dual_array.hpp"
+#include "utility/omp_pragma.hpp"
 #include "utility/view.hpp"
 
 namespace FElib {
@@ -105,9 +106,7 @@ public:
         const int* __restrict col = colIdx_.data();
         for (size_type i = 0; i < m; ++i) c[i] = 0;
         for (size_type k = 0; k < ColSize(); ++k) {
-#ifdef _OPENMP
-#pragma omp simd
-#endif
+            FELIB_OMP(omp simd)
             for (size_type i = 0; i < m; ++i) c[i] += val[i + k * m] * b[col[i + k * m]];
         }
     }

@@ -3,6 +3,8 @@
 #include <cmath>
 #include <vector>
 
+#include "utility/omp_pragma.hpp"
+
 namespace FElibSample {
 namespace advect3d {
 
@@ -65,9 +67,7 @@ void Advect3DKernel::CalTend(FElib::utility::View<double, 2, FElib::utility::Dev
     // matrices are applied with EllView::MatVec (vectorized over the rows).
     // The results are the same as those of the device kernels.
     const std::size_t ne = m.Ne;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
+    FELIB_OMP(omp parallel for schedule(static))
     for (std::size_t ke = 0; ke < ne; ++ke) {
         static thread_local ElementWork wk;
         wk.Resize(np, nfptot);

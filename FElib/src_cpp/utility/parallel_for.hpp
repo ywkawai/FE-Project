@@ -56,6 +56,7 @@
 #include <type_traits>
 
 #include "utility/device.hpp"
+#include "utility/omp_pragma.hpp"
 
 namespace FElib {
 namespace utility {
@@ -144,14 +145,10 @@ void ParallelFor(std::size_t n0, F f, Queue q = kQueueDefault)
     }
 #else
     (void)q;
-#ifdef _OPENMP
-#pragma omp parallel
-#endif
+    FELIB_OMP(omp parallel)
     {
         const F fl = f;
-#ifdef _OPENMP
-#pragma omp for simd
-#endif
+        FELIB_OMP(omp for simd)
         for (std::size_t i0 = 0; i0 < n0; ++i0) {
             fl(i0);
         }
@@ -183,18 +180,12 @@ void ParallelFor(std::size_t n0, std::size_t n1, F f, Queue q = kQueueDefault)
     (void)q;
     // The innermost loop is left out of the OpenMP work sharing so that each
     // thread runs contiguous, vectorizable runs.
-#ifdef _OPENMP
-#pragma omp parallel
-#endif
+    FELIB_OMP(omp parallel)
     {
         const F fl = f;
-#ifdef _OPENMP
-#pragma omp for
-#endif
+        FELIB_OMP(omp for)
         for (std::size_t i1 = 0; i1 < n1; ++i1) {
-#ifdef _OPENMP
-#pragma omp simd
-#endif
+            FELIB_OMP(omp simd)
             for (std::size_t i0 = 0; i0 < n0; ++i0) {
                 fl(i0, i1);
             }
@@ -229,19 +220,13 @@ void ParallelFor(std::size_t n0, std::size_t n1, std::size_t n2, F f, Queue q = 
     }
 #else
     (void)q;
-#ifdef _OPENMP
-#pragma omp parallel
-#endif
+    FELIB_OMP(omp parallel)
     {
         const F fl = f;
-#ifdef _OPENMP
-#pragma omp for collapse(2)
-#endif
+        FELIB_OMP(omp for collapse(2))
         for (std::size_t i2 = 0; i2 < n2; ++i2) {
             for (std::size_t i1 = 0; i1 < n1; ++i1) {
-#ifdef _OPENMP
-#pragma omp simd
-#endif
+                FELIB_OMP(omp simd)
                 for (std::size_t i0 = 0; i0 < n0; ++i0) {
                     fl(i0, i1, i2);
                 }
