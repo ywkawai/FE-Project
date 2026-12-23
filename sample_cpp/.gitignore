@@ -3,3 +3,4 @@ advect1d/test_advect1d
 tools/nccompare
 LOG*
 history*.nc
+tools/numerrcompare

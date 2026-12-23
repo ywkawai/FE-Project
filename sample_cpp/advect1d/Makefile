@@ -8,9 +8,10 @@
 #
 #   make             build test_advect1d
 #   make run         run it with test.conf (history.pe000000.nc, LOG.pe000000)
-#   make compare     compare history.pe000000.nc with that of the Fortran
-#                    version (FORTRAN_DIR, default ../../sample/advect1d, which
-#                    must have been run with the same test.conf)
+#   make compare     compare history.pe000000.nc and LOG_NUMERROR.peall (the
+#                    numerical errors, with Do_NumErrorAnalysis) with those of
+#                    the Fortran version (FORTRAN_DIR, default ../../sample/advect1d,
+#                    which must have been run with the same test.conf)
 #
 ################################################################################
 
@@ -68,11 +69,16 @@ run: $(BINNAME)
 	$(MPIRUN) $(TPROC) ./$(BINNAME) $(RUNCONF)
 
 NCCOMPARE = ../tools/nccompare
-$(NCCOMPARE):
+NUMERRCOMPARE = ../tools/numerrcompare
+$(NCCOMPARE) $(NUMERRCOMPARE):
 	$(MAKE) -C ../tools
 
-compare: $(NCCOMPARE)
+compare: $(NCCOMPARE) $(NUMERRCOMPARE)
 	$(NCCOMPARE) history.pe000000.nc $(FORTRAN_DIR)/history.pe000000.nc
+	@if [ -f LOG_NUMERROR.peall ]; then \
+	  echo $(NUMERRCOMPARE) LOG_NUMERROR.peall $(FORTRAN_DIR)/LOG_NUMERROR.peall; \
+	  $(NUMERRCOMPARE) LOG_NUMERROR.peall $(FORTRAN_DIR)/LOG_NUMERROR.peall; \
+	fi
 
 clean:
 	rm -rf $(BUILD_DIR)

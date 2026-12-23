@@ -9,14 +9,14 @@
  *
  * The configuration file is the same as that of the Fortran version:
  *   PARAM_TEST        read by this program (common/scale_namelist)
+ *   PARAM_ADVECT1D_NUMERROR   read by this program if Do_NumErrorAnalysis
  *   PARAM_TIME        read by the time manager of FElib (Fortran, C binding)
  *   PARAM_FILE_HISTORY, HISTORY_ITEM   read by the SCALE library
  *
+ * With Do_NumErrorAnalysis, the numerical errors are written to LOG_NUMERROR.peall
+ * (advect1d_numerror.hpp, the C++ version of mod_advect1d_numerror).
+ *
  * Differences from the Fortran version:
- *  - The analysis of the numerical errors (Do_NumErrorAnalysis, mod_advect1d_numerror
- *    and PARAM_ADVECT1D_NUMERROR) is not ported yet: with Do_NumErrorAnalysis,
- *    only the exact solution qexact is computed, at the steps when it is output
- *    (Fortran: at the steps of the error analysis, every LOG_STEP_INTERVAL steps).
  *  - The default of InitGPMatPolyOrder is PolyOrder as read from PARAM_TEST
  *    (Fortran: the default of PolyOrder, 1, since it is set before the namelist is read).
  *
@@ -37,6 +37,7 @@
 #include "felib/meshfield_comm.hpp"
 
 #include "advect1d_kernel.hpp"
+#include "advect1d_numerror.hpp"
 #include "auxiliary/fieldutil.hpp"
 
 namespace {
@@ -95,9 +96,10 @@ std::vector<double> BuildGPMat(const element::LineElement& elem, const element::
 
 class Advect1D {
 public:
-    Advect1D(const ProcContext& proc, const Params& prm)
+    Advect1D(const ProcContext& proc, const Params& prm, const std::string& conf)
         : prm_(prm),
-          shape_(fu::GetProfile1DId(prm.InitShapeName)),
+          exact_{fu::GetProfile1DId(prm.InitShapeName), prm.InitShapeParams, prm.ADV_VEL, kDomXmin, kDomXmax,
+                 Const().PI},
           refElem_(prm.PolyOrder, false),
           Dx_(refElem_.Dx1(), std::nullopt, StorageFormat::ELL),
           Lift_(refElem_.Lift(), std::nullopt, StorageFormat::ELL),
@@ -117,7 +119,8 @@ public:
                 std::array<std::size_t, 2>{Sz(refElem_.Np()), Sz(mesh_.LocalMesh(n).NeA())}));
         }
         if (prm.Do_NumErrorAnalysis) {
-            LogWarn("init", "The analysis of numerical errors is not supported yet: only qexact is computed.");
+            numerror_ = std::make_unique<FElibSample::advect1d::Advect1DNumerror>(conf, proc.comm, mesh_, refElem_,
+                                                                                  exact_, TimeManagerState().nstep);
         }
     }
 
@@ -142,7 +145,7 @@ public:
                 const double vx0 = pos_ev(Sz(EToV(ke, 0)), 0), vx1 = pos_ev(Sz(EToV(ke, 1)), 0);
                 for (std::size_t j = 0; j < npi; ++j) {
                     const double x = vx0 + 0.5 * (xi(j) + 1.0) * (vx1 - vx0);
-                    q_intrp[j + ke * npi] = Profile(x);
+                    q_intrp[j + ke * npi] = exact_(x, 0.0);
                 }
             }
             MatMul(CView2(GPMat.data(), np, npi), CView2(q_intrp.data(), npi, ne),
@@ -167,13 +170,13 @@ public:
         utility::Fence();
     }
 
-    //! Output q and qexact at the current time (if they are to be output at this step):
-    //! the time of the initial state before TimeManagerAdvance, the end of the step after it.
+    //! The analysis of the numerical errors (which sets qexact at its steps) and
+    //! the output of q and qexact (if they are to be output at this step), at the
+    //! time of the initial state before TimeManagerAdvance, the end of the step after it.
     void Output()
     {
         const auto st = TimeManagerState();
-        const double tsec = st.dtsec * (st.nowstep - 1);
-        if (prm_.Do_NumErrorAnalysis && FileHistoryMeshField::Query(hst_qexact_)) SetExact(tsec);
+        if (numerror_) numerror_->Eval(qexact_, q_, st.nowstep, st.dtsec * (st.nowstep - 1));
         hist_.Put(hst_q_, q_);
         hist_.Put(hst_qexact_, qexact_);
         FileHistoryMeshField::Write();
@@ -204,30 +207,8 @@ private:
                                 BoxRange<2>{{0, 0}, {Sz(refElem_.Np()), Sz(mesh_.LocalMesh(n).Ne())}});
     }
 
-    //! The initial profile of q at x.
-    double Profile(double x) const
-    {
-        return fu::GetProfile1DTracer(shape_, x, prm_.InitShapeParams.data(), Const().PI);
-    }
-
-    //! qexact: the initial profile at the upwind positions of the nodes.
-    void SetExact(double tsec)
-    {
-        for (int n = 0; n < mesh_.LocalMeshNum(); ++n) {
-            const auto& lc = mesh_.LocalMesh(n);
-            const auto pos = lc.pos_en();
-            auto qe = qexact_.Local(n).val();
-            for (std::size_t ke = 0; ke < Sz(lc.Ne()); ++ke) {
-                for (std::size_t p = 0; p < Sz(refElem_.Np()); ++p) {
-                    qe(p, ke) = Profile(fu::GetUpwindPos1D(pos(p, ke, 0), prm_.ADV_VEL, tsec, kDomXmin, kDomXmax));
-                }
-            }
-            qexact_.Local(n).UpdateDevice();
-        }
-    }
-
     Params prm_;
-    fu::Profile1D shape_;
+    FElibSample::advect1d::ExactSol exact_;
     element::LineElement refElem_;
     SparseMat Dx_, Lift_;
     mesh::MeshLineDom1D mesh_;
@@ -236,6 +217,7 @@ private:
     FileHistoryMeshField hist_;
     int hst_q_ = -1, hst_qexact_ = -1;
     std::vector<std::unique_ptr<TimeIntRK<2>>> tinteg_;
+    std::unique_ptr<FElibSample::advect1d::Advect1DNumerror> numerror_;
 };
 
 }  // namespace
@@ -255,7 +237,7 @@ int main(int argc, char** argv)
             const Params prm = ReadParams(conf);
             CalendarSetup();
             TimeManagerInit();
-            model = std::make_unique<Advect1D>(proc, prm);
+            model = std::make_unique<Advect1D>(proc, prm, conf);
             TimeManagerReportIntervals();
         }
 
