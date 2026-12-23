@@ -5,8 +5,10 @@
 #include <cerrno>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <sstream>
+#include <type_traits>
 
 namespace FElib {
 namespace common {
@@ -402,6 +404,85 @@ const NamelistGroup& Namelist::Group(const std::string& name) const
         if (Upper(g.Name()) == u) return g;
     }
     return empty_;
+}
+
+bool Namelist::ReadGroup(const std::string& name, const NamelistVars& vars) const
+{
+    if (!HasGroup(name)) return false;
+    const NamelistGroup& g = Group(name);
+    for (const std::string& key : g.Keys()) {
+        const bool known = std::any_of(vars.begin(), vars.end(), [&](const NamelistVar& v) { return Upper(v.key) == key; });
+        if (!known) Fail("&" + g.Name() + ": unknown key '" + key + "'");
+    }
+    for (const NamelistVar& v : vars) {
+        std::visit(
+            [&](auto p) {
+                using P = decltype(p);
+                if constexpr (std::is_pointer_v<P>) {
+                    using T = std::remove_pointer_t<P>;
+                    if constexpr (std::is_same_v<T, int> || std::is_same_v<T, double> || std::is_same_v<T, bool> ||
+                                  std::is_same_v<T, std::string>) {
+                        *p = g.Get(v.key, *p);
+                    } else {
+                        *p = g.GetArray(v.key, *p);
+                    }
+                } else {  // NamelistFixedArray
+                    using T = typename P::value_type;
+                    const std::vector<T> a = g.GetArray(v.key, std::vector<T>(p.data, p.data + p.size));
+                    if (a.size() > p.size) {
+                        Fail("&" + g.Name() + ": " + v.key + " has more values than its size " + std::to_string(p.size));
+                    }
+                    std::copy(a.begin(), a.end(), p.data);
+                }
+            },
+            v.ptr);
+    }
+    return true;
+}
+
+namespace {
+
+void FormatValue(std::ostringstream& os, int v) { os << v; }
+void FormatValue(std::ostringstream& os, double v) { os << v; }
+void FormatValue(std::ostringstream& os, bool v) { os << (v ? 'T' : 'F'); }
+void FormatValue(std::ostringstream& os, const std::string& v) { os << '\'' << v << '\''; }
+
+}  // namespace
+
+std::string FormatNamelist(const std::string& group, const NamelistVars& vars)
+{
+    std::ostringstream os;
+    os << std::setprecision(15) << '&' << group;
+    for (std::size_t i = 0; i < vars.size(); ++i) {
+        os << (i == 0 ? " " : ", ") << vars[i].key << '=';
+        std::visit(
+            [&](auto p) {
+                using P = decltype(p);
+                auto list = [&](const auto* data, std::size_t n) {
+                    for (std::size_t k = 0; k < n; ++k) {
+                        if (k > 0) os << ',';
+                        FormatValue(os, data[k]);
+                    }
+                };
+                if constexpr (!std::is_pointer_v<P>) {  // NamelistFixedArray
+                    list(p.data, p.size);
+                } else {
+                    using T = std::remove_pointer_t<P>;
+                    if constexpr (std::is_same_v<T, int> || std::is_same_v<T, double> || std::is_same_v<T, bool> ||
+                                  std::is_same_v<T, std::string>) {
+                        FormatValue(os, *p);
+                    } else {
+                        for (std::size_t k = 0; k < p->size(); ++k) {
+                            if (k > 0) os << ',';
+                            FormatValue(os, static_cast<typename T::value_type>((*p)[k]));
+                        }
+                    }
+                }
+            },
+            vars[i].ptr);
+    }
+    os << " /";
+    return os.str();
 }
 
 std::vector<const NamelistGroup*> Namelist::Groups(const std::string& name) const

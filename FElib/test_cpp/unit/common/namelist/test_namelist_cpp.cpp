@@ -1,5 +1,6 @@
 // Unit test of the namelist reader (FElib/src_cpp/common/scale_namelist.{hpp,cpp}).
 
+#include <array>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -11,6 +12,8 @@
 
 using FElib::common::Namelist;
 using FElib::common::NamelistError;
+using FElib::common::NamelistVars;
+using FElib::common::FormatNamelist;
 using namespace FElib::test;
 
 namespace {
@@ -119,6 +122,51 @@ void TestErrors()
     Check(has_where, "the error message gives the line");
 }
 
+void TestReadGroup()
+{
+    std::cout << "-- TestReadGroup\n";
+    const Namelist nml = Namelist::FromString(kConf);
+    int NeGX = 2, PolyOrder = 1, Absent = 9;
+    std::string scheme = "ERK_SSP_3s3o", shape = "sin";
+    std::vector<double> params = {1.0, 0.0};
+    int gp = -1;
+    double vel = 1.0;
+    bool err = false;
+    const NamelistVars vars = {{"NeGX", NeGX}, {"PolyOrder", PolyOrder}, {"TINTEG_SCHEME_TYPE", scheme},
+                               {"InitShapeName", shape}, {"InitShapeParams", params}, {"InitGPMatPolyOrder", gp},
+                               {"ADV_VEL", vel}, {"Do_NumErrorAnalysis", err}, {"Absent", Absent}};
+    Check(nml.ReadGroup("param_test", vars), "ReadGroup finds the group");
+    Check(NeGX == 16 && PolyOrder == 3 && scheme == "ERK_SSP_3s3o" && shape == "gaussian-hill" &&
+              params == std::vector<double>({0.5, 0.1}) && gp == 7 && vel == -1.25 && err && Absent == 9,
+          "ReadGroup sets the variables given and keeps the others");
+    Check(FormatNamelist("PARAM_TEST", vars) ==
+              "&PARAM_TEST NeGX=16, PolyOrder=3, TINTEG_SCHEME_TYPE='ERK_SSP_3s3o', InitShapeName='gaussian-hill', "
+              "InitShapeParams=0.5,0.1, InitGPMatPolyOrder=7, ADV_VEL=-1.25, Do_NumErrorAnalysis=T, Absent=9 /",
+          "FormatNamelist");
+    int a = 5;
+    Check(!nml.ReadGroup("PARAM_NONE", {{"a", a}}) && a == 5, "ReadGroup of an absent group keeps the values");
+    CheckThrows([&] { nml.ReadGroup("PARAM_TEST", {{"NeGX", a}}); }, "ReadGroup rejects an unknown key");
+    std::vector<bool> flags = {true, true, true};
+    std::vector<int> vals;
+    std::string title;
+    double x = 0.0;
+    nml.ReadGroup("PARAM_MISC", {{"title", title}, {"vals", vals}, {"flags", flags}, {"x", x}});
+    Check(vals == std::vector<int>({1, 7, 8}) && flags == std::vector<bool>({false, true, true}) && x == 1.5e-3,
+          "ReadGroup of arrays");
+
+    std::array<double, 2> fixed2 = {9.0, 9.0};
+    std::array<int, 4> fixed4 = {0, 0, 0, 0};
+    nml.ReadGroup("PARAM_TEST", {{"InitShapeParams", fixed2}, {"NeGX", fixed4}, {"PolyOrder", a},
+                                 {"TINTEG_SCHEME_TYPE", title}, {"InitShapeName", title}, {"InitGPMatPolyOrder", a},
+                                 {"ADV_VEL", x}, {"Do_NumErrorAnalysis", err}});
+    Check(fixed2 == std::array<double, 2>({0.5, 0.1}) && fixed4 == std::array<int, 4>({16, 0, 0, 0}),
+          "ReadGroup of std::array keeps the elements not given");
+    Check(FormatNamelist("G", {{"p", fixed2}, {"b", flags}}) == "&G p=0.5,0.1, b=F,T,T /", "FormatNamelist of std::array");
+    std::array<int, 2> small = {0, 0};
+    CheckThrows([&] { nml.ReadGroup("PARAM_MISC", {{"title", title}, {"vals", small}, {"flags", flags}, {"x", x}}); },
+                "ReadGroup rejects more values than the size of a std::array");
+}
+
 void TestFile()
 {
     std::cout << "-- TestFile\n";
@@ -140,6 +188,7 @@ int main()
         TestBasic();
         TestLastWins();
         TestErrors();
+        TestReadGroup();
         TestFile();
     });
 }
