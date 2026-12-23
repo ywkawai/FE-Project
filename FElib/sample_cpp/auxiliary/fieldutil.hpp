@@ -1,7 +1,7 @@
 /*
  * @par Description
- * Profiles of the fields for the C++ samples (C++ version of the 1D and 2D
- * parts of sample/auxiliary/mod_fieldutil.f90). The expressions are written in the
+ * Profiles of the fields for the C++ samples (C++ version of the 1D, 2D and 3D
+ * (box domain) parts of sample/auxiliary/mod_fieldutil.f90). The expressions are written in the
  * same order as in Fortran, so that the results are the same bit for bit.
  *
  * @author Yuta Kawai, Team SCALE
@@ -182,6 +182,87 @@ inline void CheckUpwindPos2D(Flow2D id, const std::string& name)
 {
     if (id == Flow2D::kSwirling) {
         throw std::invalid_argument("fieldutil_get_upwind_pos2d: " + name + " is not supported. Check!");
+    }
+}
+
+// ---- 3D ----------------------------------------------------------------------
+
+//! Kind of the 3D profile of a tracer (the names are those of 2D).
+using Profile3D = Profile2D;
+inline Profile3D GetProfile3DId(const std::string& name) { return GetProfile2DId(name); }
+
+//! Value of a 3D tracer profile at (x, y, z) (Fortran fieldutil_get_profile3d_tracer).
+//! The domain is assumed to be 0 <= x, y, z <= 1.
+//!  constant:      params[0]
+//!  sin:           sin(params[0] 2 pi x) sin(params[1] 2 pi y) sin(params[2] 2 pi z)
+//!  gaussian-hill: exp(-0.5 d), d = |(x, y, z) - (params[0], params[1], params[2])|^2 / params[3]^2
+//!  cosine-bell:   (1 + cos(pi d / params[3])) / 2 for d = |(x, y, z) - (params[0], params[1], params[2])|
+//!                 <= params[3], else 0
+//!  top-hat:       1 for |x - params[0]| <= params[3], |y - params[1]| <= params[4] and
+//!                 |y - params[2]| <= params[5], else 0 (y in the last condition, as in Fortran)
+inline double GetProfile3DTracer(Profile3D id, double x, double y, double z, const double* params, double pi)
+{
+    switch (id) {
+    case Profile3D::kConstant:
+        return params[0];
+    case Profile3D::kSin:
+        return std::sin(params[0] * 2.0 * pi * x) * std::sin(params[1] * 2.0 * pi * y) *
+               std::sin(params[2] * 2.0 * pi * z);
+    case Profile3D::kGaussianHill: {
+        const double dist =
+            ((x - params[0]) * (x - params[0]) + (y - params[1]) * (y - params[1]) + (z - params[2]) * (z - params[2])) /
+            (params[3] * params[3]);
+        return std::exp(-0.5 * dist);
+    }
+    case Profile3D::kCosineBell: {
+        const double dist = std::sqrt((x - params[0]) * (x - params[0]) + (y - params[1]) * (y - params[1]) +
+                                      (z - params[2]) * (z - params[2]));
+        return (dist <= params[3]) ? (1.0 + std::cos(pi * dist / params[3])) * 0.5 : 0.0;
+    }
+    case Profile3D::kTopHat:
+        return (std::abs(x - params[0]) <= params[3] && std::abs(y - params[1]) <= params[4] &&
+                std::abs(y - params[2]) <= params[5])
+                   ? 1.0
+                   : 0.0;
+    }
+    return 0.0;
+}
+
+//! Kind of the 3D flow: constant only (as in Fortran, where the others are commented out).
+enum class Flow3D { kConstant };
+
+//! @throws std::invalid_argument for an unknown name.
+inline Flow3D GetFlow3DId(const std::string& name)
+{
+    if (name == "constant") return Flow3D::kConstant;
+    throw std::invalid_argument("fieldutil_get_profile3d_flow: " + name + " is not supported. Check!");
+}
+
+//! Velocity of a 3D flow (Fortran fieldutil_get_profile3d_flow).
+//!  constant: (params[0], params[1], params[2])
+inline void GetProfile3DFlow(Flow3D id, const double* params, double& u, double& v, double& w)
+{
+    switch (id) {
+    case Flow3D::kConstant:
+        u = params[0];
+        v = params[1];
+        w = params[2];
+        return;
+    }
+}
+
+//! Upwind position of (x, y, z) after the advection by the flow for the time
+//! nowtime in the periodic domain (Fortran fieldutil_get_upwind_pos3d).
+inline void GetUpwindPos3D(Flow3D id, double x, double y, double z, const double* params, double nowtime,
+                           double dom_xmin, double dom_xmax, double dom_ymin, double dom_ymax, double dom_zmin,
+                           double dom_zmax, double& ux, double& uy, double& uz)
+{
+    switch (id) {
+    case Flow3D::kConstant:
+        ux = GetUpwindPos1D(x, params[0], nowtime, dom_xmin, dom_xmax);
+        uy = GetUpwindPos1D(y, params[1], nowtime, dom_ymin, dom_ymax);
+        uz = GetUpwindPos1D(z, params[2], nowtime, dom_zmin, dom_zmax);
+        return;
     }
 }
 

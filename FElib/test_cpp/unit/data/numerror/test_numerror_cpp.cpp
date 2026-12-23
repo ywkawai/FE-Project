@@ -12,16 +12,20 @@
 
 #include "cpp_test_harness_mpi.hpp"
 #include "data/scale_meshfield_analysis_numerror.hpp"
+#include "element/scale_element_hexahedral.hpp"
 #include "element/scale_element_line.hpp"
 #include "element/scale_element_quadrilateral.hpp"
+#include "mesh/scale_mesh_cubedom3d.hpp"
 #include "mesh/scale_mesh_linedom1d.hpp"
 #include "mesh/scale_mesh_rectdom2d.hpp"
 #include "utility/parallel_for.hpp"
 
 using FElib::data::MeshFieldAnalysisNumerror1D;
 using FElib::data::MeshFieldAnalysisNumerror2D;
+using FElib::data::MeshFieldAnalysisNumerror3D;
 using FElib::data::MeshFieldAnalysisNumerrorBase;
 using FElib::data::NumerrorData1D;
+using FElib::data::NumerrorData3D;
 using FElib::test::Check;
 using FElib::test::CheckThrows;
 
@@ -53,7 +57,7 @@ std::vector<std::vector<double>> ReadLog(const std::string& path, std::string& h
     return rows;
 }
 
-//! Checks the log of TestErrors1D/2D (and removes it unless KEEP_LOG is set):
+//! Checks the log of TestErrors1D/2D/3D (and removes it unless KEEP_LOG is set):
 //! q0 = qexact, q1 = qexact + c1, evaluated at steps 1..6 (tsec = 0.1 step) with
 //! log_step_interval 2 and nstep 5.
 void VerifyLog(const std::string& base, double c1)
@@ -192,6 +196,58 @@ void TestErrors2D()
     VerifyLog(base, c1);
 }
 
+//! As TestErrors2D on a 3D box (p_h = 3, p_v = 2) with f = x^3 - 2 x y^2 + z^2 + t.
+void TestErrors3D()
+{
+    std::cout << "-- TestErrors3D\n";
+    int rank = 0, nprocs = 1;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+    const FElib::element::HexahedralElement elem(3, 2, false);
+    const FElib::mesh::MeshCubeDom3D mesh(2 * nprocs, 2, 3, 0.0, 2.0, 0.0, 1.0, 0.0, 1.5, true, true, false, elem, 1,
+                                          nprocs, 1, nprocs, rank);
+    const std::string base = "test_numerror3d_tmp";
+    const double c1 = 0.25;
+    {
+        MeshFieldAnalysisNumerror3D a(
+            MPI_COMM_WORLD, mesh, elem, 5, base, 2, 5,
+            [&](int, const FElib::mesh::LocalMesh3D& lc, double tsec, const NumerrorData3D& d) {
+                const auto m = lc.DeviceData();
+                const std::size_t np = d.q.extent(0), ni = d.qexact_intrp.extent(0);
+                const auto epos = d.intrp_epos;
+                const auto q = d.q;
+                const auto qe = d.qexact;
+                const auto qei = d.qexact_intrp;
+                FElib::utility::ParallelFor(np, m.Ne, [=](std::size_t p, std::size_t ke) {
+                    const double x = m.pos_en(p, ke, 0), y = m.pos_en(p, ke, 1), z = m.pos_en(p, ke, 2);
+                    const double f = x * x * x - 2.0 * x * y * y + z * z + tsec;
+                    qe(p, ke, 0) = f;
+                    qe(p, ke, 1) = f;
+                    q(p, ke, 0) = f;
+                    q(p, ke, 1) = f + c1;
+                });
+                FElib::utility::ParallelFor(ni, m.Ne, [=](std::size_t i, std::size_t ke) {
+                    const double x0 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 0)), 0);
+                    const double x1 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 1)), 0);
+                    const double y0 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 0)), 1);
+                    const double y1 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 2)), 1);
+                    const double z0 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 0)), 2);
+                    const double z1 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 4)), 2);
+                    const double x = x0 + 0.5 * (epos(i, 0) + 1.0) * (x1 - x0);
+                    const double y = y0 + 0.5 * (epos(i, 1) + 1.0) * (y1 - y0);
+                    const double z = z0 + 0.5 * (epos(i, 2) + 1.0) * (z1 - z0);
+                    const double f = x * x * x - 2.0 * x * y * y + z * z + tsec;
+                    qei(i, ke, 0) = f;
+                    qei(i, ke, 1) = f;
+                });
+            });
+        Check(a.Regist("q0", "1") == 0 && a.Regist("q1", "1") == 1, "3D: Regist returns 0, 1");
+        Check(a.IntrpNp() == 125, "3D: IntrpNp = PolyOrderErrorCheck^3");
+        for (int step = 1; step <= 6; ++step) a.Evaluate(step, 0.1 * step);
+    }
+    VerifyLog(base, c1);
+}
+
 void TestInvalid()
 {
     std::cout << "-- TestInvalid\n";
@@ -214,6 +270,7 @@ int main(int argc, char** argv)
         TestFormat();
         TestErrors1D();
         TestErrors2D();
+        TestErrors3D();
         TestInvalid();
     });
 }

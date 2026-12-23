@@ -156,6 +156,13 @@ std::vector<Real> IntrpPoints(const element::QuadrilateralElement::IntrpResult& 
     e.insert(e.end(), r.y.begin(), r.y.end());
     return e;
 }
+std::vector<Real> IntrpPoints(const element::HexahedralElement::IntrpResult& r)
+{
+    std::vector<Real> e(r.x);
+    e.insert(e.end(), r.y.begin(), r.y.end());
+    e.insert(e.end(), r.z.begin(), r.z.end());
+    return e;
+}
 
 }  // namespace
 
@@ -351,6 +358,7 @@ void MeshFieldAnalysisNumerror<NDim>::Evaluate(int tstep, Real tsec)
 
 template class MeshFieldAnalysisNumerror<1>;
 template class MeshFieldAnalysisNumerror<2>;
+template class MeshFieldAnalysisNumerror<3>;
 
 }  // namespace data
 }  // namespace FElib

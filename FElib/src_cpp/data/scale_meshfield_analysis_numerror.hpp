@@ -2,8 +2,8 @@
  * @par Description
  * Analysis of the numerical errors of mesh fields against exact solutions.
  * Ported from FElib/src/data/scale_meshfield_analysis_numerror_base.F90 and
- * the 1D and 2D parts of scale_meshfield_analysis_numerror.F90 (3D: not yet).
- * The 1D and 2D classes are one template, MeshFieldAnalysisNumerror<NDim>.
+ * scale_meshfield_analysis_numerror.F90 (1D, 2D and 3D).
+ * The 1D, 2D and 3D classes are one template, MeshFieldAnalysisNumerror<NDim>.
  *
  * At the steps of the analysis (the first step, every log_step_interval steps,
  * and after the last step), the L1, L2 and Linf errors, and the dissipation and
@@ -43,10 +43,12 @@
 #include <string>
 #include <vector>
 
+#include "element/scale_element_hexahedral.hpp"
 #include "element/scale_element_line.hpp"
 #include "element/scale_element_quadrilateral.hpp"
 #include "mesh/scale_mesh_base1d.hpp"
 #include "mesh/scale_mesh_base2d.hpp"
+#include "mesh/scale_mesh_base3d.hpp"
 #include "utility/dual_array.hpp"
 #include "utility/view.hpp"
 
@@ -123,6 +125,7 @@ struct NumerrorData {
 };
 using NumerrorData1D = NumerrorData;
 using NumerrorData2D = NumerrorData;
+using NumerrorData3D = NumerrorData;
 
 namespace detail {
 template <int NDim>
@@ -139,9 +142,15 @@ struct NumerrorTypes<2> {
     using LocalMesh = mesh::LocalMesh2D;
     using Elem = element::QuadrilateralElement;
 };
+template <>
+struct NumerrorTypes<3> {
+    using Mesh = mesh::MeshBase3D;
+    using LocalMesh = mesh::LocalMesh3D;
+    using Elem = element::HexahedralElement;
+};
 }  // namespace detail
 
-//! Numerical errors of NDim-dimensional fields (Fortran MeshFieldAnalysisNumerror1D/2D).
+//! Numerical errors of NDim-dimensional fields (Fortran MeshFieldAnalysisNumerror1D/2D/3D).
 template <int NDim>
 class MeshFieldAnalysisNumerror final : public MeshFieldAnalysisNumerrorBase {
 public:
@@ -180,8 +189,10 @@ private:
 
 using MeshFieldAnalysisNumerror1D = MeshFieldAnalysisNumerror<1>;
 using MeshFieldAnalysisNumerror2D = MeshFieldAnalysisNumerror<2>;
+using MeshFieldAnalysisNumerror3D = MeshFieldAnalysisNumerror<3>;
 extern template class MeshFieldAnalysisNumerror<1>;
 extern template class MeshFieldAnalysisNumerror<2>;
+extern template class MeshFieldAnalysisNumerror<3>;
 
 }  // namespace data
 }  // namespace FElib
