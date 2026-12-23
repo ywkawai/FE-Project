@@ -66,23 +66,29 @@ $(LIBFE):
 TEST_MPIEXEC ?= $(subst ",,$(MPIEXEC))
 MPIRUN = $(TEST_MPIEXEC)
 
-# The 2D cases (see compare_file_history.cpp) are run with 1 and 4 processes:
-# each process writes its own part of the domain into its own file.
+# The 2D and 3D cases (see compare_file_history.cpp) are run with 1 and 4
+# processes: each process writes its own part of the domain into its own file.
+# The case 3d_lm2 is run with one process and compared with the case 3d of
+# Fortran (FCASE).
 run: $(BINNAME)
 	$(MAKE) run_case CASE=1d NPROCS=1
 	$(MAKE) run_case CASE=2d NPROCS=1
 	$(MAKE) run_case CASE=2d_lm2 NPROCS=1
 	$(MAKE) run_case CASE=2d NPROCS=4
 	$(MAKE) run_case CASE=2d_lm2 NPROCS=4
+	$(MAKE) run_case CASE=3d NPROCS=1
+	$(MAKE) run_case CASE=3d NPROCS=4
+	$(MAKE) run_case CASE=3d_lm2 FCASE=3d NPROCS=1
 
 # One case: each version writes the files, then they are compared.
 CASE   = 1d
+FCASE  = $(CASE)
 NPROCS = 1
 run_case: $(BINNAME)
-	@echo "== case $(CASE), $(NPROCS) process(es)"
+	@echo "== case $(CASE) (Fortran: $(FCASE)), $(NPROCS) process(es)"
 	rm -f history_cpp.pe*.nc history_f.pe*.nc LOG_cpp* LOG_f*
 	$(MPIRUN) $(NPROCS) ./$(BINNAME) cpp test_cpp.conf $(CASE)
-	$(MPIRUN) $(NPROCS) ./$(BINNAME) f test_f.conf $(CASE)
+	$(MPIRUN) $(NPROCS) ./$(BINNAME) f test_f.conf $(FCASE)
 	$(MPIRUN) 1 ./$(BINNAME) cmp $(NPROCS)
 
 check: run

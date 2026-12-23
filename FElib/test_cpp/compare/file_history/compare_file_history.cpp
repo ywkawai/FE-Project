@@ -14,6 +14,16 @@
  *           (NprcX x NprcY = 1 x 1 or 2 x 2); q (XY, REAL8), qx (XYT, REAL4)
  *   2d_lm2  the same with two local meshes per process, side by side in x
  *           (NprcX = 2 * nprocs / NprcY)
+ *   3d      MeshCubeDom3D, 8 x 6 x 4 elements, p_h = 3, p_v = 2, one local mesh
+ *           per process (NprcX x NprcY as in 2d); q (XYZ, REAL8), qx (XYZT,
+ *           REAL4), and qs (XY, REAL8) on the horizontal plane
+ *   3d_lm2  the same with two local meshes per process; only with one
+ *           process, compared with the files of the case 3d of Fortran (the
+ *           same domain on one tile; with more than one local mesh per
+ *           process, File_common_meshfield_get_axis3D of FElib Fortran writes
+ *           the axes beyond their ends)
+ * In 1D and 2D, q is also put as qs (the item of the field of the
+ * horizontal plane in 3D; the configuration files are those of all the cases).
  * The first two runs drive the time manager of the C binding as
  * sample/advect1d does, and put the two fields at every step. The values are
  * computed in C++ and given to both versions.
@@ -32,20 +42,25 @@
 #include <memory>
 #include <iostream>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "common/scale_cbind_scalelib.hpp"
 #include "cpp_test_harness.hpp"
 #include "data/scale_meshfield_base.hpp"
+#include "element/scale_element_hexahedral.hpp"
 #include "element/scale_element_line.hpp"
 #include "element/scale_element_quadrilateral.hpp"
 #include "file/scale_file_history_meshfield.hpp"
+#include "mesh/scale_mesh_cubedom3d.hpp"
 #include "mesh/scale_mesh_linedom1d.hpp"
 #include "mesh/scale_mesh_rectdom2d.hpp"
 
 extern "C" {
 void felib_cmp_hist_f_init1d(int NeG, int PolyOrder);
 void felib_cmp_hist_f_init2d(int NeGX, int NeGY, int PolyOrder, int NLocalMeshPerPrc, int NprcX, int NprcY);
+void felib_cmp_hist_f_init3d(int NeGX, int NeGY, int NeGZ, int PolyOrder_h, int PolyOrder_v, int NLocalMeshPerPrc,
+                             int NprcX, int NprcY);
 void felib_cmp_hist_f_set(int ifield, int lcdomID, const double* vals, int n);
 void felib_cmp_hist_f_put(int ifield);
 void felib_cmp_hist_f_final();
@@ -57,8 +72,10 @@ using namespace FElib::test;
 namespace {
 
 constexpr int kNeG = 8;  // 1D
-constexpr int kNeGX = 8, kNeGY = 6;  // 2D
-constexpr int kPolyOrder = 3;
+constexpr int kNeGX = 8, kNeGY = 6;  // 2D, 3D
+constexpr int kNeGZ = 4;             // 3D
+constexpr int kPolyOrder = 3;        // also the horizontal order in 3D
+constexpr int kPolyOrderV = 2;       // 3D
 
 //! Values of q and qx on a local mesh at time t (Np, Ne).
 template <typename LocalMeshT>
@@ -67,16 +84,17 @@ void SetValues(const LocalMeshT& lc, double t, int rank, std::vector<double>& q,
     const auto pos = lc.pos_en();
     const std::size_t np = pos.extent(0);
     const std::size_t ne = static_cast<std::size_t>(lc.Ne());
-    const bool is2d = pos.extent(2) > 1;
+    const std::size_t nd = pos.extent(2);
     q.assign(np * ne, 0.0);
     qx.assign(np * ne, 0.0);
     const double pi = std::acos(-1.0);
     for (std::size_t ke = 0; ke < ne; ++ke) {
         for (std::size_t p = 0; p < np; ++p) {
             const double x = pos(p, ke, 0);
-            const double y = is2d ? pos(p, ke, 1) : 0.0;
-            q[p + ke * np] = std::sin(2.0 * pi * (x - t)) * std::cos(pi * y) + 0.1 * rank;
-            qx[p + ke * np] = x + 10.0 * y + t;
+            const double y = (nd > 1) ? pos(p, ke, 1) : 0.0;
+            const double z = (nd > 2) ? pos(p, ke, 2) : 0.0;
+            q[p + ke * np] = std::sin(2.0 * pi * (x - t)) * std::cos(pi * y) * (1.0 + z) + 0.1 * rank;
+            qx[p + ke * np] = x + 10.0 * y + 100.0 * z + t;
         }
     }
 }
@@ -86,21 +104,40 @@ template <typename MeshT, typename FieldT>
 int WriteHistory(bool cpp, const common::ProcContext& proc, const MeshT& mesh, const std::string& dt_q,
                  const std::string& dt_qx, const std::function<void()>& init_f)
 {
+    constexpr bool is3d = std::is_same_v<MeshT, mesh::MeshCubeDom3D>;
     FieldT q("q", "1", mesh);
     FieldT qx("qx", "m", mesh);
+    std::unique_ptr<data::MeshField2D> qs;  // 3D: on the horizontal plane
+    if constexpr (is3d) qs = std::make_unique<data::MeshField2D>("qs", "1", mesh.MeshRect2D());
 
     std::unique_ptr<file::FileHistoryMeshField> hist;  // the C++ version only
-    int id_q = -1, id_qx = -1;
+    int id_q = -1, id_qx = -1, id_qs = -1;
     if (cpp) {
         hist = std::make_unique<file::FileHistoryMeshField>(mesh);
         id_q = file::FileHistoryMeshField::Reg(q.VarName(), "q", q.Unit(), dt_q);
         id_qx = file::FileHistoryMeshField::Reg(qx.VarName(), "qx", qx.Unit(), dt_qx);
+        id_qs = file::FileHistoryMeshField::Reg("qs", "qs", q.Unit(), is3d ? "XY" : dt_q);
     } else {
         init_f();
     }
 
-    std::vector<double> vq, vqx;
+    std::vector<double> vq, vqx, vdummy;
     const auto put_write = [&]() {
+        if constexpr (is3d) {  // qs: the q of the horizontal plane
+            for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+                const auto& lc = mesh.MeshRect2D().LocalMesh(n);
+                SetValues(lc, common::TimeManagerState().nowsec, proc.myrank, vq, vdummy);
+                if (cpp) {
+                    auto val = qs->Local(n).val();
+                    const int np = static_cast<int>(lc.pos_en().extent(0));
+                    for (int ke = 0; ke < lc.Ne(); ++ke) {
+                        for (int p = 0; p < np; ++p) val(p, ke) = vq[p + ke * np];
+                    }
+                } else {
+                    felib_cmp_hist_f_set(3, n, vq.data(), static_cast<int>(vq.size()));
+                }
+            }
+        }
         for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
             const auto& lc = mesh.LocalMesh(n);
             SetValues(lc, common::TimeManagerState().nowsec, proc.myrank, vq, vqx);
@@ -122,9 +159,16 @@ int WriteHistory(bool cpp, const common::ProcContext& proc, const MeshT& mesh, c
             qx.UpdateDevice();
             hist->Put(id_q, q);
             hist->Put(id_qx, qx);
+            if (qs) {
+                qs->UpdateDevice();
+                hist->Put(id_qs, *qs);
+            } else {
+                hist->Put(id_qs, q);
+            }
         } else {
             felib_cmp_hist_f_put(1);
             felib_cmp_hist_f_put(2);
+            felib_cmp_hist_f_put(3);
         }
         file::FileHistoryMeshField::Write();
     };
@@ -171,6 +215,17 @@ int Write(bool cpp, const std::string& conf, const std::string& tcase)
                                            proc.nprocs, proc.myrank);
             r = WriteHistory<mesh::MeshRectDom2D, data::MeshField2D>(cpp, proc, mesh, "XY", "XYT", [&] {
                 felib_cmp_hist_f_init2d(kNeGX, kNeGY, kPolyOrder, nlocal, nprcx, nprcy);
+            });
+        } else if (tcase == "3d" || tcase == "3d_lm2") {
+            const int nlocal = (tcase == "3d") ? 1 : 2;
+            const int ntile = nlocal * proc.nprocs;
+            const int nprcy = (ntile >= 4) ? 2 : 1;
+            const int nprcx = ntile / nprcy;
+            const element::HexahedralElement elem(kPolyOrder, kPolyOrderV, false);
+            const mesh::MeshCubeDom3D mesh(kNeGX, kNeGY, kNeGZ, 0.0, 1.0, 0.0, 2.0, 0.0, 3.0, true, true, false, elem,
+                                           nlocal, nprcx, nprcy, proc.nprocs, proc.myrank);
+            r = WriteHistory<mesh::MeshCubeDom3D, data::MeshField3D>(cpp, proc, mesh, "XYZ", "XYZT", [&] {
+                felib_cmp_hist_f_init3d(kNeGX, kNeGY, kNeGZ, kPolyOrder, kPolyOrderV, nlocal, nprcx, nprcy);
             });
         } else {
             throw std::invalid_argument("unknown case: " + tcase);

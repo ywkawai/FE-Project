@@ -22,7 +22,7 @@
  * common/scale_cbind_scalelib.hpp.
  *
  * The sizes of the dimensions are those of FElib Fortran
- * (File_common_meshfield_get_dims1D/2D):
+ * (File_common_meshfield_get_dims1D/2D/3D):
  *  - 1D: the X dimension has the size of the global mesh (NeG * Np) in the
  *    file of each process, and the nodes of the local meshes of the process
  *    are written from its beginning (the rest is 0; FElib Fortran leaves it
@@ -34,10 +34,15 @@
  *    the case with one local mesh per process); FElib Fortran
  *    (rcdomIJ2LCMeshID) assumes it without checking it, and puts the fields
  *    of more than one row of local meshes at wrong places.
+ *  - 3D (MeshCubeDom3D): likewise in x and y (the tiles of the local meshes),
+ *    and the whole column in z (the domain is not split vertically). The 2D
+ *    fields of the horizontal plane (MeshCubeDom3D::MeshRect2D) can also be
+ *    put, with the dimension types XY of the 3D mesh (FILE_HISTORY_meshfield_put2D).
+ *    FElib Fortran (File_common_meshfield_get_axis3D) writes the axes beyond
+ *    their ends with more than one local mesh per process.
  *
- * Only 1D and 2D meshes are supported yet; 3D follows the same pattern
- * (set_dim_axis3D of the Fortran module). The cubed sphere, the uniform grid
- * (force_uniform_grid) of Fortran and the restart files are not ported.
+ * The cubed sphere, the uniform grid (force_uniform_grid) of Fortran and the
+ * restart files are not ported.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -49,6 +54,7 @@
 
 #include "data/scale_meshfield_base.hpp"
 #include "mesh/scale_mesh_base1d.hpp"
+#include "mesh/scale_mesh_cubedom3d.hpp"
 #include "mesh/scale_mesh_rectdom2d.hpp"
 
 namespace FElib {
@@ -70,6 +76,11 @@ public:
     //! @throws std::invalid_argument if the local meshes of the process do not
     //!         form a rectangle of tiles.
     explicit FileHistoryMeshField(const mesh::MeshRectDom2D& mesh, const std::string& dim_name_postfix = "");
+    //! Set the dimensions (X, Y, Z, ZT, XY, XYZ, XYZT; the XYT of Fortran is
+    //! of the type XY) and the axes (x, y, z) of a 3D box mesh (Fortran set_dim_axis3D).
+    //! @throws std::invalid_argument if the local meshes of the process do not
+    //!         form a rectangle of tiles.
+    explicit FileHistoryMeshField(const mesh::MeshCubeDom3D& mesh, const std::string& dim_name_postfix = "");
 
     FileHistoryMeshField(const FileHistoryMeshField&) = delete;
     FileHistoryMeshField& operator=(const FileHistoryMeshField&) = delete;
@@ -91,8 +102,14 @@ public:
     //! Put a field of this mesh to the item (FILE_HISTORY_meshfield_put2D):
     //! the nodes of each element are placed on the (x, y) grid of the file
     //! (File_common_meshfield_put_field2D_cartesbuf without the uniform grid).
+    //! For a 3D mesh, the field is on its horizontal plane (MeshRect2D()).
     //! @throws std::invalid_argument if the field is not on this mesh.
     void Put(int hstid, const data::MeshField2D& field) const;
+    //! Put a field of this 3D mesh to the item (FILE_HISTORY_meshfield_put3D):
+    //! the nodes of each element are placed on the (x, y, z) grid of the file
+    //! (File_common_meshfield_put_field3D_cartesbuf without the uniform grid).
+    //! @throws std::invalid_argument if the field is not on this mesh.
+    void Put(int hstid, const data::MeshField3D& field) const;
 
     //! FILE_HISTORY_Set_NowDate with the current time of the time manager
     //! (call it after TimeManagerAdvance).
@@ -102,7 +119,7 @@ public:
     //! FILE_HISTORY_finalize: close the files. Call it once at the end.
     static void Finalize();
 
-    //! Number of the dimensions of the mesh (1 or 2).
+    //! Number of the dimensions of the mesh (1, 2 or 3).
     int NDim() const noexcept { return ndim_; }
     //! Sizes of the X, Y (and Z) dimensions in the file (1 for the missing ones).
     const std::array<std::size_t, 3>& DimsSize() const noexcept { return dims_size_; }
@@ -121,11 +138,17 @@ private:
     };
 
     const mesh::MeshBase1D* mesh1D_ = nullptr;
-    const mesh::MeshRectDom2D* mesh2D_ = nullptr;
+    const mesh::MeshRectDom2D* mesh2D_ = nullptr;  //< also the horizontal plane of mesh3D_
+    const mesh::MeshCubeDom3D* mesh3D_ = nullptr;
     std::string postfix_;
     int ndim_ = 0;
     std::array<std::size_t, 3> dims_size_{1, 1, 1};
     LocalGrid grid_;
+
+    //! Arrange the local meshes of the 2D mesh (or of the horizontal plane of
+    //! the 3D mesh: local mesh n of the 3D mesh is on the tile of local mesh n
+    //! of the 2D mesh) on their tiles, and set grid_ and dims_size_[0..1].
+    void ArrangeLocalMeshes(const mesh::MeshRectDom2D& mesh);
 
     //! Fortran FILE_HISTORY_meshfield_setup for the first component.
     static void SetupIfFirst();

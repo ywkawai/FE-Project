@@ -7,7 +7,7 @@
 !!      files with the SCALE library (scale_file_history): the setup of
 !!      FILE_HISTORY_meshfield_setup that does not depend on the mesh (the
 !!      title, the start time and the calendar), and FILE_HISTORY_Set_Dim,
-!!      _Set_Axis, _reg, _query, _put (1D, 2D), _Set_NowDate, _write and _finalize.
+!!      _Set_Axis, _reg, _query, _put (1D, 2D, 3D), _Set_NowDate, _write and _finalize.
 !!      The C++ side computes the dimensions, the axes and the buffers of the
 !!      fields from its mesh, as scale_file_history_meshfield does in Fortran.
 !!
@@ -51,6 +51,7 @@ module scale_cbind_file_history
   public :: FElib_cbind_FILE_HISTORY_query
   public :: FElib_cbind_FILE_HISTORY_put1D
   public :: FElib_cbind_FILE_HISTORY_put2D
+  public :: FElib_cbind_FILE_HISTORY_put3D
   public :: FElib_cbind_FILE_HISTORY_write
   public :: FElib_cbind_FILE_HISTORY_finalize
 
@@ -164,7 +165,9 @@ contains
   end subroutine FElib_cbind_FILE_HISTORY_set_dim
 
   !> FILE_HISTORY_Set_Axis of a 1D axis.
-  subroutine FElib_cbind_FILE_HISTORY_set_axis( name, desc, unit, dim, var, n ) &
+  !! @param down 1 if the positive direction of the axis is downward (the
+  !!             argument down of FILE_HISTORY_Set_Axis), 0 otherwise
+  subroutine FElib_cbind_FILE_HISTORY_set_axis( name, desc, unit, dim, var, n, down ) &
       bind(C, name="felib_cbind_file_history_set_axis")
     implicit none
     character(kind=c_char), intent(in) :: name(*)
@@ -173,6 +176,7 @@ contains
     character(kind=c_char), intent(in) :: dim(*)
     integer(c_int), value :: n
     real(c_double), intent(in) :: var(n)
+    integer(c_int), value :: down
 
     character(len=H_SHORT) :: name_, unit_, dim_
     character(len=H_MID) :: desc_
@@ -185,7 +189,7 @@ contains
     call FElib_cbind_cstr_to_fstr( dim, dim_ )
     var_(:) = real( var(:), RP )
 
-    call FILE_HISTORY_Set_Axis( name_, desc_, unit_, dim_, var_ )
+    call FILE_HISTORY_Set_Axis( name_, desc_, unit_, dim_, var_, down=(down /= 0) )
     return
   end subroutine FElib_cbind_FILE_HISTORY_set_axis
 
@@ -260,6 +264,22 @@ contains
     call FILE_HISTORY_put( int(itemid), var_ )
     return
   end subroutine FElib_cbind_FILE_HISTORY_put2D
+
+  !> FILE_HISTORY_put of a 3D buffer var(nx,ny,nz) (host memory, column-major).
+  subroutine FElib_cbind_FILE_HISTORY_put3D( itemid, var, nx, ny, nz ) &
+      bind(C, name="felib_cbind_file_history_put3d")
+    implicit none
+    integer(c_int), value :: itemid
+    integer(c_int), value :: nx, ny, nz
+    real(c_double), intent(in) :: var(nx,ny,nz)
+
+    real(RP), allocatable :: var_(:,:,:)
+    !--------------------------------------------------
+    allocate( var_(nx,ny,nz) )
+    var_(:,:,:) = real( var(:,:,:), RP )
+    call FILE_HISTORY_put( int(itemid), var_ )
+    return
+  end subroutine FElib_cbind_FILE_HISTORY_put3D
 
   !> FILE_HISTORY_write.
   subroutine FElib_cbind_FILE_HISTORY_write() &
