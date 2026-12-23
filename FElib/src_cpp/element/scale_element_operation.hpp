@@ -78,6 +78,40 @@ using Fixed = std::integral_constant<std::size_t, N>;
 inline constexpr int kTensorProdMaxOrder = 15;
 
 // ---------------------------------------------------------------------------
+// Sums in the order of the Fortran kernels
+// ---------------------------------------------------------------------------
+
+//! The sum of a(l) * b(l) for l in [l0, l1), from the first term (l1 > l0).
+template <typename A, typename B>
+inline Real PartialSum(std::size_t l0, std::size_t l1, A a, B b)
+{
+    Real s = a(l0) * b(l0);
+    for (std::size_t l = l0 + 1; l < l1; ++l) s += a(l) * b(l);
+    return s;
+}
+
+//! The sum of a(l) * b(l) for l in [0, n) in the order of the Fortran kernels
+//! (element_operation_kernel_matvec_divlike_dirXYZ_P* of
+//! scale_element_operation_tensorprod3D_kernel.F90.erb), so that the derivatives agree
+//! bit for bit: from the first term for n <= 8 (p <= 7); for n > 8, three partial sums of
+//! d = round(n / 3) terms (np_div3 of the template), added as (t1 + t2) + t3. The partial
+//! sums are independent and shorten the chain of dependent additions (p = 11: 1.4 times
+//! faster than one sum on the CPU). n is std::integral_constant (DispatchExtents) or
+//! std::size_t. The GPU kernel (divlike_var5_P*_v2) sums Dy and Dz in this order too, and
+//! Dx from the first term for all n (TensorProd3DOp::DivFortranGpuOrder).
+template <typename N, typename A, typename B>
+inline Real SumFortranOrder(N n_, A a, B b)
+{
+    const std::size_t n = n_;
+    if (n <= 8) return PartialSum(0, n, a, b);
+    const std::size_t d = (2 * n + 3) / 6;  // round(n / 3), half away from zero
+    const Real t1 = PartialSum(0, d, a, b);
+    const Real t2 = PartialSum(d, 2 * d, a, b);
+    const Real t3 = PartialSum(2 * d, n, a, b);
+    return t1 + t2 + t3;
+}
+
+// ---------------------------------------------------------------------------
 // Tensor-product operator
 // ---------------------------------------------------------------------------
 
@@ -94,6 +128,8 @@ struct TensorProd3DOp {
     V<Real, 2> LiftH;          //< (nh, 2) lifting coefficients along the normal of the lateral faces (0: at -1, 1: at +1)
     V<Real, 2> LiftV;          //< (nv, 2) lifting coefficients along the normal of the bottom (0) and top (1) faces
     V<Real, 2> VFilter;        //< (nv, nv) 1D vertical filter removing the highest mode
+    V<Real, 2> LiftM;          //< (Np, 6) the lifting coefficient of each node for the face node on its normal line
+                               //< through each face (Fortran: Lift_mat(i,j,k,f) of the GPU kernels)
 
     std::size_t Np() const { return nh * nh * nv; }
     std::size_t NfpTot() const { return 4 * nh * nv + 2 * nh * nh; }
@@ -142,6 +178,61 @@ struct TensorProd3DOp {
         return lv[k] * fq(is + i + j * nh) + lv[k + nv] * fq(is + nh * nh + i + j * nh);
     }
 
+    //! The divergence (E11 Dx fx + E22 Dy fy + E33 Dz fz + Lift fq) / g at node (i, j, k) in the
+    //! order of the Fortran GPU kernel element_operation_kernel_matvec_divlike_var5_P*_v2
+    //! (scale_element_operation_tensorprod3D_kernel_gpu.F90.erb), so that the device agrees
+    //! with it: Dx from the first term, Dy and Dz by SumFortranOrder, Lift with LiftM as
+    //! (faces 1 + 3) + (faces 2 + 4) + (bottom + top). Unlike Fortran (* invG), it divides by g:
+    //! with the product, nvc++ uses 255 registers instead of 128 at p = 3 and the kernel is
+    //! 10 % slower for p <= 7 (A100). fx, fy, fz: the fluxes of the element (Np each), fq: its
+    //! face values (NfpTot). Written with pointers and loops only: nvc++ miscompiled the sums
+    //! as lambdas capturing by reference (wrong results on the device).
+    Real DivFortranGpuOrder(const Real* fx, const Real* fy, const Real* fz, const Real* fq, std::size_t i,
+                            std::size_t j, std::size_t k, Real e11, Real e22, Real e33, Real g) const
+    {
+        const std::size_t nh_ = nh, nv_ = nv, nh2 = nh_ * nh_, n = i + nh_ * j + nh2 * k;
+        const Real* dh = Dh.data();
+        const Real* dv = Dv.data();
+        // Dx: one sum from the first term
+        const Real* px = fx + j * nh_ + k * nh2;
+        Real sx = dh[i] * px[0];
+        for (std::size_t l = 1; l < nh_; ++l) sx += dh[i + nh_ * l] * px[l];
+        // Dy, Dz: as SumFortranOrder (one sum for n <= 8, else three partial sums)
+        const Real* py = fy + i + k * nh2;
+        const Real* pz = fz + i + j * nh_;
+        Real sy, sz;
+        if (nh_ <= 8) {
+            sy = py[0] * dh[j];
+            for (std::size_t l = 1; l < nh_; ++l) sy += py[l * nh_] * dh[j + nh_ * l];
+        } else {
+            const std::size_t d = (2 * nh_ + 3) / 6;
+            Real t1 = py[0] * dh[j], t2 = py[d * nh_] * dh[j + nh_ * d], t3 = py[2 * d * nh_] * dh[j + nh_ * 2 * d];
+            for (std::size_t l = 1; l < d; ++l) t1 += py[l * nh_] * dh[j + nh_ * l];
+            for (std::size_t l = d + 1; l < 2 * d; ++l) t2 += py[l * nh_] * dh[j + nh_ * l];
+            for (std::size_t l = 2 * d + 1; l < nh_; ++l) t3 += py[l * nh_] * dh[j + nh_ * l];
+            sy = t1 + t2 + t3;
+        }
+        if (nv_ <= 8) {
+            sz = pz[0] * dv[k];
+            for (std::size_t l = 1; l < nv_; ++l) sz += pz[l * nh2] * dv[k + nv_ * l];
+        } else {
+            const std::size_t d = (2 * nv_ + 3) / 6;
+            Real t1 = pz[0] * dv[k], t2 = pz[d * nh2] * dv[k + nv_ * d], t3 = pz[2 * d * nh2] * dv[k + nv_ * 2 * d];
+            for (std::size_t l = 1; l < d; ++l) t1 += pz[l * nh2] * dv[k + nv_ * l];
+            for (std::size_t l = d + 1; l < 2 * d; ++l) t2 += pz[l * nh2] * dv[k + nv_ * l];
+            for (std::size_t l = 2 * d + 1; l < nv_; ++l) t3 += pz[l * nh2] * dv[k + nv_ * l];
+            sz = t1 + t2 + t3;
+        }
+        // Lift: (faces 1 + 3) + (faces 2 + 4) + (bottom + top)
+        const std::size_t np = nh2 * nv_, nfph = nh_ * nv_, is = 4 * nfph;
+        const Real* lm = LiftM.data();
+        const Real t1 = lm[n] * fq[i + k * nh_] + lm[n + 2 * np] * fq[2 * nfph + i + k * nh_];
+        const Real t2 = lm[n + np] * fq[nfph + j + k * nh_] + lm[n + 3 * np] * fq[3 * nfph + j + k * nh_];
+        const Real t3 = lm[n + 4 * np] * fq[is + i + j * nh_] + lm[n + 5 * np] * fq[is + nh2 + i + j * nh_];
+        const Real lift = t1 + t2 + t3;
+        return (sx * e11 + sy * e22 + sz * e33 + lift) / g;
+    }
+
     //! The vertical filter removing the highest vertical mode (Fortran: VFilterPM1).
     template <typename Q>
     Real VFilterPM1(Q&& q, std::size_t i, std::size_t j, std::size_t k) const
@@ -156,7 +247,7 @@ struct TensorProd3DOp {
     template <std::size_t NH2, std::size_t NV2>
     TensorProd3DOp<Fixed<NH2>, Fixed<NV2>, MemSpace> WithFixedExtents() const
     {
-        return {Fixed<NH2>{}, Fixed<NV2>{}, Dh, Dv, LiftH, LiftV, VFilter};
+        return {Fixed<NH2>{}, Fixed<NV2>{}, Dh, Dv, LiftH, LiftV, VFilter, LiftM};
     }
 };
 
@@ -356,7 +447,7 @@ public:
 
 private:
     std::size_t nh_ = 0, nv_ = 0;
-    utility::DualArray<Real> Dh_, Dv_, LiftH_, LiftV_, VFilter_;
+    utility::DualArray<Real> Dh_, Dv_, LiftH_, LiftV_, VFilter_, LiftM_;
 };
 
 //! Builds and keeps the matrices of General3DOp (Fortran: ElementOperationGeneral, which
@@ -504,7 +595,8 @@ template <typename NH, typename NV, typename MemSpace>
 struct IsTensorProd3DOp<TensorProd3DOp<NH, NV, MemSpace>> : std::true_type {};
 
 //! Per node (the device, and General3DOp on the host): kernel 1 writes the fluxes of
-//! all nodes to work, kernel 2 computes div at each node and calls tend.
+//! all nodes to work, kernel 2 computes div at each node and calls tend (TensorProd3DOp:
+//! in the order of the Fortran GPU kernel, DivFortranGpuOrder).
 template <std::size_t NVar, typename O, typename FluxFn, typename TendFn>
 void FusedDivPerNode(const O& o, std::size_t ne, FluxFn flux, utility::DeviceView<const Real, 3> fq,
                      const DivMetric& mt, TendFn tend, utility::DeviceView<Real, 4> work, utility::Queue queue)
@@ -522,6 +614,10 @@ void FusedDivPerNode(const O& o, std::size_t ne, FluxFn flux, utility::DeviceVie
         const std::size_t k = nd.k, ke = nd.ke;
         const Real *fx = &wc(0, 0, v, ke), *fy = &wc(0, 1, v, ke), *fz = &wc(0, 2, v, ke);
         const Real* fqe = &fq(0, v, ke);
+        if constexpr (IsTensorProd3DOp<O>::value) {
+            return o.DivFortranGpuOrder(fx, fy, fz, fqe, i, j, k, mt.e11(nd.n, ke), mt.e22(nd.n, ke), mt.e33(nd.n, ke),
+                                        mt.gsqrt(nd.n, ke));
+        }
         return (mt.e11(nd.n, ke) * o.Dx([&](std::size_t m) { return fx[m]; }, i, j, k) +
                 mt.e22(nd.n, ke) * o.Dy([&](std::size_t m) { return fy[m]; }, i, j, k) +
                 mt.e33(nd.n, ke) * o.Dz([&](std::size_t m) { return fz[m]; }, i, j, k) +
@@ -553,34 +649,6 @@ constexpr std::size_t BufferLeadingDim(std::size_t n)
 {
     const std::size_t ld = (n + 7) / 8 * 8;
     return (ld / 8) % 2 == 0 ? ld + 8 : ld;
-}
-
-//! The sum of a(l) * b(l) for l in [l0, l1), from the first term (l1 > l0).
-template <typename A, typename B>
-inline Real PartialSum(std::size_t l0, std::size_t l1, A a, B b)
-{
-    Real s = a(l0) * b(l0);
-    for (std::size_t l = l0 + 1; l < l1; ++l) s += a(l) * b(l);
-    return s;
-}
-
-//! The sum of a(l) * b(l) for l in [0, n) in the order of the Fortran kernels
-//! (element_operation_kernel_matvec_divlike_dirXYZ_P* of
-//! scale_element_operation_tensorprod3D_kernel.F90.erb), so that the derivatives agree
-//! bit for bit: from the first term for n <= 8 (p <= 7); for n > 8, three partial sums of
-//! d = round(n / 3) terms (np_div3 of the template), added as (t1 + t2) + t3. The partial
-//! sums are independent and shorten the chain of dependent additions (p = 11: 1.4 times
-//! faster than one sum). n is std::integral_constant (DispatchExtents) or std::size_t.
-template <typename N, typename A, typename B>
-inline Real SumFortranOrder(N n_, A a, B b)
-{
-    const std::size_t n = n_;
-    if (n <= 8) return PartialSum(0, n, a, b);
-    const std::size_t d = (2 * n + 3) / 6;  // round(n / 3), half away from zero
-    const Real t1 = PartialSum(0, d, a, b);
-    const Real t2 = PartialSum(d, 2 * d, a, b);
-    const Real t3 = PartialSum(2 * d, n, a, b);
-    return t1 + t2 + t3;
 }
 
 //! out = (E11 Dx fx + E22 Dy fy + E33 Dz fz + Lift fq) / g for one element and one
