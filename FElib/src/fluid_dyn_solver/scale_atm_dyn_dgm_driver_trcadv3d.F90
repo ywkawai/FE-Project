@@ -68,6 +68,7 @@ module scale_atm_dyn_dgm_driver_trcadv3d
   use scale_atm_dyn_dgm_trcadvect3d_heve, only: &
     atm_dyn_dgm_trcadvect3d_heve_Init,                 &
     atm_dyn_dgm_trcadvect3d_heve_Final,                &    
+    atm_dyn_dgm_trcadvect3d_heve_prep_massflux,        &
     atm_dyn_dgm_trcadvect3d_heve_calc_fct_coef,        &
     atm_dyn_dgm_trcadvect3d_heve_cal_tend,             &
     atm_dyn_dgm_trcadvect3d_TMAR,                      &
@@ -96,6 +97,11 @@ module scale_atm_dyn_dgm_driver_trcadv3d
     ! Numerical flux at the element boundaries calculated with the FCT coefficients and reused in the tendency
     ! (element boundary data): numerical flux, normal mass flux (interior side), and the sign of the net flux through the face
     type(MeshField3D) :: bnd_numflux, bnd_momflx_M, bnd_upw_sign
+    ! Quantities determined only by the time-averaged mass flux (common to all the tracers and RK stages):
+    ! normal mass flux (exterior side) and J(iM) * Fscale (element boundary data),
+    ! and the contravariant mass flux multiplied by Gsqrt
+    type(MeshField3D) :: bnd_momflx_P, bnd_JFscale
+    type(MeshField3D) :: CFLX_x, CFLX_y, CFLX_z
 
     ! 
     type(MeshField3D), allocatable :: TRCVARS3D(:)
@@ -289,6 +295,11 @@ contains
     call this%bnd_numflux %Init( "bnd_numflux",  "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
     call this%bnd_momflx_M%Init( "bnd_momflx_M", "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
     call this%bnd_upw_sign%Init( "bnd_upw_sign", "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
+    call this%bnd_momflx_P%Init( "bnd_momflx_P", "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
+    call this%bnd_JFscale %Init( "bnd_JFscale",  "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
+    call this%CFLX_x%Init( "CFLX_x", "", mesh3D )
+    call this%CFLX_y%Init( "CFLX_y", "", mesh3D )
+    call this%CFLX_z%Init( "CFLX_z", "", mesh3D )
     !$omp parallel do
     do ldomID=1, mesh3D%LOCAL_MESH_NUM
       this%alphaDensM%local(ldomID)%face_val(:,:) = 0.0_RP
@@ -425,6 +436,17 @@ contains
     end do
     call PROF_rapend( 'ATM_DYN_applyBC_mflux', 3)
 
+    !* Quantities determined only by the mass flux (common to all the tracers and RK stages)
+    do n=1, mesh3D%LOCAL_MESH_NUM
+      lcmesh3D => mesh3D%lcmesh_list(n)
+      call atm_dyn_dgm_trcadvect3d_heve_prep_massflux( &
+        this%bnd_momflx_M%local(n)%face_val, this%bnd_momflx_P%local(n)%face_val,     & ! (out)
+        this%bnd_JFscale%local(n)%face_val,                                           & ! (out)
+        this%CFLX_x%local(n)%val, this%CFLX_y%local(n)%val, this%CFLX_z%local(n)%val, & ! (out)
+        MFLX_x_tavg%local(n)%val, MFLX_y_tavg%local(n)%val, MFLX_z_tavg%local(n)%val, & ! (in)
+        lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D  ) ! (in)
+    end do
+
     call PROF_rapend( 'ATM_DYN_trc_update_pre', 2)
 
     !-- Tracer advection ------------------------------------------------
@@ -461,10 +483,10 @@ contains
 
             call atm_dyn_dgm_trcadvect3d_heve_calc_fct_coef( &
               this%AUX_TRCVARS3D(AUXTRCVARS3D_FCTCOEF_ID)%local(n)%val,                     & ! (out)
-              this%bnd_numflux%local(n)%face_val, this%bnd_momflx_M%local(n)%face_val,      & ! (out)
-              this%bnd_upw_sign%local(n)%face_val,                                          & ! (out)
+              this%bnd_numflux%local(n)%face_val, this%bnd_upw_sign%local(n)%face_val,      & ! (out)
               QTRC_tmp%local(n)%val,                                                        & ! (in)
-              MFLX_x_tavg%local(n)%val, MFLX_y_tavg%local(n)%val, MFLX_z_tavg%local(n)%val, & ! (in) 
+              this%bnd_momflx_M%local(n)%face_val, this%bnd_momflx_P%local(n)%face_val,     & ! (in)
+              this%bnd_JFscale%local(n)%face_val,                                           & ! (in)
               RHOQ_tp%local(n)%val,                                                         & ! (in)
               this%alphaDensM%local(n)%face_val, this%alphaDensP%local(n)%face_val,         & ! (in)
               DENS_hyd%local(n)%val, DDENS_TRC%local(n)%val, DDENS0_TRC%local(n)%val,       & ! (in)
@@ -489,7 +511,7 @@ contains
             call atm_dyn_dgm_trcadvect3d_heve_cal_tend( &        
               this%tint(n)%tend_buf2D_ex(:,:,1,tintbuf_ind),                                & ! (out)
               QTRC_tmp%local(n)%val,                                                        & ! (in)
-              MFLX_x_tavg%local(n)%val, MFLX_y_tavg%local(n)%val, MFLX_z_tavg%local(n)%val, & ! (in) 
+              this%CFLX_x%local(n)%val, this%CFLX_y%local(n)%val, this%CFLX_z%local(n)%val, & ! (in) 
               this%bnd_numflux%local(n)%face_val, this%bnd_momflx_M%local(n)%face_val,      & ! (in)
               this%bnd_upw_sign%local(n)%face_val,                                          & ! (in)
               this%AUX_TRCVARS3D(AUXTRCVARS3D_FCTCOEF_ID)%local(n)%val,                     & ! (in)
@@ -593,6 +615,11 @@ contains
     call this%bnd_numflux%Final()
     call this%bnd_momflx_M%Final()
     call this%bnd_upw_sign%Final()
+    call this%bnd_momflx_P%Final()
+    call this%bnd_JFscale%Final()
+    call this%CFLX_x%Final()
+    call this%CFLX_y%Final()
+    call this%CFLX_z%Final()
 
     if ( this%MODALFILTER_FLAG ) then
       call this%modal_filter_3d%Final()
