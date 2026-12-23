@@ -690,6 +690,11 @@ void TimeIntRK<Rank>::AdvanceTracerVar(int nowstage, FieldView q, int varID, con
 {
     if (imex_flag_) throw std::logic_error("TimeIntRK::AdvanceTracerVar: IMEX schemes are not supported");
     CheckArgs("TimeIntRK::AdvanceTracerVar", q, varID, box);
+    for (int d = 0; d < Rank; ++d) {
+        if (dw.extent(d) != extents_[d] || dw0.extent(d) != extents_[d] || w_base.extent(d) != extents_[d]) {
+            throw std::invalid_argument("TimeIntRK::AdvanceTracerVar: weight shape mismatch");
+        }
+    }
     RunStageWeighted(wplan_.at(nowstage), q, varID, box, dw, dw0, w_base);
 }
 

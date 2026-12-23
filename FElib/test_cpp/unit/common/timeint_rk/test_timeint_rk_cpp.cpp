@@ -538,6 +538,15 @@ void TestTracer()
     Field<1> f({2});
     CheckThrows([&] { imex.AdvanceTracerVar(0, f.D(), 0, FullBox<1>({2}), f.D(), f.D(), f.D()); },
                 "AdvanceTracerVar with an IMEX scheme");
+
+    TimeIntRK<1> erk("ERK_SSP_3s3o", 0.1, 1, {2});
+    Field<1> small({1});
+    CheckThrows([&] { erk.AdvanceTracerVar(0, f.D(), 0, FullBox<1>({2}), small.D(), f.D(), f.D()); },
+                "AdvanceTracerVar with dw of another shape");
+    CheckThrows([&] { erk.AdvanceTracerVar(0, f.D(), 0, FullBox<1>({2}), f.D(), small.D(), f.D()); },
+                "AdvanceTracerVar with dw0 of another shape");
+    CheckThrows([&] { erk.AdvanceTracerVar(0, f.D(), 0, FullBox<1>({2}), f.D(), f.D(), small.D()); },
+                "AdvanceTracerVar with w_base of another shape");
 }
 
 // ---------------------------------------------------------------------------

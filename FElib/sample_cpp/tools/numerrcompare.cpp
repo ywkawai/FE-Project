@@ -30,6 +30,19 @@ struct Log {
     std::vector<std::vector<double>> rows;   // the values of every line
 };
 
+// A number of the log. Fortran ES18.8 drops the 'E' of 3-digit exponents
+// (1.50000000-120), so a sign after the mantissa starts the exponent.
+double ParseNumber(const std::string& tok, const std::string& path)
+{
+    std::string s = tok;
+    const std::size_t k = s.find_first_of("+-", 1);
+    if (k != std::string::npos && s.find_first_of("eE") == std::string::npos) s.insert(k, "E");
+    char* end = nullptr;
+    const double v = std::strtod(s.c_str(), &end);
+    if (end == s.c_str() || *end != '\0') throw std::runtime_error(path + ": not a number: " + tok);
+    return v;
+}
+
 Log Read(const std::string& path)
 {
     std::ifstream ifs(path);
@@ -49,7 +62,7 @@ Log Read(const std::string& path)
         std::istringstream is(line.substr(5));
         std::vector<double> r;
         std::string tok;
-        while (is >> tok) r.push_back(std::strtod(tok.c_str(), nullptr));
+        while (is >> tok) r.push_back(ParseNumber(tok, path));
         if (r.size() != log.names.size()) throw std::runtime_error(path + ": a line with a wrong number of values");
         log.rows.push_back(r);
     }

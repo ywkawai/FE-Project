@@ -113,9 +113,16 @@ make compare         # compare history.pe000000.nc and LOG_NUMERROR.peall with
   `DeviceData()`.
 - **Kernels.** Kernels are lambdas run by `utility::ParallelFor`. They are
   asynchronous on the device, so call `utility::Fence()` before reading the
-  results on the host. Capture by value (`[=]`). Inside a kernel, do not
-  compute values with nested lambdas that capture by reference: nvc++ has
-  miscompiled such code (see `FElib/sample_cpp/advect1d/advect1d_kernel.cpp`).
+  results on the host. Capture by value (`[=]`). Small accessor lambdas
+  that capture by reference and only read values (such as
+  `[&](std::size_t n) { return qe[n]; }`, passed to element operators) are
+  used in kernels and are checked against Fortran on the GPU. However, inside a
+  kernel, do not call a lambda that captures by reference from another lambda
+  that captures by reference. nvc++ (OpenACC) has miscompiled this two-level
+  form: an accessor lambda that called a face-flux lambda defined in the same
+  kernel (see `FElib/sample_cpp/advect1d/advect1d_kernel.cpp`). Compute such
+  values into local arrays first. We have not found the exact conditions of
+  this miscompilation.
 - **Ownership.** Construction does the work of the Fortran `Init` (and
   `Generate` for the meshes), and destruction does the work of `Final`.
 - **Results.** On the CPU, results are meant to match the Fortran version bit
