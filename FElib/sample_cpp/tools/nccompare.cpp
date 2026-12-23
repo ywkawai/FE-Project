@@ -2,10 +2,11 @@
  * nccompare: compare two netCDF files written by the history output, e.g. those
  * of the C++ and the Fortran versions of a sample.
  *
- * Usage: nccompare [-t TOL] FILE1 FILE2
+ * Usage: nccompare [-t TOL] [-x ATTR]... FILE1 FILE2
  *
  * Checks that the files have the same dimensions, variables and attributes
- * (except created_date and rankid), and prints for every numeric variable the
+ * (except created_date, rankid and those given by -x, e.g. -x source (the commit) for files
+ * of programs built from different commits), and prints for every numeric variable the
  * maximum absolute difference and that divided by the maximum absolute value
  * in FILE2. The exit status is 0 if every relative difference is <= TOL
  * (default 0: the same values), 1 otherwise, 2 on an error.
@@ -29,7 +30,12 @@ void NcCheck(int st, const std::string& what)
     if (st != NC_NOERR) throw std::runtime_error(what + ": " + nc_strerror(st));
 }
 
-bool SkipAttribute(const std::string& name) { return name == "created_date" || name == "rankid"; }
+std::vector<std::string> g_skip_attributes = {"created_date", "rankid"};
+
+bool SkipAttribute(const std::string& name)
+{
+    return std::find(g_skip_attributes.begin(), g_skip_attributes.end(), name) != g_skip_attributes.end();
+}
 
 std::vector<char> AttBytes(int nc, int varid, const char* name, nc_type& type, std::size_t& len)
 {
@@ -83,12 +89,14 @@ int main(int argc, char** argv)
         const std::string a = argv[i];
         if (a == "-t" && i + 1 < argc) {
             tol = std::atof(argv[++i]);
+        } else if (a == "-x" && i + 1 < argc) {
+            g_skip_attributes.push_back(argv[++i]);
         } else {
             files.push_back(a);
         }
     }
     if (files.size() != 2) {
-        std::cerr << "usage: " << argv[0] << " [-t TOL] FILE1 FILE2\n";
+        std::cerr << "usage: " << argv[0] << " [-t TOL] [-x ATTR]... FILE1 FILE2\n";
         return 2;
     }
     try {

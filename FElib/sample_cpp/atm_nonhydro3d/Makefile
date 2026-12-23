@@ -11,6 +11,14 @@
 #   make             build dg_init and dg_run
 #   make run         run dg_init with init.conf, then dg_run with run.conf
 #                    (the configuration files of scale-dg_init and scale-dg)
+#   make compare     compare the netCDF files (init, restart and history) with
+#                    those of scale-dg (FORTRAN_DIR, default
+#                    ../../../model/atm_nonhydro3d/test/case/inertia_gravity_wave,
+#                    which must have been run with the same init.conf and run.conf),
+#                    allowing relative differences up to CMP_TOL. The default 1e-6
+#                    covers those of 700 s on the CPU (1e-8 in the restart, 1e-7 in
+#                    the REAL4 history) and on the A100: gfortran vectorizes exp and
+#                    pow with libmvec, which rounds differently from C++.
 #
 ################################################################################
 
@@ -25,6 +33,8 @@ COMMON_SRCS = atmos_model.cpp
 INITCONF = init.conf
 RUNCONF  = run.conf
 TPROC    = 4
+FORTRAN_DIR = $(TOPDIR)/model/atm_nonhydro3d/test/case/inertia_gravity_wave
+CMP_TOL  = 1e-6
 
 include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
 include $(TOPDIR)/Mkinclude
@@ -76,6 +86,21 @@ run: $(BINS)
 	$(MPIRUN) $(TPROC) ./dg_init $(INITCONF)
 	$(MPIRUN) $(TPROC) ./dg_run $(RUNCONF)
 
+NCCOMPARE = ../tools/nccompare
+$(NCCOMPARE):
+	$(MAKE) -C ../tools
+
+# The global attribute "source" has the commit each program was built from.
+compare: $(NCCOMPARE)
+	@files=$$(ls init_*.pe*.nc restart_*.pe*.nc history.pe*.nc 2> /dev/null); \
+	if [ -z "$$files" ]; then echo "no output files: make run first"; exit 1; fi; \
+	failed=""; \
+	for f in $$files; do \
+	  $(NCCOMPARE) -t $(CMP_TOL) -x source $$f $(FORTRAN_DIR)/$$f || failed="$$failed $$f"; \
+	done; \
+	if [ -n "$$failed" ]; then echo "FAILED:$$failed"; exit 1; \
+	else echo "All files agree with $(FORTRAN_DIR) (relative differences <= $(CMP_TOL))."; fi
+
 clean:
 	rm -rf $(BUILD_DIR)
 
@@ -85,6 +110,6 @@ distclean: clean
 .SUFFIXES:
 .SUFFIXES: .o .cpp .d
 
-.PHONY : all build run clean distclean
+.PHONY : all build run compare clean distclean
 
 -include $(patsubst %.o,%.d,$(OBJS))

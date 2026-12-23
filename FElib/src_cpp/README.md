@@ -16,17 +16,17 @@ layout, how to build and test, and the conventions of the C++ code.
 | `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants |
 | `element/` | `element/` | Line, quadrilateral and hexahedral elements; element operations (tensor-product and general 3D); modal filters |
 | `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and terrain-following vertical coordinate). Cubed-sphere meshes are not ported |
-| `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box; GPU-aware MPI); numerical error analysis (1D) |
-| `file/` | `file/` | History output of 1D fields, through the SCALE FILE_HISTORY |
-| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional nonhydrostatic dynamical core (HEVE, `rhot` form): tendencies, boundary conditions, modal filter, a driver |
+| `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box; GPU-aware MPI) |
+| `file/` | `file/` | History output (1D/2D/3D, through the SCALE FILE_HISTORY), monitor, netCDF files of mesh fields and restart files (through the SCALE FILE), numerical error analysis (1D/2D/3D) |
+| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional nonhydrostatic dynamical core (HEVE, `rhot` form): tendencies, boundary conditions, modal filter, hydrostatic base state, a driver |
 | `model_framework/`, physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
 (`bind(C)` wrappers in `FElib/src/common/scale_cbind_scalelib.F90` and
-`FElib/src/file/scale_cbind_file_history.F90`, which are part of
+`FElib/src/file/scale_cbind_file{,_history,_monitor}.F90`, which are part of
 `libScaleFECore`). These functions are the setup of MPI and the I/O, the log,
-the profiler (PROF), constants, the calendar, the time manager and the history
-output. The configuration file is shared with the Fortran code: C++ reads its
+the profiler (PROF), constants, the calendar, the time manager, the history
+output, the monitor and the netCDF files (SCALE FILE). The configuration file is shared with the Fortran code: C++ reads its
 own namelist groups with `common/scale_namelist`.
 
 ## Layout
@@ -44,7 +44,10 @@ FElib/test_cpp/
   compare/              numerical comparisons with the Fortran version
   bench/                performance comparisons with the Fortran version
 FElib/sample_cpp/
-  advect1d/             C++ version of sample/advect1d (history output, numerical errors)
+  advect1d/ advect2d/ advect3d/
+                        C++ versions of sample/advect1d, 2d, 3d (history output, numerical errors)
+  atm_nonhydro3d/       a thin C++ version of model/atm_nonhydro3d (scale-dg_init and
+                        scale-dg, dynamical core only) for the inertia gravity wave
   auxiliary/            helpers shared by the samples
   tools/                nccompare (netCDF files), numerrcompare (LOG_NUMERROR.peall)
 ```
@@ -96,11 +99,21 @@ a GPU node (for example in a batch job).
 ## Samples
 
 ```sh
-cd FElib/sample_cpp/advect1d
+cd FElib/sample_cpp/advect1d     # also advect2d, advect3d
 make && make run     # test.conf is the same as that of sample/advect1d
 make compare         # compare history.pe000000.nc and LOG_NUMERROR.peall with
                      # those of ../../../sample/advect1d (run with the same test.conf)
+
+cd FElib/sample_cpp/atm_nonhydro3d
+make && make run     # dg_init and dg_run with init.conf and run.conf (4 processes),
+                     # the files of model/atm_nonhydro3d/test/case/inertia_gravity_wave
+make compare         # compare the init, restart and history files with those of
+                     # scale-dg in that directory (run with the same files)
 ```
+
+The C++ and Fortran results agree to rounding, not always bit for bit:
+gfortran vectorizes `exp`, `sin` and `pow` with libmvec, which rounds
+differently (in atm_nonhydro3d, relative differences of 1e-7 after 700 s).
 
 ## Conventions
 
@@ -119,10 +132,12 @@ make compare         # compare history.pe000000.nc and LOG_NUMERROR.peall with
   used in kernels and are checked against Fortran on the GPU. However, inside a
   kernel, do not call a lambda that captures by reference from another lambda
   that captures by reference. nvc++ (OpenACC) has miscompiled this two-level
-  form: an accessor lambda that called a face-flux lambda defined in the same
-  kernel (see `FElib/sample_cpp/advect1d/advect1d_kernel.cpp`). Compute such
-  values into local arrays first. We have not found the exact conditions of
-  this miscompilation.
+  form, twice: an accessor lambda that called a face-flux lambda defined in
+  the same kernel (see `FElib/sample_cpp/advect1d/advect1d_kernel.cpp`), and
+  accessor lambdas passed on to the lambdas of partial sums (now
+  `TensorProd3DOp::DivFortranGpuOrder`, written with pointers and loops).
+  Compute such values into local arrays first, or pass pointers. We have not
+  found the exact conditions of this miscompilation.
 - **Ownership.** Construction does the work of the Fortran `Init` (and
   `Generate` for the meshes), and destruction does the work of `Final`.
 - **Results.** On the CPU, results are meant to match the Fortran version bit
@@ -132,6 +147,9 @@ make compare         # compare history.pe000000.nc and LOG_NUMERROR.peall with
 ## Known limitations
 
 - Only the domains used by the regional model are ported (1D, rectangular, box).
-- History output is 1D only, and the Fortran 1D history output (which the
-  C++ code calls) supports only one process.
+- The Fortran 1D history output (which the C++ code calls) supports only one
+  process.
+- Of the dynamical cores, only the regional HEVE (`rhot` form) is ported,
+  and it is tested with flat terrain only. HEVI, the global cores and the
+  model framework are not.
 - Only `Linux64-gnu-ompi` and `Aquarius` have C++ settings in their Makedef.
