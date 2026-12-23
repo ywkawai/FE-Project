@@ -94,23 +94,37 @@ module scale_atm_dyn_dgm_driver_trcadv3d
     ! Limiter
     logical :: disable_limiter
     type(MeshField3D) :: alphaDensM, alphaDensP ! coeffcient with stabilizion terms in numerical flux (element boundary data)
-    ! Numerical flux at the element boundaries calculated with the FCT coefficients and reused in the tendency
-    ! (element boundary data): numerical flux, normal mass flux (interior side), and the sign of the net flux through the face
-    type(MeshField3D) :: bnd_numflux, bnd_momflx_M, bnd_upw_sign
     ! Quantities determined only by the time-averaged mass flux (common to all the tracers and RK stages):
-    ! normal mass flux (exterior side) and J(iM) * Fscale (element boundary data),
+    ! normal mass flux (interior and exterior sides) and J(iM) * Fscale (element boundary data),
     ! and the contravariant mass flux multiplied by Gsqrt
-    type(MeshField3D) :: bnd_momflx_P, bnd_JFscale
+    type(MeshField3D) :: bnd_momflx_M, bnd_momflx_P, bnd_JFscale
     type(MeshField3D) :: CFLX_x, CFLX_y, CFLX_z
+
+    ! Work variables of the advected tracers, which are set up at the first call of Update
+    ! (the tracers are registered after the initialization of this object).
+    ! The RK stages are advanced for all the advected tracers together
+    ! so that the halo data of the tracers and FCT coefficients are exchanged at once.
+    logical :: is_setup_trcbuf = .false.
+    character(len=H_SHORT) :: tint_type_name
+    real(DP) :: dtsec
+    class(ModelMesh3D), pointer :: model_mesh3D => null()
+    integer :: QADV                              !< Number of the advected tracers
+    integer, allocatable :: adv_list(:)          !< (QADV) Tracer index of each advected tracer
+    type(MeshField3D), allocatable :: QTRC_ADV(:)    !< (QADV) Tracer (mixing ratio) at the RK stages
+    type(ModelVarManager) :: QTRCADV_manager
+    integer :: QTRCADV_commid
+    type(MeshField3D), allocatable :: FCTCOEF_ADV(:) !< (QADV) FCT coefficients
+    type(ModelVarManager) :: FCTCOEFADV_manager
+    integer :: FCTCOEFADV_commid
+    ! Numerical flux at the element boundaries calculated with the FCT coefficients and reused in the tendency
+    ! (element boundary data): numerical flux and the sign of the net flux through the face
+    type(MeshField3D), allocatable :: bnd_numflux(:)  !< (QADV)
+    type(MeshField3D), allocatable :: bnd_upw_sign(:) !< (QADV)
 
     ! 
     type(MeshField3D), allocatable :: TRCVARS3D(:)
     type(ModelVarManager) :: TRCVAR3D_manager
     integer :: TRCVAR3D_commid
-
-    type(MeshField3D), allocatable :: AUX_TRCVARS3D(:)
-    type(ModelVarManager) :: AUXTRCVAR3D_manager
-    integer :: AUXTRCVAR3D_commid
 
     type(MeshField3D), allocatable :: AUXTRC_FLUX_VARS3D(:)
     type(ModelVarManager) :: AUXTRC_FLUX_VAR3D_manager
@@ -128,6 +142,10 @@ module scale_atm_dyn_dgm_driver_trcadv3d
     procedure :: Final => AtmDynDGMDriver_trcadv3d_Final
     procedure :: Update => AtmDynDGMDriver_trcadv3d_update
   end type AtmDynDGMDriver_trcadv3d
+
+  type :: MeshField3DPtr
+    class(MeshField3D), pointer :: ptr => null()
+  end type MeshField3DPtr
 
   !-----------------------------------------------------------------------------
   !
@@ -182,6 +200,7 @@ module scale_atm_dyn_dgm_driver_trcadv3d
   !-------------------
 
   private :: setup_modalfilter
+  private :: setup_trcbuf
 
 contains
 !OCL SERIAL  
@@ -270,31 +289,17 @@ contains
       this%AUXTRC_FLUX_VARS3D(:),        & ! (in)
       this%AUXTRC_FLUX_VAR3D_commid      ) ! (out)
 
-    !- Initialize 3D auxiliary variables for preserving nonnegativity in tracer advection
-
-    call this%AUXTRCVAR3D_manager%Init()
-    allocate( this%AUX_TRCVARS3D(AUXTRCVARS3D_NUM) )
-
-    do iv = 1, AUXTRCVARS3D_NUM
-      call this%AUXTRCVAR3D_manager%Regist( &
-        ATMOS_DYN_AUXTRCVARS3D_VINFO(iv), mesh3D,  & ! (in) 
-        this%AUX_TRCVARS3D(iv),                    & ! (inout)
-        .false., fill_zero=.true.                  ) ! (in)
-    end do
-
-    call model_mesh3D%Create_communicator( &
-      1, 0, 0,                         & ! (in) 
-      this%AUXTRCVAR3D_manager,        & ! (in)
-      this%AUX_TRCVARS3D(:),           & ! (in)
-      this%AUXTRCVAR3D_commid          ) ! (out)
+    !- The work variables of the advected tracers are set up at the first call of Update
+    this%is_setup_trcbuf = .false.
+    this%tint_type_name = tint_type_name
+    this%dtsec = dtsec
+    this%model_mesh3D => model_mesh3D
 
     !-
       
     call this%alphaDensM%Init( "alphaDensM", "kg/m3.m/s", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
     call this%alphaDensP%Init( "alphaDensP", "kg/m3.m/s", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
-    call this%bnd_numflux %Init( "bnd_numflux",  "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
     call this%bnd_momflx_M%Init( "bnd_momflx_M", "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
-    call this%bnd_upw_sign%Init( "bnd_upw_sign", "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
     call this%bnd_momflx_P%Init( "bnd_momflx_P", "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
     call this%bnd_JFscale %Init( "bnd_JFscale",  "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
     call this%CFLX_x%Init( "CFLX_x", "", mesh3D )
@@ -366,7 +371,8 @@ contains
     class(MeshField3D), pointer :: QTRC_tmp, DDENS_TRC, DDENS0_TRC
     class(MeshField3D), pointer :: MFLX_x_tavg, MFLX_y_tavg, MFLX_z_tavg
 
-    integer :: iq    
+    integer :: iq, iqa
+    type(MeshField3DPtr) :: QTRC_list(QA), RHOQ_tp_list(QA)
     !-----------------------------------------------------------------------------
     
     !-- prepairation
@@ -453,7 +459,135 @@ contains
 
     call PROF_rapstart( 'ATM_DYN_trc_update', 2)
 
+    if ( .not. this%is_setup_trcbuf ) call setup_trcbuf( this )
+
+    dt = this%tint(1)%Get_deltime()
+
+    !* Advected tracers
+    !  The RK stages are advanced for all the advected tracers together,
+    !  so that the halo data of the tracers and FCT coefficients are exchanged at once at each stage.
+
+    do iqa = 1, this%QADV
+      iq = this%adv_list(iqa)
+      call TRC_VARS%Get3D( iq, QTRC_list(iqa)%ptr )
+      call PHYTENDS%Get3D( PHYTEND_NUM1 + iq, RHOQ_tp_list(iqa)%ptr )
+
+      do n=1, mesh3D%LOCAL_MESH_NUM
+        lcmesh3D => mesh3D%lcmesh_list(n)
+
+        !$omp parallel do
+        do ke=lcmesh3D%NeS, lcmesh3D%NeE
+          this%QTRC_ADV(iqa)%local(n)%val(:,ke) = QTRC_list(iqa)%ptr%local(n)%val(:,ke)
+        end do            
+      end do
+    end do
+
+    if ( this%QADV > 0 ) then
+      do rkstage=1, this%tint(1)%nstage
+
+        call PROF_rapstart( 'ATM_DYN_exchange_trc', 3)
+        call this%QTRCADV_manager%MeshFieldComm_Exchange()
+        call PROF_rapend( 'ATM_DYN_exchange_trc', 3)
+
+        do iqa = 1, this%QADV
+          do n=1, mesh3D%LOCAL_MESH_NUM
+            lcmesh3D => mesh3D%lcmesh_list(n)
+
+            dt = this%tint(n)%Get_deltime()
+            dttmp_trc = dt * this%tint(n)%coef_gam_ex(rkstage+1,rkstage) &
+                         / this%tint(n)%coef_sig_ex(rkstage+1,rkstage)
+
+            call atm_dyn_dgm_trcadvect3d_heve_calc_fct_coef( &
+              this%FCTCOEF_ADV(iqa)%local(n)%val,                                           & ! (out)
+              this%bnd_numflux(iqa)%local(n)%face_val,                                      & ! (out)
+              this%bnd_upw_sign(iqa)%local(n)%face_val,                                     & ! (out)
+              this%QTRC_ADV(iqa)%local(n)%val,                                              & ! (in)
+              this%bnd_momflx_M%local(n)%face_val, this%bnd_momflx_P%local(n)%face_val,     & ! (in)
+              this%bnd_JFscale%local(n)%face_val,                                           & ! (in)
+              RHOQ_tp_list(iqa)%ptr%local(n)%val,                                           & ! (in)
+              this%alphaDensM%local(n)%face_val, this%alphaDensP%local(n)%face_val,         & ! (in)
+              DENS_hyd%local(n)%val, DDENS_TRC%local(n)%val, DDENS0_TRC%local(n)%val,       & ! (in)
+              this%tint(n)%coef_c_ex(rkstage), dttmp_trc,                                   & ! (in) 
+              this%FaceIntMat,                                                              & ! (in)
+              lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D, & ! (in)
+              this%disable_limiter                                                          ) ! (in)
+          end do
+        end do
+
+        call PROF_rapstart( 'ATM_DYN_exchange_trc', 3)
+        call this%FCTCOEFADV_manager%MeshFieldComm_Exchange()
+        call PROF_rapend( 'ATM_DYN_exchange_trc', 3)
+
+        do iqa = 1, this%QADV
+          iq = this%adv_list(iqa)
+
+          do n=1, mesh3D%LOCAL_MESH_NUM
+            lcmesh3D => mesh3D%lcmesh_list(n)
+
+            tintbuf_ind = this%tint(n)%tend_buf_indmap(rkstage)
+
+            call PROF_rapstart( 'ATM_DYN_update_caltend_ex_trc', 3)  
+            call atm_dyn_dgm_trcadvect3d_heve_cal_tend( &        
+              this%tint(n)%tend_buf2D_ex(:,:,iq,tintbuf_ind),                               & ! (out)
+              this%QTRC_ADV(iqa)%local(n)%val,                                              & ! (in)
+              this%CFLX_x%local(n)%val, this%CFLX_y%local(n)%val, this%CFLX_z%local(n)%val, & ! (in) 
+              this%bnd_numflux(iqa)%local(n)%face_val, this%bnd_momflx_M%local(n)%face_val, & ! (in)
+              this%bnd_upw_sign(iqa)%local(n)%face_val,                                     & ! (in)
+              this%FCTCOEF_ADV(iqa)%local(n)%val,                                           & ! (in)
+              RHOQ_tp_list(iqa)%ptr%local(n)%val,                                           & ! (in)
+              element_operation,                                                            & ! (in)
+              lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D  ) ! (in)
+            call PROF_rapend( 'ATM_DYN_update_caltend_ex_trc', 3)
+
+            call PROF_rapstart( 'ATM_DYN_update_advance_trc', 3)                
+            call this%tint(n)%Advance_trcvar( &
+              rkstage, this%QTRC_ADV(iqa)%local(n)%val, iq,                          &
+              1, lcmesh3D%refElem%Np, lcmesh3D%NeS, lcmesh3D%NeE,                    &
+              DDENS_TRC%local(n)%val, DDENS0_TRC%local(n)%val, DENS_hyd%local(n)%val ) 
+            call PROF_rapend( 'ATM_DYN_update_advance_trc', 3)
+
+            if ( rkstage == this%tint(1)%nstage .and. this%MODALFILTER_FLAG ) then
+              call PROF_rapstart( 'ATM_DYN_update_qtrc_modalfilter', 3)
+              call atm_dyn_dgm_tracer_modalfilter_apply( &
+                this%QTRC_ADV(iqa)%local(n)%val,                                   & ! (inout)
+                DENS_hyd%local(n)%val, DDENS_TRC%local(n)%val, DDENS%local(n)%val, & ! (in)
+                lcmesh3D, lcmesh3D%refElem3D, element_operation                    ) ! (in)
+              call PROF_rapend( 'ATM_DYN_update_qtrc_modalfilter', 3)
+            end if
+
+            if (  rkstage == this%tint(1)%nstage &
+            .and. this%ONLY_TRACERADV_FLAG       &            
+            .and. ( .not. this%disable_limiter ) ) then
+
+              call PROF_rapstart( 'ATM_DYN_update_trc_TMAR', 3)             
+              call atm_dyn_dgm_trcadvect3d_TMAR( &
+                this%QTRC_ADV(iqa)%local(n)%val,                                             & ! (inout)
+                DENS_hyd%local(n)%val, DDENS_TRC%local(n)%val,                               & ! (in)
+                lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D ) ! (in)
+              call PROF_rapend( 'ATM_DYN_update_trc_TMAR', 3)  
+            end if
+
+          end do
+        end do
+      end do ! end for RK loop
+    end if
+
+    do iqa = 1, this%QADV
+      do n=1, mesh3D%LOCAL_MESH_NUM
+        lcmesh3D => mesh3D%lcmesh_list(n)
+        !$omp parallel do
+        do ke=lcmesh3D%NeS, lcmesh3D%NeE
+          QTRC_list(iqa)%ptr%local(n)%val(:,ke) = ( DENS_hyd%local(n)%val(:,ke) + DDENS_TRC%local(n)%val(:,ke) ) &
+                                                / ( DENS_hyd%local(n)%val(:,ke) + DDENS%local(n)%val(:,ke) )     &
+                                                * this%QTRC_ADV(iqa)%local(n)%val(:,ke)
+        end do            
+      end do
+    end do
+
+    !* Tracers which are not advected (only the tendencies with the physics are applied)
+
     do iq = 1, QA
+      if ( TRACER_ADVC(iq) ) cycle
     
       call TRC_VARS%Get3D( iq, QTRC )
       call PHYTENDS%Get3D( PHYTEND_NUM1 + iq, RHOQ_tp )
@@ -468,67 +602,21 @@ contains
       end do
 
       do rkstage=1, this%tint(1)%nstage
-        if ( TRACER_ADVC(iq) ) then
-          call PROF_rapstart( 'ATM_DYN_exchange_trc', 3)
-          call this%TRCVAR3D_manager%MeshFieldComm_Exchange()
-          call PROF_rapend( 'ATM_DYN_exchange_trc', 3)
-
-
-          do n=1, mesh3D%LOCAL_MESH_NUM
-            lcmesh3D => mesh3D%lcmesh_list(n)
-
-            dt = this%tint(n)%Get_deltime()
-            dttmp_trc = dt * this%tint(n)%coef_gam_ex(rkstage+1,rkstage) &
-                         / this%tint(n)%coef_sig_ex(rkstage+1,rkstage)
-
-            call atm_dyn_dgm_trcadvect3d_heve_calc_fct_coef( &
-              this%AUX_TRCVARS3D(AUXTRCVARS3D_FCTCOEF_ID)%local(n)%val,                     & ! (out)
-              this%bnd_numflux%local(n)%face_val, this%bnd_upw_sign%local(n)%face_val,      & ! (out)
-              QTRC_tmp%local(n)%val,                                                        & ! (in)
-              this%bnd_momflx_M%local(n)%face_val, this%bnd_momflx_P%local(n)%face_val,     & ! (in)
-              this%bnd_JFscale%local(n)%face_val,                                           & ! (in)
-              RHOQ_tp%local(n)%val,                                                         & ! (in)
-              this%alphaDensM%local(n)%face_val, this%alphaDensP%local(n)%face_val,         & ! (in)
-              DENS_hyd%local(n)%val, DDENS_TRC%local(n)%val, DDENS0_TRC%local(n)%val,       & ! (in)
-              this%tint(n)%coef_c_ex(rkstage), dttmp_trc,                                   & ! (in) 
-              this%FaceIntMat,                                                              & ! (in)
-              lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D, & ! (in)
-              this%disable_limiter                                                          ) ! (in)
-          end do
-
-          call PROF_rapstart( 'ATM_DYN_exchange_trc', 3)
-          call this%AUXTRCVAR3D_manager%MeshFieldComm_Exchange()
-          call PROF_rapend( 'ATM_DYN_exchange_trc', 3)
-        end if
-
         do n=1, mesh3D%LOCAL_MESH_NUM
           lcmesh3D => mesh3D%lcmesh_list(n)
 
           tintbuf_ind = this%tint(n)%tend_buf_indmap(rkstage)
 
           call PROF_rapstart( 'ATM_DYN_update_caltend_ex_trc', 3)  
-          if ( TRACER_ADVC(iq) ) then 
-            call atm_dyn_dgm_trcadvect3d_heve_cal_tend( &        
-              this%tint(n)%tend_buf2D_ex(:,:,1,tintbuf_ind),                                & ! (out)
-              QTRC_tmp%local(n)%val,                                                        & ! (in)
-              this%CFLX_x%local(n)%val, this%CFLX_y%local(n)%val, this%CFLX_z%local(n)%val, & ! (in) 
-              this%bnd_numflux%local(n)%face_val, this%bnd_momflx_M%local(n)%face_val,      & ! (in)
-              this%bnd_upw_sign%local(n)%face_val,                                          & ! (in)
-              this%AUX_TRCVARS3D(AUXTRCVARS3D_FCTCOEF_ID)%local(n)%val,                     & ! (in)
-              RHOQ_tp%local(n)%val,                                                         & ! (in)
-              element_operation,                                                            & ! (in)
-              lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D  ) ! (in)
-          else
-            !$omp parallel do
-            do ke=lcmesh3D%NeS, lcmesh3D%NeE
-              this%tint(n)%tend_buf2D_ex(:,ke,1,tintbuf_ind) = RHOQ_tp%local(n)%val(:,ke)
-            end do
-          end if
+          !$omp parallel do
+          do ke=lcmesh3D%NeS, lcmesh3D%NeE
+            this%tint(n)%tend_buf2D_ex(:,ke,iq,tintbuf_ind) = RHOQ_tp%local(n)%val(:,ke)
+          end do
           call PROF_rapend( 'ATM_DYN_update_caltend_ex_trc', 3)
 
           call PROF_rapstart( 'ATM_DYN_update_advance_trc', 3)                
           call this%tint(n)%Advance_trcvar( &
-            rkstage, QTRC_tmp%local(n)%val, 1,                                     &
+            rkstage, QTRC_tmp%local(n)%val, iq,                                    &
             1, lcmesh3D%refElem%Np, lcmesh3D%NeS, lcmesh3D%NeE,                    &
             DDENS_TRC%local(n)%val, DDENS0_TRC%local(n)%val, DENS_hyd%local(n)%val ) 
           call PROF_rapend( 'ATM_DYN_update_advance_trc', 3)
@@ -541,20 +629,6 @@ contains
               lcmesh3D, lcmesh3D%refElem3D, element_operation                    ) ! (in)
             call PROF_rapend( 'ATM_DYN_update_qtrc_modalfilter', 3)
           end if
-
-          if ( TRACER_ADVC(iq)                   &
-            .and. rkstage == this%tint(1)%nstage &
-            .and. this%ONLY_TRACERADV_FLAG       &            
-            .and. ( .not. this%disable_limiter ) ) then
-
-            call PROF_rapstart( 'ATM_DYN_update_trc_TMAR', 3)             
-            call atm_dyn_dgm_trcadvect3d_TMAR( &
-              QTRC_tmp%local(n)%val,                                                       & ! (inout)
-              DENS_hyd%local(n)%val, DDENS_TRC%local(n)%val,                               & ! (in)
-              lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D ) ! (in)
-            call PROF_rapend( 'ATM_DYN_update_trc_TMAR', 3)  
-          end if
-
         end do
       end do ! end for RK loop
 
@@ -590,11 +664,95 @@ contains
     return
   end subroutine AtmDynDGMDriver_trcadv3d_update
 
+!> Set up the work variables of the advected tracers and the temporal integrator for all the tracers
+!!
+!! This is called at the first call of Update, because the tracers are registered
+!! after the initialization of this object.
+!OCL SERIAL
+  subroutine setup_trcbuf( this )
+    use scale_tracer, only: &
+      TRACER_ADVC, TRACER_NAME
+    use scale_localmeshfield_base, only: LOCAL_MESHFIELD_TYPE_NODES_FACEVAL
+    implicit none
+    class(AtmDynDGMDriver_trcadv3d), intent(inout) :: this
+
+    class(MeshBase3D), pointer :: mesh3D
+    class(LocalMesh3D), pointer :: lcmesh3D
+    type(VariableInfo) :: vinfo
+    integer :: iq, iqa
+    integer :: n
+    !-----------------------------------------------------------------------------
+
+    mesh3D => this%model_mesh3D%ptr_mesh
+
+    this%QADV = 0
+    do iq=1, QA
+      if ( TRACER_ADVC(iq) ) this%QADV = this%QADV + 1
+    end do
+    allocate( this%adv_list(this%QADV) )
+    iqa = 0
+    do iq=1, QA
+      if ( TRACER_ADVC(iq) ) then
+        iqa = iqa + 1
+        this%adv_list(iqa) = iq
+      end if
+    end do
+
+    allocate( this%QTRC_ADV(this%QADV), this%FCTCOEF_ADV(this%QADV) )
+    allocate( this%bnd_numflux(this%QADV), this%bnd_upw_sign(this%QADV) )
+
+    if ( this%QADV > 0 ) then
+      call this%QTRCADV_manager%Init()
+      call this%FCTCOEFADV_manager%Init()
+
+      do iqa=1, this%QADV
+        iq = this%adv_list(iqa)
+        vinfo = VariableInfo( iqa, 'TRCADV_'//trim(TRACER_NAME(iq)), '', '1', 3, 'XYZ', '' )
+        call this%QTRCADV_manager%Regist( &
+          vinfo, mesh3D, this%QTRC_ADV(iqa), .false., fill_zero=.true. )
+
+        vinfo = VariableInfo( iqa, 'FCTCOEF_'//trim(TRACER_NAME(iq)), '', '1', 3, 'XYZ', '' )
+        call this%FCTCOEFADV_manager%Regist( &
+          vinfo, mesh3D, this%FCTCOEF_ADV(iqa), .false., fill_zero=.true. )
+
+        call this%bnd_numflux(iqa) %Init( "bnd_numflux",  "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
+        call this%bnd_upw_sign(iqa)%Init( "bnd_upw_sign", "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
+      end do
+
+      call this%model_mesh3D%Create_communicator( &
+        this%QADV, 0, 0,                      & ! (in) 
+        this%QTRCADV_manager,                 & ! (in)
+        this%QTRC_ADV(:),                     & ! (in)
+        this%QTRCADV_commid                   ) ! (out)
+
+      call this%model_mesh3D%Create_communicator( &
+        this%QADV, 0, 0,                      & ! (in) 
+        this%FCTCOEFADV_manager,              & ! (in)
+        this%FCTCOEF_ADV(:),                  & ! (in)
+        this%FCTCOEFADV_commid                ) ! (out)
+    end if
+
+    !- The temporal integrator is set up again for all the tracers (variable index = tracer index)
+    do n=1, mesh3D%LOCAL_MESH_NUM
+      lcmesh3D => mesh3D%lcmesh_list(n)
+      call this%tint(n)%Final()
+      call this%tint(n)%Init( this%tint_type_name, this%dtsec, max(QA,1), 2, &
+        (/ lcmesh3D%refElem%Np, lcmesh3D%NeA /) )
+    end do
+
+    LOG_INFO("AtmDynDGMDriver_trcadv3d_setup_trcbuf",*) 'Number of the advected tracers: ', this%QADV, ' / ', QA
+
+    this%is_setup_trcbuf = .true.
+    return
+  end subroutine setup_trcbuf
+
 !OCL SERIAL
   subroutine AtmDynDGMDriver_trcadv3d_Final( this )
     implicit none
 
     class(AtmDynDGMDriver_trcadv3d), intent(inout) :: this
+
+    integer :: iq
     !-----------------------------------------------------------------------------
 
     call atm_dyn_dgm_trcadvect3d_heve_Final()
@@ -604,17 +762,25 @@ contains
     call this%TRCVAR3D_manager%Final()
     deallocate( this%TRCVARS3D )
 
-    call this%AUXTRCVAR3D_manager%Final()
-    deallocate( this%AUX_TRCVARS3D )
+    if ( this%is_setup_trcbuf ) then
+      if ( this%QADV > 0 ) then
+        call this%QTRCADV_manager%Final()
+        call this%FCTCOEFADV_manager%Final()
+        do iq=1, this%QADV
+          call this%bnd_numflux(iq)%Final()
+          call this%bnd_upw_sign(iq)%Final()
+        end do
+      end if
+      deallocate( this%QTRC_ADV, this%FCTCOEF_ADV, this%bnd_numflux, this%bnd_upw_sign, this%adv_list )
+    end if
+    nullify( this%model_mesh3D )
 
     call this%AUXTRC_FLUX_VAR3D_manager%Final()
     deallocate( this%AUXTRC_FLUX_VARS3D )
 
     call this%alphaDensM%Final()
     call this%alphaDensP%Final()
-    call this%bnd_numflux%Final()
     call this%bnd_momflx_M%Final()
-    call this%bnd_upw_sign%Final()
     call this%bnd_momflx_P%Final()
     call this%bnd_JFscale%Final()
     call this%CFLX_x%Final()
