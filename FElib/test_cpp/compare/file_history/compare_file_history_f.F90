@@ -7,10 +7,11 @@
 !!      layer (file/scale_file_history_meshfield) with those written by
 !!      scale_file_history_meshfield of FElib Fortran:
 !!
-!!        felib_cmp_hist_f_init     LineElement, MeshLineDom1D (Generate), two fields,
+!!        felib_cmp_hist_f_init1d   LineElement, MeshLineDom1D (Generate), two fields,
 !!                                  FILE_HISTORY_meshfield_setup and FILE_HISTORY_reg
-!!        felib_cmp_hist_f_put      set the values of a field (from C++) and
-!!                                  FILE_HISTORY_meshfield_put
+!!        felib_cmp_hist_f_init2d   the same with QuadrilateralElement and MeshRectDom2D
+!!        felib_cmp_hist_f_set      set the values of a field on a local mesh (from C++)
+!!        felib_cmp_hist_f_put      FILE_HISTORY_meshfield_put of a field
 !!        felib_cmp_hist_f_final    FILE_HISTORY_meshfield_finalize
 !!
 !!      The time manager and FILE_HISTORY_set_nowdate / _write are called by
@@ -22,55 +23,106 @@
 module compare_file_history_f
   use, intrinsic :: iso_c_binding
   use scale_precision
+  use scale_prc, only: PRC_nprocs, PRC_myrank
   use scale_element_line, only: LineElement
+  use scale_element_quadrilateral, only: QuadrilateralElement
   use scale_mesh_linedom1d, only: MeshLineDom1D
-  use scale_meshfield_base, only: MeshField1D
+  use scale_mesh_rectdom2d, only: MeshRectDom2D
+  use scale_meshfield_base, only: MeshField1D, MeshField2D
   implicit none
   private
 
   integer, parameter :: NFIELD = 2
-  type(LineElement), target, save :: elem
-  type(MeshLineDom1D), target, save :: mesh
-  type(MeshField1D), target, save :: fields(NFIELD)
+  integer, save :: ndim = 0
+  type(LineElement), target, save :: elem1D
+  type(MeshLineDom1D), target, save :: mesh1D
+  type(MeshField1D), target, save :: fields1D(NFIELD)
+  type(QuadrilateralElement), target, save :: elem2D
+  type(MeshRectDom2D), target, save :: mesh2D
+  type(MeshField2D), target, save :: fields2D(NFIELD)
   integer, save :: hst_id(NFIELD)
 
 contains
 
-  !> Set up the mesh, the fields and the history output.
+  !> Set up a 1D mesh, the fields and the history output.
   !! The fields are "q" (dimension type X) and "qx" (dimension type XT).
-  subroutine felib_cmp_hist_f_init( NeG, PolyOrder ) bind(C, name="felib_cmp_hist_f_init")
+  subroutine felib_cmp_hist_f_init1d( NeG, PolyOrder ) bind(C, name="felib_cmp_hist_f_init1d")
     use scale_file_history_meshfield, only: FILE_HISTORY_meshfield_setup
     use scale_file_history, only: FILE_HISTORY_reg
     integer(c_int), value :: NeG, PolyOrder
 
-    call elem%Init( int(PolyOrder), .false. )
-    call mesh%Init( int(NeG), 0.0_RP, 1.0_RP, elem, 1 )
-    call mesh%Generate()
-    call fields(1)%Init( "q", "1", mesh )
-    call fields(2)%Init( "qx", "m", mesh )
+    ndim = 1
+    call elem1D%Init( int(PolyOrder), .false. )
+    call mesh1D%Init( int(NeG), 0.0_RP, 1.0_RP, elem1D, 1 )
+    call mesh1D%Generate()
+    call fields1D(1)%Init( "q", "1", mesh1D )
+    call fields1D(2)%Init( "qx", "m", mesh1D )
 
-    call FILE_HISTORY_meshfield_setup( mesh )
-    call FILE_HISTORY_reg( fields(1)%varname, "q", fields(1)%unit, hst_id(1), dim_type='X' )
-    call FILE_HISTORY_reg( fields(2)%varname, "qx", fields(2)%unit, hst_id(2), dim_type='XT' )
+    call FILE_HISTORY_meshfield_setup( mesh1D )
+    call FILE_HISTORY_reg( fields1D(1)%varname, "q", fields1D(1)%unit, hst_id(1), dim_type='X' )
+    call FILE_HISTORY_reg( fields1D(2)%varname, "qx", fields1D(2)%unit, hst_id(2), dim_type='XT' )
     return
-  end subroutine felib_cmp_hist_f_init
+  end subroutine felib_cmp_hist_f_init1d
 
-  !> Set the values of field ifield (1 or 2) on local mesh 1 (vals(Np, Ne))
-  !! and put it to the history.
-  subroutine felib_cmp_hist_f_put( ifield, vals, n ) bind(C, name="felib_cmp_hist_f_put")
-    use scale_file_history_meshfield, only: FILE_HISTORY_meshfield_put
-    integer(c_int), value :: ifield, n
+  !> Set up a 2D rectangular mesh of [0,1]x[0,2] (periodic), the fields and
+  !! the history output. The fields are "q" (XY) and "qx" (XYT).
+  subroutine felib_cmp_hist_f_init2d( NeGX, NeGY, PolyOrder, NLocalMeshPerPrc, NprcX, NprcY ) &
+      bind(C, name="felib_cmp_hist_f_init2d")
+    use scale_file_history_meshfield, only: FILE_HISTORY_meshfield_setup
+    use scale_file_history, only: FILE_HISTORY_reg
+    integer(c_int), value :: NeGX, NeGY, PolyOrder, NLocalMeshPerPrc, NprcX, NprcY
+
+    ndim = 2
+    call elem2D%Init( int(PolyOrder), .false. )
+    call mesh2D%Init( int(NeGX), int(NeGY), 0.0_RP, 1.0_RP, 0.0_RP, 2.0_RP, .true., .true., &
+      elem2D, int(NLocalMeshPerPrc), int(NprcX), int(NprcY), PRC_nprocs, PRC_myrank )
+    call mesh2D%Generate()
+    call fields2D(1)%Init( "q", "1", mesh2D )
+    call fields2D(2)%Init( "qx", "m", mesh2D )
+
+    call FILE_HISTORY_meshfield_setup( mesh2D_=mesh2D )
+    call FILE_HISTORY_reg( fields2D(1)%varname, "q", fields2D(1)%unit, hst_id(1), dim_type='XY' )
+    call FILE_HISTORY_reg( fields2D(2)%varname, "qx", fields2D(2)%unit, hst_id(2), dim_type='XYT' )
+    return
+  end subroutine felib_cmp_hist_f_init2d
+
+  !> Set the values of field ifield (1 or 2) on local mesh lcdomID (0-based;
+  !! vals(Np, Ne)).
+  subroutine felib_cmp_hist_f_set( ifield, lcdomID, vals, n ) bind(C, name="felib_cmp_hist_f_set")
+    integer(c_int), value :: ifield, lcdomID, n
     real(c_double), intent(in) :: vals(n)
 
-    integer :: Np, Ne, ke
+    integer :: Np, Ne, ke, ld
 
-    Np = elem%Np
-    Ne = mesh%lcmesh_list(1)%Ne
-    do ke = 1, Ne
-      fields(ifield)%local(1)%val(:,ke) = vals(1+(ke-1)*Np:ke*Np)
-    end do
-    !$acc update device( fields(ifield)%local(1)%val )
-    call FILE_HISTORY_meshfield_put( hst_id(ifield), fields(ifield) )
+    ld = lcdomID + 1
+    if ( ndim == 1 ) then
+      Np = elem1D%Np
+      Ne = mesh1D%lcmesh_list(ld)%Ne
+      do ke = 1, Ne
+        fields1D(ifield)%local(ld)%val(:,ke) = vals(1+(ke-1)*Np:ke*Np)
+      end do
+      !$acc update device( fields1D(ifield)%local(ld)%val )
+    else
+      Np = elem2D%Np
+      Ne = mesh2D%lcmesh_list(ld)%Ne
+      do ke = 1, Ne
+        fields2D(ifield)%local(ld)%val(:,ke) = vals(1+(ke-1)*Np:ke*Np)
+      end do
+      !$acc update device( fields2D(ifield)%local(ld)%val )
+    end if
+    return
+  end subroutine felib_cmp_hist_f_set
+
+  !> Put field ifield to the history.
+  subroutine felib_cmp_hist_f_put( ifield ) bind(C, name="felib_cmp_hist_f_put")
+    use scale_file_history_meshfield, only: FILE_HISTORY_meshfield_put
+    integer(c_int), value :: ifield
+
+    if ( ndim == 1 ) then
+      call FILE_HISTORY_meshfield_put( hst_id(ifield), fields1D(ifield) )
+    else
+      call FILE_HISTORY_meshfield_put( hst_id(ifield), fields2D(ifield) )
+    end if
     return
   end subroutine felib_cmp_hist_f_put
 
@@ -79,11 +131,19 @@ contains
     integer :: i
 
     call FILE_HISTORY_meshfield_finalize()
-    do i = 1, NFIELD
-      call fields(i)%Final()
-    end do
-    call mesh%Final()
-    call elem%Final()
+    if ( ndim == 1 ) then
+      do i = 1, NFIELD
+        call fields1D(i)%Final()
+      end do
+      call mesh1D%Final()
+      call elem1D%Final()
+    else
+      do i = 1, NFIELD
+        call fields2D(i)%Final()
+      end do
+      call mesh2D%Final()
+      call elem2D%Final()
+    end if
     return
   end subroutine felib_cmp_hist_f_final
 

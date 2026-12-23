@@ -12,7 +12,8 @@
  *    NprcX * NprcY must equal the number of tiles (nprocs * NLocalMeshPerPrc);
  *    NeGX, NeGY must be divisible by NprcX, NprcY (not checked in Fortran).
  *  - rcdomIJK2LCMeshID (and the 2D rcdomIJ2LCMeshID; used only by the file
- *    I/O) is not ported yet; it is left to the port of file/.
+ *    I/O) is not kept by the mesh: file/scale_file_history_meshfield arranges
+ *    the local meshes from their tiles.
  *
  * @author Yuta Kawai, Team SCALE
  */

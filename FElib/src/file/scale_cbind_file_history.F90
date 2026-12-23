@@ -7,7 +7,7 @@
 !!      files with the SCALE library (scale_file_history): the setup of
 !!      FILE_HISTORY_meshfield_setup that does not depend on the mesh (the
 !!      title, the start time and the calendar), and FILE_HISTORY_Set_Dim,
-!!      _Set_Axis, _reg, _query, _put, _Set_NowDate, _write and _finalize.
+!!      _Set_Axis, _reg, _query, _put (1D, 2D), _Set_NowDate, _write and _finalize.
 !!      The C++ side computes the dimensions, the axes and the buffers of the
 !!      fields from its mesh, as scale_file_history_meshfield does in Fortran.
 !!
@@ -50,6 +50,7 @@ module scale_cbind_file_history
   public :: FElib_cbind_FILE_HISTORY_reg
   public :: FElib_cbind_FILE_HISTORY_query
   public :: FElib_cbind_FILE_HISTORY_put1D
+  public :: FElib_cbind_FILE_HISTORY_put2D
   public :: FElib_cbind_FILE_HISTORY_write
   public :: FElib_cbind_FILE_HISTORY_finalize
 
@@ -243,6 +244,22 @@ contains
     call FILE_HISTORY_put( int(itemid), var_ )
     return
   end subroutine FElib_cbind_FILE_HISTORY_put1D
+
+  !> FILE_HISTORY_put of a 2D buffer var(nx,ny) (host memory, column-major).
+  subroutine FElib_cbind_FILE_HISTORY_put2D( itemid, var, nx, ny ) &
+      bind(C, name="felib_cbind_file_history_put2d")
+    implicit none
+    integer(c_int), value :: itemid
+    integer(c_int), value :: nx, ny
+    real(c_double), intent(in) :: var(nx,ny)
+
+    real(RP), allocatable :: var_(:,:)
+    !--------------------------------------------------
+    allocate( var_(nx,ny) )
+    var_(:,:) = real( var(:,:), RP )
+    call FILE_HISTORY_put( int(itemid), var_ )
+    return
+  end subroutine FElib_cbind_FILE_HISTORY_put2D
 
   !> FILE_HISTORY_write.
   subroutine FElib_cbind_FILE_HISTORY_write() &

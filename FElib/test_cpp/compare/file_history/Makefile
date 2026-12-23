@@ -57,20 +57,32 @@ $(LIBFE):
 	@exit 1
 
 # The launcher is $(MPIEXEC) of sysdep/Makedef.* (written there with quotes for
-# the job scripts). Each version writes the files, then they are compared.
-# One process: the 1D history of FElib Fortran is for one process only (each
+# the job scripts).
+# The case 1d is run with one process: the 1D history of FElib Fortran is for one process only (each
 # process has the whole NeG*Np buffer, File_common_meshfield_get_axis1D reads
 # pos_en beyond the local elements and the buffer of put1D is not initialized).
 # TEST_MPIEXEC overrides the launcher, as in the unit tests (e.g. with
 # --oversubscribe where there are fewer cores than processes).
 TEST_MPIEXEC ?= $(subst ",,$(MPIEXEC))
 MPIRUN = $(TEST_MPIEXEC)
-NPROCS = 1
 
+# The 2D cases (see compare_file_history.cpp) are run with 1 and 4 processes:
+# each process writes its own part of the domain into its own file.
 run: $(BINNAME)
+	$(MAKE) run_case CASE=1d NPROCS=1
+	$(MAKE) run_case CASE=2d NPROCS=1
+	$(MAKE) run_case CASE=2d_lm2 NPROCS=1
+	$(MAKE) run_case CASE=2d NPROCS=4
+	$(MAKE) run_case CASE=2d_lm2 NPROCS=4
+
+# One case: each version writes the files, then they are compared.
+CASE   = 1d
+NPROCS = 1
+run_case: $(BINNAME)
+	@echo "== case $(CASE), $(NPROCS) process(es)"
 	rm -f history_cpp.pe*.nc history_f.pe*.nc LOG_cpp* LOG_f*
-	$(MPIRUN) $(NPROCS) ./$(BINNAME) cpp test_cpp.conf
-	$(MPIRUN) $(NPROCS) ./$(BINNAME) f test_f.conf
+	$(MPIRUN) $(NPROCS) ./$(BINNAME) cpp test_cpp.conf $(CASE)
+	$(MPIRUN) $(NPROCS) ./$(BINNAME) f test_f.conf $(CASE)
 	$(MPIRUN) 1 ./$(BINNAME) cmp $(NPROCS)
 
 check: run
@@ -85,6 +97,6 @@ distclean: clean
 .SUFFIXES:
 .SUFFIXES: .o .cpp .F90 .d
 
-.PHONY : all build run check clean distclean
+.PHONY : all build run run_case check clean distclean
 
 -include $(BUILD_DIR)/$(BINNAME).d

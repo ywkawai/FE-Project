@@ -3,15 +3,20 @@
  * (FElib/src_cpp/file/scale_file_history_meshfield) with those written by
  * scale_file_history_meshfield of FElib Fortran (compare_file_history_f.F90).
  *
- * The program is run three times (see the Makefile):
- *   compare_file_history cpp test_cpp.conf   C++ layer   -> history_cpp.pe*.nc
- *   compare_file_history f   test_f.conf     Fortran     -> history_f.pe*.nc
- *   compare_file_history cmp NPROCS          compare the files of each process
- * The first two runs build a 1D mesh (MeshLineDom1D, NeG = 8, p = 3, one local
- * mesh; one process, see the Makefile), drive the time manager of the C binding as
- * sample/advect1d does, and put two fields at every step: q (dimension type X,
- * REAL8) and qx (dimension type XT, REAL4). The
- * values are computed in C++ and given to both versions.
+ * The program is run three times for each case (see the Makefile):
+ *   compare_file_history cpp test_cpp.conf CASE   C++ layer   -> history_cpp.pe*.nc
+ *   compare_file_history f   test_f.conf   CASE   Fortran     -> history_f.pe*.nc
+ *   compare_file_history cmp NPROCS               compare the files of each process
+ * The cases are
+ *   1d      MeshLineDom1D, NeG = 8, p = 3, one local mesh (one process only:
+ *           see the Makefile); q (dimension type X, REAL8), qx (XT, REAL4)
+ *   2d      MeshRectDom2D, 8 x 6 elements, p = 3, one local mesh per process
+ *           (NprcX x NprcY = 1 x 1 or 2 x 2); q (XY, REAL8), qx (XYT, REAL4)
+ *   2d_lm2  the same with two local meshes per process, side by side in x
+ *           (NprcX = 2 * nprocs / NprcY)
+ * The first two runs drive the time manager of the C binding as
+ * sample/advect1d does, and put the two fields at every step. The values are
+ * computed in C++ and given to both versions.
  * The comparison requires the same dimensions, variables, attributes (except
  * those with the creation time and the names of the files) and values, bit
  * for bit.
@@ -23,6 +28,7 @@
 #include <cstdio>
 #include <stdexcept>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <iostream>
 #include <string>
@@ -32,12 +38,16 @@
 #include "cpp_test_harness.hpp"
 #include "data/scale_meshfield_base.hpp"
 #include "element/scale_element_line.hpp"
+#include "element/scale_element_quadrilateral.hpp"
 #include "file/scale_file_history_meshfield.hpp"
 #include "mesh/scale_mesh_linedom1d.hpp"
+#include "mesh/scale_mesh_rectdom2d.hpp"
 
 extern "C" {
-void felib_cmp_hist_f_init(int NeG, int PolyOrder);
-void felib_cmp_hist_f_put(int ifield, const double* vals, int n);
+void felib_cmp_hist_f_init1d(int NeG, int PolyOrder);
+void felib_cmp_hist_f_init2d(int NeGX, int NeGY, int PolyOrder, int NLocalMeshPerPrc, int NprcX, int NprcY);
+void felib_cmp_hist_f_set(int ifield, int lcdomID, const double* vals, int n);
+void felib_cmp_hist_f_put(int ifield);
 void felib_cmp_hist_f_final();
 }
 
@@ -46,28 +56,98 @@ using namespace FElib::test;
 
 namespace {
 
-constexpr int kNeG = 8;
+constexpr int kNeG = 8;  // 1D
+constexpr int kNeGX = 8, kNeGY = 6;  // 2D
 constexpr int kPolyOrder = 3;
 
-//! Values of q and qx on the local mesh at time t (Np, Ne).
-void SetValues(const mesh::LocalMesh1D& lc, double t, int rank, std::vector<double>& q, std::vector<double>& qx)
+//! Values of q and qx on a local mesh at time t (Np, Ne).
+template <typename LocalMeshT>
+void SetValues(const LocalMeshT& lc, double t, int rank, std::vector<double>& q, std::vector<double>& qx)
 {
     const auto pos = lc.pos_en();
-    const std::size_t np = static_cast<std::size_t>(lc.RefElem().Np());
+    const std::size_t np = pos.extent(0);
     const std::size_t ne = static_cast<std::size_t>(lc.Ne());
+    const bool is2d = pos.extent(2) > 1;
     q.assign(np * ne, 0.0);
     qx.assign(np * ne, 0.0);
     const double pi = std::acos(-1.0);
     for (std::size_t ke = 0; ke < ne; ++ke) {
         for (std::size_t p = 0; p < np; ++p) {
             const double x = pos(p, ke, 0);
-            q[p + ke * np] = std::sin(2.0 * pi * (x - t)) + 0.1 * rank;
-            qx[p + ke * np] = x + t;
+            const double y = is2d ? pos(p, ke, 1) : 0.0;
+            q[p + ke * np] = std::sin(2.0 * pi * (x - t)) * std::cos(pi * y) + 0.1 * rank;
+            qx[p + ke * np] = x + 10.0 * y + t;
         }
     }
 }
 
-int Write(bool cpp, const std::string& conf)
+//! Writes the history of the case with the C++ layer (cpp) or with FElib Fortran.
+template <typename MeshT, typename FieldT>
+int WriteHistory(bool cpp, const common::ProcContext& proc, const MeshT& mesh, const std::string& dt_q,
+                 const std::string& dt_qx, const std::function<void()>& init_f)
+{
+    FieldT q("q", "1", mesh);
+    FieldT qx("qx", "m", mesh);
+
+    std::unique_ptr<file::FileHistoryMeshField> hist;  // the C++ version only
+    int id_q = -1, id_qx = -1;
+    if (cpp) {
+        hist = std::make_unique<file::FileHistoryMeshField>(mesh);
+        id_q = file::FileHistoryMeshField::Reg(q.VarName(), "q", q.Unit(), dt_q);
+        id_qx = file::FileHistoryMeshField::Reg(qx.VarName(), "qx", qx.Unit(), dt_qx);
+    } else {
+        init_f();
+    }
+
+    std::vector<double> vq, vqx;
+    const auto put_write = [&]() {
+        for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+            const auto& lc = mesh.LocalMesh(n);
+            SetValues(lc, common::TimeManagerState().nowsec, proc.myrank, vq, vqx);
+            const int np = static_cast<int>(lc.pos_en().extent(0));
+            for (int ifield = 1; ifield <= 2; ++ifield) {
+                const std::vector<double>& v = (ifield == 1) ? vq : vqx;
+                if (cpp) {
+                    auto val = (ifield == 1 ? q : qx).Local(n).val();
+                    for (int ke = 0; ke < lc.Ne(); ++ke) {
+                        for (int p = 0; p < np; ++p) val(p, ke) = v[p + ke * np];
+                    }
+                } else {
+                    felib_cmp_hist_f_set(ifield, n, v.data(), static_cast<int>(v.size()));
+                }
+            }
+        }
+        if (cpp) {
+            q.UpdateDevice();
+            qx.UpdateDevice();
+            hist->Put(id_q, q);
+            hist->Put(id_qx, qx);
+        } else {
+            felib_cmp_hist_f_put(1);
+            felib_cmp_hist_f_put(2);
+        }
+        file::FileHistoryMeshField::Write();
+    };
+
+    // the time loop of sample/advect1d
+    while (true) {
+        common::TimeManagerCheckState();
+        if (common::TimeManagerState().doresume) put_write();
+        common::TimeManagerAdvance();
+        file::FileHistoryMeshField::SetNowDate();
+        put_write();
+        if (common::TimeManagerState().doend) break;
+    }
+
+    if (cpp) {
+        file::FileHistoryMeshField::Finalize();
+    } else {
+        felib_cmp_hist_f_final();
+    }
+    return 0;
+}
+
+int Write(bool cpp, const std::string& conf, const std::string& tcase)
 {
     const std::string app = "compare_file_history";  // H_SOURCE (the attribute "source"): the same in both
     const common::ProcContext proc = common::ScaleSetup(app, conf);
@@ -75,61 +155,28 @@ int Write(bool cpp, const std::string& conf)
     const int ret = common::RunScaleMain(app, [&] {
         common::CalendarSetup();
         common::TimeManagerInit();
-
-        const element::LineElement elem(kPolyOrder, false);
-        const mesh::MeshLineDom1D mesh(kNeG, 0.0, 1.0, elem, 1, proc.nprocs, proc.myrank);
-        const mesh::LocalMesh1D& lc = mesh.LocalMesh(0);
-        data::MeshField1D q("q", "1", mesh);
-        data::MeshField1D qx("qx", "m", mesh);
-
-        std::unique_ptr<file::FileHistoryMeshField> hist;  // the C++ version only
-        int id_q = -1, id_qx = -1;
-        if (cpp) {
-            hist = std::make_unique<file::FileHistoryMeshField>(mesh);
-            id_q = file::FileHistoryMeshField::Reg(q.VarName(), "q", q.Unit(), "X");
-            id_qx = file::FileHistoryMeshField::Reg(qx.VarName(), "qx", qx.Unit(), "XT");
+        int r = 0;
+        if (tcase == "1d") {
+            const element::LineElement elem(kPolyOrder, false);
+            const mesh::MeshLineDom1D mesh(kNeG, 0.0, 1.0, elem, 1, proc.nprocs, proc.myrank);
+            r = WriteHistory<mesh::MeshLineDom1D, data::MeshField1D>(
+                cpp, proc, mesh, "X", "XT", [] { felib_cmp_hist_f_init1d(kNeG, kPolyOrder); });
+        } else if (tcase == "2d" || tcase == "2d_lm2") {
+            const int nlocal = (tcase == "2d") ? 1 : 2;
+            const int ntile = nlocal * proc.nprocs;
+            const int nprcy = (ntile >= 4) ? 2 : 1;
+            const int nprcx = ntile / nprcy;
+            const element::QuadrilateralElement elem(kPolyOrder, false);
+            const mesh::MeshRectDom2D mesh(kNeGX, kNeGY, 0.0, 1.0, 0.0, 2.0, true, true, elem, nlocal, nprcx, nprcy,
+                                           proc.nprocs, proc.myrank);
+            r = WriteHistory<mesh::MeshRectDom2D, data::MeshField2D>(cpp, proc, mesh, "XY", "XYT", [&] {
+                felib_cmp_hist_f_init2d(kNeGX, kNeGY, kPolyOrder, nlocal, nprcx, nprcy);
+            });
         } else {
-            felib_cmp_hist_f_init(kNeG, kPolyOrder);
-        }
-
-        std::vector<double> vq, vqx;
-        const auto put_write = [&](bool write) {
-            SetValues(lc, common::TimeManagerState().nowsec, proc.myrank, vq, vqx);
-            if (cpp) {
-                for (auto* f : {&q, &qx}) {
-                    const std::vector<double>& v = (f == &q) ? vq : vqx;
-                    auto val = f->Local(0).val();
-                    for (int ke = 0; ke < lc.Ne(); ++ke) {
-                        for (int p = 0; p < elem.Np(); ++p) val(p, ke) = v[p + ke * elem.Np()];
-                    }
-                    f->UpdateDevice();
-                }
-                hist->Put(id_q, q);
-                hist->Put(id_qx, qx);
-            } else {
-                felib_cmp_hist_f_put(1, vq.data(), static_cast<int>(vq.size()));
-                felib_cmp_hist_f_put(2, vqx.data(), static_cast<int>(vqx.size()));
-            }
-            if (write) file::FileHistoryMeshField::Write();
-        };
-
-        // the time loop of sample/advect1d
-        while (true) {
-            common::TimeManagerCheckState();
-            if (common::TimeManagerState().doresume) put_write(true);
-            common::TimeManagerAdvance();
-            file::FileHistoryMeshField::SetNowDate();
-            put_write(true);
-            if (common::TimeManagerState().doend) break;
-        }
-
-        if (cpp) {
-            file::FileHistoryMeshField::Finalize();
-        } else {
-            felib_cmp_hist_f_final();
+            throw std::invalid_argument("unknown case: " + tcase);
         }
         common::TimeManagerFinal();
-        return 0;
+        return r;
     });
     common::ScaleFinalize();
     return ret;
@@ -274,7 +321,7 @@ void CompareFiles(const std::string& f1, const std::string& f2)
 int main(int argc, char** argv)
 {
     const std::string mode = (argc > 1) ? argv[1] : "";
-    if (argc == 3 && (mode == "cpp" || mode == "f")) return Write(mode == "cpp", argv[2]);
+    if (argc == 4 && (mode == "cpp" || mode == "f")) return Write(mode == "cpp", argv[2], argv[3]);
     if (argc == 3 && mode == "cmp") {
         const int nprocs = std::stoi(argv[2]);
         return RunTestMain("compare_file_history", [&] {
@@ -289,6 +336,6 @@ int main(int argc, char** argv)
             }
         });
     }
-    std::cerr << "usage: " << argv[0] << " cpp|f CONF  or  " << argv[0] << " cmp NPROCS\n";
+    std::cerr << "usage: " << argv[0] << " cpp|f CONF CASE  or  " << argv[0] << " cmp NPROCS\n";
     return 2;
 }
