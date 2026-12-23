@@ -1,0 +1,103 @@
+/*
+ * @par Description
+ * Boundary conditions of the atmospheric dynamical cores (DGM): the values in
+ * the halo at the domain boundaries, from which the numerical fluxes are
+ * evaluated. Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_bnd.F90
+ * (AtmDynBnd: Init, SetBCInfo, ApplyBC_PROGVARS_lc, Inquire_bound_flag, Final).
+ *
+ * The boundaries of a box domain are numbered 0-based as in Fortran (minus 1):
+ * kDomBndSouth = 0, East = 1, North = 2, West = 3, Bottom = 4, Top = 5. A
+ * boundary of a local mesh gets the boundary condition when it is a boundary of
+ * the domain (the neighbor of the tile across the face is the tile itself, at
+ * the same face; not periodic).
+ *
+ * Data: ApplyBCPrgVars reads and writes the device arrays of the fields with a
+ * kernel over the face nodes with a velocity boundary condition (SLIP or
+ * NOSLIP), and returns after it completes.
+ *
+ * Differences from the Fortran version:
+ *  - The boundary conditions are given by AtmDynBndParams instead of the
+ *    namelist PARAM_ATMOS_DYN_BND (read by the model framework later); names
+ *    are converted with mesh::BndTypeNameToID (std::invalid_argument for an
+ *    unknown name; Fortran PRC_abort).
+ *  - The constructor does Init and SetBCInfo.
+ *  - ApplyBCPrgVars takes MOMX, MOMY, MOMZ only (the Fortran version also
+ *    receives DDENS, THERM, DENS_hyd, PRES_hyd, which it does not use) and the
+ *    metrics from the local mesh of the fields (the driver passes those of the
+ *    local mesh in Fortran).
+ * Not ported yet: ApplyBC_numdiff_odd/even_lc (numerical diffusion) and
+ * ApplyBC_Grad_TBVARS/TBStress_lc (turbulence); they are not used by the HEVE
+ * scheme.
+ *
+ * @author Yuta Kawai, Team SCALE
+ */
+#pragma once
+
+#include <array>
+#include <string>
+#include <vector>
+
+#include "data/scale_localmeshfield_base.hpp"
+#include "mesh/scale_mesh_base3d.hpp"
+#include "mesh/scale_mesh_bndinfo.hpp"
+
+namespace FElib {
+namespace fluid_dyn_solver {
+
+using data::LocalMeshField3D;
+using Real = double;
+
+constexpr int kDomBndSouth = 0;
+constexpr int kDomBndEast = 1;
+constexpr int kDomBndNorth = 2;
+constexpr int kDomBndWest = 3;
+constexpr int kDomBndBtm = 4;
+constexpr int kDomBndTop = 5;
+constexpr int kDomBndNum = 6;
+
+//! The boundary conditions of the six boundaries (index kDomBnd*), as the
+//! variables of the namelist PARAM_ATMOS_DYN_BND. Defaults: NONSPEC, UNDEF8.
+struct AtmDynBndParams {
+    std::array<std::string, kDomBndNum> vel_bc;      //< velocity: SLIP, NOSLIP, ...
+    std::array<std::string, kDomBndNum> thermal_bc;  //< thermal: ADIABATIC, FIXVAL, ...
+    std::array<Real, kDomBndNum> thermal_fixval;
+    AtmDynBndParams();
+};
+
+class AtmDynBnd {
+public:
+    //! Fortran Init and SetBCInfo: the boundary types of the boundary nodes of the
+    //! local meshes of mesh, and the lists of the face nodes with a velocity
+    //! boundary condition. mesh must outlive this object.
+    //! @throws std::invalid_argument for an unknown boundary type name.
+    AtmDynBnd(const AtmDynBndParams& params, const mesh::MeshBase3D& mesh);
+
+    //! Velocity and thermal boundary information of local mesh lcdomID.
+    const mesh::MeshBndInfo& VelBC(int lcdomID) const { return vel_bc_list_.at(static_cast<std::size_t>(lcdomID)); }
+    const mesh::MeshBndInfo& ThermalBC(int lcdomID) const
+    {
+        return thermal_bc_list_.at(static_cast<std::size_t>(lcdomID));
+    }
+    int VelBCID(int b) const { return vel_bc_ids_.at(static_cast<std::size_t>(b)); }
+    int ThermalBCID(int b) const { return thermal_bc_ids_.at(static_cast<std::size_t>(b)); }
+
+    //! Sets the momentum in the halo at the face nodes with a velocity boundary
+    //! condition (Fortran ApplyBC_PROGVARS_lc): SLIP reflects the momentum normal to
+    //! the boundary (with the metrics of the general vertical coordinate), NOSLIP
+    //! reverses it. The fields are on local mesh lcdomID of the mesh.
+    //! @throws std::invalid_argument if the fields are not kNodesVal fields on that local mesh.
+    void ApplyBCPrgVars(int lcdomID, LocalMeshField3D& MOMX, LocalMeshField3D& MOMY, LocalMeshField3D& MOMZ) const;
+
+    //! Whether each face node (NfpTot * Ne, fp fastest) of local mesh lcdomID is on a
+    //! boundary with a SLIP or NOSLIP condition (Fortran Inquire_bound_flag).
+    std::vector<bool> InquireBoundFlag(int lcdomID) const;
+
+private:
+    const mesh::MeshBase3D* mesh_ = nullptr;
+    std::array<int, kDomBndNum> vel_bc_ids_{}, thermal_bc_ids_{};
+    std::array<Real, kDomBndNum> thermal_fixval_{};
+    std::vector<mesh::MeshBndInfo> vel_bc_list_, thermal_bc_list_;
+};
+
+}  // namespace fluid_dyn_solver
+}  // namespace FElib

@@ -2,6 +2,7 @@ bin/
 doc/reference/html
 doc/reference/latex
 .libs/
+.libs_debug/
 *.o
 *.lst
 *.mod
@@ -63,3 +64,16 @@ stderr.*
 
 #
 model/atm_nonhydro3d/test/case/**/*.nc
+
+# executables of the C++ tests (FElib/test_cpp)
+FElib/test_cpp/unit/*/*/test_*_cpp
+FElib/test_cpp/cbind/*/test_*_cbind
+FElib/test_cpp/cbind/*/LOG*
+FElib/test_cpp/bench/*/bench_*
+!FElib/test_cpp/bench/*/bench_*.cpp
+!FElib/test_cpp/bench/*/bench_*.F90
+FElib/test_cpp/compare/*/compare_*
+!FElib/test_cpp/compare/*/compare_*.cpp
+!FElib/test_cpp/compare/*/compare_*.F90
+FElib/test_cpp/compare/*/LOG*
+FElib/test_cpp/compare/*/history_*.nc

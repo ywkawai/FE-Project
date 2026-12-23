@@ -55,6 +55,7 @@ OBJS_NAME_COMMON = \
 	scale_cubedsphere_coord_cnv.o   \
 	scale_coriolis_param.o          \
 	scale_unittest_assert.o         \
+	scale_cbind_scalelib.o          \
 	scale_unittest_util.o
 
 OBJS_NAME_ELEMENT = \
@@ -121,7 +122,8 @@ OBJS_NAME_FILE = \
 	scale_file_base_meshfield.o    \
 	scale_file_history_meshfield.o \
 	scale_file_restart_meshfield.o \
-	scale_file_monitor_meshfield.o
+	scale_file_monitor_meshfield.o \
+	scale_cbind_file_history.o
 
 OBJS_NAME_MG_SOLVER = \
 	scale_multigrid_fieldset_base.o \

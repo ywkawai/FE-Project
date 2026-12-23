@@ -41,15 +41,40 @@ CFLAGS_DEBUG = -O0 -m64 -g
 
 
 
+##### C++ setting
+#CXXFLAGS is set in Mkinclude. CXXFLAGS_DEBUG is used if SCALE_DEBUG=T
+
+CXX  = mpicxx
+
+# Without the deprecated MPI C++ bindings, which Open MPI 4 (e.g. Ubuntu) enables by
+# default: they need libmpi_cxx, which is not linked when Fortran links the program
+CXXFLAGS_MPI   = -DOMPI_SKIP_MPICXX -DMPICH_SKIP_MPICXX
+
+CXXFLAGS_FAST  = -O3 -m64 -std=c++17 $(CXXFLAGS_MPI)
+CXXFLAGS_DEBUG = -O0 -m64 -std=c++17 -g -Wall -Wextra $(CXXFLAGS_MPI)
+
+# For the C++ files that use the vector math functions (FElib/src_cpp/utility/simd_math.hpp):
+# no errno from them, as in gfortran, so that GCC can vectorize the loops that call them
+CXXFLAGS_NOMATHERRNO = -fno-math-errno
+
+# For linking a C++ main program with the Fortran driver ($(LD)): the C++
+# runtime, and no Fortran main (gfortran needs no option for this)
+CXX_RUNTIME_LIBS = -lstdc++
+LDFLAGS_CXXMAIN  =
+
+
+
 ##### Special setting
 
-FFLAGS_OPENMP = -fopenmp
+FFLAGS_OPENMP   = -fopenmp
+CXXFLAGS_OPENMP = -fopenmp
 
 SSE_FLAGS = -mtune=native
 #SSE_FLAGS = -mtune=native -mavx
 
-FFLAGS_SYSDEPEND = $(SSE_FLAGS)
-CFLAGS_SYSDEPEND = $(SSE_FLAGS)
+FFLAGS_SYSDEPEND   = $(SSE_FLAGS)
+CFLAGS_SYSDEPEND   = $(SSE_FLAGS)
+CXXFLAGS_SYSDEPEND = $(SSE_FLAGS)
 
 
 
@@ -73,7 +98,7 @@ MPIEXEC = "mpirun -np"
 # export SCALE_NETCDF_LIBS="-L/ap/netcdf4-fortran/4.4.2/lib -L/ap/HDF5/1.8.16/lib -L/ap/netcdf4/4.3.3.1/lib -lnetcdff -lnetcdf"
 
 ###### Math library
-export SCALE_MATHLIB_LIBS  = -L/usr/lib/x86_64-linux-gnu -llapack -lblas
+export SCALE_MATHLIB_LIBS  ?= -L/usr/lib/x86_64-linux-gnu -llapack -lblas
 
 ##### for frontend
 INSTALL = install

@@ -10,6 +10,8 @@ on:
 env:
   SCALE_SYS: Linux64-gnu-ompi
   PACKAGE_NAME: scalelib_ubuntu_latest_ubuntu2404_gnu_ompi
+  # Launcher of the C++ tests: some use 4 MPI processes, more than the cores of the runner
+  TEST_MPIEXEC: mpiexec --oversubscribe -n
 
 jobs:
   build:
@@ -29,7 +31,10 @@ jobs:
 
         echo "Install Fortran compiler .."
         sudo apt-get install -y gfortran
-        
+
+        echo "Install C++ compiler (for the experimental C++ version of FElib) .."
+        sudo apt-get install -y g++
+
         echo "Install NetCDF library .."
         sudo apt-get install -y libnetcdf-dev libnetcdff-dev
 
@@ -108,6 +113,36 @@ jobs:
         for testdir in ${testdirs}; do
           make -C ${testdir} && make -C ${testdir} run
         done
+
+    - name: Build FElib C++ & unit tests
+      run: |
+        echo "Build the C++ version of FE library and run its unit tests .."
+
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
+        export SCALE=${GITHUB_WORKSPACE}/../scale
+
+        make -j 2 -C FElib/src_cpp test
+
+    - name: C binding & comparison tests for FElib C++
+      run: |
+        echo "Perform the C binding tests and the comparisons with the Fortran version .."
+
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
+        export SCALE=${GITHUB_WORKSPACE}/../scale
+
+        make -C FElib/src_cpp test_cbind
+        make -C FElib/src_cpp test_compare
+
+    - name: Build benchmarks & samples for FElib C++
+      run: |
+        echo "Build the benchmarks and the samples of the C++ version .."
+
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
+        export SCALE=${GITHUB_WORKSPACE}/../scale
+
+        make -C FElib/src_cpp bench_build
+        make -C FElib/sample_cpp/advect1d
+        make -C FElib/sample_cpp/tools
 
     - name: samples
       run: | 

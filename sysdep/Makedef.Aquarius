@@ -56,16 +56,35 @@ CFLAGS_FAST  = -fast
 CFLAGS_DEBUG = -O0
 
 
+
+##### C++ setting
+#CXXFLAGS is set in Mkinclude. CXXFLAGS_DEBUG is used if SCALE_DEBUG=T
+
+CXX  = mpicxx
+
+CXXFLAGS_FAST  = -fast -std=c++17
+CXXFLAGS_DEBUG = -O0 -std=c++17 -g
+
+# For linking a C++ main program with the Fortran driver ($(LD)): the C++
+# runtime, and no Fortran main (nvfortran links its own main by default)
+CXX_RUNTIME_LIBS = -c++libs
+LDFLAGS_CXXMAIN  = -Mnomain
+
+
+
 ##### Special setting
 
-FFLAGS_OPENMP = -mp -llapack -lblas
+FFLAGS_OPENMP   = -mp -llapack -lblas
+CXXFLAGS_OPENMP = -mp
 
 NVIDIA_GPU_COMPATIBILITY ?= 80
 FFLAGS_OPENACC = -gpu=lineinfo -gpu=cc$(NVIDIA_GPU_COMPATIBILITY) -acc -cuda -Minfo=accel -cudalib=cusparse,nvtx -DUSE_CUDALIB -DGPU_AWARE_MPI -llapack -lblas
 #FFLAGS_OPENACC = -acc -ta=tesla,cuda8.0,cc60 -Mcuda -Minfo=accel
+CXXFLAGS_OPENACC = -gpu=cc$(NVIDIA_GPU_COMPATIBILITY) -acc -Minfo=accel -DGPU_AWARE_MPI
 
-FFLAGS_SYSDEPEND = -DNVIDIA
-CFLAGS_SYSDEPEND = -DNVIDIA
+FFLAGS_SYSDEPEND   = -DNVIDIA
+CFLAGS_SYSDEPEND   = -DNVIDIA
+CXXFLAGS_SYSDEPEND = -DNVIDIA
 
 ##### Linker setting
 

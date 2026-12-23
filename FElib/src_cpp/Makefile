@@ -1,0 +1,213 @@
+################################################################################
+#
+# Makefile for FElib C++ implementation (libScaleFECpp)
+#
+################################################################################
+
+TOPDIR      =../../
+SYSDEP_DIR :=../../sysdep
+
+BUILD_DIR = "undefined"
+include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
+include $(TOPDIR)/Mkinclude
+
+LIBNAME = libScaleFECoreCpp$(POSTFIX).a
+
+VPATH = \
+	common:element:mesh:data:fluid_dyn_solver:file:
+
+OBJS_NAME_COMMON = \
+	scale_sparsemat.o   \
+	scale_polynomial.o  \
+	scale_linalgebra.o  \
+	scale_timeint_rk_butcher_tab.o \
+	scale_timeint_rk.o  \
+	scale_const.o       \
+	scale_cbind_scalelib.o \
+	scale_namelist.o \
+	scale_namelist_log.o
+
+OBJS_NAME_ELEMENT = \
+	scale_element_lgl1d.o \
+	scale_element_base.o \
+	scale_element_line.o \
+	scale_element_quadrilateral.o \
+	scale_element_hexahedral.o \
+	scale_element_modalfilter.o \
+	scale_element_operation.o
+
+OBJS_NAME_MESH = \
+	scale_meshutil_common.o \
+	scale_meshutil_1d.o \
+	scale_meshutil_2d.o \
+	scale_meshutil_3d.o \
+	scale_localmesh_base.o \
+	scale_localmesh_1d.o \
+	scale_localmesh_2d.o \
+	scale_localmesh_3d.o \
+	scale_mesh_base.o \
+	scale_mesh_base1d.o \
+	scale_mesh_base2d.o \
+	scale_mesh_base3d.o \
+	scale_mesh_linedom1d.o \
+	scale_mesh_rectdom2d.o \
+	scale_mesh_cubedom3d.o \
+	scale_mesh_bndinfo.o \
+	scale_meshutil_vcoord.o
+
+OBJS_NAME_DATA = \
+	scale_localmeshfield_base.o \
+	scale_meshfield_base.o \
+	scale_meshfieldcomm_base.o \
+	scale_meshfieldcomm_1d.o \
+	scale_meshfieldcomm_rectdom2d.o \
+	scale_meshfieldcomm_cubedom3d.o \
+	scale_meshfield_analysis_numerror.o
+
+OBJS_NAME_FLUID_DYN_SOLVER = \
+	scale_atm_dyn_dgm_nonhydro3d_common.o \
+	scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o \
+	scale_atm_dyn_dgm_bnd.o \
+	scale_atm_dyn_dgm_modalfilter.o \
+	scale_atm_dyn_dgm_driver_nonhydro3d.o \
+	scale_atm_dyn_dgm_hydrostatic.o
+
+OBJS_NAME_FILE = \
+	scale_file_history_meshfield.o
+
+OBJS_NAME = \
+	$(OBJS_NAME_COMMON) \
+	$(OBJS_NAME_ELEMENT) \
+	$(OBJS_NAME_MESH) \
+	$(OBJS_NAME_DATA) \
+	$(OBJS_NAME_FLUID_DYN_SOLVER) \
+	$(OBJS_NAME_FILE)
+
+# Tests of the C++ library: FElib/test_cpp/{unit,cbind,compare,bench}/<group>/<name>
+CPP_TESTROOT = $(SCALEFELIBDIR)/test_cpp
+
+# Unit tests of the C++ library (FElib/test_cpp/unit/<src_cpp directory>/<module>), run by `make test`
+CPP_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/unit/*/*/Makefile)))
+# One target per test directory (test_build/<dir under FElib/test_cpp/unit>), so that `make -jN` builds them in parallel
+CPP_TEST_BUILD_TARGETS = $(patsubst $(CPP_TESTROOT)/unit/%, test_build/%, $(CPP_TEST_DIRS))
+
+# Tests of the C binding to the SCALE library (FElib/test_cpp/cbind/*), run by
+# `make test_cbind`. They also need FElib (Fortran, libScaleFECore) and the
+# SCALE library built, so `make test` does not run them.
+CBIND_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/cbind/*/Makefile)))
+
+# Comparisons of the results with the Fortran version (FElib/test_cpp/compare/*): the
+# same computation is called from Fortran (bind(C) wrappers) and C++ on the same
+# inputs, run by `make test_compare`. Like the C binding tests, they need FElib
+# (Fortran) built.
+COMPARE_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/compare/*/Makefile)))
+
+# Performance comparisons with the Fortran version (FElib/test_cpp/bench/*), built by
+# `make bench_build` and run by hand (`make -C <dir> run`, on a GPU node for an
+# OpenACC build). Like the C binding tests, they need FElib (Fortran) built.
+BENCH_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/bench/*/Makefile)))
+
+#------------------------------------------
+OBJS = $(patsubst %, $(BUILD_DIR)/%, $(OBJS_NAME))
+DEPS = $(OBJS:.o=.d)
+
+all:
+	$(MAKE) build
+	$(MAKE) install
+
+build:
+	@echo;echo "Entering FElib/src_cpp..."
+	mkdir -p $(BUILD_DIR)
+	$(MAKE) $(LIBNAME)
+	@echo "Complete making $(LIBNAME)."
+
+# Depends on build so that `make -jN build install` does not install before the library is built.
+install: build
+	mkdir -p $(LIBDIR)
+	install $(LIBNAME) $(LIBDIR)
+
+$(LIBNAME): $(OBJS)
+	$(AR) $(ARFLAGS) $@ $?
+	$(RANLIB) $@
+
+$(BUILD_DIR):
+	mkdir -p $@
+
+# Build and install the library, then build and run every C++ unit test.
+# With `make -jN test`, the library and the tests are compiled in parallel
+# (N jobs at most); the tests are then run one at a time. A test that fails to
+# build is built again in the run loop, which reports it with the failures.
+# Keeps going after a failing test and reports all failures at the end.
+test:
+	$(MAKE) build
+	$(MAKE) install
+	-$(MAKE) test_build
+	@failed=""; \
+	for d in $(CPP_TEST_DIRS); do \
+	  echo; echo "### $${d#$(CPP_TESTROOT)/}"; \
+	  $(MAKE) -C $$d build run || failed="$$failed $${d#$(CPP_TESTROOT)/}"; \
+	done; \
+	echo; \
+	if [ -n "$$failed" ]; then echo "C++ unit tests FAILED:$$failed"; exit 1; \
+	else echo "All C++ unit tests passed ($(words $(CPP_TEST_DIRS)) tests)."; fi
+
+# Build every C++ unit test (the library must be installed); parallel with -jN.
+test_build: $(CPP_TEST_BUILD_TARGETS)
+
+$(CPP_TEST_BUILD_TARGETS): test_build/%:
+	$(MAKE) -C $(CPP_TESTROOT)/unit/$* build
+
+test_cbind:
+	$(MAKE) build
+	$(MAKE) install
+	@failed=""; \
+	for d in $(CBIND_TEST_DIRS); do \
+	  echo; echo "### $${d#$(CPP_TESTROOT)/}"; \
+	  $(MAKE) -C $$d build run || failed="$$failed $${d#$(CPP_TESTROOT)/}"; \
+	done; \
+	echo; \
+	if [ -n "$$failed" ]; then echo "C binding tests FAILED:$$failed"; exit 1; \
+	else echo "All C binding tests passed ($(words $(CBIND_TEST_DIRS)) tests)."; fi
+
+test_compare:
+	$(MAKE) build
+	$(MAKE) install
+	@failed=""; \
+	for d in $(COMPARE_TEST_DIRS); do \
+	  echo; echo "### $${d#$(CPP_TESTROOT)/}"; \
+	  $(MAKE) -C $$d build run || failed="$$failed $${d#$(CPP_TESTROOT)/}"; \
+	done; \
+	echo; \
+	if [ -n "$$failed" ]; then echo "Fortran comparison tests FAILED:$$failed"; exit 1; \
+	else echo "All Fortran comparison tests passed ($(words $(COMPARE_TEST_DIRS)) tests)."; fi
+
+bench_build:
+	$(MAKE) build
+	$(MAKE) install
+	@for d in $(BENCH_DIRS); do $(MAKE) -C $$d build || exit 1; done
+
+test_clean:
+	@for d in $(CPP_TEST_DIRS) $(CBIND_TEST_DIRS) $(COMPARE_TEST_DIRS) $(BENCH_DIRS); do $(MAKE) -C $$d distclean; done
+
+clean:
+	rm -rf $(BUILD_DIR)
+	rm -f *.o *.d
+
+distclean: clean
+	rm -f $(LIBNAME)
+
+allclean: distclean
+	rm -f $(LIBDIR)/$(LIBNAME)
+
+.SUFFIXES:
+.SUFFIXES: .o .cpp .d
+
+# The files that include utility/simd_math.hpp (CXXFLAGS_NOMATHERRNO: set in Makedef for GCC)
+$(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_common.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+
+$(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -MT $@ -o $@ -c $<
+
+.PHONY : all build install test test_build $(CPP_TEST_BUILD_TARGETS) test_cbind test_compare bench_build test_clean clean distclean allclean
+
+-include $(DEPS)

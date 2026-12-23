@@ -1,0 +1,268 @@
+/*
+ * @par Description
+ * Unit test of the boundary conditions of the atmospheric dynamical cores
+ * (fluid_dyn_solver::AtmDynBnd, FElib/src_cpp/fluid_dyn_solver/scale_atm_dyn_dgm_bnd.*),
+ * without the Fortran version (the comparison with it is
+ * FElib/test_cpp/compare/bnd_modalfilter):
+ *  - the boundary lists: the number of face nodes with a velocity condition and
+ *    of boundary flags for closed and partly periodic boxes split into local
+ *    meshes (the boundaries between local meshes and the periodic ones get no
+ *    condition), the thermal types and values;
+ *  - SLIP: the momentum normal to the boundary (contravariant, with the metrics of
+ *    the terrain-following coordinate) is reversed in the halo, so that its mean
+ *    vanishes, and on a flat box the tangential components are kept;
+ *  - NOSLIP: the momentum is reversed;
+ *  - the argument checks.
+ * The fields are filled on the host, copied to the device, processed there and
+ * copied back.
+ *
+ * @author Yuta Kawai, Team SCALE
+ */
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "cpp_test_harness_mpi.hpp"
+#include "data/scale_meshfield_base.hpp"
+#include "data/scale_meshfieldcomm_cubedom3d.hpp"
+#include "data/scale_meshfieldcomm_rectdom2d.hpp"
+#include "element/scale_element_hexahedral.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_bnd.hpp"
+#include "mesh/scale_mesh_bndinfo.hpp"
+#include "mesh/scale_mesh_cubedom3d.hpp"
+#include "mesh/scale_meshutil_vcoord.hpp"
+
+using namespace FElib::test;
+using FElib::data::MeshField2D;
+using FElib::data::MeshField3D;
+using FElib::element::HexahedralElement;
+using FElib::mesh::MeshCubeDom3D;
+namespace fd = FElib::fluid_dyn_solver;
+namespace ms = FElib::mesh;
+using Real = double;
+using std::size_t;
+
+namespace {
+
+fd::AtmDynBndParams AllBC(const std::string& vel)
+{
+    fd::AtmDynBndParams p;
+    for (int b = 0; b < fd::kDomBndNum; ++b) p.vel_bc[static_cast<size_t>(b)] = vel;
+    return p;
+}
+
+//! Number of face nodes with a velocity condition over the local meshes.
+int CountFnodes(const fd::AtmDynBnd& bnd, const MeshCubeDom3D& mesh)
+{
+    int n = 0;
+    for (int i = 0; i < mesh.LocalMeshNum(); ++i) n += bnd.VelBC(i).FnodeNum();
+    return n;
+}
+
+void TestLists()
+{
+    std::cout << "TestLists\n";
+    const HexahedralElement elem(2, 3, true);
+    const int nfp_h = elem.Nfp_h(), nfp_v = elem.Nfp_v();
+    const int NeX = 4, NeY = 3, NeZ = 2;
+    {
+        // closed box in two local meshes along x
+        const MeshCubeDom3D mesh(NeX, NeY, NeZ, 0.0, 4.0, 0.0, 3.0, 0.0, 2.0, false, false, false, elem, 2, 2, 1, 1, 0);
+        const fd::AtmDynBnd bnd(AllBC("SLIP"), mesh);
+        const int want = nfp_h * NeZ * (2 * NeX + 2 * NeY) + 2 * nfp_v * NeX * NeY;
+        Check(CountFnodes(bnd, mesh) == want, "closed box, 2 local meshes: face nodes on the domain boundary only (" +
+                                                  std::to_string(want) + ")");
+        int nflag = 0;
+        for (int i = 0; i < 2; ++i) {
+            const auto f = bnd.InquireBoundFlag(i);
+            nflag += static_cast<int>(std::count(f.begin(), f.end(), true));
+        }
+        Check(nflag == want, "closed box: InquireBoundFlag agrees with the face node lists");
+    }
+    {
+        // periodic in x and y: only the bottom and the top
+        const MeshCubeDom3D mesh(NeX, NeY, NeZ, 0.0, 4.0, 0.0, 3.0, 0.0, 2.0, true, true, false, elem, 1, 1, 1, 1, 0);
+        fd::AtmDynBndParams p = AllBC("NOSLIP");
+        p.thermal_bc[fd::kDomBndBtm] = "FIXVAL";
+        p.thermal_fixval[fd::kDomBndBtm] = 300.0;
+        p.thermal_bc[fd::kDomBndEast] = "FIXVAL";  // periodic: not used
+        p.thermal_fixval[fd::kDomBndEast] = 250.0;
+        const fd::AtmDynBnd bnd(p, mesh);
+        Check(CountFnodes(bnd, mesh) == 2 * nfp_v * NeX * NeY, "periodic in x and y: bottom and top only");
+        const auto tl = bnd.ThermalBC(0).list();
+        const auto tv = bnd.ThermalBC(0).val();
+        int nfix = 0;
+        bool val_ok = true;
+        for (size_t i = 0; i < tl.extent(0); ++i) {
+            if (tl(i) == ms::kBndTypeFixvalID) {
+                ++nfix;
+                val_ok = val_ok && tv(i) == 300.0;
+            }
+        }
+        Check(nfix == nfp_v * NeX * NeY && val_ok, "thermal FIXVAL on the bottom with its value, not on the east");
+        Check(bnd.VelBCID(fd::kDomBndTop) == ms::kBndTypeNoslipID, "VelBCID");
+    }
+    {
+        fd::AtmDynBndParams p;
+        p.vel_bc[fd::kDomBndTop] = "FREE";
+        const MeshCubeDom3D mesh(2, 2, 2, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, false, false, false, elem, 1, 1, 1, 1, 0);
+        CheckThrows([&] { fd::AtmDynBnd bnd(p, mesh); }, "an unknown boundary type name throws");
+    }
+}
+
+//! A closed box over a linear topography (terrain-following coordinate).
+struct TerrainBox {
+    HexahedralElement elem{3, 3, true};
+    MeshCubeDom3D mesh{3, 2, 2, 0.0, 3000.0, 0.0, 2000.0, 0.0, 2000.0, false, false, false, elem, 1, 1, 1, 1, 0};
+
+    explicit TerrainBox(Real sx, Real sy)
+    {
+        MeshField2D topo("topo", "m", mesh.MeshRect2D());
+        const auto& lc2 = mesh.MeshRect2D().LocalMesh(0);
+        const auto pos = lc2.pos_en();
+        auto v = topo.Local(0).val();
+        for (size_t ke = 0; ke < pos.extent(1); ++ke) {
+            for (size_t p = 0; p < pos.extent(0); ++p) v(p, ke) = 100.0 + sx * pos(p, ke, 0) + sy * pos(p, ke, 1);
+        }
+        topo.UpdateDevice();
+        FElib::data::MeshFieldCommRectDom2D comm(MPI_COMM_SELF, 1, 0, 0, mesh.MeshRect2D());
+        comm.Put({&topo}, 0);
+        comm.Exchange();
+        comm.Get({&topo}, 0);
+        topo.UpdateHost();
+        MeshField3D G13("G13", "1", mesh), G23("G23", "1", mesh), zlev("zlev", "m", mesh), GsqrtV("GsqrtV", "1", mesh);
+        const auto& lc = mesh.LocalMesh(0);
+        ms::meshutil_vcoord::GetMetric(G13.Local(0).val(), G23.Local(0).val(), zlev.Local(0).val(),
+                                       GsqrtV.Local(0).val(), topo.Local(0).val(), 2000.0,
+                                       ms::meshutil_vcoord::kTerrainFollowingID, lc, lc2);
+        mesh.SetGeometricWithVCoord(0, GsqrtV.Local(0).val(), zlev.Local(0).val(), G13.Local(0).val(),
+                                    G23.Local(0).val());
+    }
+};
+
+//! Random momentum in the interior (the halo is overwritten at the boundary nodes).
+void FillMomentum(std::vector<MeshField3D>& mom)
+{
+    unsigned s = 12345u;
+    for (auto& f : mom) {
+        auto v = f.Local(0).val();
+        for (size_t i = 0; i < v.extent(0) * v.extent(1); ++i) {
+            s = s * 1664525u + 1013904223u;
+            v.data()[i] = -10.0 + 20.0 * static_cast<Real>(s >> 8) / static_cast<Real>(1u << 24);
+        }
+        f.UpdateDevice();
+    }
+}
+
+void CheckSlip(const std::string& name, Real sx, Real sy)
+{
+    TerrainBox box(sx, sy);
+    const auto& lc = box.mesh.LocalMesh(0);
+    const fd::AtmDynBnd bnd(AllBC("SLIP"), box.mesh);
+    std::vector<MeshField3D> mom;
+    for (const char* n : {"MOMX", "MOMY", "MOMZ"}) mom.emplace_back(n, "kg/m2/s", box.mesh);
+    FillMomentum(mom);
+    bnd.ApplyBCPrgVars(0, mom[0].Local(0), mom[1].Local(0), mom[2].Local(0));
+    for (auto& f : mom) f.UpdateHost();
+
+    const auto mx = mom[0].Local(0).val(), my = mom[1].Local(0).val(), mz = mom[2].Local(0).val();
+    const auto vm = lc.VMapM(), vp = lc.VMapP();
+    const auto nrm = lc.normal_fn();
+    const auto g = lc.Gsqrt();
+    const auto gi3 = lc.GI3();
+    const auto& vbc = bnd.VelBC(0);
+    Real err_n = 0.0, err_t = 0.0, scale = 0.0;
+    const Real* const pmx = mx.data();
+    const Real* const pmy = my.data();
+    const Real* const pmz = mz.data();
+    for (int ib = 0; ib < vbc.FnodeNum(); ++ib) {
+        const size_t p = static_cast<size_t>(vbc.fnode_p()(static_cast<size_t>(ib)));
+        const size_t ke = static_cast<size_t>(vbc.fnode_ke()(static_cast<size_t>(ib)));
+        const size_t iM = static_cast<size_t>(vm(p, ke)), iP = static_cast<size_t>(vp(p, ke));
+        const Real nx = nrm(p, ke, 0), ny = nrm(p, ke, 1), nz = nrm(p, ke, 2);
+        // the normal momentum with the metrics of the M side (GsqrtH = 1 on a box)
+        const Real gv = g.data()[iM], g13 = gi3.data()[iM], g23 = gi3.data()[iM + g.size()];
+        const auto mn = [&](size_t i) {
+            return pmx[i] * nx + pmy[i] * ny + (pmz[i] / gv + g13 * pmx[i] + g23 * pmy[i]) * nz;
+        };
+        err_n = std::max(err_n, std::abs(mn(iM) + mn(iP)));
+        scale = std::max(scale, std::abs(mn(iM)));
+        if (sx == 0.0 && sy == 0.0) {
+            // flat: the tangential components are kept
+            const Real tM[3] = {pmx[iM] * (1 - nx * nx), pmy[iM] * (1 - ny * ny), pmz[iM] * (1 - nz * nz)};
+            const Real tP[3] = {pmx[iP] * (1 - nx * nx), pmy[iP] * (1 - ny * ny), pmz[iP] * (1 - nz * nz)};
+            for (int d = 0; d < 3; ++d) err_t = std::max(err_t, std::abs(tM[d] - tP[d]));
+        }
+    }
+    std::ostringstream m;
+    m << name << ": SLIP reverses the normal momentum, max |mn(M) + mn(P)| = " << err_n << " (max |mn| " << scale
+      << ", " << vbc.FnodeNum() << " face nodes)";
+    Check(vbc.FnodeNum() > 0 && err_n <= 1e-12 * scale, m.str());
+    if (sx == 0.0 && sy == 0.0) {
+        // G13 and G23 of a constant topography are zero up to rounding (DG gradient)
+        std::ostringstream mt;
+        mt << name << ": SLIP keeps the tangential momentum on a flat box (max diff " << err_t << ")";
+        Check(err_t <= 1e-12 * scale, mt.str());
+    }
+}
+
+void TestSlip()
+{
+    std::cout << "TestSlip\n";
+    CheckSlip("flat box", 0.0, 0.0);
+    CheckSlip("linear topography", 0.05, -0.03);
+}
+
+void TestNoslip()
+{
+    std::cout << "TestNoslip\n";
+    TerrainBox box(0.05, 0.02);
+    const auto& lc = box.mesh.LocalMesh(0);
+    const fd::AtmDynBnd bnd(AllBC("NOSLIP"), box.mesh);
+    std::vector<MeshField3D> mom;
+    for (const char* n : {"MOMX", "MOMY", "MOMZ"}) mom.emplace_back(n, "kg/m2/s", box.mesh);
+    FillMomentum(mom);
+    bnd.ApplyBCPrgVars(0, mom[0].Local(0), mom[1].Local(0), mom[2].Local(0));
+    for (auto& f : mom) f.UpdateHost();
+    const auto vm = lc.VMapM(), vp = lc.VMapP();
+    const auto& vbc = bnd.VelBC(0);
+    bool ok = vbc.FnodeNum() > 0;
+    for (int ib = 0; ib < vbc.FnodeNum(); ++ib) {
+        const size_t p = static_cast<size_t>(vbc.fnode_p()(static_cast<size_t>(ib)));
+        const size_t ke = static_cast<size_t>(vbc.fnode_ke()(static_cast<size_t>(ib)));
+        const size_t iM = static_cast<size_t>(vm(p, ke)), iP = static_cast<size_t>(vp(p, ke));
+        for (const auto& f : mom) ok = ok && f.Local(0).val().data()[iP] == -f.Local(0).val().data()[iM];
+    }
+    Check(ok, "NOSLIP reverses the momentum in the halo");
+}
+
+void TestArgumentChecks()
+{
+    std::cout << "TestArgumentChecks\n";
+    const HexahedralElement elem(2, 2, true);
+    const MeshCubeDom3D mesh(2, 2, 2, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, false, false, false, elem, 2, 2, 1, 1, 0);
+    const fd::AtmDynBnd bnd(AllBC("SLIP"), mesh);
+    MeshField3D a("a", "1", mesh), b("b", "1", mesh), c("c", "1", mesh);
+    CheckThrows([&] { bnd.ApplyBCPrgVars(1, a.Local(0), b.Local(0), c.Local(0)); },
+                "ApplyBCPrgVars: fields on another local mesh throw");
+    CheckThrows([&] { bnd.ApplyBCPrgVars(0, a.Local(0), b.Local(1), c.Local(0)); },
+                "ApplyBCPrgVars: a field on another local mesh throws");
+    CheckThrows([&] { (void)bnd.VelBC(2); }, "VelBC: lcdomID out of range throws");
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    return RunMPITestMain("test_dgm_bnd_cpp", argc, argv, [] {
+        TestLists();
+        TestSlip();
+        TestNoslip();
+        TestArgumentChecks();
+    });
+}

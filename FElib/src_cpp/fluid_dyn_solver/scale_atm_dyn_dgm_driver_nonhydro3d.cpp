@@ -1,0 +1,232 @@
+#include "scale_atm_dyn_dgm_driver_nonhydro3d.hpp"
+
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+
+#include "common/scale_prof.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
+#include "utility/device.hpp"
+
+namespace FElib {
+namespace fluid_dyn_solver {
+
+namespace {
+
+using nonhydro3d::kPrgVarDDENS;
+using nonhydro3d::kPrgVarHVecNum;
+using nonhydro3d::kPrgVarMOMX;
+using nonhydro3d::kPrgVarMOMY;
+using nonhydro3d::kPrgVarMOMZ;
+using nonhydro3d::kPrgVarNum;
+using nonhydro3d::kPrgVarScalarNum;
+using nonhydro3d::kPrgVarTHERM;
+
+constexpr const char* kWho = "AtmDynDGMDriverNonhydro3D";
+
+//! The modal filter that matches an element operation.
+template <typename ElemOp>
+struct FilterOf;
+template <>
+struct FilterOf<element::ElementOperationTensorProd3D> {
+    using type = element::ModalFilter3DTensorProd;
+};
+template <>
+struct FilterOf<element::ElementOperationGeneral> {
+    using type = element::ModalFilter3DGeneral;
+};
+
+[[noreturn]] void Invalid(const std::string& msg) { throw std::invalid_argument(std::string(kWho) + ": " + msg); }
+
+}  // namespace
+
+AtmDynDGMDriverNonhydro3D::AtmDynDGMDriverNonhydro3D(const common::ProcContext& proc, const mesh::MeshCubeDom3D& mesh,
+                                                     ElemOpRef op, const DriverNonhydro3DParams& params)
+    : proc_(proc),
+      mesh_(&mesh),
+      op_(op),
+      params_(params),
+      DPRES_("DPRES", "Pa", mesh),
+      DPhydDx_("DPhydDx", "Pa/m", mesh),
+      DPhydDy_("DPhydDy", "Pa/m", mesh),
+      heve_(mesh),
+      bnd_(params.bnd, mesh)
+{
+    if (params_.eqs_type != "NONHYDRO3D_HEVE" && params_.eqs_type != "NONHYDRO3D_RHOT_HEVE") {
+        Invalid("EQS_TYPE " + params_.eqs_type + " is not supported (only NONHYDRO3D_HEVE / NONHYDRO3D_RHOT_HEVE)");
+    }
+    if (!(params_.dt > 0.0)) Invalid("dt must be positive");
+    if (proc_.comm == MPI_COMM_NULL || proc_.nprocs != mesh.PrcNum() || proc_.myrank != mesh.PrcMyrank()) {
+        Invalid("the process context does not match the mesh (nprocs, myrank)");
+    }
+    const std::size_t np = static_cast<std::size_t>(mesh.RefElem3D().Np());
+    const std::size_t nfptot = static_cast<std::size_t>(mesh.RefElem3D().NfpTot());
+    std::visit(
+        [&](const auto* o) {
+            if (o == nullptr) Invalid("the element operation is null");
+            const auto d = o->DeviceOp();
+            if (d.Np() != np || d.NfpTot() != nfptot) Invalid("the element operation does not match the element");
+        },
+        op_);
+
+    // RK schemes of the local meshes (Fortran AtmDynDGMDriver_base3D_Init): (Np, NeA) per variable.
+    tint_.reserve(static_cast<std::size_t>(mesh.LocalMeshNum()));
+    for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+        tint_.emplace_back(params_.tint_type, params_.dt, kPrgVarNum,
+                           std::array<std::size_t, 2>{np, static_cast<std::size_t>(mesh.LocalMesh(n).NeA())});
+    }
+    if (!tint_.empty() && tint_.front().ImexFlag()) {
+        Invalid("TINTEG_TYPE " + params_.tint_type + " is an IMEX scheme (the HEVE scheme needs an explicit one)");
+    }
+
+    if (params_.modal_filter_flag) {
+        std::visit(
+            [&](const auto* o) {
+                using Filter = typename FilterOf<std::decay_t<decltype(*o)>>::type;
+                filter_.template emplace<Filter>(mesh.RefElem3D(), params_.mf_h, params_.mf_v);
+            },
+            op_);
+    }
+
+    // Halo exchange (collective; the same order on every process).
+    comm_prg_ = std::make_unique<data::MeshFieldCommCubeDom3D>(proc_.comm, kPrgVarScalarNum, kPrgVarHVecNum, 0, mesh);
+    comm_dpres_ = std::make_unique<data::MeshFieldCommCubeDom3D>(proc_.comm, 1, 0, 0, mesh);
+    comm_hyd_ = std::make_unique<data::MeshFieldCommCubeDom3D>(proc_.comm, 4, 0, 0, mesh);
+}
+
+AtmDynDGMDriverNonhydro3D::~AtmDynDGMDriverNonhydro3D() = default;
+
+int AtmDynDGMDriverNonhydro3D::Nstage() const { return tint_.empty() ? 0 : tint_.front().Nstage(); }
+
+void AtmDynDGMDriverNonhydro3D::CheckOnMesh(const char* who,
+                                            std::initializer_list<const data::MeshFieldBase*> fields) const
+{
+    for (const auto* f : fields) {
+        const auto* f3 = dynamic_cast<const MeshField3D*>(f);
+        if (f3 == nullptr || &f3->Mesh() != mesh_) {
+            throw std::invalid_argument(std::string(kWho) + "::" + who + ": field " + (f ? f->VarName() : "(null)") +
+                                        " is not a 3D field on the mesh of the driver");
+        }
+    }
+}
+
+void AtmDynDGMDriverNonhydro3D::CheckOnMesh2D(const char* who, const MeshField2D& f) const
+{
+    if (&f.Mesh() != &mesh_->Mesh2D()) {
+        throw std::invalid_argument(std::string(kWho) + "::" + who + ": field " + f.VarName() +
+                                    " is not on the 2D mesh of the driver");
+    }
+}
+
+void AtmDynDGMDriverNonhydro3D::SetHydrostaticState(AuxVars& aux)
+{
+    CheckOnMesh("SetHydrostaticState", {&aux.PRES_hyd, &aux.DENS_hyd, &aux.THERM_hyd, &aux.PRES_hyd_ref});
+    comm_hyd_->Put({&aux.PRES_hyd, &aux.DENS_hyd, &aux.THERM_hyd, &aux.PRES_hyd_ref}, 0);
+    comm_hyd_->Exchange();
+    comm_hyd_->Get({&aux.PRES_hyd, &aux.DENS_hyd, &aux.THERM_hyd, &aux.PRES_hyd_ref}, 0);
+    for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
+        nonhydro3d::CalcPhydHGrad(DPhydDx_.Local(n), DPhydDy_.Local(n), aux.PRES_hyd.Local(n),
+                                  aux.PRES_hyd_ref.Local(n));
+    }
+    utility::Fence();
+    hyd_set_ = true;
+}
+
+void AtmDynDGMDriverNonhydro3D::Update(PrgVars& prg, AuxVars& aux, const PhyTends& tp, const MeshField2D& coriolis)
+{
+    CheckOnMesh("Update", {&prg.DDENS, &prg.MOMX, &prg.MOMY, &prg.MOMZ, &prg.THERM, &aux.PRES_hyd, &aux.DENS_hyd,
+                           &aux.THERM_hyd, &aux.PRES_hyd_ref, &aux.PRES, &aux.Rtot, &aux.CVtot, &aux.CPtot,
+                           &tp.DENS_tp, &tp.MOMX_tp, &tp.MOMY_tp, &tp.MOMZ_tp, &tp.RHOT_tp, &tp.RHOH_p});
+    CheckOnMesh2D("Update", coriolis);
+    if (!hyd_set_) throw std::logic_error(std::string(kWho) + "::Update: call SetHydrostaticState first");
+
+    std::visit(
+        [&](const auto* o) {
+            using Filter = typename FilterOf<std::decay_t<decltype(*o)>>::type;
+            UpdateImpl(*o, std::get_if<Filter>(&filter_), prg, aux, tp, coriolis);
+        },
+        op_);
+}
+
+template <typename ElemOp, typename Filter>
+void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filter, PrgVars& prg, AuxVars& aux,
+                                           const PhyTends& tp, const MeshField2D& coriolis)
+{
+    using common::ProfScope;
+    // The slots of the halo exchange: the scalars DDENS, THERM, MOMZ, then the
+    // horizontal vector (MOMX, MOMY); the same order as kPrgVar*.
+    const std::vector<const data::MeshFieldBase*> prg_in = {&prg.DDENS, &prg.THERM, &prg.MOMZ, &prg.MOMX,
+                                                             &prg.MOMY};
+    const std::vector<data::MeshFieldBase*> prg_out = {&prg.DDENS, &prg.THERM, &prg.MOMZ, &prg.MOMX, &prg.MOMY};
+    const std::vector<int> var_ids = {kPrgVarDDENS, kPrgVarTHERM, kPrgVarMOMZ, kPrgVarMOMX, kPrgVarMOMY};
+    const int nlocal = mesh_->LocalMeshNum();
+    const std::size_t np = static_cast<std::size_t>(mesh_->RefElem3D().Np());
+
+    for (int s = 0; s < Nstage(); ++s) {
+        {
+            ProfScope prof("ATM_DYN_exchange_prgv");
+            comm_prg_->Put(prg_in, 0);
+            comm_prg_->Exchange();
+            comm_prg_->Get(prg_out, 0);
+        }
+        {
+            ProfScope prof("ATM_DYN_cal_pres");
+            nonhydro3d::CalcPressure(aux.PRES, DPRES_, prg.DDENS, prg.MOMX, prg.MOMY, prg.MOMZ, prg.THERM,
+                                     aux.PRES_hyd, aux.DENS_hyd, aux.THERM_hyd, aux.Rtot, aux.CVtot, aux.CPtot,
+                                     false);
+        }
+        {
+            ProfScope prof("ATM_DYN_exchange_prgv");
+            comm_dpres_->Put({&DPRES_}, 0);
+            comm_dpres_->Exchange();
+            comm_dpres_->Get({&DPRES_}, 0);
+        }
+        for (int n = 0; n < nlocal; ++n) {
+            ProfScope prof("ATM_DYN_applyBC_prgv");
+            bnd_.ApplyBCPrgVars(n, prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n));
+        }
+        for (int n = 0; n < nlocal; ++n) {
+            auto& tint = tint_[static_cast<std::size_t>(n)];
+            const int slot = tint.TendBufIndex(s);
+            {
+                ProfScope prof("ATM_DYN_update_caltend_ex");
+                const nonhydro3d::TendViews dt{tint.TendBufEx(kPrgVarDDENS, slot), tint.TendBufEx(kPrgVarMOMX, slot),
+                                               tint.TendBufEx(kPrgVarMOMY, slot), tint.TendBufEx(kPrgVarMOMZ, slot),
+                                               tint.TendBufEx(kPrgVarTHERM, slot)};
+                heve_.CalTend(dt, prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n),
+                              prg.THERM.Local(n), DPRES_.Local(n), aux.DENS_hyd.Local(n), aux.PRES_hyd.Local(n),
+                              aux.THERM_hyd.Local(n), coriolis.Local(n), aux.Rtot.Local(n), aux.CPtot.Local(n),
+                              DPhydDx_.Local(n), DPhydDy_.Local(n), tp.DENS_tp.Local(n), tp.MOMX_tp.Local(n),
+                              tp.MOMY_tp.Local(n), tp.MOMZ_tp.Local(n), tp.RHOT_tp.Local(n), tp.RHOH_p.Local(n), op);
+            }
+            {
+                ProfScope prof("ATM_DYN_update_advance");
+                const std::size_t ne = static_cast<std::size_t>(mesh_->LocalMesh(n).Ne());
+                tint.AdvanceVarlist(s,
+                                    {prg.DDENS.Local(n).DeviceData().val, prg.THERM.Local(n).DeviceData().val,
+                                     prg.MOMZ.Local(n).DeviceData().val, prg.MOMX.Local(n).DeviceData().val,
+                                     prg.MOMY.Local(n).DeviceData().val},
+                                    var_ids, common::BoxRange<2>{{0, 0}, {np, ne}});
+            }
+        }
+    }
+    utility::Fence();
+
+    if (filter != nullptr) {
+        for (int n = 0; n < nlocal; ++n) {
+            ProfScope prof("ATM_DYN_update_modalfilter");
+            filter_apply_.Apply(prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n),
+                                prg.THERM.Local(n), *filter, true);
+        }
+    }
+
+    {
+        ProfScope prof("ATM_DYN_update_post");
+        nonhydro3d::CalcPressure(aux.PRES, DPRES_, prg.DDENS, prg.MOMX, prg.MOMY, prg.MOMZ, prg.THERM, aux.PRES_hyd,
+                                 aux.DENS_hyd, aux.THERM_hyd, aux.Rtot, aux.CVtot, aux.CPtot, false);
+    }
+    utility::Fence();
+}
+
+}  // namespace fluid_dyn_solver
+}  // namespace FElib

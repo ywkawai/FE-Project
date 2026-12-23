@@ -1,0 +1,47 @@
+/*
+ * @par Description
+ * Hydrostatic basic states of the atmospheric dynamical cores (DGM).
+ * Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_hydrostatic.F90:
+ * so far hydrostatic_calc_basicstate_constBVFreq only (the other basic states
+ * and hydrostatic_build_rho_XYZ are ported when needed).
+ *
+ * Data: as the other functions of fluid_dyn_solver, the fields stay on the
+ * device: the values are computed at the nodes of the interior elements
+ * [0, Ne) from the node positions of the local mesh, with a kernel on queue
+ * kQueueDefault, and the function returns after it completes. The halos are
+ * not set.
+ *
+ * Differences from the Fortran version: the coordinates are taken from the
+ * local mesh (pos_en; z is the third coordinate, i.e. a flat lower boundary
+ * without the vertical coordinate of the terrain) instead of the x, y, z
+ * arguments.
+ *
+ * @author Yuta Kawai, Team SCALE
+ */
+#pragma once
+
+#include "data/scale_localmeshfield_base.hpp"
+#include "data/scale_meshfield_base.hpp"
+
+namespace FElib {
+namespace fluid_dyn_solver {
+namespace hydrostatic {
+
+using data::LocalMeshField3D;
+using data::MeshField3D;
+using Real = double;
+
+//! The hydrostatic state with a constant Brunt-Vaisala frequency N
+//! (Fortran hydrostatic_calc_basicstate_constBVFreq):
+//!   PT = PT0 exp(N^2 z / g),
+//!   exner = (pres_sfc / PRE00)^(Rdry/CPdry) + g^2 / (CPdry N^2) (1/PT - 1/PT0),
+//!   PRES_hyd = PRE00 exner^(CPdry/Rdry), DENS_hyd = PRES_hyd / (Rdry exner PT).
+//! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
+void CalcBasicStateConstBVFreq(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real bv_freq, Real pt0,
+                               Real pres_sfc);
+//! The same on every local mesh.
+void CalcBasicStateConstBVFreq(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real bv_freq, Real pt0, Real pres_sfc);
+
+}  // namespace hydrostatic
+}  // namespace fluid_dyn_solver
+}  // namespace FElib

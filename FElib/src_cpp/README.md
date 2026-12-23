@@ -1,0 +1,137 @@
+# FElib C++ implementation (experimental)
+
+This directory holds an experimental C++17 port of FElib. The library is
+`libScaleFECoreCpp`, with OpenACC for GPUs. **The Fortran FElib
+(`FElib/src`) is still the reference implementation**, and the models and
+samples in the top directory do not use the C++ code. The C++ API may change
+without notice.
+
+This document is for co-developers and experienced users. It describes the
+layout, how to build and test, and the conventions of the C++ code.
+
+## What is ported
+
+| Fortran (`FElib/src/`) | C++ (`FElib/src_cpp/`) | Status |
+|---|---|---|
+| `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants |
+| `element/` | `element/` | Line, quadrilateral and hexahedral elements; element operations (tensor-product and general 3D); modal filters |
+| `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and terrain-following vertical coordinate). Cubed-sphere meshes are not ported |
+| `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box; GPU-aware MPI); numerical error analysis (1D) |
+| `file/` | `file/` | History output of 1D fields, through the SCALE FILE_HISTORY |
+| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional nonhydrostatic dynamical core (HEVE, `rhot` form): tendencies, boundary conditions, modal filter, a driver |
+| `model_framework/`, physics | — | Not ported |
+
+Some functions of the SCALE library are called from C++ through C bindings
+(`bind(C)` wrappers in `FElib/src/common/scale_cbind_scalelib.F90` and
+`FElib/src/file/scale_cbind_file_history.F90`, which are part of
+`libScaleFECore`). These functions are the setup of MPI and the I/O, the log,
+the profiler (PROF), constants, the calendar, the time manager and the history
+output. The configuration file is shared with the Fortran code: C++ reads its
+own namelist groups with `common/scale_namelist`.
+
+## Layout
+
+```
+FElib/src_cpp/          the library
+  utility/              View, DualArray (host/device arrays), ParallelFor (OpenACC / OpenMP)
+  common/ element/ mesh/ data/ file/ fluid_dyn_solver/
+                        follow the directories of FElib/src
+  felib/                umbrella headers for programs: common, mesh_1d/2d/3d,
+                        meshfield, meshfield_comm, file
+FElib/test_cpp/
+  unit/<dir>/<module>/  unit tests (C++ only, no Fortran needed)
+  cbind/                tests of the C bindings (with SCALE and FElib Fortran)
+  compare/              numerical comparisons with the Fortran version
+  bench/                performance comparisons with the Fortran version
+FElib/sample_cpp/
+  advect1d/             C++ version of sample/advect1d (history output, numerical errors)
+  auxiliary/            helpers shared by the samples
+  tools/                nccompare (netCDF files), numerrcompare (LOG_NUMERROR.peall)
+```
+
+## Requirements and supported systems
+
+- A C++17 compiler (`CXX`) and MPI. With OpenACC, nvc++ (NVIDIA HPC SDK).
+- BLAS/LAPACK (`SCALE_MATHLIB_LIBS`).
+- The SCALE library and FElib (Fortran) are needed for the C bindings, the
+  file I/O, the comparison tests and the samples. The library and its unit
+  tests need neither.
+
+The C++ settings (`CXX`, `CXXFLAGS_*`, `CXX_RUNTIME_LIBS`,
+`LDFLAGS_CXXMAIN`) are only defined in two Makedef files:
+
+| `SCALE_FE_SYS` | Compiler | Tested on |
+|---|---|---|
+| `Linux64-gnu-ompi` | GCC + Open MPI (OpenMP optional) | Wisteria/BDEC-01 login node (CPU) |
+| `Aquarius` | NVIDIA HPC SDK (nvc++, OpenACC) | Wisteria/BDEC-01 Aquarius (A100) |
+
+On other systems, add these variables to `sysdep/Makedef.<system>`, using the
+two files above as examples. The Fortran build does not need them.
+
+## Build
+
+```sh
+export SCALE_FE_SYS=Linux64-gnu-ompi     # or Aquarius (with SCALE_ENABLE_OPENACC=T)
+make -C FElib/src                         # FElib (Fortran): needed by cbind/compare/samples
+make -C FElib/src_cpp build install       # -> lib/libScaleFECoreCpp.a
+```
+
+`SCALE_DEBUG=T` builds the debug version (`libScaleFECoreCpp_debug.a`, with
+bounds checks of the views: `-DFELIB_BOUNDS_CHECK`).
+
+## Tests
+
+Run these in `FElib/src_cpp`:
+
+```sh
+make -j6 test        # build the library and run every unit test (FElib/test_cpp/unit)
+make test_cbind      # C binding tests (needs FElib Fortran and SCALE)
+make test_compare    # comparisons with the Fortran version (same inputs, same outputs)
+make bench_build     # build the benchmarks (run them with `make -C <dir> run`)
+```
+
+The MPI unit tests run with a few processes. With OpenACC, run the tests on
+a GPU node (for example in a batch job).
+
+## Samples
+
+```sh
+cd FElib/sample_cpp/advect1d
+make && make run     # test.conf is the same as that of sample/advect1d
+make compare         # compare history.pe000000.nc and LOG_NUMERROR.peall with
+                     # those of ../../../sample/advect1d (run with the same test.conf)
+```
+
+## Conventions
+
+- **Indices are 0-based.** This applies to arrays, node maps (`VMapM`/`VMapP`)
+  and IDs. Arrays are column-major as in Fortran: in `A(i, j)`, the first
+  index varies fastest.
+- **Memory.** `utility::DualArray` holds a host copy and a device copy, which
+  are synchronized explicitly (`UpdateDevice`/`UpdateHost`). Kernels take
+  trivially copyable `View`s of device memory. Objects expose them through
+  `DeviceData()`.
+- **Kernels.** Kernels are lambdas run by `utility::ParallelFor`. They are
+  asynchronous on the device, so call `utility::Fence()` before reading the
+  results on the host. Capture by value (`[=]`). Small accessor lambdas
+  that capture by reference and only read values (such as
+  `[&](std::size_t n) { return qe[n]; }`, passed to element operators) are
+  used in kernels and are checked against Fortran on the GPU. However, inside a
+  kernel, do not call a lambda that captures by reference from another lambda
+  that captures by reference. nvc++ (OpenACC) has miscompiled this two-level
+  form: an accessor lambda that called a face-flux lambda defined in the same
+  kernel (see `FElib/sample_cpp/advect1d/advect1d_kernel.cpp`). Compute such
+  values into local arrays first. We have not found the exact conditions of
+  this miscompilation.
+- **Ownership.** Construction does the work of the Fortran `Init` (and
+  `Generate` for the meshes), and destruction does the work of `Final`.
+- **Results.** On the CPU, results are meant to match the Fortran version bit
+  for bit where the order of the operations allows it. The `compare` tests
+  check this.
+
+## Known limitations
+
+- Only the domains used by the regional model are ported (1D, rectangular, box).
+- History output is 1D only, and the Fortran 1D history output (which the
+  C++ code calls) supports only one process.
+- Only `Linux64-gnu-ompi` and `Aquarius` have C++ settings in their Makedef.
