@@ -555,44 +555,71 @@ constexpr std::size_t BufferLeadingDim(std::size_t n)
     return (ld / 8) % 2 == 0 ? ld + 8 : ld;
 }
 
+//! The sum of a(l) * b(l) for l in [l0, l1), from the first term (l1 > l0).
+template <typename A, typename B>
+inline Real PartialSum(std::size_t l0, std::size_t l1, A a, B b)
+{
+    Real s = a(l0) * b(l0);
+    for (std::size_t l = l0 + 1; l < l1; ++l) s += a(l) * b(l);
+    return s;
+}
+
+//! The sum of a(l) * b(l) for l in [0, n) in the order of the Fortran kernels
+//! (element_operation_kernel_matvec_divlike_dirXYZ_P* of
+//! scale_element_operation_tensorprod3D_kernel.F90.erb), so that the derivatives agree
+//! bit for bit: from the first term for n <= 8 (p <= 7); for n > 8, three partial sums of
+//! d = round(n / 3) terms (np_div3 of the template), added as (t1 + t2) + t3. The partial
+//! sums are independent and shorten the chain of dependent additions (p = 11: 1.4 times
+//! faster than one sum). n is std::integral_constant (DispatchExtents) or std::size_t.
+template <typename N, typename A, typename B>
+inline Real SumFortranOrder(N n_, A a, B b)
+{
+    const std::size_t n = n_;
+    if (n <= 8) return PartialSum(0, n, a, b);
+    const std::size_t d = (2 * n + 3) / 6;  // round(n / 3), half away from zero
+    const Real t1 = PartialSum(0, d, a, b);
+    const Real t2 = PartialSum(d, 2 * d, a, b);
+    const Real t3 = PartialSum(2 * d, n, a, b);
+    return t1 + t2 + t3;
+}
+
 //! out = (E11 Dx fx + E22 Dy fy + E33 Dz fz + Lift fq) / g for one element and one
-//! variable (host, tensor-product), by 1D passes with i (or ij) innermost, as the
-//! Fortran CPU kernels. The __restrict parameters let the compiler keep the
+//! variable (host, tensor-product), as the Fortran CPU kernels (Div_var5 and the tendency
+//! loop of cal_tend): 1D passes with i (or ij) innermost that write the derivatives only
+//! (dx, dy, dz: Np each, work), with the sums of SumFortranOrder, then one loop that
+//! applies the metric and Lift. The __restrict parameters let the compiler keep the
 //! coefficients in registers.
 template <typename NH, typename NV>
 inline void DivTensorProdHost(NH nh, NV nv, const Real* __restrict dh, const Real* __restrict dv,
                               const Real* __restrict lh, const Real* __restrict lv, const Real* __restrict fx,
                               const Real* __restrict fy, const Real* __restrict fz, const Real* __restrict fq,
                               const Real* __restrict e11, const Real* __restrict e22, const Real* __restrict e33,
-                              const Real* __restrict g, Real* __restrict out)
+                              const Real* __restrict g, Real* __restrict dx, Real* __restrict dy,
+                              Real* __restrict dz, Real* __restrict out)
 {
     const std::size_t nh2 = nh * nh;
     for (std::size_t jk = 0; jk < nh * nv; ++jk) {
         FELIB_OMP_SIMD(omp simd)
         for (std::size_t i = 0; i < nh; ++i) {
-            Real s = 0;
-            for (std::size_t l = 0; l < nh; ++l) s += dh[i + nh * l] * fx[l + nh * jk];
-            out[i + nh * jk] = e11[i + nh * jk] * s;
+            dx[i + nh * jk] = SumFortranOrder(
+                nh, [&](std::size_t l) { return dh[i + nh * l]; }, [&](std::size_t l) { return fx[l + nh * jk]; });
         }
     }
     for (std::size_t k = 0; k < nv; ++k) {
         for (std::size_t j = 0; j < nh; ++j) {
             FELIB_OMP_SIMD(omp simd)
             for (std::size_t i = 0; i < nh; ++i) {
-                Real s = 0;
-                for (std::size_t l = 0; l < nh; ++l) s += dh[j + nh * l] * fy[i + nh * l + nh2 * k];
-                const std::size_t n = i + nh * j + nh2 * k;
-                out[n] += e22[n] * s;
+                dy[i + nh * j + nh2 * k] = SumFortranOrder(
+                    nh, [&](std::size_t l) { return fy[i + nh * l + nh2 * k]; },
+                    [&](std::size_t l) { return dh[j + nh * l]; });
             }
         }
     }
     for (std::size_t k = 0; k < nv; ++k) {
         FELIB_OMP_SIMD(omp simd)
         for (std::size_t ij = 0; ij < nh2; ++ij) {
-            Real s = 0;
-            for (std::size_t l = 0; l < nv; ++l) s += dv[k + nv * l] * fz[ij + nh2 * l];
-            const std::size_t n = ij + nh2 * k;
-            out[n] += e33[n] * s;
+            dz[ij + nh2 * k] = SumFortranOrder(
+                nv, [&](std::size_t l) { return fz[ij + nh2 * l]; }, [&](std::size_t l) { return dv[k + nv * l]; });
         }
     }
     // Lift: the face nodes on the lines through the node normal to each face (TensorProd3DOp::Lift)
@@ -605,15 +632,15 @@ inline void DivTensorProdHost(NH nh, NV nv, const Real* __restrict dh, const Rea
                                   lh[j + nh] * fq[2 * nfph + i + k * nh] + lh[i] * fq[3 * nfph + j + k * nh] +
                                   lv[k] * fq[is + i + j * nh] + lv[k + nv] * fq[is + nh2 + i + j * nh];
                 const std::size_t n = i + nh * j + nh2 * k;
-                out[n] = (out[n] + lift) * (1.0 / g[n]);
+                out[n] = (e11[n] * dx[n] + e22[n] * dy[n] + e33[n] * dz[n] + lift) * (1.0 / g[n]);
             }
         }
     }
 }
 
 //! Host, tensor-product: element by element, the fluxes in a per-thread buffer
-//! (3 NVar arrays), div by DivTensorProdHost (NVar arrays), then tend; the loops over the
-//! nodes are vectorized over ij.
+//! (3 NVar arrays), div by DivTensorProdHost (NVar arrays, with 3 arrays of work for the
+//! derivatives), then tend; the loops over the nodes are vectorized over ij.
 template <std::size_t NVar, typename O, typename FluxFn, typename TendFn>
 void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::DeviceView<const Real, 3> fq,
                             const DivMetric& mt, TendFn tend)
@@ -628,8 +655,9 @@ void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::De
     {
         const FluxFn fl = flux;  // per-thread copies (no reloads through a shared functor)
         const TendFn tl = tend;
-        Real* const fb = HostThreadBuffer(4 * NVar * ld);  // fb[(v * 3 + d) * ld + n]
+        Real* const fb = HostThreadBuffer((4 * NVar + 3) * ld);  // fb[(v * 3 + d) * ld + n]
         Real* const db = fb + 3 * NVar * ld;  // db[v * ld + n]
+        Real* const tb = db + NVar * ld;  // tb[d * ld + n]: the derivatives of one variable
         FELIB_OMP(omp for)
         for (std::size_t ke = 0; ke < ne; ++ke) {
             for (std::size_t k = 0; k < o.nv; ++k) {
@@ -646,7 +674,7 @@ void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::De
                 const Real* fv = fb + 3 * v * ld;
                 DivTensorProdHost(o.nh, o.nv, o.Dh.data(), o.Dv.data(), o.LiftH.data(), o.LiftV.data(), fv, fv + ld,
                                   fv + 2 * ld, &fq(0, v, ke), &mt.e11(0, ke), &mt.e22(0, ke), &mt.e33(0, ke),
-                                  &mt.gsqrt(0, ke), db + v * ld);
+                                  &mt.gsqrt(0, ke), tb, tb + ld, tb + 2 * ld, db + v * ld);
             }
             for (std::size_t k = 0; k < o.nv; ++k) {
                 FELIB_OMP_SIMD(omp simd)
