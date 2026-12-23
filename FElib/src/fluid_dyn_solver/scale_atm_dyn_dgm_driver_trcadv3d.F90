@@ -93,6 +93,9 @@ module scale_atm_dyn_dgm_driver_trcadv3d
     ! Limiter
     logical :: disable_limiter
     type(MeshField3D) :: alphaDensM, alphaDensP ! coeffcient with stabilizion terms in numerical flux (element boundary data)
+    ! Numerical flux at the element boundaries calculated with the FCT coefficients and reused in the tendency
+    ! (element boundary data): numerical flux, normal mass flux (interior side), and the sign of the net flux through the face
+    type(MeshField3D) :: bnd_numflux, bnd_momflx_M, bnd_upw_sign
 
     ! 
     type(MeshField3D), allocatable :: TRCVARS3D(:)
@@ -283,6 +286,9 @@ contains
       
     call this%alphaDensM%Init( "alphaDensM", "kg/m3.m/s", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
     call this%alphaDensP%Init( "alphaDensP", "kg/m3.m/s", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
+    call this%bnd_numflux %Init( "bnd_numflux",  "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
+    call this%bnd_momflx_M%Init( "bnd_momflx_M", "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
+    call this%bnd_upw_sign%Init( "bnd_upw_sign", "", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
     !$omp parallel do
     do ldomID=1, mesh3D%LOCAL_MESH_NUM
       this%alphaDensM%local(ldomID)%face_val(:,:) = 0.0_RP
@@ -455,6 +461,8 @@ contains
 
             call atm_dyn_dgm_trcadvect3d_heve_calc_fct_coef( &
               this%AUX_TRCVARS3D(AUXTRCVARS3D_FCTCOEF_ID)%local(n)%val,                     & ! (out)
+              this%bnd_numflux%local(n)%face_val, this%bnd_momflx_M%local(n)%face_val,      & ! (out)
+              this%bnd_upw_sign%local(n)%face_val,                                          & ! (out)
               QTRC_tmp%local(n)%val,                                                        & ! (in)
               MFLX_x_tavg%local(n)%val, MFLX_y_tavg%local(n)%val, MFLX_z_tavg%local(n)%val, & ! (in) 
               RHOQ_tp%local(n)%val,                                                         & ! (in)
@@ -482,10 +490,11 @@ contains
               this%tint(n)%tend_buf2D_ex(:,:,1,tintbuf_ind),                                & ! (out)
               QTRC_tmp%local(n)%val,                                                        & ! (in)
               MFLX_x_tavg%local(n)%val, MFLX_y_tavg%local(n)%val, MFLX_z_tavg%local(n)%val, & ! (in) 
-              this%alphaDensM%local(n)%face_val, this%alphaDensP%local(n)%face_val,         & ! (in)
-              this%AUX_TRCVARS3D(AUXTRCVARS3D_FCTCOEF_ID)%local(n)%val,                     & ! (out)
+              this%bnd_numflux%local(n)%face_val, this%bnd_momflx_M%local(n)%face_val,      & ! (in)
+              this%bnd_upw_sign%local(n)%face_val,                                          & ! (in)
+              this%AUX_TRCVARS3D(AUXTRCVARS3D_FCTCOEF_ID)%local(n)%val,                     & ! (in)
               RHOQ_tp%local(n)%val,                                                         & ! (in)
-              element_operation, this%FaceIntMat,                                           & ! (in)
+              element_operation,                                                            & ! (in)
               lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D  ) ! (in)
           else
             !$omp parallel do
@@ -581,6 +590,9 @@ contains
 
     call this%alphaDensM%Final()
     call this%alphaDensP%Final()
+    call this%bnd_numflux%Final()
+    call this%bnd_momflx_M%Final()
+    call this%bnd_upw_sign%Final()
 
     if ( this%MODALFILTER_FLAG ) then
       call this%modal_filter_3d%Final()

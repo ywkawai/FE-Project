@@ -66,7 +66,7 @@ module scale_atm_dyn_dgm_trcadvect3d_heve
   !-------------------
 
   private :: atm_dyn_dgm_trcadvect3d_heve_cal_alphdens_dyn
-  private :: atm_dyn_dgm_trcadvect3d_heve_get_netOutwardFlux_generalhvc
+  private :: atm_dyn_dgm_trcadvect3d_heve_get_numflux_generalhvc
   private :: atm_dyn_dgm_trcadvect3d_heve_get_delflux_generalhvc
 
 contains
@@ -103,12 +103,16 @@ contains
 
 
 !OCL SERIAL
+!> Calculate the tendency of a tracer
+!!
+!! The numerical flux at the element boundaries (numflux, MomFlxM, and the direction of the net flux
+!! through each face) has been calculated by atm_dyn_dgm_trcadvect3d_heve_calc_fct_coef for the same QTRC_.
   subroutine atm_dyn_dgm_trcadvect3d_heve_cal_tend( &
     QTRC_dt,                                        & ! (out)
     QTRC_, MOMX_, MOMY_, MOMZ_,                     & ! (in)
-    alphDENS_M, alphDENS_P, fct_coef,               & ! (in)
+    numflux, momflx_M, upw_sign, fct_coef,          & ! (in)
     RHOQ_tp,                                        & ! (in)
-    element3D_operation, FaceIntMat,                & ! (in) 
+    element3D_operation,                            & ! (in) 
     lmesh, elem, lmesh2D, elem2D                    ) ! (in)
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -121,12 +125,12 @@ contains
     real(RP), intent(in) :: MOMX_(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: MOMY_(elem%Np,lmesh%NeA)    
     real(RP), intent(in) :: MOMZ_(elem%Np,lmesh%NeA)    
-    real(RP), intent(in) :: alphDENS_M(elem%NfpTot,lmesh%Ne)
-    real(RP), intent(in) :: alphDENS_P(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: numflux(elem%NfpTot,lmesh%Ne)  !< Numerical flux (without the FCT coefficients)
+    real(RP), intent(in) :: momflx_M(elem%NfpTot,lmesh%Ne) !< Normal mass flux at the face points (interior side): MomFlxM
+    real(RP), intent(in) :: upw_sign(elem%NfpTot,lmesh%Ne) !< Sign of the net flux through the face of each face point
     real(RP), intent(in) :: fct_coef(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: RHOQ_tp(elem%Np,lmesh%NeA)
     class(ElementOperationBase3D), intent(in) :: element3D_operation
-    type(SparseMat), intent(in) :: FaceIntMat
 
     real(RP) :: Flux(elem%Np,3), DFlux(elem%Np,4)
     real(RP) :: del_flux(elem%NfpTot,lmesh%Ne)
@@ -142,13 +146,10 @@ contains
     
     call PROF_rapstart('cal_trcadv_tend_bndflux', 3)
     call atm_dyn_dgm_trcadvect3d_heve_get_delflux_generalhvc( &
-      del_flux,                                                                & ! (out)
-      QTRC_, MOMX_, MOMY_, MOMZ_, alphDens_M, alphDens_P, fct_coef,            & ! (in)
-      lmesh%Gsqrt, lmesh%GsqrtH, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),           & ! (in)    
-      lmesh%normal_fn(:,:,1), lmesh%normal_fn(:,:,2), lmesh%normal_fn(:,:,3),  & ! (in)
-      lmesh%J(:,:), lmesh%Fscale(:,:),                                         & ! (in) 
-      lmesh%vmapM, lmesh%vmapP, elem%IndexH2Dto3D_bnd, FaceIntMat,             & ! (in)
-      lmesh, elem, lmesh2D, elem2D                                             ) ! (in)
+      del_flux,                                                & ! (out)
+      QTRC_, numflux, momflx_M, upw_sign, fct_coef,            & ! (in)
+      lmesh%Fscale(:,:), lmesh%vmapM, lmesh%vmapP,             & ! (in)
+      lmesh, elem                                              ) ! (in)
     call PROF_rapend('cal_trcadv_tend_bndflux', 3)
 
     call PROF_rapstart('cal_trcadv_tend_interior', 3)
@@ -188,8 +189,11 @@ contains
   end subroutine atm_dyn_dgm_trcadvect3d_heve_cal_tend
 
 !OCL SERIAL
+!> Calculate the coefficients of the FCT limiter
+!!
+!! The numerical flux at the element boundaries is also calculated and stored for atm_dyn_dgm_trcadvect3d_heve_cal_tend.
   subroutine atm_dyn_dgm_trcadvect3d_heve_calc_fct_coef( &
-    fct_coef,                                                     & ! (out)
+    fct_coef, numflux, momflx_M, upw_sign,                        & ! (out)
     QTRC_, MOMX_, MOMY_, MOMZ_, RHOQ_tp_, AlphDens_M, AlphDens_P, & ! (in)
     DENS_hyd, DDENS_, DDENS0_, rk_c_ssm1, dt,                     & ! (in)
     FaceIntMat, lmesh, elem, lmesh2D, elem2D,                     & ! (in)
@@ -201,6 +205,9 @@ contains
     class(LocalMesh2D), intent(in) :: lmesh2D
     class(ElementBase2D), intent(in) :: elem2D    
     real(RP), intent(out) :: fct_coef(elem%Np,lmesh%NeA)
+    real(RP), intent(out) :: numflux(elem%NfpTot,lmesh%Ne)  !< Numerical flux (without the FCT coefficients)
+    real(RP), intent(out) :: momflx_M(elem%NfpTot,lmesh%Ne) !< Normal mass flux at the face points (interior side): MomFlxM
+    real(RP), intent(out) :: upw_sign(elem%NfpTot,lmesh%Ne) !< Sign of the net flux through the face of each face point
     real(RP), intent(in) :: QTRC_(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: MOMX_(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: MOMY_(elem%Np,lmesh%NeA)    
@@ -224,6 +231,17 @@ contains
     real(RP) :: dens_ssm1(elem%Np)
     !---------------------------------------------------------------------------
 
+    call PROF_rapstart('cal_trcadv_fct_coef_bndflux', 3)
+    call atm_dyn_dgm_trcadvect3d_heve_get_numflux_generalhvc( &
+      netOutwardFlux, numflux, momflx_M, upw_sign,                                      & ! (out)
+      QTRC_, MOMX_, MOMY_, MOMZ_, AlphDens_M, AlphDens_P,                               & ! (in)
+      lmesh%Gsqrt, lmesh%GsqrtH, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                    & ! (in)    
+      lmesh%normal_fn(:,:,1), lmesh%normal_fn(:,:,2), lmesh%normal_fn(:,:,3),           & ! (in)
+      lmesh%J(:,:), lmesh%Fscale(:,:), lmesh%vmapM, lmesh%vmapP, elem%IndexH2Dto3D_bnd, & ! (in)
+      FaceIntMat,                                                                       & ! (in)
+      lmesh, elem, lmesh2D, elem2D                                                      ) ! (in)
+    call PROF_rapend('cal_trcadv_fct_coef_bndflux', 3)
+
     if ( present(disable_limiter) ) then
       if ( disable_limiter ) then
         !$omp parallel do
@@ -233,17 +251,6 @@ contains
         return
       end if 
     end if
-
-    call PROF_rapstart('cal_trcadv_fct_coef_bndflux', 3)
-    call atm_dyn_dgm_trcadvect3d_heve_get_netOutwardFlux_generalhvc( &
-      netOutwardFlux,                                                                   & ! (out)
-      QTRC_, MOMX_, MOMY_, MOMZ_, AlphDens_M, AlphDens_P,                               & ! (in)
-      lmesh%Gsqrt, lmesh%GsqrtH, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),                    & ! (in)    
-      lmesh%normal_fn(:,:,1), lmesh%normal_fn(:,:,2), lmesh%normal_fn(:,:,3),           & ! (in)
-      lmesh%J(:,:), lmesh%Fscale(:,:), lmesh%vmapM, lmesh%vmapP, elem%IndexH2Dto3D_bnd, & ! (in)
-      FaceIntMat,                                                                       & ! (in)
-      lmesh, elem, lmesh2D, elem2D                                                      ) ! (in)
-    call PROF_rapend('cal_trcadv_fct_coef_bndflux', 3)
 
     call PROF_rapstart('cal_trcadv_fct_coef', 3)
 
@@ -508,122 +515,41 @@ contains
   end subroutine atm_dyn_dgm_trcadvect3d_heve_cal_alphdens_dyn
 
 !OCL SERIAL
+!> Calculate the difference between the numerical flux (with the FCT coefficients) and the flux
+!! at the element boundaries from the quantities given by atm_dyn_dgm_trcadvect3d_heve_get_numflux_generalhvc
   subroutine atm_dyn_dgm_trcadvect3d_heve_get_delflux_generalhvc( &
-    del_flux,                                                      & ! (out)
-    QTRC_, MOMX_, MOMY_, MOMZ_, AlphDens_M, AlphDens_P, fct_coef,  & ! (in)
-    Gsqrt, GsqrtH, G13, G23, nx, ny, nz, J, Fscale,                & ! (in)
-    vmapM, vmapP, iM2Dto3D, FaceIntMat,                            & ! (in)
-    lmesh, elem, lmesh2D, elem2D                                   ) ! (in)
+    del_flux,                                     & ! (out)
+    QTRC_, numflux, momflx_M, upw_sign, fct_coef, & ! (in)
+    Fscale, vmapM, vmapP,                         & ! (in)
+    lmesh, elem                                   ) ! (in)
 
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem  
-    class(LocalMesh2D), intent(in) :: lmesh2D
-    class(ElementBase2D), intent(in) :: elem2D
     real(RP), intent(out) ::  del_flux(elem%NfpTot,lmesh%Ne)
-    real(RP), intent(in) ::  QTRC_(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  MOMX_(elem%Np*lmesh%NeA)  
-    real(RP), intent(in) ::  MOMY_(elem%Np*lmesh%NeA)  
-    real(RP), intent(in) ::  MOMZ_(elem%Np*lmesh%NeA)
-    real(RP), intent(in) :: AlphDens_M(elem%NfpTot,lmesh%Ne)
-    real(RP), intent(in) :: AlphDens_P(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: QTRC_(elem%Np*lmesh%NeA)
+    real(RP), intent(in) :: numflux(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: momflx_M(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: upw_sign(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) :: fct_coef(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  Gsqrt(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  GsqrtH(elem2D%Np,lmesh2D%Ne)
-    real(RP), intent(in) ::  G13(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  G23(elem%Np*lmesh%NeA)
-    real(RP), intent(in) :: nx(elem%NfpTot,lmesh%Ne)
-    real(RP), intent(in) :: ny(elem%NfpTot,lmesh%Ne)
-    real(RP), intent(in) :: nz(elem%NfpTot,lmesh%Ne)     
-    real(RP), intent(in) :: J(elem%Np*lmesh%Ne)    
     real(RP), intent(in) :: Fscale(elem%NfpTot,lmesh%Ne)      
     integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
-    integer, intent(in) :: iM2Dto3D(elem%NfpTot)
-    type(SparseMat), intent(in) :: FaceIntMat
     
-    integer :: ke, i, iP(elem%NfpTot), iM(elem%NfpTot)
-    integer :: ke2D
-    real(RP) :: MomFlxP(elem%NfpTot), MomFlxM(elem%NfpTot), alpha(elem%NfpTot)
-    real(RP) :: QTRC_P(elem%NfpTot), QTRC_M(elem%NfpTot)
-    real(RP) :: GsqrtMOMX_P(elem%NfpTot), GsqrtMOMX_M(elem%NfpTot)
-    real(RP) :: GsqrtMOMY_P(elem%NfpTot), GsqrtMOMY_M(elem%NfpTot)
-    real(RP) :: GsqrtMOMZ_P(elem%NfpTot), GsqrtMOMZ_M(elem%NfpTot)
-    real(RP) :: Gsqrt_P(elem%NfpTot), Gsqrt_M(elem%NfpTot)
-    real(RP) :: GsqrtV_P(elem%NfpTot), GsqrtV_M(elem%NfpTot)
-    real(RP) :: G13_M(elem%NfpTot), G13_P(elem%NfpTot)
-    real(RP) :: G23_M(elem%NfpTot), G23_P(elem%NfpTot)
-
-    real(RP) :: R_M(elem%NfpTot), R_P(elem%NfpTot)
-    real(RP) :: numflux(elem%NfpTot)
-    real(RP) :: outward_flux_tmp(elem%Nfaces)   
-    integer :: f, p, fp, is, ie
+    integer :: ke, fp, iM
+    real(RP) :: R_M, R_P
     !------------------------------------------------------------------------
 
-    !$omp parallel do private( &
-    !$omp ke, iM, iP, ke2D,                                                                     &
-    !$omp alpha, MomFlxM, MomFlxP, R_M, R_P, numflux, outward_flux_tmp,                         &
-    !$omp f, p, fp,                                                                             &
-    !$omp GsqrtMOMX_M, GsqrtMOMX_P, GsqrtMOMY_M, GsqrtMOMY_P, GsqrtMOMZ_M, GsqrtMOMZ_P,         &
-    !$omp QTRC_M, QTRC_P, Gsqrt_P, Gsqrt_M, GsqrtV_P, GsqrtV_M, G13_P, G13_M, G23_P, G23_M      )
+    !$omp parallel do private( ke, fp, iM, R_M, R_P )
     do ke=lmesh%NeS, lmesh%NeE
-      iM(:) = vmapM(:,ke); iP(:) = vmapP(:,ke)
-      ke2D = lmesh%EMap3Dto2D(ke)
-
-      Gsqrt_M(:) = Gsqrt(iM)
-      Gsqrt_P(:) = Gsqrt(iP)
-      GsqrtV_M(:) = Gsqrt_M(:) / GsqrtH(iM2Dto3D(:),ke2D)
-      GsqrtV_P(:) = Gsqrt_P(:) / GsqrtH(iM2Dto3D(:),ke2D)
-
-      G13_M(:) = G13(iM)
-      G13_P(:) = G13(iP)
-      G23_M(:) = G23(iM)
-      G23_P(:) = G23(iP)
-
-      R_M(:) = fct_coef(iM)
-      R_P(:) = fct_coef(iP)  
-
-      QTRC_M(:) = QTRC_(iM)
-      QTRC_P(:) = QTRC_(iP)
-      GsqrtMOMX_M (:) = Gsqrt_M(:) * MOMX_ (iM)
-      GsqrtMOMX_P (:) = Gsqrt_P(:) * MOMX_ (iP)
-      GsqrtMOMY_M (:) = Gsqrt_M(:) * MOMY_ (iM)
-      GsqrtMOMY_P (:) = Gsqrt_P(:) * MOMY_ (iP)
-      GsqrtMOMZ_M (:) = Gsqrt_M(:) * MOMZ_ (iM)
-      GsqrtMOMZ_P (:) = Gsqrt_P(:) * MOMZ_ (iP)
-
-      MomFlxM(:) = ( GsqrtMOMX_M(:) * nx(:,ke) + GsqrtMOMY_M(:) * ny(:,ke)                  &
-                 + ( ( GsqrtMOMZ_M(:) / GsqrtV_M(:)                                         &
-                     + G13_M(:) * GsqrtMOMX_M(:) + G23_M(:) * GsqrtMOMY_M(:) ) * nz(:,ke) ) &
-                 ) 
-      MomFlxP(:) = ( GsqrtMOMX_P(:) * nx(:,ke) + GsqrtMOMY_P(:) * ny(:,ke)                  &
-                 + ( ( GsqrtMOMZ_P(:) / GsqrtV_P(:)                                         &
-                     + G13_P(:) * GsqrtMOMX_P(:) + G23_P(:) * GsqrtMOMY_P(:) ) * nz(:,ke) ) &
-                 ) 
-
-      numflux(:) =  0.5_RP * ( ( QTRC_P(:) * MomFlxP(:) + QTRC_M(:) * MomFlxM(:) )           &
-                              - AlphDENS_P(:,ke) * QTRC_P(:) + AlphDENS_M(:,ke) * QTRC_M(:)  ) 
-      ! alpha(:) = max( abs(MomFlxM(:)), abs(MomFlxP(:)) )       
-      ! numflux(:) =  0.5_RP * ( ( QTRC_P(:) * MomFlxP(:) + QTRC_M(:) * MomFlxM(:) )    &
-      !                         - alpha(:) * (QTRC_P(:) - QTRC_M(:) )                   )  
-
-      call sparsemat_matmul( FaceIntMat, J(iM) * Fscale(:,ke) * numflux(:), outward_flux_tmp )
-      do f=1, elem%Nfaces_h
-        do p=1, elem%Nfp_h
-          fp = p + (f-1)*elem%Nfp_h
-          del_flux(fp,ke) = lmesh%Fscale(fp,ke) * &
-                        (   numflux(fp) * 0.5_RP * ( R_P(fp) + R_M(fp) - ( R_P(fp) - R_M(fp) ) * sign( 1.0_RP, outward_flux_tmp(f) ) ) &
-                          - QTRC_M(fp) * MomFlxM(fp) )
-        end do
-      end do 
-      do f=1, elem%Nfaces_v
-        do p=1, elem%Nfp_v
-          fp = p + (f-1)*elem%Nfp_v + elem%Nfaces_h * elem%Nfp_h
-          del_flux(fp,ke) = lmesh%Fscale(fp,ke) * & 
-                        (   numflux(fp) * 0.5_RP * ( R_P(fp) + R_M(fp) - ( R_P(fp) - R_M(fp) ) * sign( 1.0_RP, outward_flux_tmp(elem%Nfaces_h+f) ) ) &
-                          - QTRC_M(fp) * MomFlxM(fp) )
-        end do
+      do fp=1, elem%NfpTot
+        iM = vmapM(fp,ke)
+        R_M = fct_coef(iM)
+        R_P = fct_coef(vmapP(fp,ke))
+        del_flux(fp,ke) = Fscale(fp,ke) * &
+                      (   numflux(fp,ke) * 0.5_RP * ( R_P + R_M - ( R_P - R_M ) * upw_sign(fp,ke) ) &
+                        - QTRC_(iM) * momflx_M(fp,ke) )
       end do
     end do
 
@@ -632,8 +558,12 @@ contains
 
 
 !OCL SERIAL
-  subroutine atm_dyn_dgm_trcadvect3d_heve_get_netOutwardFlux_generalhvc( &
-    net_outward_flux,                                                    & ! (out)
+!> Calculate the numerical flux at the element boundaries and the net outward flux of each element
+!!
+!! numflux, momflx_M (= MomFlxM), and the sign of the net flux through the face of each face point (upw_sign)
+!! are stored for atm_dyn_dgm_trcadvect3d_heve_get_delflux_generalhvc.
+  subroutine atm_dyn_dgm_trcadvect3d_heve_get_numflux_generalhvc( &
+    net_outward_flux, numflux_, momflx_M, upw_sign,                      & ! (out)
     QTRC_, MOMX_, MOMY_, MOMZ_, AlphDens_M, AlphDens_P,                  & ! (in)
     Gsqrt, GsqrtH, G13, G23, nx, ny, nz, J, Fscale,                      & ! (in)
     vmapM, vmapP, iM2Dto3D, FaceIntMat,                                  & ! (in)
@@ -646,6 +576,9 @@ contains
     class(LocalMesh2D), intent(in) :: lmesh2D
     class(ElementBase2D), intent(in) :: elem2D
     real(RP), intent(out) ::  net_outward_flux(lmesh%Ne)
+    real(RP), intent(out) ::  numflux_(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(out) ::  momflx_M(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(out) ::  upw_sign(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) ::  QTRC_(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  MOMX_(elem%Np*lmesh%NeA)  
     real(RP), intent(in) ::  MOMY_(elem%Np*lmesh%NeA)  
@@ -668,7 +601,7 @@ contains
     
     integer :: ke, i, iP(elem%NfpTot), iM(elem%NfpTot)
     integer :: ke2D
-    real(RP) :: MomFlxP(elem%NfpTot), MomFlxM(elem%NfpTot), alpha(elem%NfpTot)
+    real(RP) :: MomFlxP(elem%NfpTot), MomFlxM(elem%NfpTot)
     real(RP) :: QTRC_P(elem%NfpTot), QTRC_M(elem%NfpTot)
     real(RP) :: GsqrtMOMX_P(elem%NfpTot), GsqrtMOMX_M(elem%NfpTot)
     real(RP) :: GsqrtMOMY_P(elem%NfpTot), GsqrtMOMY_M(elem%NfpTot)
@@ -680,11 +613,12 @@ contains
 
     real(RP) :: numflux(elem%NfpTot)
     real(RP) :: outward_flux_tmp(elem%Nfaces)
+    integer :: f, p, fp
     !------------------------------------------------------------------------
 
     !$omp parallel do private( &
-    !$omp ke, iM, iP, ke2D,                                                                 &
-    !$omp alpha, MomFlxM, MomFlxP, numflux, outward_flux_tmp,                               &
+    !$omp ke, iM, iP, ke2D, f, p, fp,                                                       &
+    !$omp MomFlxM, MomFlxP, numflux, outward_flux_tmp,                                      &
     !$omp GsqrtMOMX_M, GsqrtMOMX_P, GsqrtMOMY_M, GsqrtMOMY_P, GsqrtMOMZ_M, GsqrtMOMZ_P,     &
     !$omp QTRC_M, QTRC_P, Gsqrt_P, Gsqrt_M, GsqrtV_P, GsqrtV_M, G13_P, G13_M, G23_P, G23_M  )
     do ke=lmesh%NeS, lmesh%NeE
@@ -719,8 +653,6 @@ contains
                      + G13_P(:) * GsqrtMOMX_P(:) + G23_P(:) * GsqrtMOMY_P(:) ) * nz(:,ke) ) &
                  ) 
 
-      alpha(:) = max( abs(MomFlxM(:)), abs(MomFlxP(:)) )
-
       numflux(:) = 0.5_RP * ( ( QTRC_P(:) * MomFlxP(:) + QTRC_M(:) * MomFlxM(:) )          &
                             - AlphDENS_P(:,ke) * QTRC_P(:) + AlphDENS_M(:,ke) * QTRC_M(:)  )        
       ! numflux(:) = 0.5_RP * ( ( QTRC_P(:) * MomFlxP(:) + QTRC_M(:) * MomFlxM(:) ) &
@@ -728,9 +660,24 @@ contains
 
       call sparsemat_matmul( FaceIntMat, J(iM) * Fscale(:,ke) * numflux(:), outward_flux_tmp )
       net_outward_flux(ke) = sum( max( 0.0_RP, outward_flux_tmp(:) ) )
+
+      numflux_(:,ke) = numflux(:)
+      momflx_M(:,ke) = MomFlxM(:)
+      do f=1, elem%Nfaces_h
+        do p=1, elem%Nfp_h
+          fp = p + (f-1)*elem%Nfp_h
+          upw_sign(fp,ke) = sign( 1.0_RP, outward_flux_tmp(f) )
+        end do
+      end do
+      do f=1, elem%Nfaces_v
+        do p=1, elem%Nfp_v
+          fp = p + (f-1)*elem%Nfp_v + elem%Nfaces_h * elem%Nfp_h
+          upw_sign(fp,ke) = sign( 1.0_RP, outward_flux_tmp(elem%Nfaces_h+f) )
+        end do
+      end do
     end do
 
     return
-  end subroutine atm_dyn_dgm_trcadvect3d_heve_get_netOutwardFlux_generalhvc
+  end subroutine atm_dyn_dgm_trcadvect3d_heve_get_numflux_generalhvc
 
 end module scale_atm_dyn_dgm_trcadvect3d_heve
