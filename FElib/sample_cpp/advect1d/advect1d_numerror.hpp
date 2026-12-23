@@ -108,7 +108,7 @@ private:
         ParallelFor(epos.extent(0), m.Ne, [=](std::size_t i, std::size_t ke) {
             const double vx0 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 0)), 0);
             const double vx1 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 1)), 0);
-            dqei(i, ke, 0) = ex(vx0 + 0.5 * (epos(i) + 1.0) * (vx1 - vx0), tsec);
+            dqei(i, ke, 0) = ex(vx0 + 0.5 * (epos(i, 0) + 1.0) * (vx1 - vx0), tsec);
         });
     }
 

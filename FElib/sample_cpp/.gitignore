@@ -1,5 +1,6 @@
 # Build and run outputs of the C++ samples
 advect1d/test_advect1d
+advect2d/test_advect2d
 tools/nccompare
 LOG*
 history*.nc

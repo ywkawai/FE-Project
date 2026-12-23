@@ -93,6 +93,25 @@ public:
         return s;
     }
 
+    //! c = A b for vectors b (Cols()) and c (Rows()) given as pointers, with
+    //! the loops of Fortran sparsemat_matmul_ELL_1: the slots of the rows
+    //! outside, the rows inside (vectorized), so that the sums are the same
+    //! as those of RowDot. Meant for the host, on the small vectors of one
+    //! element (e.g. in thread-local work arrays); b and c must not overlap.
+    void MatVec(const Real* __restrict b, Real* __restrict c) const
+    {
+        const size_type m = Rows();
+        const Real* __restrict val = val_.data();
+        const int* __restrict col = colIdx_.data();
+        for (size_type i = 0; i < m; ++i) c[i] = 0;
+        for (size_type k = 0; k < ColSize(); ++k) {
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+            for (size_type i = 0; i < m; ++i) c[i] += val[i + k * m] * b[col[i + k * m]];
+        }
+    }
+
 private:
     utility::View<const Real, 2, MemSpace> val_;
     utility::View<const int, 2, MemSpace> colIdx_;

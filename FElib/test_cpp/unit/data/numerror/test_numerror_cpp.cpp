@@ -1,4 +1,4 @@
-// Unit test of data/scale_meshfield_analysis_numerror (MeshFieldAnalysisNumerror1D).
+// Unit test of data/scale_meshfield_analysis_numerror (MeshFieldAnalysisNumerror1D and 2D).
 #include <mpi.h>
 
 #include <cmath>
@@ -13,10 +13,13 @@
 #include "cpp_test_harness_mpi.hpp"
 #include "data/scale_meshfield_analysis_numerror.hpp"
 #include "element/scale_element_line.hpp"
+#include "element/scale_element_quadrilateral.hpp"
 #include "mesh/scale_mesh_linedom1d.hpp"
+#include "mesh/scale_mesh_rectdom2d.hpp"
 #include "utility/parallel_for.hpp"
 
 using FElib::data::MeshFieldAnalysisNumerror1D;
+using FElib::data::MeshFieldAnalysisNumerror2D;
 using FElib::data::MeshFieldAnalysisNumerrorBase;
 using FElib::data::NumerrorData1D;
 using FElib::test::Check;
@@ -50,52 +53,14 @@ std::vector<std::vector<double>> ReadLog(const std::string& path, std::string& h
     return rows;
 }
 
-//! q = f(x) + c_v, qexact = f(x) (a cubic, exact in the elements of order 3) for two
-//! variables (c_0 = 0, c_1 = 0.25):
-//! L1 = L2 = Linf = |c|, Ediss = c^2, Edisp = 0.
-void TestErrors()
+//! Checks the log of TestErrors1D/2D (and removes it unless KEEP_LOG is set):
+//! q0 = qexact, q1 = qexact + c1, evaluated at steps 1..6 (tsec = 0.1 step) with
+//! log_step_interval 2 and nstep 5.
+void VerifyLog(const std::string& base, double c1)
 {
-    std::cout << "-- TestErrors\n";
-    int rank = 0, nprocs = 1;
-    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-    MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
-    const FElib::element::LineElement elem(3, false);
-    const FElib::mesh::MeshLineDom1D mesh(8 * nprocs, 0.0, 2.0, elem, 2, nprocs, rank);
-    const std::string base = "test_numerror_tmp";
-    const double c1 = 0.25;
-    {
-        MeshFieldAnalysisNumerror1D a(
-            MPI_COMM_WORLD, mesh, elem, 6, base, 2, 5,
-            [&](int, const FElib::mesh::LocalMesh1D& lc, double tsec, const NumerrorData1D& d) {
-                const auto m = lc.DeviceData();
-                const std::size_t np = d.q.extent(0), ni = d.qexact_intrp.extent(0);
-                const auto epos = d.intrp_epos;
-                const auto q = d.q;
-                const auto qe = d.qexact;
-                const auto qei = d.qexact_intrp;
-                FElib::utility::ParallelFor(np, m.Ne, [=](std::size_t p, std::size_t ke) {
-                    const double x = m.pos_en(p, ke, 0);
-                    const double f = x * x * x - 2.0 * x + tsec;
-                    qe(p, ke, 0) = f;
-                    qe(p, ke, 1) = f;
-                    q(p, ke, 0) = f;
-                    q(p, ke, 1) = f + c1;
-                });
-                FElib::utility::ParallelFor(ni, m.Ne, [=](std::size_t i, std::size_t ke) {
-                    const double x0 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 0)), 0);
-                    const double x1 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 1)), 0);
-                    const double x = x0 + 0.5 * (epos(i) + 1.0) * (x1 - x0);
-                    const double f = x * x * x - 2.0 * x + tsec;
-                    qei(i, ke, 0) = f;
-                    qei(i, ke, 1) = f;
-                });
-            });
-        Check(a.Regist("q0", "1") == 0 && a.Regist("q1", "1") == 1 && a.VarNum() == 2, "Regist returns 0, 1");
-        Check(a.IntrpNp() == 6, "IntrpNp = PolyOrderErrorCheck");
-        for (int step = 1; step <= 6; ++step) a.Evaluate(step, 0.1 * step);
-        CheckThrows([&] { a.Regist("q2", "1"); }, "Regist after Evaluate");
-    }
     MPI_Barrier(MPI_COMM_WORLD);
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     if (rank != 0) return;
     std::string header;
     const auto rows = ReadLog(base + ".peall", header);
@@ -129,6 +94,104 @@ void TestErrors()
     Check(ok1, "q = qexact + c: L1 = L2 = Linf = c, Ediss = c^2, Edisp = 0");
 }
 
+//! q = f(x) + c_v, qexact = f(x) (a cubic, exact in the elements of order 3) for two
+//! variables (c_0 = 0, c_1 = 0.25):
+//! L1 = L2 = Linf = |c|, Ediss = c^2, Edisp = 0.
+void TestErrors1D()
+{
+    std::cout << "-- TestErrors1D\n";
+    int rank = 0, nprocs = 1;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+    const FElib::element::LineElement elem(3, false);
+    const FElib::mesh::MeshLineDom1D mesh(8 * nprocs, 0.0, 2.0, elem, 2, nprocs, rank);
+    const std::string base = "test_numerror_tmp";
+    const double c1 = 0.25;
+    {
+        MeshFieldAnalysisNumerror1D a(
+            MPI_COMM_WORLD, mesh, elem, 6, base, 2, 5,
+            [&](int, const FElib::mesh::LocalMesh1D& lc, double tsec, const NumerrorData1D& d) {
+                const auto m = lc.DeviceData();
+                const std::size_t np = d.q.extent(0), ni = d.qexact_intrp.extent(0);
+                const auto epos = d.intrp_epos;
+                const auto q = d.q;
+                const auto qe = d.qexact;
+                const auto qei = d.qexact_intrp;
+                FElib::utility::ParallelFor(np, m.Ne, [=](std::size_t p, std::size_t ke) {
+                    const double x = m.pos_en(p, ke, 0);
+                    const double f = x * x * x - 2.0 * x + tsec;
+                    qe(p, ke, 0) = f;
+                    qe(p, ke, 1) = f;
+                    q(p, ke, 0) = f;
+                    q(p, ke, 1) = f + c1;
+                });
+                FElib::utility::ParallelFor(ni, m.Ne, [=](std::size_t i, std::size_t ke) {
+                    const double x0 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 0)), 0);
+                    const double x1 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 1)), 0);
+                    const double x = x0 + 0.5 * (epos(i, 0) + 1.0) * (x1 - x0);
+                    const double f = x * x * x - 2.0 * x + tsec;
+                    qei(i, ke, 0) = f;
+                    qei(i, ke, 1) = f;
+                });
+            });
+        Check(a.Regist("q0", "1") == 0 && a.Regist("q1", "1") == 1 && a.VarNum() == 2, "Regist returns 0, 1");
+        Check(a.IntrpNp() == 6, "IntrpNp = PolyOrderErrorCheck");
+        for (int step = 1; step <= 6; ++step) a.Evaluate(step, 0.1 * step);
+        CheckThrows([&] { a.Regist("q2", "1"); }, "Regist after Evaluate");
+    }
+    VerifyLog(base, c1);
+}
+
+//! The same with a 2D rectangular mesh: f = x^3 - 2 x y^2 + tsec (exact in the
+//! elements of order 3), IntrpNp = 6^2.
+void TestErrors2D()
+{
+    std::cout << "-- TestErrors2D\n";
+    int rank = 0, nprocs = 1;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+    const FElib::element::QuadrilateralElement elem(3, false);
+    const FElib::mesh::MeshRectDom2D mesh(4 * nprocs, 3, 0.0, 2.0, 0.0, 1.0, true, true, elem, 1, nprocs, 1, nprocs,
+                                          rank);
+    const std::string base = "test_numerror2d_tmp";
+    const double c1 = 0.25;
+    {
+        MeshFieldAnalysisNumerror2D a(
+            MPI_COMM_WORLD, mesh, elem, 6, base, 2, 5,
+            [&](int, const FElib::mesh::LocalMesh2D& lc, double tsec, const NumerrorData1D& d) {
+                const auto m = lc.DeviceData();
+                const std::size_t np = d.q.extent(0), ni = d.qexact_intrp.extent(0);
+                const auto epos = d.intrp_epos;
+                const auto q = d.q;
+                const auto qe = d.qexact;
+                const auto qei = d.qexact_intrp;
+                FElib::utility::ParallelFor(np, m.Ne, [=](std::size_t p, std::size_t ke) {
+                    const double x = m.pos_en(p, ke, 0), y = m.pos_en(p, ke, 1);
+                    const double f = x * x * x - 2.0 * x * y * y + tsec;
+                    qe(p, ke, 0) = f;
+                    qe(p, ke, 1) = f;
+                    q(p, ke, 0) = f;
+                    q(p, ke, 1) = f + c1;
+                });
+                FElib::utility::ParallelFor(ni, m.Ne, [=](std::size_t i, std::size_t ke) {
+                    const double x0 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 0)), 0);
+                    const double x1 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 1)), 0);
+                    const double y0 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 0)), 1);
+                    const double y1 = m.pos_ev(static_cast<std::size_t>(m.EToV(ke, 2)), 1);
+                    const double x = x0 + 0.5 * (epos(i, 0) + 1.0) * (x1 - x0);
+                    const double y = y0 + 0.5 * (epos(i, 1) + 1.0) * (y1 - y0);
+                    const double f = x * x * x - 2.0 * x * y * y + tsec;
+                    qei(i, ke, 0) = f;
+                    qei(i, ke, 1) = f;
+                });
+            });
+        Check(a.Regist("q0", "1") == 0 && a.Regist("q1", "1") == 1, "2D: Regist returns 0, 1");
+        Check(a.IntrpNp() == 36, "2D: IntrpNp = PolyOrderErrorCheck^2");
+        for (int step = 1; step <= 6; ++step) a.Evaluate(step, 0.1 * step);
+    }
+    VerifyLog(base, c1);
+}
+
 void TestInvalid()
 {
     std::cout << "-- TestInvalid\n";
@@ -149,7 +212,8 @@ int main(int argc, char** argv)
 {
     return FElib::test::RunMPITestMain("test_numerror_cpp", argc, argv, [] {
         TestFormat();
-        TestErrors();
+        TestErrors1D();
+        TestErrors2D();
         TestInvalid();
     });
 }
