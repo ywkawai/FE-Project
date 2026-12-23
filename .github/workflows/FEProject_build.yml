@@ -118,6 +118,8 @@ jobs:
 
         export SCALE_FE_SYS=${{ env.SCALE_SYS }}
         export SCALE=${GITHUB_WORKSPACE}/../scale
+        # Some MPI unit tests use 4 processes, more than the cores of the runner
+        export TEST_MPIEXEC="mpiexec --oversubscribe -n"
 
         make -j 2 -C FElib/src_cpp test
 
