@@ -61,7 +61,10 @@ $(LIBFE):
 # One process: the 1D history of FElib Fortran is for one process only (each
 # process has the whole NeG*Np buffer, File_common_meshfield_get_axis1D reads
 # pos_en beyond the local elements and the buffer of put1D is not initialized).
-MPIRUN = $(subst ",,$(MPIEXEC))
+# TEST_MPIEXEC overrides the launcher, as in the unit tests (e.g. with
+# --oversubscribe where there are fewer cores than processes).
+TEST_MPIEXEC ?= $(subst ",,$(MPIEXEC))
+MPIRUN = $(TEST_MPIEXEC)
 NPROCS = 1
 
 run: $(BINNAME)

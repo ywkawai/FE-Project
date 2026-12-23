@@ -62,7 +62,10 @@ $(LIBFE):
 #          must be 3, and the level-3 item must be reported;
 #  abort:  one rank throws while the other waits in MPI_Barrier; the run must
 #          end with a nonzero status without hanging and the message must be written by LOG_ERROR.
-MPIRUN = $(subst ",,$(MPIEXEC))
+# TEST_MPIEXEC overrides the launcher, as in the unit tests (e.g. with
+# --oversubscribe where there are fewer cores than processes).
+TEST_MPIEXEC ?= $(subst ",,$(MPIEXEC))
+MPIRUN = $(TEST_MPIEXEC)
 LOGF   = LOG_prof_log.pe000000
 LOGF3  = LOG_prof_log_lv3.pe000000
 # A hang of the abort run (the failure that RunScaleMain prevents) is stopped

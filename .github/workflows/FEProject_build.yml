@@ -10,6 +10,8 @@ on:
 env:
   SCALE_SYS: Linux64-gnu-ompi
   PACKAGE_NAME: scalelib_ubuntu_latest_ubuntu2404_gnu_ompi
+  # Launcher of the C++ tests: some use 4 MPI processes, more than the cores of the runner
+  TEST_MPIEXEC: mpiexec --oversubscribe -n
 
 jobs:
   build:
@@ -118,8 +120,6 @@ jobs:
 
         export SCALE_FE_SYS=${{ env.SCALE_SYS }}
         export SCALE=${GITHUB_WORKSPACE}/../scale
-        # Some MPI unit tests use 4 processes, more than the cores of the runner
-        export TEST_MPIEXEC="mpiexec --oversubscribe -n"
 
         make -j 2 -C FElib/src_cpp test
 

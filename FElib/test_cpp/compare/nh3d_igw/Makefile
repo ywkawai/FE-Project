@@ -56,10 +56,13 @@ $(LIBFE):
 	@echo "  make -C $(SCALEFELIBDIR)/src"
 	@exit 1
 
-# One MPI process; the launcher is $(MPIEXEC) of sysdep/Makedef.* (written there
+# The launcher is $(MPIEXEC) of sysdep/Makedef.* (written there
 # with quotes for the job scripts); some MPI libraries (e.g. HPC-X of nvhpc)
 # cannot start without it.
-MPIRUN = $(subst ",,$(MPIEXEC))
+# TEST_MPIEXEC overrides the launcher, as in the unit tests (e.g. with
+# --oversubscribe where there are fewer cores than processes).
+TEST_MPIEXEC ?= $(subst ",,$(MPIEXEC))
+MPIRUN = $(TEST_MPIEXEC)
 
 # cases a-d on one process, case e on four processes
 run: $(BINNAME)
