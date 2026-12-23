@@ -132,7 +132,11 @@ struct TimeState {
 //! CALENDAR_setup (reads PARAM_CALENDAR).
 void CalendarSetup();
 //! TIME_manager_Init (reads PARAM_TIME). CalendarSetup must have been called.
-void TimeManagerInit();
+//! @param setup_time_integration false for a program without time integration
+//!        (a preprocess: TIME_DT and TIME_DURATION are not needed).
+//! @param restart_in_basename if not empty, the restart file from which the
+//!        start time is read when TIME_STARTDATE is not given.
+void TimeManagerInit(bool setup_time_integration = true, const std::string& restart_in_basename = "");
 //! TIME_manager_Final.
 void TimeManagerFinal();
 //! TIME_manager_checkstate: log the current time and set doresume.

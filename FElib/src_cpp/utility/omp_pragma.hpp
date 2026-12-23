@@ -21,3 +21,9 @@
 #else
 #define FELIB_OMP(...)
 #endif
+
+#if defined(_OPENMP) || defined(FELIB_OPENMP_SIMD)
+#define FELIB_OMP_SIMD(...) _Pragma(#__VA_ARGS__)
+#else
+#define FELIB_OMP_SIMD(...)
+#endif

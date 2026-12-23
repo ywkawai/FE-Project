@@ -106,7 +106,7 @@ public:
         const int* __restrict col = colIdx_.data();
         for (size_type i = 0; i < m; ++i) c[i] = 0;
         for (size_type k = 0; k < ColSize(); ++k) {
-            FELIB_OMP(omp simd)
+            FELIB_OMP_SIMD(omp simd)
             for (size_type i = 0; i < m; ++i) c[i] += val[i + k * m] * b[col[i + k * m]];
         }
     }

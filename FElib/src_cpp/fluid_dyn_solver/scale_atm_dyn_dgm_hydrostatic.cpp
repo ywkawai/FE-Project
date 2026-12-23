@@ -8,6 +8,7 @@
 #include "mesh/scale_localmesh_3d.hpp"
 #include "utility/device.hpp"
 #include "utility/parallel_for.hpp"
+#include "utility/simd_math.hpp"
 
 namespace FElib {
 namespace fluid_dyn_solver {

@@ -88,19 +88,19 @@ void LaunchBoxVars(const BoxRange<Rank>& box, int nvar, Queue q, F f)
         for (int m = 0; m < nvar; ++m) {
             // nowait: the variables are independent
             if constexpr (Rank == 1) {
-                FELIB_OMP(omp for simd nowait)
+                FELIB_OMP_SIMD(omp for simd nowait)
                 for (std::size_t i = 0; i < n[0]; ++i) fl(m, i + l[0]);
             } else if constexpr (Rank == 2) {
                 FELIB_OMP(omp for nowait)
                 for (std::size_t j = 0; j < n[1]; ++j) {
-                    FELIB_OMP(omp simd)
+                    FELIB_OMP_SIMD(omp simd)
                     for (std::size_t i = 0; i < n[0]; ++i) fl(m, i + l[0], j + l[1]);
                 }
             } else {
                 FELIB_OMP(omp for collapse(2) nowait)
                 for (std::size_t k = 0; k < n[2]; ++k) {
                     for (std::size_t j = 0; j < n[1]; ++j) {
-                        FELIB_OMP(omp simd)
+                        FELIB_OMP_SIMD(omp simd)
                         for (std::size_t i = 0; i < n[0]; ++i) fl(m, i + l[0], j + l[1], k + l[2]);
                     }
                 }

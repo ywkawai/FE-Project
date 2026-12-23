@@ -148,7 +148,7 @@ void ParallelFor(std::size_t n0, F f, Queue q = kQueueDefault)
     FELIB_OMP(omp parallel)
     {
         const F fl = f;
-        FELIB_OMP(omp for simd)
+        FELIB_OMP_SIMD(omp for simd)
         for (std::size_t i0 = 0; i0 < n0; ++i0) {
             fl(i0);
         }
@@ -185,7 +185,7 @@ void ParallelFor(std::size_t n0, std::size_t n1, F f, Queue q = kQueueDefault)
         const F fl = f;
         FELIB_OMP(omp for)
         for (std::size_t i1 = 0; i1 < n1; ++i1) {
-            FELIB_OMP(omp simd)
+            FELIB_OMP_SIMD(omp simd)
             for (std::size_t i0 = 0; i0 < n0; ++i0) {
                 fl(i0, i1);
             }
@@ -226,7 +226,7 @@ void ParallelFor(std::size_t n0, std::size_t n1, std::size_t n2, F f, Queue q = 
         FELIB_OMP(omp for collapse(2))
         for (std::size_t i2 = 0; i2 < n2; ++i2) {
             for (std::size_t i1 = 0; i1 < n1; ++i1) {
-                FELIB_OMP(omp simd)
+                FELIB_OMP_SIMD(omp simd)
                 for (std::size_t i0 = 0; i0 < n0; ++i0) {
                     fl(i0, i1, i2);
                 }

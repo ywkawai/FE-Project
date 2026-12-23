@@ -547,6 +547,14 @@ inline Real* HostThreadBuffer(std::size_t n)
     return buf.data();
 }
 
+//! The leading dimension of the host work buffers for arrays of n reals: n rounded up to
+//! 8 reals (64 bytes, a cache line), plus 8 if the number of cache lines is even.
+constexpr std::size_t BufferLeadingDim(std::size_t n)
+{
+    const std::size_t ld = (n + 7) / 8 * 8;
+    return (ld / 8) % 2 == 0 ? ld + 8 : ld;
+}
+
 //! out = (E11 Dx fx + E22 Dy fy + E33 Dz fz + Lift fq) / g for one element and one
 //! variable (host, tensor-product), by 1D passes with i (or ij) innermost, as the
 //! Fortran CPU kernels. The __restrict parameters let the compiler keep the
@@ -560,7 +568,7 @@ inline void DivTensorProdHost(NH nh, NV nv, const Real* __restrict dh, const Rea
 {
     const std::size_t nh2 = nh * nh;
     for (std::size_t jk = 0; jk < nh * nv; ++jk) {
-        FELIB_OMP(omp simd)
+        FELIB_OMP_SIMD(omp simd)
         for (std::size_t i = 0; i < nh; ++i) {
             Real s = 0;
             for (std::size_t l = 0; l < nh; ++l) s += dh[i + nh * l] * fx[l + nh * jk];
@@ -569,7 +577,7 @@ inline void DivTensorProdHost(NH nh, NV nv, const Real* __restrict dh, const Rea
     }
     for (std::size_t k = 0; k < nv; ++k) {
         for (std::size_t j = 0; j < nh; ++j) {
-            FELIB_OMP(omp simd)
+            FELIB_OMP_SIMD(omp simd)
             for (std::size_t i = 0; i < nh; ++i) {
                 Real s = 0;
                 for (std::size_t l = 0; l < nh; ++l) s += dh[j + nh * l] * fy[i + nh * l + nh2 * k];
@@ -579,7 +587,7 @@ inline void DivTensorProdHost(NH nh, NV nv, const Real* __restrict dh, const Rea
         }
     }
     for (std::size_t k = 0; k < nv; ++k) {
-        FELIB_OMP(omp simd)
+        FELIB_OMP_SIMD(omp simd)
         for (std::size_t ij = 0; ij < nh2; ++ij) {
             Real s = 0;
             for (std::size_t l = 0; l < nv; ++l) s += dv[k + nv * l] * fz[ij + nh2 * l];
@@ -591,7 +599,7 @@ inline void DivTensorProdHost(NH nh, NV nv, const Real* __restrict dh, const Rea
     const std::size_t nfph = nh * nv, is = 4 * nfph;
     for (std::size_t k = 0; k < nv; ++k) {
         for (std::size_t j = 0; j < nh; ++j) {
-            FELIB_OMP(omp simd)
+            FELIB_OMP_SIMD(omp simd)
             for (std::size_t i = 0; i < nh; ++i) {
                 const Real lift = lh[j] * fq[i + k * nh] + lh[i + nh] * fq[nfph + j + k * nh] +
                                   lh[j + nh] * fq[2 * nfph + i + k * nh] + lh[i] * fq[3 * nfph + j + k * nh] +
@@ -604,43 +612,48 @@ inline void DivTensorProdHost(NH nh, NV nv, const Real* __restrict dh, const Rea
 }
 
 //! Host, tensor-product: element by element, the fluxes in a per-thread buffer
-//! (3 NVar Np), div by DivTensorProdHost (NVar Np), then tend; the loops over the
+//! (3 NVar arrays), div by DivTensorProdHost (NVar arrays), then tend; the loops over the
 //! nodes are vectorized over ij.
 template <std::size_t NVar, typename O, typename FluxFn, typename TendFn>
 void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::DeviceView<const Real, 3> fq,
                             const DivMetric& mt, TendFn tend)
 {
     const std::size_t np = o.Np();
+    // The leading dimension of the buffers: Np rounded up to a cache line (8 reals), and an odd
+    // number of cache lines, so that up to 64 arrays start in different L1 cache sets. With
+    // ld = Np = 512 (p = 7), the arrays started 4 KiB apart: the 15 flux streams shared the same
+    // L1 cache sets and the loads aliased the stores (the tendency was 25 % slower).
+    const std::size_t ld = BufferLeadingDim(np);
     FELIB_OMP(omp parallel)
     {
         const FluxFn fl = flux;  // per-thread copies (no reloads through a shared functor)
         const TendFn tl = tend;
-        Real* const fb = HostThreadBuffer(4 * NVar * np);  // fb[(v * 3 + d) * np + n]
-        Real* const db = fb + 3 * NVar * np;  // db[v * np + n]
+        Real* const fb = HostThreadBuffer(4 * NVar * ld);  // fb[(v * 3 + d) * ld + n]
+        Real* const db = fb + 3 * NVar * ld;  // db[v * ld + n]
         FELIB_OMP(omp for)
         for (std::size_t ke = 0; ke < ne; ++ke) {
             for (std::size_t k = 0; k < o.nv; ++k) {
-                FELIB_OMP(omp simd)
+                FELIB_OMP_SIMD(omp simd)
                 for (std::size_t ij = 0; ij < o.nh * o.nh; ++ij) {
                     const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
                     Real f[3][NVar];
                     fl(o, nd, f);
                     for (std::size_t v = 0; v < NVar; ++v)
-                        for (std::size_t d = 0; d < 3; ++d) fb[(v * 3 + d) * np + nd.n] = f[d][v];
+                        for (std::size_t d = 0; d < 3; ++d) fb[(v * 3 + d) * ld + nd.n] = f[d][v];
                 }
             }
             for (std::size_t v = 0; v < NVar; ++v) {
-                const Real* fv = fb + 3 * v * np;
-                DivTensorProdHost(o.nh, o.nv, o.Dh.data(), o.Dv.data(), o.LiftH.data(), o.LiftV.data(), fv, fv + np,
-                                  fv + 2 * np, &fq(0, v, ke), &mt.e11(0, ke), &mt.e22(0, ke), &mt.e33(0, ke),
-                                  &mt.gsqrt(0, ke), db + v * np);
+                const Real* fv = fb + 3 * v * ld;
+                DivTensorProdHost(o.nh, o.nv, o.Dh.data(), o.Dv.data(), o.LiftH.data(), o.LiftV.data(), fv, fv + ld,
+                                  fv + 2 * ld, &fq(0, v, ke), &mt.e11(0, ke), &mt.e22(0, ke), &mt.e33(0, ke),
+                                  &mt.gsqrt(0, ke), db + v * ld);
             }
             for (std::size_t k = 0; k < o.nv; ++k) {
-                FELIB_OMP(omp simd)
+                FELIB_OMP_SIMD(omp simd)
                 for (std::size_t ij = 0; ij < o.nh * o.nh; ++ij) {
                     const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
                     Real div[NVar];
-                    for (std::size_t v = 0; v < NVar; ++v) div[v] = db[v * np + nd.n];
+                    for (std::size_t v = 0; v < NVar; ++v) div[v] = db[v * ld + nd.n];
                     tl(o, nd, div);
                 }
             }
@@ -715,7 +728,7 @@ template <typename NH, typename NV>
 inline void FilterPassX(NH nh, NV nv, const Real* __restrict fh, const Real* __restrict in, Real* __restrict out)
 {
     for (std::size_t jk = 0; jk < nh * nv; ++jk) {
-        FELIB_OMP(omp simd)
+        FELIB_OMP_SIMD(omp simd)
         for (std::size_t i = 0; i < nh; ++i) {
             Real s = 0;
             for (std::size_t l = 0; l < nh; ++l) s += fh[i + nh * l] * in[l + nh * jk];
@@ -728,7 +741,7 @@ inline void FilterPassY(NH nh, NV nv, const Real* __restrict fh, const Real* __r
 {
     for (std::size_t k = 0; k < nv; ++k) {
         for (std::size_t j = 0; j < nh; ++j) {
-            FELIB_OMP(omp simd)
+            FELIB_OMP_SIMD(omp simd)
             for (std::size_t i = 0; i < nh; ++i) {
                 Real s = 0;
                 for (std::size_t l = 0; l < nh; ++l) s += fh[j + nh * l] * in[i + nh * l + nh * nh * k];
@@ -741,7 +754,7 @@ template <typename NH, typename NV>
 inline void FilterPassZ(NH nh, NV nv, const Real* __restrict fv, const Real* __restrict in, Real* __restrict out)
 {
     for (std::size_t k = 0; k < nv; ++k) {
-        FELIB_OMP(omp simd)
+        FELIB_OMP_SIMD(omp simd)
         for (std::size_t ij = 0; ij < nh * nh; ++ij) {
             Real s = 0;
             for (std::size_t l = 0; l < nv; ++l) s += fv[k + nv * l] * in[ij + nh * nh * l];
