@@ -102,6 +102,10 @@ make bench_build     # build the benchmarks (run them with `make -C <dir> run`)
 The MPI unit tests run with a few processes. With OpenACC, run the tests on
 a GPU node (for example in a batch job).
 
+`compare/numdiff` is for the CPU only: the Fortran numerical diffusion has no
+OpenACC directives, and the test stops in its halo exchange when it is built with
+OpenACC. On the GPU, compare the C++ results with those on the CPU instead.
+
 ## Samples
 
 ```sh
@@ -126,9 +130,10 @@ make compare         # compare the init, topography, restart and history files w
 ```
 
 The other test cases are `rising_thermal_bubble/dry` (8 processes), `baroclinic_wave`
-(8 processes; HEVI), `density_current` (4 processes; with the numerical diffusion), `tracer_advection` (4 processes; a passive tracer in a prescribed
-wind) and the three of `mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case`
-and `Schaer_case`: 8 processes; one `user.cpp` for the three). In `mountain_wave`,
+(8 processes; HEVI), `density_current` (4 processes; with the numerical diffusion),
+`tracer_advection` (4 processes; a passive tracer in a prescribed wind) and the three of
+`mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case` and
+`Schaer_case`: 8 processes; one `user.cpp` for the three). In `mountain_wave`,
 `scale-dg_cpp_init` also makes the topography file (`PARAM_MKTOPO`).
 
 A test case adds tracers by registering them to the SCALE library in
