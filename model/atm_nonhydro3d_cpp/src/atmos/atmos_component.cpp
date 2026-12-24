@@ -80,6 +80,7 @@ void AtmosComponent::Update()
         for (int i = 0; i < tm_.InnerItrNum(dyn_->TmProcessId()); ++i) dyn_->Update(vars_);
     }
     utility::Fence();
+    ProfScope prof_check("ATM_check", 1);
     vars_.Check();
 }
 

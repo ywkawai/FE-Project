@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <string>
 #include <type_traits>
@@ -326,6 +327,24 @@ void TestSumFactorizationKernel()
     Check(err_gv < 1.0e-13, "sum-factorization kernel (gang-vector) matches the host reference");
 }
 
+void TestParallelCount()
+{
+    const size_t n0 = 512, n1 = 37;
+    DualArray<double> a(n0 * n1);
+    const auto h = a.HostView<2>(n0, n1);
+    for (size_t j = 0; j < n1; ++j)
+        for (size_t i = 0; i < n0; ++i) h(i, j) = static_cast<double>(i + n0 * j);
+    h(3, 0) = std::numeric_limits<double>::quiet_NaN();
+    h(n0 - 1, n1 - 1) = -std::numeric_limits<double>::infinity();
+    a.UpdateDevice();
+    const auto d = a.DeviceView<2>(n0, n1);
+    Check(ParallelCount(n0, n1, [=](size_t i, size_t j) { return d(i, j) < 100.0; }) == 100,
+          "ParallelCount: the number of the nodes (-inf is less, NaN is not)");
+    Check(ParallelCount(n0, n1, [=](size_t i, size_t j) { return !(d(i, j) >= 0.0 && d(i, j) <= 1.0e6); }) == 2,
+          "ParallelCount: NaN and infinity are out of the range");
+    Check(ParallelCount(n0, 0, [=](size_t, size_t) { return true; }) == 0, "ParallelCount: no index point");
+}
+
 }  // namespace
 
 int main()
@@ -340,5 +359,6 @@ int main()
         TestDualArrayAdopt();
         TestLaunchers();
         TestSumFactorizationKernel();
+        TestParallelCount();
     });
 }

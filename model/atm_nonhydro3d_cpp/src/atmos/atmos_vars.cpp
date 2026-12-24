@@ -11,6 +11,7 @@
 #include <stdexcept>
 
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
+#include "utility/parallel_for.hpp"
 
 namespace ScaleDG {
 
@@ -297,24 +298,45 @@ void AtmosVars::CheckRange() const
         Real vmin, vmax;
     };
     const Range ranges[] = {{DDENS, -1.0, 1.0}, {MOMZ, -200.0, 200.0}, {MOMX, -200.0, 200.0}, {MOMY, -200.0, 200.0}};
-    for (const auto& r : ranges) {
-        auto& f = const_cast<MeshField3D&>(prg_[r.id]);
-        f.UpdateHost();
-        for (int n = 0; n < mesh_->Mesh().LocalMeshNum(); ++n) {
+
+    for (int n = 0; n < mesh_->Mesh().LocalMeshNum(); ++n) {
+        const size_t ne = Sz(mesh_->Mesh().LocalMesh(n).Ne());
+
+        // First count the invalid nodes on the device, without copying the fields to the
+        // host (as VALCHECK_3D of SCALE). The conditions are written with the negation, so
+        // that NaN is also counted.
+        const auto v0 = prg_[ranges[0].id].Local(n).DeviceData().val;
+        const auto v1 = prg_[ranges[1].id].Local(n).DeviceData().val;
+        const auto v2 = prg_[ranges[2].id].Local(n).DeviceData().val;
+        const auto v3 = prg_[ranges[3].id].Local(n).DeviceData().val;
+        const Range r0 = ranges[0], r1 = ranges[1], r2 = ranges[2], r3 = ranges[3];
+        const size_t np = v0.extent(0);
+        const size_t invalid = utility::ParallelCount(np, ne, [=](size_t p, size_t ke) {
+            const bool ok0 = v0(p, ke) >= r0.vmin && v0(p, ke) <= r0.vmax;
+            const bool ok1 = v1(p, ke) >= r1.vmin && v1(p, ke) <= r1.vmax;
+            const bool ok2 = v2(p, ke) >= r2.vmin && v2(p, ke) <= r2.vmax;
+            const bool ok3 = v3(p, ke) >= r3.vmin && v3(p, ke) <= r3.vmax;
+            return !(ok0 && ok1 && ok2 && ok3);
+        });
+        if (invalid == 0) continue;
+
+        // There is one: find the first on the host for the message.
+        for (const auto& r : ranges) {
+            auto& f = const_cast<MeshField3D&>(prg_[r.id]);
+            f.UpdateHost();
             const auto v = f.Local(n).val();
-            const size_t ne = Sz(mesh_->Mesh().LocalMesh(n).Ne());
             for (size_t ke = 0; ke < ne; ++ke) {
-                for (size_t p = 0; p < v.extent(0); ++p) {
+                for (size_t p = 0; p < np; ++p) {
                     const Real x = v(p, ke);
-                    if (!(x >= r.vmin && x <= r.vmax)) {  // also NaN
-                        std::ostringstream os;
-                        os << "invalid value: " << prg_.Info(r.id).NAME << " = " << x << " at (p, ke, lcdomID) = ("
-                           << p << ", " << ke << ", " << n << ")";
-                        throw std::runtime_error(os.str());
-                    }
+                    if (x >= r.vmin && x <= r.vmax) continue;
+                    std::ostringstream os;
+                    os << "invalid value: " << prg_.Info(r.id).NAME << " = " << x << " at (p, ke, lcdomID) = (" << p
+                       << ", " << ke << ", " << n << ")";
+                    throw std::runtime_error(os.str());
                 }
             }
         }
+        throw std::logic_error("AtmosVars::CheckRange: invalid values on the device, but not on the host");
     }
 }
 
