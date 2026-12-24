@@ -40,6 +40,7 @@ public:
     AtmosComponent& operator=(const AtmosComponent&) = delete;
 
     FElib::common::TimeManagerComponent& TimeManager() noexcept { return tm_; }
+    AtmosMeshRM& Mesh() noexcept { return mesh_; }
     const AtmosMeshRM& Mesh() const noexcept { return mesh_; }
     AtmosVars& Vars() noexcept { return vars_; }
     //! The history output of the mesh.

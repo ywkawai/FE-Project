@@ -50,6 +50,7 @@ SUB_SRCS = \
 	atmos/atmos_mesh_rm.cpp   \
 	atmos/atmos_vars.cpp      \
 	preprocess/mkinit.cpp     \
+	preprocess/mktopo.cpp     \
 	user/user_base.cpp
 MAIN_SRCS = scale-dg.cpp scale-dg_init.cpp
 

@@ -2,10 +2,10 @@
  * @par Description
  * The mesh of the atmosphere in the regional mode (mod_atmos_mesh_rm of
  * model/atm_nonhydro3d): the box mesh of PARAM_ATMOS_MESH, the element operation
- * and the metrics of the vertical coordinate.
+ * and the vertical coordinate over the topography.
  *
- * Only a flat terrain, uniform levels and the vertical coordinate
- * TERRAIN_FOLLOWING are supported; other settings throw std::invalid_argument.
+ * The topography is read from the file TOPO_IN_BASENAME, or is dom_zmin. The preprocess
+ * MkTopo changes it, and sets the vertical coordinate again.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -18,6 +18,7 @@
 #include "felib/common.hpp"
 #include "felib/mesh_3d.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_nonhydro3d.hpp"
+#include "mesh/scale_mesh_topography.hpp"
 
 namespace ScaleDG {
 
@@ -28,7 +29,7 @@ struct MeshParams {
     Real dom_xmin = 0.0, dom_xmax = 100.0e3;
     Real dom_ymin = 0.0, dom_ymax = 100.0e3;
     Real dom_zmin = 0.0, dom_zmax = 10.0e3;
-    std::vector<Real> FZ;  //!< not supported (the levels are uniform)
+    std::vector<Real> FZ;  //!< z of the element boundaries (the first NeZ+1 values); empty: uniform
     bool isPeriodicX = true, isPeriodicY = true, isPeriodicZ = false;
     int NeX = 2, NeY = 2, NeZ = 2;
     int PolyOrder_h = 2, PolyOrder_v = 2;
@@ -57,13 +58,20 @@ public:
     FElib::fluid_dyn_solver::ElemOpRef Op() const;
     const MeshParams& Params() const noexcept { return prm_; }
 
-private:
-    //! The metrics of the vertical coordinate (Fortran Setup_vcoordinate).
-    void SetupVCoordinate(MPI_Comm comm);
+    //! The topography. SetupVCoordinate must be called after it is changed.
+    FElib::mesh::MeshTopography& Topography() noexcept { return topography_; }
+    const FElib::mesh::MeshTopography& Topography() const noexcept { return topography_; }
+    //! Reads the topography from a file (Fortran Read_topography_file).
+    void ReadTopography(const std::string& basename, const std::string& varname);
+    //! Sets the metrics of the vertical coordinate over the topography (Fortran Setup_vcoordinate).
+    void SetupVCoordinate();
 
+private:
+    FElib::common::ProcContext proc_;
     MeshParams prm_;
     FElib::element::HexahedralElement elem_;
     FElib::mesh::MeshCubeDom3D mesh_;
+    FElib::mesh::MeshTopography topography_;
     std::unique_ptr<FElib::element::ElementOperationTensorProd3D> op_tp_;
     std::unique_ptr<FElib::element::ElementOperationGeneral> op_gen_;
 };

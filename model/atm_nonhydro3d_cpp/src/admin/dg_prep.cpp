@@ -11,6 +11,7 @@
 #include "felib/common.hpp"
 #include "felib/file.hpp"
 #include "preprocess/mkinit.hpp"
+#include "preprocess/mktopo.hpp"
 #include "user/user_base.hpp"
 
 namespace ScaleDG {
@@ -29,11 +30,16 @@ int DgPrep(const std::string& conf)
         FElib::file::FileRestartMeshField restart(conf, proc.myrank);
         AtmosComponent atmos(proc, conf, restart, AtmosComponent::Mode::Preprocess);
         const auto user = MakeUser(conf);
-        bool output = false;
+        bool output_topo = false, output = false;
+        {
+            ProfScope prof("MkTopo", 1);
+            output_topo = MkTopo(conf, atmos.Mesh());
+        }
         {
             ProfScope prof("MkInit", 1);
             output = MkInit(conf, atmos, *user);
         }
+        if (output_topo) MkTopoWrite(conf, atmos.Mesh(), proc.myrank);
         if (output && restart.FlagOutput()) atmos.WriteRestart();
         TimeManagerFinal();
         return 0;
