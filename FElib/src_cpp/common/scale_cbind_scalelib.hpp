@@ -131,6 +131,9 @@ struct TimeState {
 
 //! CALENDAR_setup (reads PARAM_CALENDAR).
 void CalendarSetup();
+//! A time in a unit (MSEC, SEC, MIN, HOUR or DAY) to seconds, with the calendar
+//! of CalendarSetup (CALENDAR_unit2sec; it aborts for another unit).
+double CalendarUnitToSec(double value, const std::string& unit);
 //! TIME_manager_Init (reads PARAM_TIME). CalendarSetup must have been called.
 //! @param setup_time_integration false for a program without time integration
 //!        (a preprocess: TIME_DT and TIME_DURATION are not needed).

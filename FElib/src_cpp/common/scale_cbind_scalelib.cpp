@@ -18,6 +18,7 @@ void felib_cbind_prof_rapreport();
 void felib_cbind_prof_get_rap_level(int* level);
 void felib_cbind_prc_abort();
 void felib_cbind_calendar_setup();
+void felib_cbind_calendar_unit2sec(double* second, double val, const char* unit);
 void felib_cbind_time_manager_init(int setup_tinteg, const char* restart_in_basename);
 void felib_cbind_time_manager_final();
 void felib_cbind_time_manager_checkstate();
@@ -79,6 +80,12 @@ void ScaleAbort(const std::string& where, const std::string& msg)
 }
 
 void CalendarSetup() { felib_cbind_calendar_setup(); }
+double CalendarUnitToSec(double value, const std::string& unit)
+{
+    double sec = 0.0;
+    felib_cbind_calendar_unit2sec(&sec, value, unit.c_str());
+    return sec;
+}
 void TimeManagerInit(bool setup_time_integration, const std::string& restart_in_basename)
 {
     felib_cbind_time_manager_init(setup_time_integration ? 1 : 0, restart_in_basename.c_str());

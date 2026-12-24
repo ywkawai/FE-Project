@@ -58,6 +58,7 @@ module scale_cbind_scalelib
   public :: FElib_cbind_PROF_get_rap_level
   public :: FElib_cbind_PRC_abort
   public :: FElib_cbind_CALENDAR_setup
+  public :: FElib_cbind_CALENDAR_unit2sec
   public :: FElib_cbind_TIME_manager_init
   public :: FElib_cbind_TIME_manager_final
   public :: FElib_cbind_TIME_manager_checkstate
@@ -379,6 +380,24 @@ contains
     call CALENDAR_setup
     return
   end subroutine FElib_cbind_CALENDAR_setup
+
+  !> CALENDAR_unit2sec: value in unit (MSEC, SEC, MIN, HOUR, DAY) to seconds,
+  !! with the calendar of CALENDAR_setup.
+  subroutine FElib_cbind_CALENDAR_unit2sec( second, val, unit ) &
+      bind(C, name="felib_cbind_calendar_unit2sec")
+    use scale_calendar, only: CALENDAR_unit2sec
+    implicit none
+    real(c_double), intent(out) :: second
+    real(c_double), value :: val
+    character(kind=c_char), intent(in) :: unit(*)
+    character(len=H_SHORT) :: unit_f
+    real(DP) :: second_f
+    !--------------------------------------------------
+    call FElib_cbind_cstr_to_fstr( unit, unit_f )
+    call CALENDAR_unit2sec( second_f, real(val, DP), unit_f )
+    second = real( second_f, c_double )
+    return
+  end subroutine FElib_cbind_CALENDAR_unit2sec
 
   !> TIME_manager_Init (reads PARAM_TIME). CALENDAR_setup must have been called.
   !! setup_tinteg: setup_TimeIntegration (0: no time integration, as in the

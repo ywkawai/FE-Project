@@ -25,7 +25,8 @@ OBJS_NAME_COMMON = \
 	scale_const.o       \
 	scale_cbind_scalelib.o \
 	scale_namelist.o \
-	scale_namelist_log.o
+	scale_namelist_log.o \
+	scale_time_manager.o
 
 OBJS_NAME_ELEMENT = \
 	scale_element_lgl1d.o \

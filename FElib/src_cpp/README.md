@@ -13,13 +13,14 @@ layout, how to build and test, and the conventions of the C++ code.
 
 | Fortran (`FElib/src/`) | C++ (`FElib/src_cpp/`) | Status |
 |---|---|---|
-| `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants |
+| `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants, time steps of the model components |
 | `element/` | `element/` | Line, quadrilateral and hexahedral elements; element operations (tensor-product and general 3D); modal filters |
 | `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and terrain-following vertical coordinate). Cubed-sphere meshes are not ported |
 | `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box; GPU-aware MPI) |
 | `file/` | `file/` | History output (1D/2D/3D, through the SCALE FILE_HISTORY), monitor, netCDF files of mesh fields and restart files (through the SCALE FILE), numerical error analysis (1D/2D/3D) |
 | `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional nonhydrostatic dynamical core (HEVE, `rhot` form): tendencies, boundary conditions, modal filter, hydrostatic base state, a driver |
-| `model_framework/`, physics | — | Not ported |
+| `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
+| physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
 (`bind(C)` wrappers in `FElib/src/common/scale_cbind_scalelib.F90` and
@@ -34,10 +35,10 @@ own namelist groups with `common/scale_namelist`.
 ```
 FElib/src_cpp/          the library
   utility/              View, DualArray (host/device arrays), ParallelFor (OpenACC / OpenMP)
-  common/ element/ mesh/ data/ file/ fluid_dyn_solver/
+  common/ element/ mesh/ data/ file/ fluid_dyn_solver/ model_framework/
                         follow the directories of FElib/src
   felib/                umbrella headers for programs: common, mesh_1d/2d/3d,
-                        meshfield, meshfield_comm, file
+                        meshfield, meshfield_comm, file, model_framework
 FElib/test_cpp/
   unit/<dir>/<module>/  unit tests (C++ only, no Fortran needed)
   cbind/                tests of the C bindings (with SCALE and FElib Fortran)
@@ -150,6 +151,5 @@ differently (in atm_nonhydro3d, relative differences of 1e-7 after 700 s).
 - The Fortran 1D history output (which the C++ code calls) supports only one
   process.
 - Of the dynamical cores, only the regional HEVE (`rhot` form) is ported,
-  and it is tested with flat terrain only. HEVI, the global cores and the
-  model framework are not.
+  and it is tested with flat terrain only. HEVI and the global cores are not.
 - Only `Linux64-gnu-ompi` and `Aquarius` have C++ settings in their Makedef.
