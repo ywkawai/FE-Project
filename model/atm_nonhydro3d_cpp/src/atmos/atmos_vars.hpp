@@ -1,0 +1,109 @@
+/*
+ * @par Description
+ * The variables of the atmosphere (mod_atmos_vars and mod_atmos_vars_container of
+ * model/atm_nonhydro3d, for a dry atmosphere and the RHOT HEVE dynamical core):
+ * the prognostic and auxiliary variables, the tendencies of the physics, the
+ * restart data, the diagnostic variables, the history, the monitor and the range
+ * check.
+ *
+ * The names, descriptions and units of the variables, the order of their
+ * registration and that of the restart variables are those of the Fortran model,
+ * so that the files can be compared.
+ *
+ * Differences from the Fortran version:
+ *  - The range check (CHECK_RANGE) does not write the statistics of U, V, W to
+ *    the log. CHECK_TOTAL and PARAM_ATMOS_VARS_RESTART (a restart file of the
+ *    atmosphere of its own) are not supported (std::invalid_argument).
+ *  - The history items Umet, Vmet, RH, RAIN, SNOW, PREC and PREC_ENGI and the
+ *    monitor item QTOT are not supported.
+ *
+ * @author Yuta Kawai, Team SCALE
+ */
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "atmos/atmos_mesh_rm.hpp"
+#include "felib/file.hpp"
+#include "felib/meshfield.hpp"
+#include "felib/model_framework.hpp"
+
+namespace ScaleDG {
+
+class AtmosVars {
+public:
+    //! Prognostic variables, in the order of the Fortran IDs (PRGVAR_*_ID).
+    enum Prg { DDENS, THERM, MOMZ, MOMX, MOMY, kPrgNum };
+    //! Auxiliary variables (AUXVAR_*_ID).
+    enum Aux { PRES_hyd, DENS_hyd, THERM_hyd, PRES, PT, Rtot, CVtot, CPtot, Qdry, PRES_hyd_REF, kAuxNum };
+    //! Tendencies of the physics (PHYTEND_*_ID).
+    enum PhyTend { DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, kPhyTendNum };
+
+    //! Reads PARAM_ATMOS_VARS and makes the variables (zero).
+    //! @param mesh mesh; must outlive the variables.
+    //! @param restart the main restart file, to which the component ATMOS is added; must outlive the variables.
+    AtmosVars(const AtmosMeshRM& mesh, const std::string& conf, FElib::file::FileRestartMeshField& restart);
+    AtmosVars(const AtmosVars&) = delete;
+    AtmosVars& operator=(const AtmosVars&) = delete;
+
+    FElib::model_framework::VarSet3D& PrgVars() noexcept { return prg_; }
+    FElib::model_framework::VarSet3D& AuxVars() noexcept { return aux_; }
+    FElib::model_framework::VarSet3D& PhyTends() noexcept { return tp_; }
+
+    //! The variables as the arguments of the dynamical core.
+    FElib::fluid_dyn_solver::PrgVars DynPrg();
+    FElib::fluid_dyn_solver::AuxVars DynAux();
+    FElib::fluid_dyn_solver::PhyTends DynTends() const;
+
+    //! The specific heats of the dry air (Fortran Calc_SpecificHeat with QA = 0;
+    //! MKINIT): Rtot = Rdry, CVtot = CVdry, CPtot = CPdry, Qdry = 1 (interior).
+    void SetDryAir();
+
+    //! Registers the items of the history and the monitor. Call it once, after
+    //! FileHistoryMeshField of the mesh is made and the dimension type ATM3D of
+    //! the monitor is set.
+    void RegisterOutput();
+    //! Puts the history items to be output at this step (Fortran History).
+    void History(const FElib::file::FileHistoryMeshField& hist);
+    //! Puts the monitor items (Fortran Monitor). All the processes must call it.
+    void Monitor();
+
+    //! Writes the restart data (Fortran Write_restart_file_prep, _file, _post):
+    //! the prognostic variables, PRES_hyd and DENS_hyd, at the current time.
+    void WriteRestart(MPI_Comm comm);
+    //! Reads the restart data and sets the auxiliary variables (Fortran
+    //! Read_restart_file: the specific heats, THERM_hyd, PRES, PRES_hyd_REF = 0).
+    void ReadRestart();
+
+    //! A diagnostic variable (Fortran vars_calc_diagnoseVar_lc) into out, over
+    //! the interior: DENS, U, V, W, T, PT, PRES_diff, ENGK, ENGP, ENGI, ENGT.
+    //! @throws std::invalid_argument for another name.
+    void CalcDiagVar(const std::string& name, FElib::data::MeshField3D& out) const;
+
+    //! The range check (Fortran Check) if CHECK_RANGE is set.
+    void Check() const
+    {
+        if (check_range_) CheckRange();
+    }
+
+private:
+    //! VALCHECK of DDENS, MOMZ, MOMX, MOMY on the interior.
+    //! @throws std::runtime_error with a value out of range or NaN.
+    void CheckRange() const;
+
+    //! An item computed when it is put (a diagnostic variable), and its ID.
+    struct DiagItem {
+        std::string name;
+        int id;
+    };
+
+    const AtmosMeshRM* mesh_;
+    FElib::model_framework::VarSet3D prg_, aux_, tp_;
+    FElib::data::MeshField3D work_;
+    FElib::file::FileRestartMeshFieldComponent restart_;
+    std::vector<DiagItem> hist_diag_, monit_diag_;
+    bool check_range_ = false;
+};
+
+}  // namespace ScaleDG
