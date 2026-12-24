@@ -312,10 +312,14 @@ contains
     call atm%vars%Get_container( ATM_VARS_CONTAINER_PRIMARY_ID, vars_container )
 
     if ( .not. is_setup_bl_vars_container )  then
+      ! If the container is already initialized (e.g., shared with MP or SFC), its pre-processing
+      ! has already been done in this step by atm%vars%PreprocOperationForPhys; calling it again
+      ! would put the history items (e.g., QV_02) twice in a step.
+      if ( .not. atm%vars%init_containers_item_flag(BL_VARS_CONTAINER_ID) ) then
         call atm%vars%Setup_container( BL_VARS_CONTAINER_ID, atm%mesh )
-        is_setup_bl_vars_container = .true.
-
         call atm%vars%container_list(BL_VARS_CONTAINER_ID)%Preproc_operation_for_phys( atm%vars%container, atm%dyn_proc%dyncore_driver )
+      end if
+      is_setup_bl_vars_container = .true.
     end if
     call atm%vars%Get_container( BL_VARS_CONTAINER_ID, vars_container_BL )
 
