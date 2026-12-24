@@ -3,7 +3,8 @@
  * Boundary conditions of the atmospheric dynamical cores (DGM): the values in
  * the halo at the domain boundaries, from which the numerical fluxes are
  * evaluated. Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_bnd.F90
- * (AtmDynBnd: Init, SetBCInfo, ApplyBC_PROGVARS_lc, Inquire_bound_flag, Final).
+ * (AtmDynBnd: Init, SetBCInfo, ApplyBC_PROGVARS_lc, ApplyBC_numdiff_odd/even_lc,
+ * Inquire_bound_flag, Final).
  *
  * The boundaries of a box domain are numbered 0-based as in Fortran (minus 1):
  * kDomBndSouth = 0, East = 1, North = 2, West = 3, Bottom = 4, Top = 5. A
@@ -25,15 +26,18 @@
  *    receives DDENS, THERM, DENS_hyd, PRES_hyd, which it does not use) and the
  *    metrics from the local mesh of the fields (the driver passes those of the
  *    local mesh in Fortran).
- * Not ported yet: ApplyBC_numdiff_odd/even_lc (numerical diffusion) and
- * ApplyBC_Grad_TBVARS/TBStress_lc (turbulence); they are not used by the HEVE
- * scheme.
+ *  - ApplyBCNumdiffEven/Odd (Fortran ApplyBC_numdiff_even/odd_lc) visit only the
+ *    face nodes with the condition that changes the values, from the lists made by
+ *    the constructor; the flags is_bound are given separately (InquireBoundFlag for
+ *    the even one, InquireNumdiffOddFlag for the odd one).
+ * Not ported yet: ApplyBC_Grad_TBVARS/TBStress_lc (turbulence).
  *
  * @author Yuta Kawai, Team SCALE
  */
 #pragma once
 
 #include <array>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -92,7 +96,29 @@ public:
     //! boundary with a SLIP or NOSLIP condition (Fortran Inquire_bound_flag).
     std::vector<bool> InquireBoundFlag(int lcdomID) const;
 
+    //! Numerical diffusion: sets the halo at the walls of a quantity that is even in the
+    //! number of differentiations (the variable itself or its Laplacians; Fortran
+    //! ApplyBC_numdiff_even_lc). var_id is nonhydro3d::kPrgVar*: for MOMX, MOMY and MOMZ,
+    //! SLIP reflects the component if it is normal to the wall, and NOSLIP reverses it; the
+    //! other variables are not changed.
+    //! @throws std::invalid_argument if a field is not a kNodesVal field on that local mesh (also below).
+    void ApplyBCNumdiffEven(int lcdomID, LocalMeshField3D& var, int var_id) const;
+    //! The same for the gradient (Gx, Gy, Gz) of such a quantity (Fortran
+    //! ApplyBC_numdiff_odd_lc): with SLIP (MOMX, MOMY, MOMZ; the derivatives in the directions
+    //! other than that of the momentum) or ADIABATIC (the scalars), the normal component is
+    //! reversed.
+    void ApplyBCNumdiffOdd(int lcdomID, LocalMeshField3D& Gx, LocalMeshField3D& Gy, LocalMeshField3D& Gz,
+                           int var_id) const;
+    //! Copies the interior values of var to the halo at the walls with a SLIP or NOSLIP
+    //! condition (Fortran set_wall_val_even of the numerical diffusion).
+    void CopyToWallHalo(int lcdomID, LocalMeshField3D& var) const;
+    //! Whether each face node (NfpTot * Ne) is on a boundary with a SLIP or an ADIABATIC
+    //! condition (Fortran is_bound of ApplyBC_numdiff_odd_lc).
+    std::vector<bool> InquireNumdiffOddFlag(int lcdomID) const;
+
 private:
+    void CheckFields(const char* who, int lcdomID, std::initializer_list<const LocalMeshField3D*> fields) const;
+
     const mesh::MeshBase3D* mesh_ = nullptr;
     std::array<int, kDomBndNum> vel_bc_ids_{}, thermal_bc_ids_{};
     std::array<Real, kDomBndNum> thermal_fixval_{};

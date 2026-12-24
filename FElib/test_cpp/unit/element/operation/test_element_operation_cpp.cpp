@@ -6,8 +6,8 @@
 // Both operators are run on the device (batched) and on the host (member
 // functions), with compile-time extents (p_h == p_v <= 15) and run-time ones.
 // The modal filter operators (tensor-product and general) are compared with
-// the dense ModalFilter (checked in element_modalfilter_cpp). FusedDiv is
-// compared with the dense matrices for both operators.
+// the dense ModalFilter (checked in element_modalfilter_cpp). FusedDiv and
+// FusedGrad are compared with the dense matrices for both operators.
 
 #include <algorithm>
 #include <cmath>
@@ -283,6 +283,83 @@ void TestFusedDiv(int ph, int pv)
                 "FusedDiv with fq of a wrong shape" + tag);
 }
 
+//! FusedGrad: out(n, c, e) = 2 g[c] - (c + 1) q0 with g[0] = E11 Dx1 q0 + Lift fq_0,
+//! g[1] = E22 Dx2 q0 + Lift fq_1, g[2] = E33 Dx3 q1 + Lift fq_2 (0 without the vertical part),
+//! against the dense matrices, for both operators.
+void TestFusedGrad(int ph, int pv)
+{
+    const std::string tag = Tag(ph, pv, false);
+    HexahedralElement hex(ph, pv, false);
+    const std::size_t np = hex.Np(), nfp = hex.NfpTot();
+    ElementOperationTensorProd3D tp(hex);
+    ElementOperationGeneral gen(hex);
+
+    DualArray<double> q(np * 2 * kNe), fq(nfp * 3 * kNe), out(np * 3 * kNe), work(np * 2 * kNe);
+    Fill(q.HostView<2>(np * 2, kNe), 1777u + 5u * ph + pv);
+    Fill(fq.HostView<2>(nfp * 3, kNe), 1888u + 5u * ph + pv);
+    q.UpdateDevice();
+    fq.UpdateDevice();
+    DualArray<double> met[3] = {DualArray<double>(np * kNe), DualArray<double>(np * kNe), DualArray<double>(np * kNe)};
+    for (unsigned c = 0; c < 3; ++c) {
+        Fill(met[c].HostView<2>(np, kNe), 1999u + 7u * c + ph);
+        met[c].UpdateDevice();
+    }
+
+    const auto qh = q.HostView<3>(np, 2, kNe);
+    const auto fqh = fq.HostView<3>(nfp, 3, kNe);
+    const auto reference = [&](bool vertical) {
+        std::vector<double> ref(np * 3 * kNe);
+        for (std::size_t c = 0; c < 3; ++c) {
+            std::vector<double> qc(np * kNe), fc(nfp * kNe), d, lift;
+            for (std::size_t e = 0; e < kNe; ++e) {
+                for (std::size_t n = 0; n < np; ++n) qc[n + np * e] = qh(n, c == 2 ? 1 : 0, e);
+                for (std::size_t fp = 0; fp < nfp; ++fp) fc[fp + nfp * e] = fqh(fp, c, e);
+            }
+            DenseApply(c == 0 ? hex.Dx1() : (c == 1 ? hex.Dx2() : hex.Dx3()),
+                       HostView<const double, 2>(qc.data(), np, kNe), d);
+            DenseApply(hex.Lift(), HostView<const double, 2>(fc.data(), nfp, kNe), lift);
+            for (std::size_t e = 0; e < kNe; ++e) {
+                for (std::size_t n = 0; n < np; ++n) {
+                    const std::size_t i = n + np * e;
+                    const double g = c == 2 && !vertical ? 0.0 : met[c].HostView()(i) * d[i] + lift[i];
+                    ref[n + np * (c + 3 * e)] = 2.0 * g - (c + 1.0) * qh(n, 0, e);
+                }
+            }
+        }
+        return ref;
+    };
+
+    const auto qd = q.DeviceView<3>(np, 2, kNe);
+    const auto od = out.DeviceView<3>(np, 3, kNe);
+    const auto fd = fq.DeviceView<3>(nfp, 3, kNe);
+    const auto view = [&](int c) { return met[c].DeviceView<2>(np, kNe); };
+    const el::DivMetric metric{view(0), view(1), view(2), {}};
+    const auto val = [=](const auto&, const el::NodeIndex& nd, double(&v)[2]) {
+        v[0] = qd(nd.n, 0, nd.ke);
+        v[1] = qd(nd.n, 1, nd.ke);
+    };
+    const auto res = [=](const auto&, const el::NodeIndex& nd, const double(&g)[3]) {
+        for (std::size_t c = 0; c < 3; ++c) od(nd.n, c, nd.ke) = 2.0 * g[c] - (c + 1.0) * qd(nd.n, 0, nd.ke);
+    };
+    const auto wd = work.DeviceView<3>(np, 2, kNe);
+    const auto run = [&](const auto& op, bool vertical, const std::string& name) {
+        std::fill(out.HostView().data(), out.HostView().data() + np * 3 * kNe, 0.0);
+        out.UpdateDevice();
+        el::FusedGrad(op, kNe, val, fd, metric, res, wd, vertical);
+        Fence();
+        out.UpdateHost();
+        const double d = RelDiff(out.HostView<2>(np * 3, kNe), reference(vertical));
+        Check(d < kTol, name + (vertical ? "" : ", without the vertical part") + tag + " (rel. diff " +
+                            std::to_string(d) + ")");
+    };
+    for (const bool vertical : {true, false}) {
+        run(tp.DeviceOp(), vertical, "FusedGrad (TensorProd3D)");
+        run(gen.DeviceOp(), vertical, "FusedGrad (General)");
+    }
+    CheckThrows([&] { el::FusedGrad(tp.DeviceOp(), kNe, val, fq.DeviceView<3>(nfp * 3, 1, kNe), metric, res, wd); },
+                "FusedGrad with fq of a wrong shape" + tag);
+}
+
 //! VFilterPM1 keeps polynomials of degree < p_v in z and removes the top vertical mode.
 void TestVFilter()
 {
@@ -417,6 +494,7 @@ int main()
         TestErrors();
         const int dorders[][2] = {{1, 1}, {3, 3}, {7, 7}, {3, 2}, {2, 4}};
         for (const auto& o : dorders) TestFusedDiv(o[0], o[1]);
+        for (const auto& o : dorders) TestFusedGrad(o[0], o[1]);
         const int forders[][2] = {{1, 1}, {3, 3}, {7, 7}, {3, 2}, {2, 4}};
         for (const auto& o : forders) TestModalFilter(o[0], o[1], false);
         TestModalFilter(3, 3, true);

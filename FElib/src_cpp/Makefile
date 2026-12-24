@@ -76,6 +76,7 @@ OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_trcadvect3d_heve.o \
 	scale_atm_dyn_dgm_driver_nonhydro3d.o \
 	scale_atm_dyn_dgm_driver_trcadv3d.o \
+	scale_atm_dyn_dgm_nonhydro3d_numdiff.o \
 	scale_atm_dyn_dgm_hydrostatic.o
 
 OBJS_NAME_FILE = \

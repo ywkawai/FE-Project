@@ -651,6 +651,68 @@ constexpr std::size_t BufferLeadingDim(std::size_t n)
     return (ld / 8) % 2 == 0 ? ld + 8 : ld;
 }
 
+//! dx = Dx f, dy = Dy f, dz = Dz f for one element (host, tensor-product), for the gradient: the 1D
+//! passes of DivTensorProdHost, which does not call these functions because it became slower with
+//! them (by 13 % in the tendencies of the HEVE scheme, GCC 12).
+template <typename NH, typename NV>
+inline void DiffXHost(NH nh, NV nv, const Real* __restrict dh, const Real* __restrict f, Real* __restrict dx)
+{
+    for (std::size_t jk = 0; jk < nh * nv; ++jk) {
+        FELIB_OMP_SIMD(omp simd)
+        for (std::size_t i = 0; i < nh; ++i) {
+            dx[i + nh * jk] = SumFortranOrder(
+                nh, [&](std::size_t l) { return dh[i + nh * l]; }, [&](std::size_t l) { return f[l + nh * jk]; });
+        }
+    }
+}
+template <typename NH, typename NV>
+inline void DiffYHost(NH nh, NV nv, const Real* __restrict dh, const Real* __restrict f, Real* __restrict dy)
+{
+    const std::size_t nh2 = nh * nh;
+    for (std::size_t k = 0; k < nv; ++k) {
+        for (std::size_t j = 0; j < nh; ++j) {
+            FELIB_OMP_SIMD(omp simd)
+            for (std::size_t i = 0; i < nh; ++i) {
+                dy[i + nh * j + nh2 * k] = SumFortranOrder(
+                    nh, [&](std::size_t l) { return f[i + nh * l + nh2 * k]; },
+                    [&](std::size_t l) { return dh[j + nh * l]; });
+            }
+        }
+    }
+}
+template <typename NH, typename NV>
+inline void DiffZHost(NH nh, NV nv, const Real* __restrict dv, const Real* __restrict f, Real* __restrict dz)
+{
+    const std::size_t nh2 = nh * nh;
+    for (std::size_t k = 0; k < nv; ++k) {
+        FELIB_OMP_SIMD(omp simd)
+        for (std::size_t ij = 0; ij < nh2; ++ij) {
+            dz[ij + nh2 * k] = SumFortranOrder(
+                nv, [&](std::size_t l) { return f[ij + nh2 * l]; }, [&](std::size_t l) { return dv[k + nv * l]; });
+        }
+    }
+}
+
+//! out = e d + Lift fq for one element (host, tensor-product; see TensorProd3DOp::Lift).
+template <typename NH, typename NV>
+inline void AddLiftHost(NH nh, NV nv, const Real* __restrict lh, const Real* __restrict lv, const Real* __restrict fq,
+                        const Real* __restrict e, const Real* __restrict d, Real* __restrict out)
+{
+    const std::size_t nh2 = nh * nh, nfph = nh * nv, is = 4 * nfph;
+    for (std::size_t k = 0; k < nv; ++k) {
+        for (std::size_t j = 0; j < nh; ++j) {
+            FELIB_OMP_SIMD(omp simd)
+            for (std::size_t i = 0; i < nh; ++i) {
+                const Real lift = lh[j] * fq[i + k * nh] + lh[i + nh] * fq[nfph + j + k * nh] +
+                                  lh[j + nh] * fq[2 * nfph + i + k * nh] + lh[i] * fq[3 * nfph + j + k * nh] +
+                                  lv[k] * fq[is + i + j * nh] + lv[k + nv] * fq[is + nh2 + i + j * nh];
+                const std::size_t n = i + nh * j + nh2 * k;
+                out[n] = e[n] * d[n] + lift;
+            }
+        }
+    }
+}
+
 //! out = (E11 Dx fx + E22 Dy fy + E33 Dz fz + Lift fq) / g for one element and one
 //! variable (host, tensor-product), as the Fortran CPU kernels (Div_var5 and the tendency
 //! loop of cal_tend): 1D passes with i (or ij) innermost that write the derivatives only
@@ -831,6 +893,131 @@ void FusedDiv(const Op& op, std::size_t ne, FluxFn flux, utility::DeviceView<con
 #else
         (void)queue;
         operation_detail::FusedDivHost<NVar>(o, ne, flux, fq, metric, tend);
+#endif
+    });
+}
+
+namespace operation_detail {
+void CheckFusedGradArgs(std::size_t np, std::size_t nfptot, std::size_t ne, utility::DeviceView<const Real, 3> fq,
+                        const DivMetric& metric, utility::DeviceView<Real, 3> work, bool use_work);
+
+//! Device: kernel 1 writes the values of all nodes to work, kernel 2 computes the gradient at each node.
+template <typename O, typename ValFn, typename OutFn>
+void FusedGradPerNode(const O& o, std::size_t ne, ValFn val, utility::DeviceView<const Real, 3> fq,
+                      const DivMetric& mt, OutFn out, utility::DeviceView<Real, 3> work, bool vertical,
+                      utility::Queue queue)
+{
+    LaunchNodes(o, ne, queue, [=](std::size_t ij, std::size_t k, std::size_t ke) {
+        const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
+        Real q[2];
+        val(o, nd, q);
+        work(nd.n, 0, ke) = q[0];
+        work(nd.n, 1, ke) = q[1];
+    });
+    const utility::DeviceView<const Real, 3> wc = work;
+    LaunchNodes(o, ne, queue, [=](std::size_t ij, std::size_t k, std::size_t ke) {
+        const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
+        const std::size_t i = ij % o.nh, j = ij / o.nh;
+        const Real *qh = &wc(0, 0, ke), *qv = &wc(0, 1, ke);
+        const Real *f0 = &fq(0, 0, ke), *f1 = &fq(0, 1, ke), *f2 = &fq(0, 2, ke);
+        Real g[3];
+        g[0] = mt.e11(nd.n, ke) * o.Dx([&](std::size_t m) { return qh[m]; }, i, j, k) +
+               o.Lift([&](std::size_t fp) { return f0[fp]; }, i, j, k);
+        g[1] = mt.e22(nd.n, ke) * o.Dy([&](std::size_t m) { return qh[m]; }, i, j, k) +
+               o.Lift([&](std::size_t fp) { return f1[fp]; }, i, j, k);
+        g[2] = 0.0;
+        if (vertical) {
+            g[2] = mt.e33(nd.n, ke) * o.Dz([&](std::size_t m) { return qv[m]; }, i, j, k) +
+                   o.Lift([&](std::size_t fp) { return f2[fp]; }, i, j, k);
+        }
+        out(o, nd, g);
+    });
+}
+
+#ifndef _OPENACC
+//! Host: element by element, with the values and the gradient in a per-thread buffer and
+//! vectorized loops over the nodes, as FusedDivHost.
+template <typename O, typename ValFn, typename OutFn>
+void FusedGradHost(const O& o, std::size_t ne, ValFn val, utility::DeviceView<const Real, 3> fq, const DivMetric& mt,
+                   OutFn out, bool vertical)
+{
+    const std::size_t np = o.Np();
+    const std::size_t ld = BufferLeadingDim(np);
+    FELIB_OMP(omp parallel)
+    {
+        const ValFn vl = val;
+        const OutFn ol = out;
+        Real* const qh = HostThreadBuffer(7 * ld);
+        Real *const qv = qh + ld, *const gb = qh + 2 * ld, *const d = qh + 5 * ld, *const lf = qh + 6 * ld;
+        for (std::size_t n = 0; n < np; ++n) gb[2 * ld + n] = 0.0;
+        FELIB_OMP(omp for)
+        for (std::size_t ke = 0; ke < ne; ++ke) {
+            for (std::size_t k = 0; k < o.nv; ++k) {
+                FELIB_OMP_SIMD(omp simd)
+                for (std::size_t ij = 0; ij < o.nh * o.nh; ++ij) {
+                    const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
+                    Real q[2];
+                    vl(o, nd, q);
+                    qh[nd.n] = q[0];
+                    qv[nd.n] = q[1];
+                }
+            }
+            const Real* const e[3] = {&mt.e11(0, ke), &mt.e22(0, ke), &mt.e33(0, ke)};
+            for (std::size_t c = 0; c < (vertical ? 3u : 2u); ++c) {
+                Real* const g = gb + c * ld;
+                if constexpr (IsTensorProd3DOp<O>::value) {
+                    if (c == 0) DiffXHost(o.nh, o.nv, o.Dh.data(), qh, d);
+                    if (c == 1) DiffYHost(o.nh, o.nv, o.Dh.data(), qh, d);
+                    if (c == 2) DiffZHost(o.nh, o.nv, o.Dv.data(), qv, d);
+                    AddLiftHost(o.nh, o.nv, o.LiftH.data(), o.LiftV.data(), &fq(0, c, ke), e[c], d, g);
+                } else {
+                    (c == 0 ? o.DxMat : (c == 1 ? o.DyMat : o.DzMat)).MatVec(c == 2 ? qv : qh, d);
+                    o.LiftMat.MatVec(&fq(0, c, ke), lf);
+                    const Real* const ec = e[c];
+                    FELIB_OMP_SIMD(omp simd)
+                    for (std::size_t n = 0; n < np; ++n) g[n] = ec[n] * d[n] + lf[n];
+                }
+            }
+            for (std::size_t k = 0; k < o.nv; ++k) {
+                FELIB_OMP_SIMD(omp simd)
+                for (std::size_t ij = 0; ij < o.nh * o.nh; ++ij) {
+                    const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
+                    const Real g[3] = {gb[nd.n], gb[ld + nd.n], gb[2 * ld + nd.n]};
+                    ol(o, nd, g);
+                }
+            }
+        }
+    }
+}
+#endif
+}  // namespace operation_detail
+
+//! The gradient of a scalar with the face terms (local DGM), fused with the evaluation of the
+//! scalar and the use of the result: at every node of the Ne elements,
+//!
+//!   out(o, nd, g)  with  g[0] = E11 Dx q0 + Lift fq_0, g[1] = E22 Dy q0 + Lift fq_1,
+//!                        g[2] = E33 Dz q1 + Lift fq_2   (0 unless vertical),
+//!   val(o, nd, q)  giving q[0] = q0 (differentiated horizontally) and q[1] = q1 (vertically).
+//!
+//! Signatures and rules as FusedDiv:
+//!   val: void(const auto& o, const NodeIndex& nd, Real (&q)[2])
+//!   out: void(const auto& o, const NodeIndex& nd, const Real (&g)[3])
+//! fq: (NfpTot, 3, Ne), the face terms of the three components; metric: gsqrt is not used;
+//! work: (Np, 2, Ne) on the device, not touched on the host (may be empty).
+//! @throws std::invalid_argument on a shape mismatch.
+template <typename Op, typename ValFn, typename OutFn>
+void FusedGrad(const Op& op, std::size_t ne, ValFn val, utility::DeviceView<const Real, 3> fq, const DivMetric& metric,
+               OutFn out, utility::DeviceView<Real, 3> work, bool vertical = true,
+               utility::Queue queue = utility::kQueueDefault)
+{
+    operation_detail::CheckFusedGradArgs(op.Np(), op.NfpTot(), ne, fq, metric, work, utility::kHasDevice);
+    if (ne == 0) return;
+    DispatchExtents(op, [&](const auto& o) {
+#ifdef _OPENACC
+        operation_detail::FusedGradPerNode(o, ne, val, fq, metric, out, work, vertical, queue);
+#else
+        (void)queue;
+        operation_detail::FusedGradHost(o, ne, val, fq, metric, out, vertical);
 #endif
     });
 }

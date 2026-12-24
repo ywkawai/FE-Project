@@ -33,6 +33,7 @@
 #include "data/scale_meshfieldcomm_rectdom2d.hpp"
 #include "element/scale_element_hexahedral.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_bnd.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
 #include "mesh/scale_mesh_bndinfo.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
 #include "mesh/scale_meshutil_vcoord.hpp"
@@ -241,6 +242,99 @@ void TestNoslip()
     Check(ok, "NOSLIP reverses the momentum in the halo");
 }
 
+//! The conditions of the numerical diffusion: SLIP at the bottom, NOSLIP at the top, ADIABATIC at the
+//! north, no condition elsewhere.
+void TestNumdiff()
+{
+    std::cout << "TestNumdiff\n";
+    namespace nh = fd::nonhydro3d;
+    const HexahedralElement elem(3, 2, true);
+    const MeshCubeDom3D mesh(3, 2, 2, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, false, false, false, elem, 1, 1, 1, 1, 0);
+    fd::AtmDynBndParams prm;
+    prm.vel_bc[fd::kDomBndBtm] = "SLIP";
+    prm.vel_bc[fd::kDomBndTop] = "NOSLIP";
+    prm.thermal_bc[fd::kDomBndNorth] = "ADIABATIC";
+    const fd::AtmDynBnd bnd(prm, mesh);
+    const auto& lc = mesh.LocalMesh(0);
+    const auto vm = lc.VMapM(), vp = lc.VMapP();
+    const auto nrm = lc.normal_fn();
+    const size_t nfptot = vm.extent(0), ne = vm.extent(1), nin = static_cast<size_t>(elem.Np()) * ne;
+
+    enum Wall { kNone, kBtm, kTop, kNorth };
+    const auto wall = [&](size_t p, size_t ke) {
+        if (static_cast<size_t>(vp(p, ke)) < nin) return kNone;  // not a halo node
+        const Real z = nrm(p, ke, 2), y = nrm(p, ke, 1);
+        return z < -0.5 ? kBtm : (z > 0.5 ? kTop : (y > 0.5 ? kNorth : kNone));
+    };
+    const auto even_flag = bnd.InquireBoundFlag(0), odd_flag = bnd.InquireNumdiffOddFlag(0);
+    bool ok = true;
+    for (size_t ke = 0; ke < ne; ++ke) {
+        for (size_t p = 0; p < nfptot; ++p) {
+            const Wall w = wall(p, ke);
+            ok = ok && even_flag[p + nfptot * ke] == (w == kBtm || w == kTop) &&
+                 odd_flag[p + nfptot * ke] == (w == kBtm || w == kNorth);
+        }
+    }
+    Check(ok, "InquireBoundFlag (SLIP, NOSLIP) and InquireNumdiffOddFlag (SLIP, ADIABATIC)");
+
+    // For each wall, the factor of the halo value to the interior value; without a condition the halo
+    // keeps the random value (kKeep).
+    constexpr Real kKeep = 0.0;
+    std::vector<MeshField3D> f, org;
+    for (auto* l : {&f, &org}) {
+        for (const char* n : {"a", "b", "c"}) l->emplace_back(n, "1", mesh);
+        FillMomentum(*l);
+    }
+    const auto check = [&](const MeshField3D& a, const MeshField3D& a0, Real btm, Real top, Real north) {
+        const Real *v = a.Local(0).val().data(), *v0 = a0.Local(0).val().data();
+        bool good = true;
+        for (size_t i = 0; i < nin; ++i) good = good && v[i] == v0[i];
+        for (size_t ke = 0; ke < ne; ++ke) {
+            for (size_t p = 0; p < nfptot; ++p) {
+                const size_t iP = static_cast<size_t>(vp(p, ke)), iM = static_cast<size_t>(vm(p, ke));
+                if (iP < nin) continue;
+                const Wall w = wall(p, ke);
+                const Real c = w == kBtm ? btm : (w == kTop ? top : (w == kNorth ? north : kKeep));
+                good = good && std::abs(v[iP] - (c == kKeep ? v0[iP] : c * v0[iM])) <= 1e-13;
+            }
+        }
+        return good;
+    };
+    const struct {
+        const char* name;
+        int id;
+        Real btm, top;       // even: the factors at the SLIP bottom and the NOSLIP top
+        Real odd_btm[3];     // odd: the factors of (Gx, Gy, Gz) at the SLIP bottom
+        Real odd_north[3];   // ... and at the ADIABATIC north
+    } cases[] = {{"THERM", nh::kPrgVarTHERM, kKeep, kKeep, {kKeep, kKeep, kKeep}, {1, -1, 1}},
+                 {"DDENS", nh::kPrgVarDDENS, kKeep, kKeep, {kKeep, kKeep, kKeep}, {1, -1, 1}},
+                 {"MOMX", nh::kPrgVarMOMX, 1, -1, {kKeep, 1, -1}, {kKeep, kKeep, kKeep}},
+                 {"MOMY", nh::kPrgVarMOMY, 1, -1, {1, kKeep, -1}, {kKeep, kKeep, kKeep}},
+                 {"MOMZ", nh::kPrgVarMOMZ, -1, -1, {1, 1, kKeep}, {kKeep, kKeep, kKeep}}};
+    for (const auto& c : cases) {
+        FillMomentum(f);
+        bnd.ApplyBCNumdiffEven(0, f[0].Local(0), c.id);
+        f[0].UpdateHost();
+        Check(check(f[0], org[0], c.btm, c.top, kKeep), std::string("ApplyBCNumdiffEven: ") + c.name);
+        FillMomentum(f);
+        bnd.ApplyBCNumdiffOdd(0, f[0].Local(0), f[1].Local(0), f[2].Local(0), c.id);
+        bool good = true;
+        for (size_t d = 0; d < 3; ++d) {
+            f[d].UpdateHost();
+            good = good && check(f[d], org[d], c.odd_btm[d], kKeep, c.odd_north[d]);
+        }
+        Check(good, std::string("ApplyBCNumdiffOdd: ") + c.name);
+    }
+    FillMomentum(f);
+    bnd.CopyToWallHalo(0, f[0].Local(0));
+    f[0].UpdateHost();
+    Check(check(f[0], org[0], 1, 1, kKeep), "CopyToWallHalo");
+
+    const MeshCubeDom3D other(3, 2, 2, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, false, false, false, elem, 1, 1, 1, 1, 0);
+    MeshField3D g("g", "1", other);
+    CheckThrows([&] { bnd.ApplyBCNumdiffEven(0, g.Local(0), nh::kPrgVarMOMX); }, "a field on another mesh throws");
+}
+
 void TestArgumentChecks()
 {
     std::cout << "TestArgumentChecks\n";
@@ -263,6 +357,7 @@ int main(int argc, char** argv)
         TestLists();
         TestSlip();
         TestNoslip();
+        TestNumdiff();
         TestArgumentChecks();
     });
 }

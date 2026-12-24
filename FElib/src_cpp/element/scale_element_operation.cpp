@@ -55,6 +55,15 @@ void CheckFusedDivArgs(std::size_t np, std::size_t nfptot, std::size_t nvar, std
     if (!ok) throw std::invalid_argument("FusedDiv: shape mismatch");
 }
 
+void CheckFusedGradArgs(std::size_t np, std::size_t nfptot, std::size_t ne, utility::DeviceView<const Real, 3> fq,
+                        const DivMetric& metric, utility::DeviceView<Real, 3> work, bool use_work)
+{
+    bool ok = fq.extent(0) == nfptot && fq.extent(1) == 3 && fq.extent(2) == ne;
+    for (const auto& m : {metric.e11, metric.e22, metric.e33}) ok = ok && m.extent(0) == np && m.extent(1) == ne;
+    if (use_work) ok = ok && work.extent(0) == np && work.extent(1) == 2 && work.extent(2) == ne;
+    if (!ok) throw std::invalid_argument("FusedGrad: shape mismatch");
+}
+
 }  // namespace operation_detail
 
 // ---------------------------------------------------------------------------
