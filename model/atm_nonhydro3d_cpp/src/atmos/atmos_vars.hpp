@@ -1,7 +1,7 @@
 /*
  * @par Description
  * The variables of the atmosphere (mod_atmos_vars and mod_atmos_vars_container of
- * model/atm_nonhydro3d, for a dry atmosphere and the RHOT HEVE dynamical core):
+ * model/atm_nonhydro3d, for a dry atmosphere and the RHOT dynamical core):
  * the prognostic and auxiliary variables, the tendencies of the physics, the
  * restart data, the diagnostic variables, the history, the monitor and the range
  * check.

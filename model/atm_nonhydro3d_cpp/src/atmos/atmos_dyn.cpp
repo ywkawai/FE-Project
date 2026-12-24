@@ -20,7 +20,8 @@ using std::size_t;
 
 namespace {
 
-//! PARAM_ATMOS_DYN, PARAM_ATMOS_DYN_MODALFILTER and PARAM_ATMOS_DYN_BND, to the parameters of the driver.
+//! PARAM_ATMOS_DYN, PARAM_ATMOS_DYN_MODALFILTER, PARAM_ATMOS_DYN_BND and, with HEVI,
+//! PARAM_ATMOS_DYN_HEVI_VI_SOLVER, to the parameters of the driver.
 //! Registers the process ATMOS_DYN, whose step is that of the driver.
 fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeManagerComponent& tm, int& process_id)
 {
@@ -65,6 +66,11 @@ fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeMa
                   BND(south, fd::kDomBndSouth), BND(east, fd::kDomBndEast), BND(west, fd::kDomBndWest)},
                  "ATMOS_DYN_BND_setup");
 #undef BND
+
+    if (EQS_TYPE.find("HEVI") != std::string::npos) {
+        ReadNamelist(conf, "PARAM_ATMOS_DYN_HEVI_VI_SOLVER", {{"VI_reuse_lu_flag", p.vi_reuse_lu}},
+                     "AtmDynDGM_HEVI_vi_store_Init");
+    }
     return p;
 }
 

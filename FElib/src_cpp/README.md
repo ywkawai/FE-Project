@@ -19,7 +19,7 @@ layout, how to build and test, and the conventions of the C++ code.
 | `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and topography and terrain-following vertical coordinate). Cubed-sphere meshes are not ported |
 | `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box; GPU-aware MPI) |
 | `file/` | `file/` | History output (1D/2D/3D, through the SCALE FILE_HISTORY), monitor, netCDF files of mesh fields and restart files (through the SCALE FILE), numerical error analysis (1D/2D/3D) |
-| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional nonhydrostatic dynamical core (HEVE, `rhot` form): tendencies, boundary conditions, modal filter, hydrostatic base state, a driver |
+| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional nonhydrostatic dynamical core (HEVE and HEVI, `rhot` form): tendencies, vertically implicit solver, boundary conditions, modal filter, hydrostatic base state, a driver |
 | `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
 | physics | — | Not ported |
 
@@ -167,7 +167,8 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
 - Only the domains used by the regional model are ported (1D, rectangular, box).
 - The Fortran 1D history output (which the C++ code calls) supports only one
   process.
-- Of the dynamical cores, only the regional HEVE (`rhot` form) is ported.
-  HEVI and the global cores are not. With topography, it is compared with the
-  Fortran version only in short runs (up to 960 s) of the mountain wave cases.
+- Of the dynamical cores, only the regional HEVE and HEVI (`rhot` form) are
+  ported. The `etot` and split forms and the global cores are not. With
+  topography, they are compared with the Fortran version only in short runs of
+  the mountain wave cases (HEVE: up to 960 s, HEVI: 12 s).
 - Only `Linux64-gnu-ompi` and `Aquarius` have C++ settings in their Makedef.

@@ -162,6 +162,10 @@ public:
     //! at the first stage then does not save it again.
     void StoreVar0(FieldView q, int varID, const Box& box);
 
+    //! The state at the time level n of a variable (Fortran var0_1D/2D/3D), kept from StoreVar0
+    //! or the first stage to the end of the step.
+    FieldView Var0(int varID) const;
+
     //! Apply the implicit part of the current stage, after the implicit
     //! tendency has been written to TendBufIm(). At the first stage, var0 is also
     //! saved unless StoreVar0 was called in this step. No-op if !ImexFlag().
@@ -195,7 +199,6 @@ private:
                           ConstFieldView dw, ConstFieldView dw0, ConstFieldView w_base);
 
     // Per-variable device views of the buffers
-    FieldView Var0(int varID) const;
     FieldView VarTmp(int varID) const;
     utility::View<Real, Rank + 1, utility::DeviceSpace> TendEx(int varID) const;  //!< (size..., tend_buf_size)
     utility::View<Real, Rank + 1, utility::DeviceSpace> TendIm(int varID) const;
