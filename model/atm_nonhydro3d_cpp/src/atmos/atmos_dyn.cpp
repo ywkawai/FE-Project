@@ -20,7 +20,7 @@ using std::size_t;
 
 namespace {
 
-//! PARAM_ATMOS_DYN and PARAM_ATMOS_DYN_BND, to the parameters of the driver.
+//! PARAM_ATMOS_DYN, PARAM_ATMOS_DYN_MODALFILTER and PARAM_ATMOS_DYN_BND, to the parameters of the driver.
 //! Registers the process ATMOS_DYN, whose step is that of the driver.
 fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeManagerComponent& tm, int& process_id)
 {
@@ -36,10 +36,10 @@ fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeMa
                   NML(TRACERADV_DISABLE_LIMITER), NML(TRACERADV_MODALFILTER_FLAG), NML(HIDE_MPI_COMM_FLAG)},
                  "AtmosDyn_setup");
 #undef NML
-    if (MODALFILTER_FLAG || NUMDIFF_FLAG || SPONGELAYER_FLAG || ONLY_TRACERADV_FLAG || HIDE_MPI_COMM_FLAG) {
+    if (NUMDIFF_FLAG || SPONGELAYER_FLAG || ONLY_TRACERADV_FLAG || HIDE_MPI_COMM_FLAG) {
         throw std::invalid_argument(
-            "PARAM_ATMOS_DYN: the modal filter, the numerical diffusion, the sponge layer, ONLY_TRACERADV and "
-            "HIDE_MPI_COMM are not supported");
+            "PARAM_ATMOS_DYN: the numerical diffusion, the sponge layer, ONLY_TRACERADV and HIDE_MPI_COMM are not "
+            "supported");
     }
     fd::DriverNonhydro3DParams p;
     p.eqs_type = EQS_TYPE;
@@ -48,6 +48,14 @@ fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeMa
     if (TIME_DT != Const().UNDEF8) dt = common::CalendarUnitToSec(TIME_DT, TIME_DT_UNIT);
     process_id = tm.RegistProcess("ATMOS_DYN", dt);
     p.dt = tm.ProcessDtSec(process_id);
+
+    p.modal_filter_flag = MODALFILTER_FLAG;
+    if (MODALFILTER_FLAG) {
+        ReadNamelist(conf, "PARAM_ATMOS_DYN_MODALFILTER",
+                     {{"MF_ETAC_h", p.mf_h.etac}, {"MF_ALPHA_h", p.mf_h.alpha}, {"MF_ORDER_h", p.mf_h.order},
+                      {"MF_ETAC_v", p.mf_v.etac}, {"MF_ALPHA_v", p.mf_v.alpha}, {"MF_ORDER_v", p.mf_v.order}},
+                     "ATMOS_DYN_setup_modalfilter");
+    }
 
     auto& b = p.bnd;
 #define BND(name, i) {#name "_vel_bc", b.vel_bc[i]}, {#name "_thermal_bc", b.thermal_bc[i]}, \

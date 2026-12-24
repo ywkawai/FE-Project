@@ -10,11 +10,14 @@
  */
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
+#include "common/scale_const.hpp"
 #include "felib/mesh_3d.hpp"
 #include "utility/omp_pragma.hpp"
+#include "utility/simd_math.hpp"
 
 namespace ScaleDG {
 namespace mkinit_util {
@@ -60,6 +63,22 @@ std::vector<double> GalerkinProjection(const FElib::element::HexahedralElement& 
         }
     }
     return q;
+}
+
+//! A cosine bell (Fortran mkinitutil_calc_cosinebell without z_func_type and
+//! cosbell_exponent): qmax (1 + cos(pi r)) / 2 for r <= 1 and 0 for r > 1, with
+//! r^2 = ((x - xc)/rx)^2 + ((y - yc)/ry)^2 + ((z - zc)/rz)^2, projected as GalerkinProjection.
+inline std::vector<double> CosineBell(const FElib::element::HexahedralElement& elem,
+                                      const FElib::mesh::LocalMesh3D& lcmesh, double qmax, double rx, double ry,
+                                      double rz, double xc, double yc, double zc, int order_h, int order_v)
+{
+    const double pi = FElib::common::Const().PI;
+    return GalerkinProjection(elem, lcmesh, order_h, order_v, [=](double x, double y, double z) {
+        const double xr = (x - xc) / rx, yr = (y - yc) / ry, zr = (z - zc) / rz;
+        const double r = std::sqrt(xr * xr + yr * yr + zr * zr);
+        const double bell = qmax * (0.5 * (1.0 + std::cos(pi * r)));
+        return r <= 1.0 ? bell : 0.0;
+    });
 }
 
 }  // namespace mkinit_util

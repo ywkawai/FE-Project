@@ -1,8 +1,8 @@
 /*
  * @par Description
  * The dynamics of the atmosphere (mod_atmos_dyn of model/atm_nonhydro3d): the
- * settings of PARAM_ATMOS_DYN, PARAM_ATMOS_DYN_BND and PARAM_ATMOS_DYN_CORIOLIS,
- * and the driver of the dynamical core.
+ * settings of PARAM_ATMOS_DYN, PARAM_ATMOS_DYN_MODALFILTER, PARAM_ATMOS_DYN_BND and
+ * PARAM_ATMOS_DYN_CORIOLIS, and the driver of the dynamical core.
  *
  * Conventions for a process of the atmosphere (there is no base class):
  *  - The names of the member functions are common to the processes: CalcTendency
@@ -12,8 +12,7 @@
  *  - The tendencies are added to those of AtmosVars (PhyTends).
  *  - The constructor registers the time step to the TimeManagerComponent.
  *
- * The modal filter, the numerical diffusion, the sponge layer, ONLY_TRACERADV
- * and HIDE_MPI_COMM are not supported (std::invalid_argument).
+ * The numerical diffusion, the sponge layer, ONLY_TRACERADV and HIDE_MPI_COMM are not supported (std::invalid_argument).
  *
  * @author Yuta Kawai, Team SCALE
  */

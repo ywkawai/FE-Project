@@ -2,8 +2,8 @@
  * @par Description
  * Hydrostatic basic states of the atmospheric dynamical cores (DGM).
  * Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_hydrostatic.F90:
- * so far hydrostatic_calc_basicstate_constBVFreq only (the other basic states
- * and hydrostatic_build_rho_XYZ are ported when needed).
+ * so far hydrostatic_calc_basicstate_constPT and _constBVFreq only (the other
+ * basic states and hydrostatic_build_rho_XYZ are ported when needed).
  *
  * Data: as the other functions of fluid_dyn_solver, the fields stay on the
  * device: the values are computed at the nodes of the interior elements
@@ -30,6 +30,15 @@ namespace hydrostatic {
 using data::LocalMeshField3D;
 using data::MeshField3D;
 using Real = double;
+
+//! The hydrostatic state with a constant potential temperature PT0
+//! (Fortran hydrostatic_calc_basicstate_constPT):
+//!   exner = (pres_sfc / PRE00)^(Rdry/CPdry) - g / (CPdry PT0) z,
+//!   PRES_hyd = PRE00 exner^(CPdry/Rdry), DENS_hyd = PRES_hyd / (Rdry exner PT0).
+//! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
+void CalcBasicStateConstPT(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real pt0, Real pres_sfc);
+//! The same on every local mesh.
+void CalcBasicStateConstPT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real pt0, Real pres_sfc);
 
 //! The hydrostatic state with a constant Brunt-Vaisala frequency N
 //! (Fortran hydrostatic_calc_basicstate_constBVFreq):

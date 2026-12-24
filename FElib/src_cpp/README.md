@@ -123,6 +123,8 @@ make compare         # compare the init, restart and history files with those of
                      # scale-dg in that directory (run with the same files)
 ```
 
+The other test case is `rising_thermal_bubble/dry` (8 processes).
+
 The C++ and Fortran results agree to rounding, not always bit for bit:
 gfortran vectorizes `exp`, `sin` and `pow` with libmvec, which rounds
 differently (in the inertia gravity wave, relative differences of 1e-7 after 700 s).
