@@ -124,7 +124,8 @@ make compare         # compare the init, topography, restart and history files w
                      # scale-dg in that directory (run with the same files)
 ```
 
-The other test cases are `rising_thermal_bubble/dry` (8 processes) and the three of
+The other test cases are `rising_thermal_bubble/dry` (8 processes), `baroclinic_wave`
+(8 processes; HEVI) and the three of
 `mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case`
 and `Schaer_case`: 8 processes; one `user.cpp` for the three). In `mountain_wave`,
 `scale-dg_cpp_init` also makes the topography file (`PARAM_MKTOPO`).
@@ -170,5 +171,6 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
 - Of the dynamical cores, only the regional HEVE and HEVI (`rhot` form) are
   ported. The `etot` and split forms and the global cores are not. With
   topography, they are compared with the Fortran version only in short runs of
-  the mountain wave cases (HEVE: up to 960 s, HEVI: 12 s).
+  the mountain wave cases (HEVE: up to 960 s, HEVI: 12 s). The baroclinic wave
+  (HEVI) is compared for the first 2 hours.
 - Only `Linux64-gnu-ompi` and `Aquarius` have C++ settings in their Makedef.
