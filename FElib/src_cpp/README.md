@@ -3,8 +3,9 @@
 This directory holds an experimental C++17 port of FElib. The library is
 `libScaleFECoreCpp`, with OpenACC for GPUs. **The Fortran FElib
 (`FElib/src`) is still the reference implementation**, and the models and
-samples in the top directory do not use the C++ code. The C++ API may change
-without notice.
+samples in the top directory do not use the C++ code, except
+`model/atm_nonhydro3d_cpp`, the C++ version of the regional atmospheric model.
+The C++ API may change without notice.
 
 This document is for co-developers and experienced users. It describes the
 layout, how to build and test, and the conventions of the C++ code.

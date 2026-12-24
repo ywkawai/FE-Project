@@ -10,7 +10,11 @@
 TOPDIR      = $(abspath ../../../../../..)
 FORTRAN_DIR = $(TOPDIR)/model/atm_nonhydro3d/test/case/rising_thermal_bubble/dry
 TPROC       = 8
-# zero except for rounding errors: THERM of the initial data, and the velocity in the y direction
-CMP_ATOL    = THERM=1e-12 V=1e-11 MOMY=1e-11
+# The velocity in the y direction is zero except for rounding errors, which grow by
+# about 10 times per 100 s after 400 s (5e-6 m/s at 800 s, in Fortran and in C++), and
+# the differences of the other variables grow with them. The tolerances are for the
+# run of 800 s. DDENS and THERM: rounding errors in the initial data.
+CMP_TOL     = 1e-4
+CMP_ATOL    = DDENS=1e-14 THERM=1e-12 V=2e-5 MOMY=2e-5
 
 include ../../../Makefile.common
