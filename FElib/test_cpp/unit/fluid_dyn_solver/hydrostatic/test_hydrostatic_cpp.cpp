@@ -9,6 +9,7 @@
  *  - The state is hydrostatic: in each element, the volume integral of DENS_hyd * g
  *    equals the horizontal area times the difference of PRES_hyd between the
  *    bottom and the top of the element (the box has a flat bottom).
+ *  - With ZCoord::kHeight, z of the formulas is zlev instead of pos_en.
  *  - Fields on different meshes are rejected.
  * The comparison with the Fortran version is in test_cpp/compare/nh3d_igw.
  *
@@ -58,21 +59,38 @@ struct Setup {
     MeshCubeDom3D mesh{2, 1, 4, 0.0, kLx, 0.0, kLy, 0.0, kZtop, false, false, false, elem, 2, 2, 1, 1, 0};
     MeshField3D dens{"DENS_hyd", "kg/m3", mesh}, pres{"PRES_hyd", "Pa", mesh};
 
-    explicit Setup(State state)
+    explicit Setup(State state, hs::ZCoord zcoord = hs::ZCoord::kComputational)
     {
+        if (zcoord == hs::ZCoord::kHeight) SetZlev();
         if (state == State::kConstPT) {
-            hs::CalcBasicStateConstPT(dens, pres, kPT0, kPsfc);
+            hs::CalcBasicStateConstPT(dens, pres, kPT0, kPsfc, zcoord);
         } else {
-            hs::CalcBasicStateConstBVFreq(dens, pres, kN, kPT0, kPsfc);
+            hs::CalcBasicStateConstBVFreq(dens, pres, kN, kPT0, kPsfc, zcoord);
         }
         dens.UpdateHost();
         pres.UpdateHost();
     }
+
+    //! zlev = 500 + 0.95 z (the other metrics are not used).
+    void SetZlev()
+    {
+        MeshField3D zlev("zlev", "m", mesh), zero("zero", "1", mesh);
+        for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+            const auto pos = mesh.LocalMesh(n).pos_en();
+            const auto z = zlev.Local(n).val(), o = zero.Local(n).val();
+            for (size_t ke = 0; ke < pos.extent(1); ++ke) {
+                for (size_t q = 0; q < pos.extent(0); ++q) z(q, ke) = 500.0 + 0.95 * pos(q, ke, 2);
+            }
+            mesh.SetGeometricWithVCoord(n, o, z, o, o);
+        }
+    }
 };
 
-void TestValues(State state)
+void TestValues(State state, hs::ZCoord zcoord = hs::ZCoord::kComputational)
 {
-    Setup s(state);
+    const bool height = (zcoord == hs::ZCoord::kHeight);
+    const std::string name = std::string(Name(state)) + (height ? "z = zlev: " : "");
+    Setup s(state, zcoord);
     const auto& c = Const();
     Real err = 0.0, halo = 0.0;
     for (int n = 0; n < s.mesh.LocalMeshNum(); ++n) {
@@ -82,7 +100,8 @@ void TestValues(State state)
         const size_t np = pos.extent(0), ne = static_cast<size_t>(lc.Ne());
         for (size_t ke = 0; ke < ne; ++ke) {
             for (size_t q = 0; q < np; ++q) {
-                const Real z = pos(q, ke, 2), exner_sfc = std::pow(kPsfc / c.PRE00, c.Rdry / c.CPdry);
+                const Real z = height ? 500.0 + 0.95 * pos(q, ke, 2) : pos(q, ke, 2);
+                const Real exner_sfc = std::pow(kPsfc / c.PRE00, c.Rdry / c.CPdry);
                 const bool const_pt = (state == State::kConstPT);
                 const Real pt = const_pt ? kPT0 : kPT0 * std::exp(kN * kN / c.GRAV * z);
                 const Real exner =
@@ -97,8 +116,8 @@ void TestValues(State state)
             for (size_t q = 0; q < np; ++q) halo = std::max({halo, std::abs(p(q, ke)), std::abs(d(q, ke))});
         }
     }
-    Check(err <= 1e-14, Name(state) + std::string("values at the nodes: max relative difference from the host formulas ") + Str(err));
-    Check(halo == 0.0, Name(state) + std::string("halos untouched"));
+    Check(err <= 1e-14, name + std::string("values at the nodes: max relative difference from the host formulas ") + Str(err));
+    Check(halo == 0.0, name + std::string("halos untouched"));
 }
 
 void TestHydrostaticBalance(State state)
@@ -152,6 +171,7 @@ int main(int argc, char** argv)
     return RunMPITestMain("test_hydrostatic_cpp", argc, argv, [] {
         for (const State state : {State::kConstBVFreq, State::kConstPT}) {
             TestValues(state);
+            TestValues(state, hs::ZCoord::kHeight);
             TestHydrostaticBalance(state);
         }
         TestArgs();

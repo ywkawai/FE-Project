@@ -1,14 +1,14 @@
 ################################################################################
 #
 # Common Makefile of the test cases of the C++ version (included by the Makefile
-# of each case, which sets TOPDIR and FORTRAN_DIR, and may set INITCONF, RUNCONF,
-# TPROC, CMP_TOL and CMP_ATOL)
+# of each case, which sets TOPDIR and FORTRAN_DIR, and may set USER_SRC, INITCONF,
+# RUNCONF, TPROC, CMP_TOL and CMP_ATOL)
 #
 #   make             build scale-dg_cpp and scale-dg_cpp_init with user.cpp of the
 #                    case, in the directory of the case
 #   make run         make the initial data and run the model
-#   make compare     compare the netCDF files (init, restart and history) with
-#                    those of the Fortran model (FORTRAN_DIR, which must have been
+#   make compare     compare the netCDF files (init, topography, restart and history)
+#                    with those of the Fortran model (FORTRAN_DIR, which must have been
 #                    run with the same settings), allowing relative differences up
 #                    to CMP_TOL. The default covers the different rounding of exp
 #                    and pow (libmvec) in gfortran and C++. The variables of
@@ -23,6 +23,7 @@ SYSDEP_DIR := $(TOPDIR)/sysdep
 include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
 include $(TOPDIR)/Mkinclude
 
+USER_SRC ?= $(CURDIR)/user.cpp
 INITCONF ?= init.conf
 RUNCONF  ?= run.conf
 TPROC    ?= 4
@@ -38,7 +39,7 @@ MPIRUN    = $(subst ",,$(MPIEXEC))
 all: build
 
 build:
-	$(MAKE) -C $(SRCDIR) build USER_SRC=$(CURDIR)/user.cpp USER_BUILD_DIR=$(CURDIR)/.libs$(POSTFIX) BINDIR=$(CURDIR)
+	$(MAKE) -C $(SRCDIR) build USER_SRC=$(USER_SRC) USER_BUILD_DIR=$(CURDIR)/.libs$(POSTFIX) BINDIR=$(CURDIR)
 
 run: build
 	$(MPIRUN) $(TPROC) ./scale-dg_cpp_init$(POSTFIX) $(INITCONF)
@@ -47,7 +48,7 @@ run: build
 # The global attribute "source" has the commit each program was built from.
 compare:
 	$(MAKE) -C $(TOOLSDIR) nccompare
-	@files=$$(ls init_*.pe*.nc restart_*.pe*.nc history.pe*.nc 2> /dev/null); \
+	@files=$$(ls init_*.pe*.nc TOPO.pe*.nc restart_*.pe*.nc history.pe*.nc 2> /dev/null); \
 	if [ -z "$$files" ]; then echo "no output files: make run first"; exit 1; fi; \
 	failed=""; \
 	for f in $$files; do \
@@ -57,6 +58,6 @@ compare:
 	else echo "All files agree with $(FORTRAN_DIR) (relative differences <= $(CMP_TOL))."; fi
 
 clean:
-	rm -f history.pe*.nc init_*.pe*.nc restart_*.pe*.nc monitor.peall LOG.pe* init_LOG.pe*
+	rm -f history.pe*.nc init_*.pe*.nc TOPO.pe*.nc restart_*.pe*.nc monitor.peall LOG.pe* init_LOG.pe*
 
 .PHONY : all build run compare clean

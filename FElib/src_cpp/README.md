@@ -16,7 +16,7 @@ layout, how to build and test, and the conventions of the C++ code.
 |---|---|---|
 | `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants, time steps of the model components |
 | `element/` | `element/` | Line, quadrilateral and hexahedral elements; element operations (tensor-product and general 3D); modal filters |
-| `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and terrain-following vertical coordinate). Cubed-sphere meshes are not ported |
+| `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and topography and terrain-following vertical coordinate). Cubed-sphere meshes are not ported |
 | `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box; GPU-aware MPI) |
 | `file/` | `file/` | History output (1D/2D/3D, through the SCALE FILE_HISTORY), monitor, netCDF files of mesh fields and restart files (through the SCALE FILE), numerical error analysis (1D/2D/3D) |
 | `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional nonhydrostatic dynamical core (HEVE, `rhot` form): tendencies, boundary conditions, modal filter, hydrostatic base state, a driver |
@@ -120,11 +120,14 @@ cd model/atm_nonhydro3d_cpp/test/case/inertia_gravity_wave
 make && make run     # build with user.cpp, then run scale-dg_cpp_init and scale-dg_cpp
                      # with init.conf and run.conf (4 processes), the files of
                      # model/atm_nonhydro3d/test/case/inertia_gravity_wave
-make compare         # compare the init, restart and history files with those of
+make compare         # compare the init, topography, restart and history files with those of
                      # scale-dg in that directory (run with the same files)
 ```
 
-The other test case is `rising_thermal_bubble/dry` (8 processes).
+The other test cases are `rising_thermal_bubble/dry` (8 processes) and the three of
+`mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case`
+and `Schaer_case`: 8 processes; one `user.cpp` for the three). In `mountain_wave`,
+`scale-dg_cpp_init` also makes the topography file (`PARAM_MKTOPO`).
 
 The C++ and Fortran results agree to rounding, not always bit for bit:
 gfortran vectorizes `exp`, `sin` and `pow` with libmvec, which rounds

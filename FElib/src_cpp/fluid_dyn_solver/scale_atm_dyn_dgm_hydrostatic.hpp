@@ -12,9 +12,8 @@
  * not set.
  *
  * Differences from the Fortran version: the coordinates are taken from the
- * local mesh (pos_en; z is the third coordinate, i.e. a flat lower boundary
- * without the vertical coordinate of the terrain) instead of the x, y, z
- * arguments.
+ * local mesh instead of the x, y, z arguments. The argument zcoord chooses z
+ * (ZCoord): over a topography the callers in Fortran pass either of them.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -31,14 +30,22 @@ using data::LocalMeshField3D;
 using data::MeshField3D;
 using Real = double;
 
+//! The height z of a basic state.
+enum class ZCoord {
+    kComputational,  //!< the third coordinate of pos_en (the height without a topography)
+    kHeight          //!< zlev, the height over the topography
+};
+
 //! The hydrostatic state with a constant potential temperature PT0
 //! (Fortran hydrostatic_calc_basicstate_constPT):
 //!   exner = (pres_sfc / PRE00)^(Rdry/CPdry) - g / (CPdry PT0) z,
 //!   PRES_hyd = PRE00 exner^(CPdry/Rdry), DENS_hyd = PRES_hyd / (Rdry exner PT0).
 //! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
-void CalcBasicStateConstPT(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real pt0, Real pres_sfc);
+void CalcBasicStateConstPT(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real pt0, Real pres_sfc,
+                           ZCoord zcoord = ZCoord::kComputational);
 //! The same on every local mesh.
-void CalcBasicStateConstPT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real pt0, Real pres_sfc);
+void CalcBasicStateConstPT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real pt0, Real pres_sfc,
+                           ZCoord zcoord = ZCoord::kComputational);
 
 //! The hydrostatic state with a constant Brunt-Vaisala frequency N
 //! (Fortran hydrostatic_calc_basicstate_constBVFreq):
@@ -47,9 +54,10 @@ void CalcBasicStateConstPT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real pt
 //!   PRES_hyd = PRE00 exner^(CPdry/Rdry), DENS_hyd = PRES_hyd / (Rdry exner PT).
 //! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
 void CalcBasicStateConstBVFreq(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real bv_freq, Real pt0,
-                               Real pres_sfc);
+                               Real pres_sfc, ZCoord zcoord = ZCoord::kComputational);
 //! The same on every local mesh.
-void CalcBasicStateConstBVFreq(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real bv_freq, Real pt0, Real pres_sfc);
+void CalcBasicStateConstBVFreq(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real bv_freq, Real pt0, Real pres_sfc,
+                               ZCoord zcoord = ZCoord::kComputational);
 
 }  // namespace hydrostatic
 }  // namespace fluid_dyn_solver

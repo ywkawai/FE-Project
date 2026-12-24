@@ -77,7 +77,8 @@ public:
     void ReadRestart();
 
     //! A diagnostic variable (Fortran vars_calc_diagnoseVar_lc) into out, over
-    //! the interior: DENS, U, V, W, T, PT, PRES_diff, ENGK, ENGP, ENGI, ENGT.
+    //! the interior: DENS, U, V, W, T, PT, PT_diff (from the hydrostatic
+    //! state), PRES_diff, ENGK, ENGP, ENGI, ENGT.
     //! @throws std::invalid_argument for another name.
     void CalcDiagVar(const std::string& name, FElib::data::MeshField3D& out) const;
 

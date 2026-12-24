@@ -221,8 +221,8 @@ void AtmosVars::ReadRestart()
 void AtmosVars::CalcDiagVar(const std::string& name, MeshField3D& out) const
 {
     const auto& c = Const();
-    const Real grav = c.GRAV, pre00 = c.PRE00, cvdry = c.CVdry;
-    enum Kind { kDENS, kU, kV, kW, kT, kPT, kPRES_diff, kENGK, kENGP, kENGI, kENGT };
+    const Real grav = c.GRAV, pre00 = c.PRE00, cvdry = c.CVdry, cpdry = c.CPdry, rdry = c.Rdry;
+    enum Kind { kDENS, kU, kV, kW, kT, kPT, kPT_diff, kPRES_diff, kENGK, kENGP, kENGI, kENGT };
     Kind k;
     if (name == "DENS") k = kDENS;
     else if (name == "U") k = kU;
@@ -230,6 +230,7 @@ void AtmosVars::CalcDiagVar(const std::string& name, MeshField3D& out) const
     else if (name == "W") k = kW;
     else if (name == "T") k = kT;
     else if (name == "PT") k = kPT;
+    else if (name == "PT_diff") k = kPT_diff;
     else if (name == "PRES_diff") k = kPRES_diff;
     else if (name == "ENGK") k = kENGK;
     else if (name == "ENGP") k = kENGP;
@@ -275,6 +276,11 @@ void AtmosVars::CalcDiagVar(const std::string& name, MeshField3D& out) const
                 case kPT:
                     v(p, ke) = pres(p, ke) / (rtot(p, ke) * dens) *
                                std::pow(pre00 / pres(p, ke), rtot(p, ke) / cptot(p, ke));
+                    break;
+                case kPT_diff:
+                    v(p, ke) = pres(p, ke) / (rtot(p, ke) * dens) *
+                                   std::pow(pre00 / pres(p, ke), rtot(p, ke) / cptot(p, ke)) -
+                               pre00 / rdry * std::pow(presh(p, ke) / pre00, cvdry / cpdry) / densh(p, ke);
                     break;
                 case kPRES_diff: v(p, ke) = pres(p, ke) - presh(p, ke); break;
                 case kENGK: v(p, ke) = engk; break;
