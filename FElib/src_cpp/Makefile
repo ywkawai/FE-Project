@@ -69,6 +69,8 @@ OBJS_NAME_DATA = \
 OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_nonhydro3d_common.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o \
+	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.o \
+	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o \
 	scale_atm_dyn_dgm_bnd.o \
 	scale_atm_dyn_dgm_modalfilter.o \
 	scale_atm_dyn_dgm_driver_nonhydro3d.o \
@@ -213,6 +215,8 @@ allclean: distclean
 $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_common.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_hydrostatic.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -MT $@ -o $@ -c $<
