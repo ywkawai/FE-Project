@@ -126,7 +126,7 @@ make compare         # compare the init, topography, restart and history files w
 ```
 
 The other test cases are `rising_thermal_bubble/dry` (8 processes), `baroclinic_wave`
-(8 processes; HEVI), `tracer_advection` (4 processes; a passive tracer in a prescribed
+(8 processes; HEVI), `density_current` (4 processes; with the numerical diffusion), `tracer_advection` (4 processes; a passive tracer in a prescribed
 wind) and the three of `mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case`
 and `Schaer_case`: 8 processes; one `user.cpp` for the three). In `mountain_wave`,
 `scale-dg_cpp_init` also makes the topography file (`PARAM_MKTOPO`).

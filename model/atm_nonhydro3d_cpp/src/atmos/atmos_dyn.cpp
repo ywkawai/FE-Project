@@ -32,11 +32,25 @@ void ReadModalFilter(const std::string& conf, const std::string& group, const st
                  who);
 }
 
+//! PARAM_ATMOS_DYN_NUMDIFF
+fd::NumdiffParams ReadNumdiffParams(const std::string& conf, double dt)
+{
+    fd::NumdiffParams p;
+    p.dt = dt;
+    ReadNamelist(conf, "PARAM_ATMOS_DYN_NUMDIFF",
+                 {{"ND_LAPLACIAN_NUM", p.laplacian_num}, {"ND_COEF_h", p.coef_h}, {"ND_COEF_v", p.coef_v},
+                  {"ND_DIFFUSE_DENS", p.diffuse_dens}, {"ND_DIFFUSE_QTRC", p.diffuse_qtrc},
+                  {"ND_THERM_TYPE", p.therm_type}, {"ND_NSUBSTEP", p.nsubstep}, {"ND_BATCH_SIZE", p.batch_size}},
+                 "ATMOS_DYN_setup_numdiff");
+    return p;
+}
+
 //! PARAM_ATMOS_DYN, PARAM_ATMOS_DYN_MODALFILTER, PARAM_ATMOS_DYN_TRACER_MODALFILTER, PARAM_ATMOS_DYN_BND
-//! and, with HEVI, PARAM_ATMOS_DYN_HEVI_VI_SOLVER, to the parameters of the drivers (that of the tracers: trc).
+//! and, with HEVI, PARAM_ATMOS_DYN_HEVI_VI_SOLVER, to the parameters of the drivers (that of the tracers: trc),
+//! and, with NUMDIFF_FLAG, PARAM_ATMOS_DYN_NUMDIFF to numdiff.
 //! Registers the process ATMOS_DYN, whose step is that of the drivers.
 fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeManagerComponent& tm, int& process_id,
-                                         fd::DriverTrcAdv3DParams& trc)
+                                         fd::DriverTrcAdv3DParams& trc, std::optional<fd::NumdiffParams>& numdiff)
 {
     std::string EQS_TYPE = "NONHYDRO3D_HEVE", TINTEG_TYPE = "ERK_SSP_3s3o", TINTEG_TYPE_TRACER = "ERK_SSP_3s3o";
     double TIME_DT = Const().UNDEF8;
@@ -50,9 +64,8 @@ fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeMa
                   NML(TRACERADV_DISABLE_LIMITER), NML(TRACERADV_MODALFILTER_FLAG), NML(HIDE_MPI_COMM_FLAG)},
                  "AtmosDyn_setup");
 #undef NML
-    if (NUMDIFF_FLAG || SPONGELAYER_FLAG || HIDE_MPI_COMM_FLAG) {
-        throw std::invalid_argument(
-            "PARAM_ATMOS_DYN: the numerical diffusion, the sponge layer and HIDE_MPI_COMM are not supported");
+    if (SPONGELAYER_FLAG || HIDE_MPI_COMM_FLAG) {
+        throw std::invalid_argument("PARAM_ATMOS_DYN: the sponge layer and HIDE_MPI_COMM are not supported");
     }
     fd::DriverNonhydro3DParams p;
     p.eqs_type = EQS_TYPE;
@@ -90,6 +103,7 @@ fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeMa
         ReadNamelist(conf, "PARAM_ATMOS_DYN_HEVI_VI_SOLVER", {{"VI_reuse_lu_flag", p.vi_reuse_lu}},
                      "AtmDynDGM_HEVI_vi_store_Init");
     }
+    if (NUMDIFF_FLAG) numdiff = ReadNumdiffParams(conf, p.dt);
     return p;
 }
 
@@ -128,7 +142,7 @@ AtmosDyn::AtmosDyn(const common::ProcContext& proc, const AtmosMeshRM& mesh, con
                    common::TimeManagerComponent& tm)
     : tm_process_id_(-1),
       coriolis_("CORIOLIS", "s-1", mesh.Mesh().MeshRect2D()),
-      driver_(proc, mesh.Mesh(), mesh.Op(), ReadDynParams(conf, tm, tm_process_id_, trc_params_))
+      driver_(proc, mesh.Mesh(), mesh.Op(), ReadDynParams(conf, tm, tm_process_id_, trc_params_, numdiff_params_))
 {
     SetCoriolis(conf, mesh, coriolis_);
 
@@ -141,6 +155,9 @@ AtmosDyn::AtmosDyn(const common::ProcContext& proc, const AtmosMeshRM& mesh, con
         trc_driver_.emplace(proc, mesh.Mesh(), mesh.Op(), driver_.BoundaryCond(), trc_params_, tracers);
     } else if (trc_params_.only_traceradv) {
         throw std::invalid_argument("PARAM_ATMOS_DYN: ONLY_TRACERADV_FLAG, but no tracer is registered");
+    }
+    if (numdiff_params_) {
+        numdiff_.emplace(proc, mesh.Mesh(), mesh.Op(), driver_.BoundaryCond(), *numdiff_params_, tracers);
     }
 }
 
@@ -161,13 +178,17 @@ void AtmosDyn::Update(AtmosVars& vars)
         if (trc_driver_) mflx.emplace(trc_driver_->MassFlux());
         driver_.Update(prg, aux, vars.DynTends(), coriolis_, mflx ? &*mflx : nullptr);
     }
+    std::vector<MeshField3D*> qtrc;
+    for (auto& q : vars.Tracers()) qtrc.push_back(&q);
     if (trc_driver_) {
         common::ProfScope prof_trc("ATM_DYN_qtracer", 2);
-        std::vector<MeshField3D*> qtrc;
         std::vector<const MeshField3D*> rhoq_tp;
-        for (auto& q : vars.Tracers()) qtrc.push_back(&q);
         for (const auto& t : vars.TracerTends()) rhoq_tp.push_back(&t);
         trc_driver_->Update(qtrc, rhoq_tp, prg, aux);
+    }
+    if (numdiff_) {
+        common::ProfScope prof_nd("ATM_DYN_numfilter", 2);
+        numdiff_->Apply(prg, aux, qtrc);
     }
 }
 

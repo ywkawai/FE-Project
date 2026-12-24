@@ -2,9 +2,9 @@
  * @par Description
  * The dynamics of the atmosphere (mod_atmos_dyn of model/atm_nonhydro3d): the
  * settings of PARAM_ATMOS_DYN, PARAM_ATMOS_DYN_MODALFILTER,
- * PARAM_ATMOS_DYN_TRACER_MODALFILTER, PARAM_ATMOS_DYN_BND and
- * PARAM_ATMOS_DYN_CORIOLIS, and the drivers of the dynamical core and of the tracer
- * advection. The tracers are those of AtmosVars, registered before it is made.
+ * PARAM_ATMOS_DYN_TRACER_MODALFILTER, PARAM_ATMOS_DYN_NUMDIFF, PARAM_ATMOS_DYN_BND and
+ * PARAM_ATMOS_DYN_CORIOLIS, the drivers of the dynamical core and of the tracer
+ * advection, and the numerical diffusion. The tracers are those of AtmosVars, registered before it is made.
  *
  * Conventions for a process of the atmosphere (there is no base class):
  *  - The names of the member functions are common to the processes: CalcTendency
@@ -14,7 +14,12 @@
  *  - The tendencies are added to those of AtmosVars (PhyTends).
  *  - The constructor registers the time step to the TimeManagerComponent.
  *
- * The numerical diffusion, the sponge layer and HIDE_MPI_COMM are not supported
+ * As in Fortran, the pressure PRES is not updated after the numerical diffusion. The
+ * dynamical core calculates it from the prognostic variables at the next step, so only
+ * the diagnostic variables made from PRES (T, PT, PT_diff, PRES_diff, ENGI, ENGT) do
+ * not include the change of the pressure by the diffusion of the last step.
+ *
+ * The sponge layer and HIDE_MPI_COMM are not supported
  * (std::invalid_argument). ONLY_TRACERADV_FLAG without a tracer also throws (Fortran does nothing).
  *
  * @author Yuta Kawai, Team SCALE
@@ -30,6 +35,7 @@
 #include "felib/meshfield.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_nonhydro3d.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_trcadv3d.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_numdiff.hpp"
 
 namespace ScaleDG {
 
@@ -47,15 +53,18 @@ public:
 
     //! Sets the hydrostatic state of the dynamical core. Call it after the restart data are read.
     void SetHydrostaticState(AtmosVars& vars);
-    //! One step of the dynamical core (not with ONLY_TRACERADV_FLAG) and of the tracers.
+    //! One step of the dynamical core (not with ONLY_TRACERADV_FLAG), of the tracers and, with
+    //! NUMDIFF_FLAG, of the numerical diffusion.
     void Update(AtmosVars& vars);
 
 private:
-    int tm_process_id_;  // the first two are set when the parameters of driver_ are read
+    int tm_process_id_;  // the first three are set when the parameters of driver_ are read
     FElib::fluid_dyn_solver::DriverTrcAdv3DParams trc_params_;
+    std::optional<FElib::fluid_dyn_solver::NumdiffParams> numdiff_params_;  // empty without NUMDIFF_FLAG
     FElib::data::MeshField2D coriolis_;
     FElib::fluid_dyn_solver::AtmDynDGMDriverNonhydro3D driver_;
     std::optional<FElib::fluid_dyn_solver::AtmDynDGMDriverTrcAdv3D> trc_driver_;  // empty without tracers
+    std::optional<FElib::fluid_dyn_solver::AtmDynNumdiff> numdiff_;              // empty without NUMDIFF_FLAG
 };
 
 }  // namespace ScaleDG
