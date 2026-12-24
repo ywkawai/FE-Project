@@ -6,7 +6,9 @@
 
 #include "common/scale_prof.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_trcadvect3d_heve.hpp"
 #include "utility/device.hpp"
+#include "utility/parallel_for.hpp"
 
 namespace FElib {
 namespace fluid_dyn_solver {
@@ -52,6 +54,16 @@ std::variant<nonhydro3d::RhotHeve, nonhydro3d::RhotHevi> MakeScheme(const Driver
     Invalid("EQS_TYPE " + p.eqs_type +
             " is not supported (only NONHYDRO3D_HEVE, NONHYDRO3D_RHOT_HEVE, NONHYDRO3D_HEVI and "
             "NONHYDRO3D_RHOT_HEVI)");
+}
+
+//! dst = src in the interior of local mesh n.
+void CopyInterior(MeshField3D& dst, const MeshField3D& src, int n)
+{
+    const auto& lc = src.Mesh().LocalMesh(n);
+    const std::size_t len = static_cast<std::size_t>(lc.RefElem3D().Np()) * static_cast<std::size_t>(lc.Ne());
+    Real* const d = dst.Local(n).DeviceData().val.data();
+    const Real* const q = src.Local(n).DeviceData().val.data();
+    utility::ParallelFor(len, [=](std::size_t i) { d[i] = q[i]; });
 }
 
 }  // namespace
@@ -147,25 +159,31 @@ void AtmDynDGMDriverNonhydro3D::SetHydrostaticState(AuxVars& aux)
     hyd_set_ = true;
 }
 
-void AtmDynDGMDriverNonhydro3D::Update(PrgVars& prg, AuxVars& aux, const PhyTends& tp, const MeshField2D& coriolis)
+void AtmDynDGMDriverNonhydro3D::Update(PrgVars& prg, AuxVars& aux, const PhyTends& tp, const MeshField2D& coriolis,
+                                       TracerMassFlux* trc_mflx)
 {
     CheckOnMesh("Update", {&prg.DDENS, &prg.MOMX, &prg.MOMY, &prg.MOMZ, &prg.THERM, &aux.PRES_hyd, &aux.DENS_hyd,
                            &aux.THERM_hyd, &aux.PRES_hyd_ref, &aux.PRES, &aux.Rtot, &aux.CVtot, &aux.CPtot,
                            &tp.DENS_tp, &tp.MOMX_tp, &tp.MOMY_tp, &tp.MOMZ_tp, &tp.RHOT_tp, &tp.RHOH_p});
     CheckOnMesh2D("Update", coriolis);
+    if (trc_mflx != nullptr) {
+        CheckOnMesh("Update", {&trc_mflx->DDENS_TRC, &trc_mflx->DDENS0_TRC, &trc_mflx->MFLX_x_tavg,
+                               &trc_mflx->MFLX_y_tavg, &trc_mflx->MFLX_z_tavg, &trc_mflx->alph_dens_M_tavg,
+                               &trc_mflx->alph_dens_P_tavg});
+    }
     if (!hyd_set_) throw std::logic_error(std::string(kWho) + "::Update: call SetHydrostaticState first");
 
     std::visit(
         [&](const auto* o) {
             using Filter = typename FilterOf<std::decay_t<decltype(*o)>>::type;
-            UpdateImpl(*o, std::get_if<Filter>(&filter_), prg, aux, tp, coriolis);
+            UpdateImpl(*o, std::get_if<Filter>(&filter_), prg, aux, tp, coriolis, trc_mflx);
         },
         op_);
 }
 
 template <typename ElemOp, typename Filter>
 void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filter, PrgVars& prg, AuxVars& aux,
-                                           const PhyTends& tp, const MeshField2D& coriolis)
+                                           const PhyTends& tp, const MeshField2D& coriolis, TracerMassFlux* trc_mflx)
 {
     using common::ProfScope;
     // The slots of the halo exchange: the scalars DDENS, THERM, MOMZ, then the
@@ -197,6 +215,11 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
                 tint_[static_cast<std::size_t>(n)].StoreVar0(q[v], var_ids[v], interior(n));
             }
         }
+    }
+
+    if (trc_mflx != nullptr) {
+        ProfScope prof("ATM_DYN_update_pre");
+        for (int n = 0; n < nlocal; ++n) CopyInterior(trc_mflx->DDENS0_TRC, prg.DDENS, n);
     }
 
     for (int s = 0; s < Nstage(); ++s) {
@@ -262,6 +285,16 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
                     },
                     scheme_);
             }
+            if (trc_mflx != nullptr) {
+                ProfScope prof("ATM_DYN_tavg_mflx");
+                trcadvect3d::SaveMassFlux(
+                    trc_mflx->MFLX_x_tavg.Local(n), trc_mflx->MFLX_y_tavg.Local(n), trc_mflx->MFLX_z_tavg.Local(n),
+                    trc_mflx->alph_dens_M_tavg.Local(n).DeviceData().face_val,
+                    trc_mflx->alph_dens_P_tavg.Local(n).DeviceData().face_val, prg.DDENS.Local(n), prg.MOMX.Local(n),
+                    prg.MOMY.Local(n), prg.MOMZ.Local(n), DPRES_.Local(n), aux.DENS_hyd.Local(n),
+                    aux.PRES_hyd.Local(n), s, tint.CoefBEx(s), hevi != nullptr ? tint.CoefBIm(s) : tint.CoefBEx(s),
+                    hevi != nullptr);
+            }
             {
                 ProfScope prof("ATM_DYN_update_advance");
                 tint.AdvanceVarlist(s, prg_views(n), var_ids, interior(n));
@@ -270,6 +303,12 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
     }
     utility::Fence();
     if (hevi != nullptr) hevi->Release();
+
+    if (trc_mflx != nullptr) {
+        ProfScope prof("ATM_DYN_update_post");
+        for (int n = 0; n < nlocal; ++n) CopyInterior(trc_mflx->DDENS_TRC, prg.DDENS, n);
+        utility::Fence();
+    }
 
     if (filter != nullptr) {
         for (int n = 0; n < nlocal; ++n) {

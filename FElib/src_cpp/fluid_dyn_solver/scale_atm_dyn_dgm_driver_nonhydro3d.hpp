@@ -18,6 +18,7 @@
  *     for each local mesh: boundary conditions         (ATM_DYN_applyBC_prgv)
  *     for each local mesh: tendencies into the tendency buffers of the RK scheme
  *                          (CalTend of the scheme)     (ATM_DYN_update_caltend_ex)
+ *                          the mass flux for the tracers, if given (ATM_DYN_tavg_mflx)
  *                          and the stage update        (ATM_DYN_update_advance)
  *   HEVI: release the LU factors kept within the step
  *   modal filter, if enabled                           (ATM_DYN_update_modalfilter)
@@ -41,8 +42,7 @@
  * Differences from the Fortran version:
  *  - Only the RHOT schemes: HEVE (EQS_TYPE NONHYDRO3D_HEVE / NONHYDRO3D_RHOT_HEVE)
  *    with an explicit RK scheme, and HEVI (NONHYDRO3D_HEVI / NONHYDRO3D_RHOT_HEVI) with
- *    an IMEX one; no hiding of the halo exchange, no sponge layer, no tracer mass
- *    fluxes. Other settings and combinations throw std::invalid_argument (Fortran does
+ *    an IMEX one; no hiding of the halo exchange, no sponge layer. Other settings and combinations throw std::invalid_argument (Fortran does
  *    not check the combination of EQS_TYPE and TINTEG_TYPE).
  *  - The parameters are given (DriverParams) instead of read from the namelists.
  *  - The halos of the hydrostatic fields are exchanged by SetHydrostaticState
@@ -117,6 +117,19 @@ struct AuxVars {
     MeshField3D& CPtot;
 };
 
+//! What the tracer advection needs from a step of the dynamical core (output of Update; Fortran
+//! DENS_TRC, DENS0_TRC, MFLX_*_tavg and ALPH_DENS_*_tavg; see scale_atm_dyn_dgm_trcadvect3d_heve.hpp).
+//! The driver of the tracer advection (AtmDynDGMDriverTrcAdv3D) owns the fields.
+struct TracerMassFlux {
+    MeshField3D& DDENS_TRC;         //< DDENS after the step, before the modal filter
+    MeshField3D& DDENS0_TRC;        //< DDENS before the step
+    MeshField3D& MFLX_x_tavg;       //< mass flux averaged over the RK stages
+    MeshField3D& MFLX_y_tavg;
+    MeshField3D& MFLX_z_tavg;
+    MeshField3D& alph_dens_M_tavg;  //< coefficients of the stabilization term (kNodesFaceVal fields)
+    MeshField3D& alph_dens_P_tavg;
+};
+
 //! The tendencies of physical processes (Fortran PHYTENDS).
 struct PhyTends {
     const MeshField3D& DENS_tp;
@@ -152,13 +165,17 @@ public:
 
     //! Advances prg by one time step dt (Fortran update); also sets aux.PRES and
     //! DPRES() of the new state. Rtot, CVtot and CPtot are read in the interior only.
+    //! @param trc_mflx if not nullptr, the mass flux for the tracer advection is also computed; it
+    //!        does not change the other results (Fortran: if QA > 0).
     //! @throws std::invalid_argument if a field is not on the mesh of the driver;
     //!         std::logic_error if SetHydrostaticState has not been called.
-    void Update(PrgVars& prg, AuxVars& aux, const PhyTends& tp, const MeshField2D& coriolis);
+    void Update(PrgVars& prg, AuxVars& aux, const PhyTends& tp, const MeshField2D& coriolis,
+                TracerMassFlux* trc_mflx = nullptr);
 
     Real Dt() const noexcept { return params_.dt; }
     int Nstage() const;
     const DriverNonhydro3DParams& Params() const noexcept { return params_; }
+    const AtmDynBnd& BoundaryCond() const noexcept { return bnd_; }
     const MeshField3D& DPRES() const noexcept { return DPRES_; }
     const MeshField3D& DPhydDx() const noexcept { return DPhydDx_; }
     const MeshField3D& DPhydDy() const noexcept { return DPhydDy_; }
@@ -166,7 +183,7 @@ public:
 private:
     template <typename ElemOp, typename Filter>
     void UpdateImpl(const ElemOp& op, const Filter* filter, PrgVars& prg, AuxVars& aux, const PhyTends& tp,
-                    const MeshField2D& coriolis);
+                    const MeshField2D& coriolis, TracerMassFlux* trc_mflx);
     void CheckOnMesh(const char* who, std::initializer_list<const data::MeshFieldBase*> fields) const;
     void CheckOnMesh2D(const char* who, const MeshField2D& f) const;
 

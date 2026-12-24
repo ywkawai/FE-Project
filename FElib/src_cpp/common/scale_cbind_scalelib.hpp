@@ -154,6 +154,43 @@ TimeState TimeManagerState();
 std::string TimeLabel();
 
 //------------------------------------------------------------------------------
+// Tracers (TRACER_regist, TRACER_inq_id and the arrays TRACER_* of scale_tracer)
+//
+// The list of the tracers is that of the SCALE library: the tracers registered here are seen by
+// the Fortran modules, and those registered by Fortran are seen here. The indices are 0-based
+// (Fortran iq - 1).
+
+//! Attributes of a tracer. The layout must match FElib_TracerAttr of scale_cbind_scalelib.F90.
+//! The defaults are those of TRACER_regist: a passive tracer.
+struct TracerAttr {
+    double CV = 0.0;     //!< specific heat capacity at constant volume
+    double CP = 0.0;     //!< specific heat capacity at constant pressure
+    double R = 0.0;      //!< gas constant
+    double ENGI0 = 0.0;  //!< internal energy offset at 0 K
+    int advc = 1;        //!< 1 if the tracer is advected in the dynamical core
+    int mass = 0;        //!< 1 if the tracer has mass (a part of the total density)
+};
+
+struct TracerInfo {
+    std::string name, desc, unit;
+    TracerAttr attr;
+};
+
+//! TRACER_regist for one tracer. SGS and REF have the defaults of TRACER_regist.
+//! @return the index of the tracer.
+//! @throws std::invalid_argument if the name is empty or already registered, or a string is too long
+//!         for the SCALE library (which would truncate it).
+int TracerRegist(const std::string& name, const std::string& desc, const std::string& unit, const TracerAttr& attr = {});
+//! The number of the registered tracers (QA).
+int TracerNum();
+//! TRACER_inq_id: the index of the tracer, or -1 if it is not registered.
+int TracerInqId(const std::string& name);
+//! @throws std::out_of_range unless 0 <= iq < TracerNum().
+TracerInfo TracerGet(int iq);
+//! TRACER_finalize: forget the registered tracers.
+void TracerFinalize();
+
+//------------------------------------------------------------------------------
 // Abort
 
 //! Write msg with LOG_ERROR and abort all the processes (PRC_abort).

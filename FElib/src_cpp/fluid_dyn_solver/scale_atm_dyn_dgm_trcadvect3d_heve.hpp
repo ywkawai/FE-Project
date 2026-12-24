@@ -65,7 +65,9 @@ struct MassFluxViews {
 //! on both sides of the faces (Fortran atm_dyn_dgm_trcadvect3d_save_massflux). The first stage
 //! (rkstage = 0) overwrites them. tavg_weight_h and _v are the weights of the stage for the
 //! horizontal and the vertical parts. With is_hevi, the wave speed in the vertical direction does
-//! not include the sound speed. The halos of the inputs must be filled.
+//! not include the sound speed, as in Fortran (the tracers are advanced explicitly also in the vertical).
+//! The stabilization term then differs from that of the density in the implicit part, so that a uniform
+//! tracer is kept only approximately with HEVI (to rounding with HEVE). The halos of the inputs must be filled.
 //! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh or a
 //!         view has another shape (also for the functions below).
 void SaveMassFlux(LocalMeshField3D& MFLX_x_tavg, LocalMeshField3D& MFLX_y_tavg, LocalMeshField3D& MFLX_z_tavg,

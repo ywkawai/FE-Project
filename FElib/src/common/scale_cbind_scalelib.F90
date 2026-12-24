@@ -6,8 +6,9 @@
 !!      (FElib/src_cpp, common/scale_cbind_scalelib.hpp) sets up and uses
 !!      the SCALE library: process/IO/log/profiler/constant setup,
 !!      finalization, the values of scale_const, the log (LOG_INFO etc.),
-!!      the profiler (PROF_rapstart etc.), PRC_abort, and the calendar and the
-!!      time manager (CALENDAR_setup, TIME_manager_* of scale_time_manager).
+!!      the profiler (PROF_rapstart etc.), PRC_abort, the calendar and the
+!!      time manager (CALENDAR_setup, TIME_manager_* of scale_time_manager), and the
+!!      registration of tracers (TRACER_regist etc. of scale_tracer).
 !!
 !! @author Yuta Kawai, Team SCALE
 !<
@@ -66,7 +67,23 @@ module scale_cbind_scalelib
   public :: FElib_cbind_TIME_manager_report_timeintervals
   public :: FElib_cbind_TIME_get_state
   public :: FElib_cbind_TIME_gettimelabel
+  public :: FElib_cbind_TRACER_regist
+  public :: FElib_cbind_TRACER_get_num
+  public :: FElib_cbind_TRACER_get
+  public :: FElib_cbind_TRACER_inq_id
+  public :: FElib_cbind_TRACER_finalize
   public :: FElib_cbind_cstr_to_fstr
+
+  !> Attributes of a tracer. The layout must match FElib::common::TracerAttr
+  !! (src_cpp/common/scale_cbind_scalelib.hpp).
+  type, public, bind(C) :: FElib_TracerAttr
+    real(c_double) :: CV      !< specific heat capacity at constant volume (TRACER_CV)
+    real(c_double) :: CP      !< specific heat capacity at constant pressure (TRACER_CP)
+    real(c_double) :: R       !< gas constant (TRACER_R)
+    real(c_double) :: ENGI0   !< internal energy offset at 0K (TRACER_ENGI0)
+    integer(c_int) :: advc    !< 1 if the tracer is advected in the dynamical core (TRACER_ADVC)
+    integer(c_int) :: mass    !< 1 if the tracer has mass (TRACER_MASS)
+  end type FElib_TracerAttr
 
   !> State of the time manager passed to C++. The layout must match
   !! FElib::common::TimeState (src_cpp/common/scale_cbind_scalelib.hpp).
@@ -508,6 +525,97 @@ contains
 
 
 
+  !> TRACER_regist for one tracer.
+  !! @param name, desc, unit NUL-terminated strings
+  !! @param iq [out] index of the tracer (from 1); 0 if a string is too long (nothing is registered)
+  subroutine FElib_cbind_TRACER_regist( name, desc, unit, attr, iq ) &
+      bind(C, name="felib_cbind_tracer_regist")
+    use scale_tracer, only: TRACER_regist
+    implicit none
+    character(kind=c_char), intent(in) :: name(*), desc(*), unit(*)
+    type(FElib_TracerAttr), intent(in) :: attr
+    integer(c_int), intent(out) :: iq
+
+    character(len=H_SHORT) :: name_(1), unit_(1)
+    character(len=H_MID) :: desc_(1)
+    integer :: iq_
+    !--------------------------------------------------
+    iq = 0_c_int
+    if ( cstr_len(name) > H_SHORT .or. cstr_len(desc) > H_MID .or. cstr_len(unit) > H_SHORT ) return
+
+    call FElib_cbind_cstr_to_fstr( name, name_(1) )
+    call FElib_cbind_cstr_to_fstr( desc, desc_(1) )
+    call FElib_cbind_cstr_to_fstr( unit, unit_(1) )
+    call TRACER_regist( iq_, 1, name_, desc_, unit_,                                  &
+      CV=(/ real(attr%CV,RP) /), CP=(/ real(attr%CP,RP) /), R=(/ real(attr%R,RP) /),  &
+      ENGI0=(/ real(attr%ENGI0,RP) /), ADVC=(/ attr%advc /= 0 /), MASS=(/ attr%mass /= 0 /) )
+    iq = int( iq_, c_int )
+    return
+  end subroutine FElib_cbind_TRACER_regist
+
+  !> The number of the registered tracers (QA).
+  subroutine FElib_cbind_TRACER_get_num( num ) &
+      bind(C, name="felib_cbind_tracer_get_num")
+    use scale_tracer, only: QA
+    implicit none
+    integer(c_int), intent(out) :: num
+    !--------------------------------------------------
+    num = int( QA, c_int )
+    return
+  end subroutine FElib_cbind_TRACER_get_num
+
+  !> The strings and the attributes of tracer iq (1 <= iq <= QA).
+  !! @param name, desc, unit [out] NUL-terminated; the sizes are at least str_len
+  subroutine FElib_cbind_TRACER_get( iq, name, desc, unit, str_len, attr ) &
+      bind(C, name="felib_cbind_tracer_get")
+    use scale_tracer, only: &
+      TRACER_NAME, TRACER_DESC, TRACER_UNIT, TRACER_CV, TRACER_CP, TRACER_R, TRACER_ENGI0, &
+      TRACER_ADVC, TRACER_MASS
+    implicit none
+    integer(c_int), value :: iq
+    integer(c_int), value :: str_len
+    character(kind=c_char), intent(out) :: name(str_len), desc(str_len), unit(str_len)
+    type(FElib_TracerAttr), intent(out) :: attr
+    !--------------------------------------------------
+    call fstr_to_cstr( TRACER_NAME(iq), name )
+    call fstr_to_cstr( TRACER_DESC(iq), desc )
+    call fstr_to_cstr( TRACER_UNIT(iq), unit )
+    attr%CV    = TRACER_CV(iq)
+    attr%CP    = TRACER_CP(iq)
+    attr%R     = TRACER_R(iq)
+    attr%ENGI0 = TRACER_ENGI0(iq)
+    attr%advc  = merge( 1_c_int, 0_c_int, TRACER_ADVC(iq) )
+    attr%mass  = merge( 1_c_int, 0_c_int, TRACER_MASS(iq) > 0.0_RP )
+    return
+  end subroutine FElib_cbind_TRACER_get
+
+  !> TRACER_inq_id: the index of a tracer (from 1), or -1 if it is not registered.
+  subroutine FElib_cbind_TRACER_inq_id( name, iq ) &
+      bind(C, name="felib_cbind_tracer_inq_id")
+    use scale_tracer, only: TRACER_inq_id
+    implicit none
+    character(kind=c_char), intent(in) :: name(*)
+    integer(c_int), intent(out) :: iq
+
+    character(len=H_LONG) :: name_
+    integer :: iq_
+    !--------------------------------------------------
+    call FElib_cbind_cstr_to_fstr( name, name_ )
+    call TRACER_inq_id( name_, iq_ )
+    iq = int( iq_, c_int )
+    return
+  end subroutine FElib_cbind_TRACER_inq_id
+
+  !> TRACER_finalize: forget the registered tracers.
+  subroutine FElib_cbind_TRACER_finalize() &
+      bind(C, name="felib_cbind_tracer_finalize")
+    use scale_tracer, only: TRACER_finalize
+    implicit none
+    !--------------------------------------------------
+    call TRACER_finalize
+    return
+  end subroutine FElib_cbind_TRACER_finalize
+
   !> Convert a NUL-terminated C string into a blank-padded Fortran string
   !! (truncated to len(fstr)). Also used by the other C binding modules.
   subroutine FElib_cbind_cstr_to_fstr( cstr, fstr )
@@ -523,5 +631,33 @@ contains
     end do
     return
   end subroutine FElib_cbind_cstr_to_fstr
+
+  !> Copy a Fortran string without the trailing blanks to a NUL-terminated string (truncated to its size).
+  subroutine fstr_to_cstr( fstr, cstr )
+    implicit none
+    character(len=*), intent(in) :: fstr
+    character(kind=c_char), intent(out) :: cstr(:)
+    integer :: i, n
+    !--------------------------------------------------
+    n = min( len_trim(fstr), size(cstr) - 1 )
+    do i = 1, n
+      cstr(i) = fstr(i:i)
+    end do
+    cstr(n+1:) = c_null_char
+    return
+  end subroutine fstr_to_cstr
+
+  !> Length of a NUL-terminated string.
+  function cstr_len( cstr ) result(n)
+    implicit none
+    character(kind=c_char), intent(in) :: cstr(*)
+    integer :: n
+    !--------------------------------------------------
+    n = 0
+    do while ( cstr(n+1) /= c_null_char )
+      n = n + 1
+    end do
+    return
+  end function cstr_len
 
 end module scale_cbind_scalelib
