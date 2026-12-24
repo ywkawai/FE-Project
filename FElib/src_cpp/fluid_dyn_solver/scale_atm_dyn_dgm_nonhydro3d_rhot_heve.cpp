@@ -245,8 +245,8 @@ void RhotHeve::CalTend(const TendViews& dt, const LocalMeshField3D& DDENS, const
     }
     if (ne == 0) return;
 
-    // FusedDiv uses the work array except on the host with the tensor-product operator.
-    constexpr bool kUseWork = utility::kHasDevice || !std::is_same<ElemOp, element::ElementOperationTensorProd3D>::value;
+    // FusedDiv uses the work array on the device only.
+    constexpr bool kUseWork = utility::kHasDevice;
     Reserve(np, nfptot, ne, kUseWork);
     const auto del_flux = del_flux_.DeviceView<3>(nfptot, static_cast<std::size_t>(kPrgVarNum), ne);
     const auto work = kUseWork ? work_.DeviceView<4>(np, std::size_t{3}, static_cast<std::size_t>(kPrgVarNum), ne)

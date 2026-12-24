@@ -269,16 +269,18 @@ void TestFusedDiv(int ph, int pv)
     run(tp.DeviceOp(), wd, "FusedDiv (TensorProd3D)");
     run(gen.DeviceOp(), wd, "FusedDiv (General)");
 #ifndef _OPENACC
-    // the host tensor-product implementation does not use work
-    run(tp.DeviceOp(), FElib::utility::DeviceView<double, 4>(nullptr, 0, 0, 0, 0),
-        "FusedDiv (TensorProd3D, host, without work)");
+    // the host implementation does not use work
+    const FElib::utility::DeviceView<double, 4> no_work(nullptr, 0, 0, 0, 0);
+    run(tp.DeviceOp(), no_work, "FusedDiv (TensorProd3D, host, without work)");
+    run(gen.DeviceOp(), no_work, "FusedDiv (General, host, without work)");
+#else
+    CheckThrows([&] { el::FusedDiv<kNVar>(gen.DeviceOp(), kNe, flux, fq.DeviceView<3>(nfp, kNVar, kNe), metric, tend,
+                                          FElib::utility::DeviceView<double, 4>(nullptr, 0, 0, 0, 0)); },
+                "FusedDiv (General) without work" + tag);
 #endif
     // errors
     CheckThrows([&] { el::FusedDiv<kNVar>(tp.DeviceOp(), kNe, flux, fq.DeviceView<3>(nfp, kNVar - 1, kNe), metric, tend, wd); },
                 "FusedDiv with fq of a wrong shape" + tag);
-    CheckThrows([&] { el::FusedDiv<kNVar>(gen.DeviceOp(), kNe, flux, fq.DeviceView<3>(nfp, kNVar, kNe), metric, tend,
-                                          FElib::utility::DeviceView<double, 4>(nullptr, 0, 0, 0, 0)); },
-                "FusedDiv (General) without work" + tag);
 }
 
 //! VFilterPM1 keeps polynomials of degree < p_v in z and removes the top vertical mode.

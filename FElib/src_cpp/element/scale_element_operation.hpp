@@ -594,7 +594,7 @@ struct IsTensorProd3DOp : std::false_type {};
 template <typename NH, typename NV, typename MemSpace>
 struct IsTensorProd3DOp<TensorProd3DOp<NH, NV, MemSpace>> : std::true_type {};
 
-//! Per node (the device, and General3DOp on the host): kernel 1 writes the fluxes of
+//! Per node (the device): kernel 1 writes the fluxes of
 //! all nodes to work, kernel 2 computes div at each node and calls tend (TensorProd3DOp:
 //! in the order of the Fortran GPU kernel, DivFortranGpuOrder).
 template <std::size_t NVar, typename O, typename FluxFn, typename TendFn>
@@ -706,12 +706,36 @@ inline void DivTensorProdHost(NH nh, NV nv, const Real* __restrict dh, const Rea
     }
 }
 
-//! Host, tensor-product: element by element, the fluxes in a per-thread buffer
-//! (3 NVar arrays), div by DivTensorProdHost (NVar arrays, with 3 arrays of work for the
-//! derivatives), then tend; the loops over the nodes are vectorized over ij.
+//! out = (E11 Dx fx + E22 Dy fy + E33 Dz fz + Lift fq) / g for one element and one
+//! variable (host, General3DOp), as the Fortran CPU kernels (element_operation_general_Div
+//! and the tendency loop of cal_tend): the ELL products run over the rows in the innermost
+//! loop (EllView::MatVec). With the row-wise products of the member functions (RowDot at
+//! each node), nothing was vectorized, and the tracer advection took 1.6 times as long.
+//! dx, dy, dz, dl: Np each, work; no array may overlap another.
+template <typename O>
+inline void DivGeneralHost(const O& o, const Real* __restrict fx, const Real* __restrict fy,
+                           const Real* __restrict fz, const Real* __restrict fq, const Real* __restrict e11,
+                           const Real* __restrict e22, const Real* __restrict e33, const Real* __restrict g,
+                           Real* __restrict dx, Real* __restrict dy, Real* __restrict dz, Real* __restrict dl,
+                           Real* __restrict out)
+{
+    o.DxMat.MatVec(fx, dx);
+    o.DyMat.MatVec(fy, dy);
+    o.DzMat.MatVec(fz, dz);
+    o.LiftMat.MatVec(fq, dl);
+    const std::size_t np = o.Np();
+    FELIB_OMP_SIMD(omp simd)
+    for (std::size_t n = 0; n < np; ++n) {
+        out[n] = (e11[n] * dx[n] + e22[n] * dy[n] + e33[n] * dz[n] + dl[n]) / g[n];
+    }
+}
+
+//! Host: element by element, the fluxes in a per-thread buffer (3 NVar arrays), div by
+//! DivTensorProdHost or DivGeneralHost (NVar arrays, with up to 4 arrays of work for the
+//! terms of one variable), then tend; the loops over the nodes are vectorized over ij.
 template <std::size_t NVar, typename O, typename FluxFn, typename TendFn>
-void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::DeviceView<const Real, 3> fq,
-                            const DivMetric& mt, TendFn tend)
+void FusedDivHost(const O& o, std::size_t ne, FluxFn flux, utility::DeviceView<const Real, 3> fq,
+                  const DivMetric& mt, TendFn tend)
 {
     const std::size_t np = o.Np();
     // The leading dimension of the buffers: Np rounded up to a cache line (8 reals), and an odd
@@ -723,9 +747,9 @@ void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::De
     {
         const FluxFn fl = flux;  // per-thread copies (no reloads through a shared functor)
         const TendFn tl = tend;
-        Real* const fb = HostThreadBuffer((4 * NVar + 3) * ld);  // fb[(v * 3 + d) * ld + n]
+        Real* const fb = HostThreadBuffer((4 * NVar + 4) * ld);  // fb[(v * 3 + d) * ld + n]
         Real* const db = fb + 3 * NVar * ld;  // db[v * ld + n]
-        Real* const tb = db + NVar * ld;  // tb[d * ld + n]: the derivatives of one variable
+        Real* const tb = db + NVar * ld;  // tb[d * ld + n]: the derivatives (and Lift) of one variable
         FELIB_OMP(omp for)
         for (std::size_t ke = 0; ke < ne; ++ke) {
             for (std::size_t k = 0; k < o.nv; ++k) {
@@ -740,9 +764,15 @@ void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::De
             }
             for (std::size_t v = 0; v < NVar; ++v) {
                 const Real* fv = fb + 3 * v * ld;
-                DivTensorProdHost(o.nh, o.nv, o.Dh.data(), o.Dv.data(), o.LiftH.data(), o.LiftV.data(), fv, fv + ld,
-                                  fv + 2 * ld, &fq(0, v, ke), &mt.e11(0, ke), &mt.e22(0, ke), &mt.e33(0, ke),
-                                  &mt.gsqrt(0, ke), tb, tb + ld, tb + 2 * ld, db + v * ld);
+                if constexpr (IsTensorProd3DOp<O>::value) {
+                    DivTensorProdHost(o.nh, o.nv, o.Dh.data(), o.Dv.data(), o.LiftH.data(), o.LiftV.data(), fv,
+                                      fv + ld, fv + 2 * ld, &fq(0, v, ke), &mt.e11(0, ke), &mt.e22(0, ke),
+                                      &mt.e33(0, ke), &mt.gsqrt(0, ke), tb, tb + ld, tb + 2 * ld, db + v * ld);
+                } else {
+                    DivGeneralHost(o, fv, fv + ld, fv + 2 * ld, &fq(0, v, ke), &mt.e11(0, ke), &mt.e22(0, ke),
+                                   &mt.e33(0, ke), &mt.gsqrt(0, ke), tb, tb + ld, tb + 2 * ld, tb + 3 * ld,
+                                   db + v * ld);
+                }
             }
             for (std::size_t k = 0; k < o.nv; ++k) {
                 FELIB_OMP_SIMD(omp simd)
@@ -780,11 +810,12 @@ void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::De
 //! work: (Np, 3, NVar, Ne), the fluxes of all nodes for the per-node implementation.
 //!
 //! Implementations:
-//!  - device, and General3DOp: per node (two kernels: the fluxes to work, then div and
-//!    tend at each node with the member functions)
-//!  - host (built without OpenACC), TensorProd3DOp: element by element, the fluxes in a
-//!    per-thread buffer and div by 1D passes vectorized over i, as the Fortran CPU
-//!    kernels; work is not touched and may be empty.
+//!  - device: per node (two kernels: the fluxes to work, then div and tend at each node
+//!    with the member functions)
+//!  - host (built without OpenACC): element by element, the fluxes in a per-thread buffer
+//!    and div by vectorized loops over the nodes (TensorProd3DOp: 1D passes, General3DOp:
+//!    the ELL products column by column), as the Fortran CPU kernels; work is not touched
+//!    and may be empty.
 //! @throws std::invalid_argument on a shape mismatch.
 template <std::size_t NVar, typename Op, typename FluxFn, typename TendFn>
 void FusedDiv(const Op& op, std::size_t ne, FluxFn flux, utility::DeviceView<const Real, 3> fq,
@@ -792,21 +823,15 @@ void FusedDiv(const Op& op, std::size_t ne, FluxFn flux, utility::DeviceView<con
               utility::Queue queue = utility::kQueueDefault)
 {
     static_assert(NVar > 0, "FusedDiv: NVar must be positive");
-#ifdef _OPENACC
-    constexpr bool kHostBlock = false;
-#else
-    constexpr bool kHostBlock = operation_detail::IsTensorProd3DOp<Op>::value;
-#endif
-    operation_detail::CheckFusedDivArgs(op.Np(), op.NfpTot(), NVar, ne, fq, metric, work, !kHostBlock);
+    operation_detail::CheckFusedDivArgs(op.Np(), op.NfpTot(), NVar, ne, fq, metric, work, utility::kHasDevice);
     if (ne == 0) return;
     DispatchExtents(op, [&](const auto& o) {
-#ifndef _OPENACC
-        if constexpr (kHostBlock) {
-            operation_detail::FusedDivTensorProdHost<NVar>(o, ne, flux, fq, metric, tend);
-            return;
-        }
-#endif
+#ifdef _OPENACC
         operation_detail::FusedDivPerNode<NVar>(o, ne, flux, fq, metric, tend, work, queue);
+#else
+        (void)queue;
+        operation_detail::FusedDivHost<NVar>(o, ne, flux, fq, metric, tend);
+#endif
     });
 }
 

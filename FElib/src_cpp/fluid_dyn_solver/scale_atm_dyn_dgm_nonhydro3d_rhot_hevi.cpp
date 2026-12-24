@@ -6,7 +6,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 
 #include "common/scale_const.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
@@ -197,8 +196,8 @@ void RhotHevi::CalTend(const TendViews& dt, const LocalMeshField3D& DDENS, const
     }
     if (ne == 0) return;
 
-    // FusedDiv uses the work array except on the host with the tensor-product operator.
-    constexpr bool kUseWork = utility::kHasDevice || !std::is_same<ElemOp, element::ElementOperationTensorProd3D>::value;
+    // FusedDiv uses the work array on the device only.
+    constexpr bool kUseWork = utility::kHasDevice;
     const std::size_t nd = nfptot * kPrgVarNum * ne, nw = kUseWork ? np * 3 * kPrgVarNum * ne : 0;
     if (del_flux_.size() < nd) del_flux_ = utility::DualArray<Real>(nd);
     if (work_.size() < nw) work_ = utility::DualArray<Real>(nw);

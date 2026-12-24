@@ -5,7 +5,6 @@
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <vector>
 
 #include "common/scale_const.hpp"
@@ -94,8 +93,8 @@ void SaveMassFlux(LocalMeshField3D& MFLX_x_tavg, LocalMeshField3D& MFLX_y_tavg, 
     const Real gamm = common::Const().CPdry / common::Const().CVdry;
     const Real snd_v = is_hevi ? 0.0 : 1.0;  // the sound speed in the vertical direction
     const auto h2d = lc.RefElem3D().DeviceData().IndexH2Dto3D_bnd;
-    // Fortran cal_alphdens_dyn
-    utility::ParallelFor(nfptot, ne, [=](std::size_t fp, std::size_t ke) {
+    // Fortran cal_alphdens_dyn: the terms (termM, termP) to be added to alph_dens_M, alph_dens_P
+    const auto alph_dens = [=](std::size_t fp, std::size_t ke, Real& termM, Real& termP) {
         const std::size_t im = static_cast<std::size_t>(m.VMapM(fp, ke)), ip = static_cast<std::size_t>(m.VMapP(fp, ke));
         const std::size_t ij = static_cast<std::size_t>(h2d(fp)), ke2d = static_cast<std::size_t>(m.EMap3Dto2D(ke));
         const Real nx = m.normal_fn(fp, ke, 0), ny = m.normal_fn(fp, ke, 1), nz = m.normal_fn(fp, ke, 2);
@@ -107,9 +106,25 @@ void SaveMassFlux(LocalMeshField3D& MFLX_x_tavg, LocalMeshField3D& MFLX_y_tavg, 
         const Real alpha = std::max(std::sqrt(gnn * gamm * (pres_hyd[im] + dpres[im]) / densM) + std::abs(velM),
                                     std::sqrt(gnn * gamm * (pres_hyd[ip] + dpres[ip]) / densP) + std::abs(velP));
         const Real w = (wh * (std::abs(nx) + std::abs(ny)) + wv * std::abs(nz)) * alpha;
-        alph_dens_M(fp, ke) = (first ? 0.0 : alph_dens_M(fp, ke)) + w * densM * m.Gsqrt.data()[im];
-        alph_dens_P(fp, ke) = (first ? 0.0 : alph_dens_P(fp, ke)) + w * densP * m.Gsqrt.data()[ip];
-    });
+        termM = w * densM * m.Gsqrt.data()[im];
+        termP = w * densP * m.Gsqrt.data()[ip];
+    };
+    // Two kernels: with a test of `first` around the loads, GCC does not vectorize the loop
+    if (first) {
+        utility::ParallelFor(nfptot, ne, [=](std::size_t fp, std::size_t ke) {
+            Real termM, termP;
+            alph_dens(fp, ke, termM, termP);
+            alph_dens_M(fp, ke) = termM;
+            alph_dens_P(fp, ke) = termP;
+        });
+    } else {
+        utility::ParallelFor(nfptot, ne, [=](std::size_t fp, std::size_t ke) {
+            Real termM, termP;
+            alph_dens(fp, ke, termM, termP);
+            alph_dens_M(fp, ke) += termM;
+            alph_dens_P(fp, ke) += termP;
+        });
+    }
     utility::Fence();
 }
 
@@ -303,8 +318,8 @@ void TrcAdvect3DHeve::CalTend(utility::DeviceView<Real, 2> RHOQ_dt, const LocalM
     }
     if (ne == 0) return;
 
-    // FusedDiv uses the work array except on the host with the tensor-product operator.
-    constexpr bool kUseWork = utility::kHasDevice || !std::is_same<ElemOp, element::ElementOperationTensorProd3D>::value;
+    // FusedDiv uses the work array on the device only.
+    constexpr bool kUseWork = utility::kHasDevice;
     Grow(del_flux_, nfptot * ne);
     if (kUseWork) Grow(work_, np * 3 * ne);
     const auto del_flux = del_flux_.DeviceView<3>(nfptot, std::size_t{1}, ne);
