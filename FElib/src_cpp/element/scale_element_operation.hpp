@@ -541,27 +541,50 @@ FELIB_ELEMENT_OPERATION_APPLY(ApplyDz, Dz, false)
 FELIB_ELEMENT_OPERATION_APPLY(ApplyVFilterPM1, VFilterPM1, false)
 #ifndef _OPENACC
 namespace operation_detail {
-//! out = A q for a dense matrix A (n, n) (column-major) on the host: four columns at a time, with
-//! the loop over the rows innermost (vectorized). The terms are added in the order of the
-//! columns, as in the dot product of each row (VFilterPM1, Filter), so the results are the same.
-//! The dot products read A across the columns, with a stride of n reals (4 KiB for p = 7),
-//! which was about 8 times slower for p = 7.
-inline void DenseMatVecHost(std::size_t n, const Real* __restrict a, const Real* __restrict q, Real* __restrict out)
+//! out(i) = s + sum of a(i, c) * x(incx * c) for the K columns of a (column-major, m rows), in the
+//! order of the columns, with s = 0 (Add = false) or s = out(i). The loop over the rows is vectorized.
+template <std::size_t K, bool Add, typename M>
+inline void ColumnsHost(M m_, const Real* __restrict a, const Real* __restrict x, std::size_t incx, Real* __restrict out)
 {
-    for (std::size_t i = 0; i < n; ++i) out[i] = 0.0;
-    std::size_t m = 0;
-    for (; m + 4 <= n; m += 4) {
-        const Real *a0 = a + m * n, *a1 = a0 + n, *a2 = a1 + n, *a3 = a2 + n;
-        const Real q0 = q[m], q1 = q[m + 1], q2 = q[m + 2], q3 = q[m + 3];
-        FELIB_OMP_SIMD(omp simd)
-        for (std::size_t i = 0; i < n; ++i) out[i] = (((out[i] + a0[i] * q0) + a1[i] * q1) + a2[i] * q2) + a3[i] * q3;
+    const std::size_t m = m_;
+    FELIB_OMP_SIMD(omp simd)
+    for (std::size_t i = 0; i < m; ++i) {
+        Real s = Add ? out[i] : Real(0);
+        for (std::size_t c = 0; c < K; ++c) s += a[i + m * c] * x[incx * c];
+        out[i] = s;
     }
-    for (; m < n; ++m) {
-        const Real* am = a + m * n;
-        const Real qm = q[m];
-        FELIB_OMP_SIMD(omp simd)
-        for (std::size_t i = 0; i < n; ++i) out[i] += am[i] * qm;
+}
+
+//! out = A x for a dense matrix A (m, n) (column-major) on the host; the elements of x are incx
+//! apart. The columns are taken four at a time (first the n % 4 columns that are left over): so the
+//! coefficients and the partial sums fit in the registers for any n, and A is read along the
+//! columns. The terms are added in the order of the columns, as in the dot product of each row
+//! (VFilterPM1, FilterX, ...), so the results are the same. The dot products of a dense (Np, Np)
+//! matrix read A with a stride of Np reals (4 KiB for p = 7), which was about 8 times slower
+//! for p = 7. m, n: std::size_t or Fixed<N>; up to Fixed<6>, all the columns are taken at once.
+template <typename M, typename N>
+inline void DenseMatVecHost(M m, N n_, const Real* __restrict a, const Real* __restrict x, std::size_t incx,
+                            Real* __restrict out)
+{
+    if constexpr (!std::is_same_v<N, std::size_t>) {
+        if constexpr (N::value <= 6) {  // all fit in the registers: 7 % faster for p = 5
+            ColumnsHost<N::value, false>(m, a, x, incx, out);
+            return;
+        }
     }
+    const std::size_t n = n_;
+    std::size_t c = n % 4;
+    if (c == 0) {
+        c = 4;
+        ColumnsHost<4, false>(m, a, x, incx, out);
+    } else if (c == 1) {
+        ColumnsHost<1, false>(m, a, x, incx, out);
+    } else if (c == 2) {
+        ColumnsHost<2, false>(m, a, x, incx, out);
+    } else {
+        ColumnsHost<3, false>(m, a, x, incx, out);
+    }
+    for (; c < n; c += 4) ColumnsHost<4, true>(m, a + m * c, x + incx * c, incx, out);
 }
 }  // namespace operation_detail
 
@@ -576,7 +599,7 @@ void ApplyVFilterPM1(const General3DOp<MemSpace>& op, utility::DeviceView<const 
     const std::size_t ne = q.extent(1);
     FELIB_OMP(omp parallel for)
     for (std::size_t ke = 0; ke < ne; ++ke) {
-        operation_detail::DenseMatVecHost(op.Np(), op.VFilterMat.data(), &q(0, ke), &out(0, ke));
+        operation_detail::DenseMatVecHost(op.Np(), op.Np(), op.VFilterMat.data(), &q(0, ke), 1, &out(0, ke));
     }
 }
 #endif
@@ -1069,79 +1092,59 @@ void CheckFilterArgs(std::size_t np, utility::DeviceView<const Real, 2> q, utili
                      utility::DeviceView<Real, 2> work, bool use_work);
 
 #ifndef _OPENACC
-//! One 1D pass of the host tensor-product filter over an element:
-//!   out(i, j, k) = sum_l F(a, l) in(...)   with a = i (x), j (y) or k (z),
-//! as out(m, c) = sum_l F(r, l) in(m + s*l + c0) on the loops given by the caller.
-//! The __restrict parameters let the compiler keep the coefficients in registers
-//! (the buffers and the matrices are separate arrays).
-template <typename NH, typename NV>
-inline void FilterPassX(NH nh, NV nv, const Real* __restrict fh, const Real* __restrict in, Real* __restrict out)
+//! nh * nh, as a compile-time extent if nh is one.
+template <std::size_t N>
+constexpr Fixed<N * N> Square(Fixed<N>) { return {}; }
+constexpr std::size_t Square(std::size_t n) { return n * n; }
+
+//! out = FilterMat in for one element (host). The tensor-product filter runs its three 1D passes
+//! in a row, as the Fortran CPU kernel (element_operation_kernel_matvec_ModalFilter_P*): in x, each
+//! line in x is the product of Fh and the line; in y and z, the layers in y or z are the columns and
+//! a row of the 1D matrix the coefficients. work: 2 Np reals. The arrays must not overlap.
+template <typename NH, typename NV, typename MemSpace>
+inline void ModalFilterElementHost(const ModalFilter3DTensorProdOp<NH, NV, MemSpace>& o, const Real* __restrict in,
+                                   Real* __restrict work, Real* __restrict out)
 {
-    for (std::size_t jk = 0; jk < nh * nv; ++jk) {
-        FELIB_OMP_SIMD(omp simd)
-        for (std::size_t i = 0; i < nh; ++i) {
-            Real s = 0;
-            for (std::size_t l = 0; l < nh; ++l) s += fh[i + nh * l] * in[l + nh * jk];
-            out[i + nh * jk] = s;
-        }
-    }
-}
-template <typename NH, typename NV>
-inline void FilterPassY(NH nh, NV nv, const Real* __restrict fh, const Real* __restrict in, Real* __restrict out)
-{
+    const std::size_t nh = o.nh, nv = o.nv, nh2 = nh * nh;
+    const Real *const fh = o.Fh.data(), *const fv = o.Fv.data();
+    Real* const w2 = work + nh2 * nv;
+    for (std::size_t jk = 0; jk < nh * nv; ++jk) DenseMatVecHost(o.nh, o.nh, fh, in + nh * jk, 1, work + nh * jk);
     for (std::size_t k = 0; k < nv; ++k) {
         for (std::size_t j = 0; j < nh; ++j) {
-            FELIB_OMP_SIMD(omp simd)
-            for (std::size_t i = 0; i < nh; ++i) {
-                Real s = 0;
-                for (std::size_t l = 0; l < nh; ++l) s += fh[j + nh * l] * in[i + nh * l + nh * nh * k];
-                out[i + nh * j + nh * nh * k] = s;
-            }
+            DenseMatVecHost(o.nh, o.nh, work + nh2 * k, fh + j, nh, w2 + nh * j + nh2 * k);
         }
     }
+    for (std::size_t k = 0; k < nv; ++k) DenseMatVecHost(Square(o.nh), o.nv, w2, fv + k, nv, out + nh2 * k);
 }
-template <typename NH, typename NV>
-inline void FilterPassZ(NH nh, NV nv, const Real* __restrict fv, const Real* __restrict in, Real* __restrict out)
+template <typename MemSpace>
+inline void ModalFilterElementHost(const ModalFilter3DGeneralOp<MemSpace>& o, const Real* __restrict in, Real*,
+                                   Real* __restrict out)
 {
-    for (std::size_t k = 0; k < nv; ++k) {
-        FELIB_OMP_SIMD(omp simd)
-        for (std::size_t ij = 0; ij < nh * nh; ++ij) {
-            Real s = 0;
-            for (std::size_t l = 0; l < nv; ++l) s += fv[k + nv * l] * in[ij + nh * nh * l];
-            out[ij + nh * nh * k] = s;
-        }
-    }
+    DenseMatVecHost(o.Np(), o.Np(), o.FilterMat.data(), in, 1, out);
 }
 
-//! Host version of the tensor-product filter: the three passes of one element in a row
-//! through a per-thread buffer (2 Np), as the Fortran CPU kernel
-//! (element_operation_kernel_matvec_ModalFilter_P*). q and out are each accessed once
-//! (the three batched passes move the data three times), and the loops over i (x, y)
-//! and ij (z) are vectorized.
-template <typename O>
-void ModalFilterTensorProdHost(const O& o, utility::DeviceView<const Real, 2> q, utility::DeviceView<Real, 2> out)
+//! ApplyModalFilter on the host: element by element, so that q and out are each accessed once
+//! (the three batched passes of the tensor-product filter move the data three times).
+template <typename Op>
+void ApplyModalFilterHost(const Op& op, utility::DeviceView<const Real, 2> q, utility::DeviceView<Real, 2> out)
 {
-    const std::size_t ne = q.extent(1), np = o.Np();
-    FELIB_OMP(omp parallel)
-    {
-        Real* const t1 = HostThreadBuffer(2 * np);
-        Real* const t2 = t1 + np;
-        FELIB_OMP(omp for)
-        for (std::size_t ke = 0; ke < ne; ++ke) {
-            FilterPassX(o.nh, o.nv, o.Fh.data(), &q(0, ke), t1);
-            FilterPassY(o.nh, o.nv, o.Fh.data(), t1, t2);
-            FilterPassZ(o.nh, o.nv, o.Fv.data(), t2, &out(0, ke));
+    DispatchExtents(op, [&](const auto& o) {
+        const std::size_t ne = q.extent(1);
+        FELIB_OMP(omp parallel)
+        {
+            Real* const work = HostThreadBuffer(2 * o.Np());
+            FELIB_OMP(omp for)
+            for (std::size_t ke = 0; ke < ne; ++ke) ModalFilterElementHost(o, &q(0, ke), work, &out(0, ke));
         }
-    }
+    });
 }
 #endif
 }  // namespace operation_detail
 
 //! out = FilterMat q (Fortran: ModalFilter_tracer, and ModalFilter_var5 for each variable).
 //! The tensor-product filter runs three kernels, q -> out -> work -> out; work (Np, Ne) is
-//! scratch. On the host (built without OpenACC) it runs the three passes element by
-//! element instead (ModalFilterTensorProdHost) and does not touch work. The general
-//! filter runs one kernel (on the host, element by element with DenseMatVecHost) and does not
+//! scratch. The general filter runs one kernel and does not touch work. On the host (built
+//! without OpenACC) both run element by element instead (ModalFilterElementHost) and do not
 //! touch work.
 //! @throws std::invalid_argument on a shape mismatch, or if out shares memory with q
 //!         (or, for the tensor-product filter, work with q or out).
@@ -1153,7 +1156,7 @@ void ApplyModalFilter(const ModalFilter3DTensorProdOp<std::size_t, std::size_t, 
     operation_detail::CheckFilterArgs(op.Np(), q, out, work, true);
 #ifndef _OPENACC
     (void)queue;
-    DispatchExtents(op, [&](const auto& o) { operation_detail::ModalFilterTensorProdHost(o, q, out); });
+    operation_detail::ApplyModalFilterHost(op, q, out);
 #else
     const std::size_t ne = q.extent(1);
     const utility::DeviceView<const Real, 2> outc = out, workc = work;
@@ -1180,11 +1183,7 @@ void ApplyModalFilter(const ModalFilter3DGeneralOp<MemSpace>& op, utility::Devic
     operation_detail::CheckFilterArgs(op.Np(), q, out, work, false);
 #ifndef _OPENACC
     (void)queue;
-    const std::size_t ne = q.extent(1);
-    FELIB_OMP(omp parallel for)
-    for (std::size_t ke = 0; ke < ne; ++ke) {
-        operation_detail::DenseMatVecHost(op.Np(), op.FilterMat.data(), &q(0, ke), &out(0, ke));
-    }
+    operation_detail::ApplyModalFilterHost(op, q, out);
 #else
     operation_detail::ForEachNode(op, q.extent(1), queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
         const Real* qe = &q(0, ke);

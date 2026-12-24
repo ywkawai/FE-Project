@@ -10,13 +10,14 @@
  *
  * Data: the fields stay on the device; the interior elements [0, Ne) of each
  * variable are filtered with kernels on queue kQueueDefault, and Apply returns
- * after they complete.
+ * after they complete. On the host (built without OpenACC) the elements are
+ * filtered one by one, all the variables of an element in a row.
  *
  * Differences from the Fortran version:
  *  - AtmDynModalFilter keeps the work arrays (Fortran: automatic arrays, and
  *    on the GPU a driver object created at every call) and grows them on demand.
- *  - The variables are filtered one by one (Fortran: ModalFilter_var5, five at
- *    once); the results are the same up to rounding.
+ *  - On the device, the variables are filtered one by one (Fortran:
+ *    ModalFilter_var5, five at once); the results are the same up to rounding.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -57,6 +58,7 @@ public:
 private:
     void Reserve(std::size_t n);
 
+    // on the device only
     utility::DualArray<Real> in_, out_, work_;
     utility::DualArray<Real> ref_;  //!< ApplyTracer: the part that is not filtered
 };
