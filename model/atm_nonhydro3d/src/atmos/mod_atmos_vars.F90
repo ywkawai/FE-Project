@@ -768,6 +768,7 @@ contains
     class(LocalMeshFieldBase), pointer :: lcfield
     type(ElementBase), pointer :: elem
     character(len=H_MID) :: varname
+    real(RP), pointer, contiguous :: val3D(:,:,:)
 
     type(MeshField3D), pointer :: var    
     type(MeshField3D) :: vel_fields(3)
@@ -797,8 +798,13 @@ contains
 
           write(varname,'(a,i3.3,a)') var%varname//'(domID=', n, ')' 
 
-          ! Note : *acc update host* is called in VALCHECK of SCALE library. 
-          call VALCHECK( elem%Np, 1, elem%Np, lcmesh%NeA, lcmesh%NeS, lcmesh%NeE, lcfield%val, &
+          ! Note : The array is passed as a 3D array to call VALCHECK_3D of SCALE library, which checks the values 
+          !        on the device and updates the host only if there is an invalid value (VALCHECK_2D always updates it). 
+          !        The pointer must be contiguous: with a temporary array, the old values on the host would be checked. 
+          !        With nvfortran (24.11), VALCHECK_3D does not detect NaN on the device, because its condition 
+          !        var*0 /= 0 is optimized away. The values out of the range and infinity are detected. 
+          val3D(1:elem%Np,1:1,1:lcmesh%NeA) => lcfield%val
+          call VALCHECK( elem%Np, 1, elem%Np, 1, 1, 1, lcmesh%NeA, lcmesh%NeS, lcmesh%NeE, val3D, &
             PROGVARS_check_min(iv), PROGVARS_check_max(iv), trim(varname), __FILE__, __LINE__  )
         end do
       end do
