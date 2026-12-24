@@ -136,6 +136,18 @@ inline void CompareFiles(const std::string& f1, const std::string& f2)
             ++ndiff;
             continue;
         }
+        bool same_dims = true;  // the same dimensions in the same order (not only the same sizes)
+        for (int d = 0; d < ndims1; ++d) {
+            char dn1[NC_MAX_NAME + 1], dn2[NC_MAX_NAME + 1];
+            NC_CHECK(nc_inq_dimname(nc1, dims1[d], dn1));
+            NC_CHECK(nc_inq_dimname(nc2, dims2[d], dn2));
+            if (std::string(dn1) != dn2) same_dims = false;
+        }
+        if (!same_dims) {
+            std::cerr << "    variable " << name << ": dimensions differ\n";
+            ++ndiff;
+            continue;
+        }
         CompareAttributes(nc1, nc2, v, v2, std::string("variable ") + name, ndiff);
         std::size_t tsize = 0;
         NC_CHECK(nc_inq_type(nc1, t1, nullptr, &tsize));

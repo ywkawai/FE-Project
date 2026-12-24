@@ -144,7 +144,7 @@ int main(int argc, char** argv)
             char name[NC_MAX_NAME + 1];
             nc_type t1, t2;
             int r1 = 0, r2 = 0;
-            int dims[NC_MAX_VAR_DIMS];
+            int dims[NC_MAX_VAR_DIMS], dims2[NC_MAX_VAR_DIMS];
             NcCheck(nc_inq_var(nc1, v, name, &t1, &r1, dims, nullptr), "var");
             int v2 = -1;
             if (nc_inq_varid(nc2, name, &v2) != NC_NOERR) {
@@ -152,9 +152,21 @@ int main(int argc, char** argv)
                 ++nstruct;
                 continue;
             }
-            NcCheck(nc_inq_var(nc2, v2, nullptr, &t2, &r2, nullptr, nullptr), name);
+            NcCheck(nc_inq_var(nc2, v2, nullptr, &t2, &r2, dims2, nullptr), name);
             if (t1 != t2 || r1 != r2) {
                 std::cout << "  variable " << name << ": the type or the rank differs\n";
+                ++nstruct;
+                continue;
+            }
+            bool same_dims = true;  // the same dimensions in the same order (not only the same sizes)
+            for (int d = 0; d < r1; ++d) {
+                char dn1[NC_MAX_NAME + 1], dn2[NC_MAX_NAME + 1];
+                NcCheck(nc_inq_dimname(nc1, dims[d], dn1), name);
+                NcCheck(nc_inq_dimname(nc2, dims2[d], dn2), name);
+                if (std::string(dn1) != dn2) same_dims = false;
+            }
+            if (!same_dims) {
+                std::cout << "  variable " << name << ": the dimensions differ\n";
                 ++nstruct;
                 continue;
             }

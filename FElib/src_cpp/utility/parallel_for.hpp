@@ -148,7 +148,7 @@ void ParallelFor(std::size_t n0, F f, Queue q = kQueueDefault)
     FELIB_OMP(omp parallel)
     {
         const F fl = f;
-        FELIB_OMP_SIMD(omp for simd)
+        FELIB_OMP_FOR_SIMD()
         for (std::size_t i0 = 0; i0 < n0; ++i0) {
             fl(i0);
         }
