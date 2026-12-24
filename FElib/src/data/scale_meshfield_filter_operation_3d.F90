@@ -43,6 +43,7 @@ module scale_meshfield_filter_operation_3d
     MeshFieldFilterOperationBase_Init, MeshFieldFilterOperationBase_Final, &
     FILTER_OPTRTYPE_CONVFILTER,                                            &
     FILTER_OPTRTYPE_RECONSTRUCT, FILTER_OPTRTYPE_RECONSTRUCT2,             &
+    FILTER_OPTRTYPE_MOMENT_RECON, FILTER_OPTRTYPE_NOTCHB,                  &
     apply_filter1d_x => MeshFieldFilterOperationBase_apply_filter1d_x,       &
     apply_reconst1d_x => MeshFieldFilterOperationBase_apply_reconst1d_x,     &
     apply_reconst1d_x_2 => MeshFieldFilterOperationBase_apply_reconst1d_x_2, &
@@ -80,6 +81,7 @@ module scale_meshfield_filter_operation_3d
   !++ Private type & procedure
   !
   private :: extract_tmp3D
+  private :: MeshFieldFilterOperation3D_apply_notchB
 
   !-----------------------------------------------------------------------------
   !
@@ -95,7 +97,7 @@ contains
     FilterShape, FilterWidthFac,     &
     Nnode_h1D_reconst, &    
     sfield_num, hvfield_num, htensorfield_num, &
-    mesh3D )
+    mesh3D, NotchB_eps )
     implicit none
     class(MeshFieldFilterOperation3D), intent(inout) :: this
     class(MeshBase3D), intent(in) :: mesh3D
@@ -106,11 +108,12 @@ contains
     integer, intent(in) :: sfield_num
     integer, intent(in) :: hvfield_num
     integer, intent(in) :: htensorfield_num
+    real(RP), intent(in), optional :: NotchB_eps !< NotchB: response at lambda = Delta
     !------------------------------------------
 
     call MeshFieldFilterOperationBase_Init( this, mesh3D%refElem3D%Nnode_h1D, &
       FilterOptrType, FilterShape, FilterWidthFac, &
-      Nnode_h1D_reconst )
+      Nnode_h1D_reconst, NotchB_eps=NotchB_eps )
 
     this%vHaloSize = 1
 
@@ -158,6 +161,12 @@ contains
     do iv=1, this%vars_comm%field_num_tot
       comm_vars_list(iv)%field3d => q_list(iv)
     end do
+
+    if ( this%operator_type == FILTER_OPTRTYPE_NOTCHB ) then
+      call MeshFieldFilterOperation3D_apply_notchB( this, q_list, comm_vars_list, mesh3D )
+      return
+    end if
+
     call this%vars_comm%Put(comm_vars_list, 1)
     call this%vars_comm%Exchange()
     call this%vars_comm%Get(comm_vars_list, 1)
@@ -178,7 +187,7 @@ contains
         case (FILTER_OPTRTYPE_RECONSTRUCT)
           call apply_reconst1d_x( q_list(iv)%local(n)%val, &
             tmp3D, this%Minv_Ml_tr, this%Minv_Mc_tr, this%Minv_Mr_tr, this%IntrpMat, elem3D%Nnode_h1D, elem3D%Nnode_h1D, elem3D%Nnode_v, lmesh3D%Ne, this%Nnode_h1D_reconst, lmesh3D )
-        case (FILTER_OPTRTYPE_RECONSTRUCT2)
+        case (FILTER_OPTRTYPE_RECONSTRUCT2, FILTER_OPTRTYPE_MOMENT_RECON)
           call apply_reconst1d_x_2( q_list(iv)%local(n)%val, &
             tmp3D, this%Ml_tr, this%Mc_tr, this%Mr_tr, elem3D%Nnode_h1D, elem3D%Nnode_h1D, elem3D%Nnode_v, lmesh3D%Ne, this%Nnode_h1D_reconst, lmesh3D )
         end select
@@ -207,7 +216,7 @@ contains
         case (FILTER_OPTRTYPE_RECONSTRUCT)
           call apply_reconst1d_y( q_list(iv)%local(n)%val, &
             tmp3D, this%Minv_Ml_tr, this%Minv_Mc_tr, this%Minv_Mr_tr, this%IntrpMat, elem3D%Nnode_h1D, elem3D%Nnode_h1D, elem3D%Nnode_v, lmesh3D%Ne, this%Nnode_h1D_reconst, lmesh3D )
-        case (FILTER_OPTRTYPE_RECONSTRUCT2)
+        case (FILTER_OPTRTYPE_RECONSTRUCT2, FILTER_OPTRTYPE_MOMENT_RECON)
           call apply_reconst1d_y_2( q_list(iv)%local(n)%val, &
             tmp3D, this%Ml_tr, this%Mc_tr, this%Mr_tr, elem3D%Nnode_h1D, elem3D%Nnode_h1D, elem3D%Nnode_v, lmesh3D%Ne, this%Nnode_h1D_reconst, lmesh3D )
         end select
@@ -218,6 +227,96 @@ contains
     
     return
   end subroutine MeshFieldFilterOperation3D_apply_filter
+
+  !> Apply NotchB in the x and y directions.
+  !! In each direction: halo exchange -> stage 1 (S1) and the half-scale operator (B) -> halo exchange
+  !! -> stage 2 (S2) -> q = (1-beta) S2 S1 q + beta B q.
+!OCL serial
+  subroutine MeshFieldFilterOperation3D_apply_notchB( this, q_list, comm_vars_list, mesh3D )
+    implicit none
+    class(MeshFieldFilterOperation3D), intent(inout) :: this
+    type(MeshField3D), intent(inout), target :: q_list(this%vars_comm%field_num_tot)
+    type(MeshFieldContainer), intent(inout) :: comm_vars_list(this%vars_comm%field_num_tot)
+    class(MeshBase3D), intent(in), target :: mesh3D
+
+    class(LocalMesh3D), pointer :: lmesh3D
+    class(ElementBase3D), pointer :: elem3D
+    real(RP), allocatable :: tmp3D(:,:,:,:)
+    real(RP), allocatable :: qB(:,:,:,:)
+    logical :: use_B
+    integer :: iv, n, dir, nsz, NeA_max
+    real(RP) :: beta
+    !-----------------------------------------------------
+
+    beta = this%NotchB_beta
+    use_B = allocated( this%NotchB_Bl_tr )
+    if ( use_B ) then
+      NeA_max = 0
+      do n=1, mesh3D%LOCAL_MESH_NUM
+        NeA_max = max( NeA_max, mesh3D%lcmesh_list(n)%NeA )
+      end do
+      allocate( qB(mesh3D%refElem3D%Np,NeA_max,this%vars_comm%field_num_tot,mesh3D%LOCAL_MESH_NUM) )
+    end if
+
+    do dir=0, 1 ! x: 0, y: 1
+
+      !-- Stage 1 and the half-scale operator
+      call this%vars_comm%Put(comm_vars_list, 1)
+      call this%vars_comm%Exchange()
+      call this%vars_comm%Get(comm_vars_list, 1)
+
+      do n=1, mesh3D%LOCAL_MESH_NUM
+        lmesh3D => mesh3D%lcmesh_list(n)
+        elem3D => lmesh3D%refElem3D
+        allocate( tmp3D(-this%hHaloSize+1:elem3D%Nnode_h1D+this%hHaloSize,-this%hHaloSize+1:elem3D%Nnode_h1D+this%hHaloSize,elem3D%Nnode_v,lmesh3D%Ne) )
+        do iv=1, this%vars_comm%field_num_tot
+          call extract_tmp3D( tmp3D, &
+            q_list(iv)%local(n)%val, q_list(iv)%local(n)%val, lmesh3D, elem3D, lmesh3D%VMapP, this%hHaloSize, dir )
+          if ( use_B ) &
+            call apply_dir( qB(:,:,iv,n), tmp3D, this%NotchB_Bl_tr, this%NotchB_Bc_tr, this%NotchB_Br_tr )
+          call apply_dir( q_list(iv)%local(n)%val, tmp3D, this%Ml_tr, this%Mc_tr, this%Mr_tr )
+        end do
+        deallocate( tmp3D )
+      end do
+
+      !-- Stage 2 and blending
+      call this%vars_comm%Put(comm_vars_list, 1)
+      call this%vars_comm%Exchange()
+      call this%vars_comm%Get(comm_vars_list, 1)
+
+      do n=1, mesh3D%LOCAL_MESH_NUM
+        lmesh3D => mesh3D%lcmesh_list(n)
+        elem3D => lmesh3D%refElem3D
+        nsz = lmesh3D%Ne
+        allocate( tmp3D(-this%hHaloSize+1:elem3D%Nnode_h1D+this%hHaloSize,-this%hHaloSize+1:elem3D%Nnode_h1D+this%hHaloSize,elem3D%Nnode_v,lmesh3D%Ne) )
+        do iv=1, this%vars_comm%field_num_tot
+          call extract_tmp3D( tmp3D, &
+            q_list(iv)%local(n)%val, q_list(iv)%local(n)%val, lmesh3D, elem3D, lmesh3D%VMapP, this%hHaloSize, dir )
+          call apply_dir( q_list(iv)%local(n)%val, tmp3D, this%NotchB_S2l_tr, this%NotchB_S2c_tr, this%NotchB_S2r_tr )
+          if ( use_B ) &
+            q_list(iv)%local(n)%val(:,1:nsz) = ( 1.0_RP - beta ) * q_list(iv)%local(n)%val(:,1:nsz) + beta * qB(:,1:nsz,iv,n)
+        end do
+        deallocate( tmp3D )
+      end do
+    end do
+
+    if ( use_B ) deallocate( qB )
+    return
+  contains
+    subroutine apply_dir( q_out, q_in, Bl_tr, Bc_tr, Br_tr )
+      implicit none
+      real(RP), intent(inout) :: q_out(*)
+      real(RP), intent(in) :: q_in(*)
+      real(RP), intent(in) :: Bl_tr(*), Bc_tr(*), Br_tr(*)
+      if ( dir == 0 ) then
+        call apply_reconst1d_x_2( q_out, q_in, Bl_tr, Bc_tr, Br_tr, &
+          elem3D%Nnode_h1D, elem3D%Nnode_h1D, elem3D%Nnode_v, lmesh3D%Ne, elem3D%Nnode_h1D, lmesh3D )
+      else
+        call apply_reconst1d_y_2( q_out, q_in, Bl_tr, Bc_tr, Br_tr, &
+          elem3D%Nnode_h1D, elem3D%Nnode_h1D, elem3D%Nnode_v, lmesh3D%Ne, elem3D%Nnode_h1D, lmesh3D )
+      end if
+    end subroutine apply_dir
+  end subroutine MeshFieldFilterOperation3D_apply_notchB
   
 !- Private -----------------------
 

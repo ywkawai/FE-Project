@@ -625,7 +625,7 @@ contains
     call FILE_HISTORY_meshfield_in( this%AUX_VARS(AUXVAR_PRES_ID), "" )
     this%AUX_VARS(AUXVAR_PRES_ID)%varname = varname_ori
 
-    do iv=1, 3
+    do iv=1, QA
       varname_ori = this%QTRC_VARS(iv)%varname
       this%QTRC_VARS(iv)%varname = trim(varname_ori) // "_"//trim(typeid_s)
       call FILE_HISTORY_meshfield_in( this%QTRC_VARS(iv), "" )
@@ -1045,11 +1045,13 @@ contains
     character(len=H_SHORT) :: GLFilterShape
     real(RP) :: GLFilterWidthFac
     integer :: Nnode_h1D_reconst
+    real(RP) :: GLFilterNotchB_eps !< NotchB: response at lambda = Delta (element width)
     namelist / PARAM_ATMOS_VARS_CONTAINER / &
       PHY_PREPROC_OPERATION_TYPE, &
       MF_ALPHA_h, MF_ORDER_h, &
       MF_ALPHA_v, MF_ORDER_v, &
-      GLFilterOptrType, GLFilterShape, GLFilterWidthFac, Nnode_h1D_reconst
+      GLFilterOptrType, GLFilterShape, GLFilterWidthFac, Nnode_h1D_reconst, &
+      GLFilterNotchB_eps
 
     character(len=H_LONG) :: cnfname
     integer :: ierr
@@ -1073,6 +1075,7 @@ contains
     GLFilterWidthFac = 1.0_RP
 
     Nnode_h1D_reconst = -1
+    GLFilterNotchB_eps = 0.0_RP
 
     write(cnfname,'(A,I2.2,A)') trim(phy_preproc_file_basename), this%container_type, ".conf"
     fid = IO_CNF_open(trim(cnfname), PRC_isMaster)
@@ -1114,7 +1117,7 @@ contains
       call phys_pp_ptr%Init( GLFilterOptrType, &
         GLFilterShape, GLFilterWidthFac, &
         Nnode_h1D_reconst,               &
-        mesh3D )
+        mesh3D, NotchB_eps=GLFilterNotchB_eps )
     end select
 
     return

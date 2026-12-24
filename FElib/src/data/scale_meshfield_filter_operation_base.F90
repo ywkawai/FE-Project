@@ -62,12 +62,24 @@ module scale_meshfield_filter_operation_base
     real(RP), allocatable :: IF_gL(:)
     real(RP), allocatable :: IF_gR(:)
 
+    !- NotchB (stage 1 uses Ml_tr, Mc_tr, Mr_tr)
+    real(RP), allocatable :: NotchB_S2l_tr(:,:) !< Stage 2 (kernel G)
+    real(RP), allocatable :: NotchB_S2c_tr(:,:)
+    real(RP), allocatable :: NotchB_S2r_tr(:,:)
+    real(RP), allocatable :: NotchB_Bl_tr(:,:)  !< Half-scale NotchB used to lift the response at lambda=Delta
+    real(RP), allocatable :: NotchB_Bc_tr(:,:)
+    real(RP), allocatable :: NotchB_Br_tr(:,:)
+    real(RP) :: NotchB_eps  = 0.0_RP !< Response at lambda = Delta (element width)
+    real(RP) :: NotchB_beta = 0.0_RP !< Blending weight of the half-scale NotchB
+
   contains
     procedure, private :: Prepair_FilterMat => MeshFieldFilterOperationBase_prepair_filter_matrix
     procedure, private :: Prepair_ReconstMat => MeshFieldFilterOperationBase_prepair_reconstruct_matrix
     procedure, private :: Prepair_ReconstMat2 => MeshFieldFilterOperationBase_prepair_reconstruct2_matrix
     procedure, private :: Prepair_ReconstMat2_GL => MeshFieldFilterOperationBase_prepair_reconstruct2_GL_matrix
     procedure, private :: Prepair_InterfaceCorrection => MeshFieldFilterOperationBase_prepair_interface_correction
+    procedure, private :: Prepair_MomentReconMat => MeshFieldFilterOperationBase_prepair_moment_recon_matrix
+    procedure, private :: Prepair_NotchBMat => MeshFieldFilterOperationBase_prepair_notchB_matrix
   end type MeshFieldFilterOperationBase
 
   public :: MeshFieldFilterOperationBase_Init
@@ -91,6 +103,15 @@ module scale_meshfield_filter_operation_base
   !++ Private type & procedure
   !
   private :: calc_filter_kenrnel
+  private :: parse_moment_recon_name
+  private :: legendre_poly_dp
+  private :: gen_lgl_pt_dp
+  private :: gen_gl_pt_dp
+  private :: invert_matrix_dp
+  private :: notchB_kernel
+  private :: notchB_kernel_matrix
+  private :: notchB_kernel_cos_moment
+  private :: sort_unique_dp
  
 
   !-----------------------------------------------------------------------------
@@ -104,13 +125,31 @@ module scale_meshfield_filter_operation_base
   integer, parameter, public :: FILTER_OPTRTYPE_RECONSTRUCT2_GL      = 4
   integer, public, parameter :: FILTER_OPTRTYPE_INTERFACE_CORRECTION = 5
   integer, parameter, public :: FILTER_OPTRTYPE_MODALFILTER          = 6
+  integer, parameter, public :: FILTER_OPTRTYPE_MOMENT_RECON         = 7 !< A{S}M{M}: reconstruction from element moments
+  integer, parameter, public :: FILTER_OPTRTYPE_NOTCHB               = 8 !< NotchB: notch-type filter with zero response at all element harmonics
+
+  !- Kernel coefficients of NotchB (designed offline; see NOTES of product_run/moist_conv, Sec. 4.7)
+  !  Stage 1: K1 = box_Delta * P, P(u) = (2/Delta) sum_n p_n P_2n(2u/Delta), |u| <= Delta/2
+  !  Stage 2: G(s) = (1/Delta) sum_n c_n P_2n(s/Delta), |s| <= Delta
+  integer, parameter :: NOTCHB_NP = 5
+  integer, parameter :: NOTCHB_NG = 8
+  real(DP), parameter :: NOTCHB_COEF_P(0:NOTCHB_NP-1) = (/ &
+     4.99999999999999334E-01_DP, -5.27497657471505954E-02_DP,  7.72316417466523464E-01_DP, &
+     1.13663657879150226E+00_DP,  1.32355575474373799E+00_DP /)
+  real(DP), parameter :: NOTCHB_COEF_G(0:NOTCHB_NG-1) = (/ &
+     4.99999999999998224E-01_DP, -1.90099339960515845E+00_DP,  4.57880143124596994E+00_DP, &
+    -6.18292554862610828E+01_DP,  2.13386396611235369E+01_DP, -1.49349600605193533E+01_DP, &
+    -1.36992134523148774E+01_DP, -2.37717917067221443E+01_DP /)
+  integer, parameter :: NOTCHB_KERNEL_K1 = 1 !< box_Delta * P            (support |s| <= Delta)
+  integer, parameter :: NOTCHB_KERNEL_G  = 2 !< G                        (support |s| <= Delta)
+  integer, parameter :: NOTCHB_KERNEL_B  = 3 !< K1 * G scaled by 1/2     (support |s| <= Delta)
 
 contains
 !OCL SERIAL
   subroutine MeshFieldFilterOperationBase_Init( this, &
     Nnode_h1D,                                                      &
     FilterOptrType, FilterShape, FilterWidthFac, Nnode_h1D_reconst, &
-    Nnode_h1D_GL, IF_r )
+    Nnode_h1D_GL, IF_r, NotchB_eps )
     implicit none
     class(MeshFieldFilterOperationBase), intent(inout) :: this
     integer, intent(in) :: Nnode_h1D
@@ -120,7 +159,18 @@ contains
     integer, intent(in) :: Nnode_h1D_reconst
     integer, intent(in), optional :: Nnode_h1D_GL
     integer, intent(in), optional :: IF_r
+    real(RP), intent(in), optional :: NotchB_eps !< NotchB: response at lambda = Delta (default: 0)
+
+    integer :: mrec_NSten, mrec_MomOrd
     !------------------------------
+
+    ! A{S}M{M} (e.g., 'A3M3'): reconstruction from Legendre moments 0..M of S neighboring elements
+    if ( parse_moment_recon_name( FilterOptrType, mrec_NSten, mrec_MomOrd ) ) then
+      call this%Prepair_MomentReconMat( Nnode_h1D, mrec_NSten, mrec_MomOrd )
+      this%operator_type = FILTER_OPTRTYPE_MOMENT_RECON
+      this%Nnode_h1D_reconst = Nnode_h1D
+      return
+    end if
 
     select case(FilterOptrType)
     case ('ConvolFilter')
@@ -141,6 +191,12 @@ contains
     case ('InterfaceCorrection')
       call this%Prepair_InterfaceCorrection( Nnode_h1D, IF_r )
       this%operator_type = FILTER_OPTRTYPE_INTERFACE_CORRECTION
+    case ('NotchB')
+      this%NotchB_eps = 0.0_RP
+      if ( present(NotchB_eps) ) this%NotchB_eps = NotchB_eps
+      call this%Prepair_NotchBMat( Nnode_h1D, this%NotchB_eps )
+      this%operator_type = FILTER_OPTRTYPE_NOTCHB
+      this%Nnode_h1D_reconst = Nnode_h1D
     case default
       LOG_INFO('MeshFieldFilterOperationBase_Init',*) "Unsupported filter operation is specified. Check!", trim(FilterOptrType)
       call PRC_abort
@@ -164,6 +220,12 @@ contains
     end if
     if ( allocated(this%IF_gL) ) then
       deallocate( this%IF_gL, this%IF_gR )
+    end if
+    if ( allocated(this%NotchB_S2l_tr) ) then
+      deallocate( this%NotchB_S2l_tr, this%NotchB_S2c_tr, this%NotchB_S2r_tr )
+    end if
+    if ( allocated(this%NotchB_Bl_tr) ) then
+      deallocate( this%NotchB_Bl_tr, this%NotchB_Bc_tr, this%NotchB_Br_tr )
     end if
 
     return
@@ -1157,4 +1219,661 @@ end subroutine MeshFieldFilterOperationBase_prepair_reconstruct2_GL_matrix
     return
   end subroutine calc_filter_kenrnel
 
+!-- A{S}M{M} reconstruction from element moments ------------------------------
+
+  !> Prepare the operator matrices for the A{S}M{M} reconstruction.
+  !!
+  !! A polynomial p(s) of degree D = S(M+1)-1 is determined so that its Legendre moments 0..M
+  !! on each of the S elements (the central element e and h=(S-1)/2 elements on each side)
+  !! coincide with those of the DG solution. The output is p at the LGL nodes of the element e.
+  !! Here s = (x - x_e)/Delta is the local coordinate, and s = k + xi/2 in the element e+k.
+  !!
+  !! As a nodal operator, q_out = sum_k B_k q_{e+k} with B_k = W A^-1 Pi_k C, where
+  !!   C(m,j)   : nodal values -> Legendre coefficients (moments) 0..M,
+  !!   A(r,p)   : moment m of the basis function phi_p on the element e+k (r=(k,m)),
+  !!   W(j,p)   : phi_p(xi_j/2).
+  !! The basis is phi_p(s) = P_p(2s/S) (Legendre polynomials mapped to [-S/2,S/2]) to keep A well conditioned.
+  !! The matrices are constructed in double precision, and the transposes of B_{-1}, B_0, B_{+1}
+  !! are stored in Ml_tr, Mc_tr, Mr_tr so that MeshFieldFilterOperationBase_apply_reconst1d_{x,y}_2 can be used.
+!OCL SERIAL
+  subroutine MeshFieldFilterOperationBase_prepair_moment_recon_matrix( this, Nnode_h1D, NSten, MomOrd )
+    implicit none
+    class(MeshFieldFilterOperationBase), intent(inout) :: this
+    integer, intent(in) :: Nnode_h1D !< Number of nodes in 1D horizontal direction
+    integer, intent(in) :: NSten     !< Number of elements used in the reconstruction (S)
+    integer, intent(in) :: MomOrd    !< Maximum order of moments to be matched (M)
+
+    integer :: Np, PolyOrder
+    integer :: hw         ! half width of the stencil, (S-1)/2
+    integer :: PolyDegRec ! degree of the reconstructed polynomial, D
+    integer :: NDOF       ! D + 1 = S (M+1)
+    integer :: Nq
+
+    real(DP), allocatable :: xi(:), w_lgl(:)
+    real(DP), allocatable :: xq(:), wq(:)
+    real(DP), allocatable :: Vmat(:,:), invVmat(:,:)
+    real(DP), allocatable :: Amat(:,:), invAmat(:,:)
+    real(DP), allocatable :: Wmat(:,:), Gmat(:,:)
+    real(DP), allocatable :: Bmat(:,:,:)
+    real(DP), allocatable :: P_m(:), P_p(:)
+
+    integer :: k, mm, pp, iq, i, j, ir, nd, ierr
+    real(DP) :: s_loc
+
+    ! Variables for self-check
+    real(DP) :: err_rowsum, err_cons_c, err_cons_n, err_sym, err_poly
+    real(DP), allocatable :: q_in(:,:), q_out(:)
+    integer :: nd_max
+    real(DP), parameter :: TOL_CHECK = 1.0E-9_DP
+    !--------------------------------------------------
+
+    Np = Nnode_h1D
+    PolyOrder = Np - 1
+
+    if ( NSten < 1 .or. mod(NSten,2) == 0 ) then
+      LOG_ERROR("MeshFieldFilterOperationBase_prepair_moment_recon_matrix",*) "The number of elements S must be a positive odd number. Check! S=", NSten
+      call PRC_abort
+    end if
+    if ( NSten > 3 ) then
+      LOG_ERROR("MeshFieldFilterOperationBase_prepair_moment_recon_matrix",*) "S > 3 requires a halo wider than one element, which is not supported yet. Check! S=", NSten
+      call PRC_abort
+    end if
+    if ( MomOrd < 0 .or. MomOrd > PolyOrder ) then
+      LOG_ERROR("MeshFieldFilterOperationBase_prepair_moment_recon_matrix",*) "The moment order M must be in [0, Nnode_h1D-1]. Check! M=", MomOrd
+      call PRC_abort
+    end if
+
+    hw = ( NSten - 1 ) / 2
+    NDOF = NSten * ( MomOrd + 1 )
+    PolyDegRec = NDOF - 1
+
+    this%hHaloSize = Np
+
+    allocate( xi(Np), w_lgl(Np) )
+    allocate( Vmat(Np,Np), invVmat(Np,Np) )
+    allocate( Amat(NDOF,NDOF), invAmat(NDOF,NDOF) )
+    allocate( Wmat(Np,NDOF), Gmat(Np,NDOF) )
+    allocate( Bmat(Np,Np,-1:1) )
+    allocate( P_m(0:max(PolyOrder,MomOrd)), P_p(0:PolyDegRec) )
+
+    !- LGL nodes and weights (double precision)
+    call gen_lgl_pt_dp( PolyOrder, xi, w_lgl )
+
+    !- Moments of the nodal data: Legendre coefficients c = V^-1 q, V(j,n) = P_n(xi_j)
+    !  For q = sum_n c_n P_n, the moment (2m+1)/2 int q P_m dxi equals c_m.
+    do j=1, Np
+      call legendre_poly_dp( PolyOrder, xi(j), P_m(0:PolyOrder) )
+      Vmat(j,:) = P_m(0:PolyOrder)
+    end do
+    call invert_matrix_dp( Np, Vmat, invVmat, ierr )
+    if ( ierr /= 0 ) then
+      LOG_ERROR("MeshFieldFilterOperationBase_prepair_moment_recon_matrix",*) "Failed to invert the Vandermonde matrix."
+      call PRC_abort
+    end if
+
+    !- Condition matrix A: A((k,m),p) = (2m+1)/2 int_{-1}^{1} phi_p(k + xi/2) P_m(xi) dxi
+    !  The integrand has degree D+M, so Gauss-Legendre quadrature with Nq points is exact.
+    Nq = ( PolyDegRec + MomOrd ) / 2 + 2
+    allocate( xq(Nq), wq(Nq) )
+    call gen_gl_pt_dp( Nq, xq, wq )
+
+    Amat(:,:) = 0.0_DP
+    do k=-hw, hw
+      do iq=1, Nq
+        call legendre_poly_dp( MomOrd, xq(iq), P_m(0:MomOrd) )
+        s_loc = real(k,kind=DP) + 0.5_DP * xq(iq)
+        call legendre_poly_dp( PolyDegRec, 2.0_DP * s_loc / real(NSten,kind=DP), P_p(:) )
+        do mm=0, MomOrd
+          ir = ( k + hw ) * ( MomOrd + 1 ) + mm + 1
+          do pp=0, PolyDegRec
+            Amat(ir,pp+1) = Amat(ir,pp+1) &
+              + 0.5_DP * real(2*mm+1,kind=DP) * wq(iq) * P_m(mm) * P_p(pp)
+          end do
+        end do
+      end do
+    end do
+    call invert_matrix_dp( NDOF, Amat, invAmat, ierr )
+    if ( ierr /= 0 ) then
+      LOG_ERROR("MeshFieldFilterOperationBase_prepair_moment_recon_matrix",*) "Failed to invert the condition matrix A."
+      call PRC_abort
+    end if
+
+    !- Evaluation matrix W(j,p) = phi_p(xi_j/2) = P_p(xi_j/S)
+    do j=1, Np
+      call legendre_poly_dp( PolyDegRec, xi(j) / real(NSten,kind=DP), P_p(:) )
+      Wmat(j,:) = P_p(:)
+    end do
+    Gmat(:,:) = matmul( Wmat, invAmat )
+
+    !- B_k = G(:,block k) C,  C = rows 0..M of V^-1
+    Bmat(:,:,:) = 0.0_DP
+    do k=-hw, hw
+      ir = ( k + hw ) * ( MomOrd + 1 )
+      Bmat(:,:,k) = matmul( Gmat(:,ir+1:ir+MomOrd+1), invVmat(1:MomOrd+1,:) )
+    end do
+
+    allocate( this%Ml_tr(Np,Np) )
+    allocate( this%Mc_tr(Np,Np) )
+    allocate( this%Mr_tr(Np,Np) )
+    this%Ml_tr(:,:) = real( transpose( Bmat(:,:,-1) ), kind=RP )
+    this%Mc_tr(:,:) = real( transpose( Bmat(:,:, 0) ), kind=RP )
+    this%Mr_tr(:,:) = real( transpose( Bmat(:,:,+1) ), kind=RP )
+
+    !- Self-check of the properties of the operator --------------
+    err_rowsum = 0.0_DP; err_cons_c = 0.0_DP; err_cons_n = 0.0_DP; err_sym = 0.0_DP
+    do i=1, Np
+      ! (a) constants are preserved
+      err_rowsum = max( err_rowsum, abs( sum( Bmat(i,:,-1) + Bmat(i,:,0) + Bmat(i,:,1) ) - 1.0_DP ) )
+      ! (b) element mean is preserved element by element: w^T B0 = w^T, w^T B+-1 = 0
+      err_cons_c = max( err_cons_c, abs( sum( w_lgl(:) * Bmat(:,i,0) ) - w_lgl(i) ) )
+      err_cons_n = max( err_cons_n, abs( sum( w_lgl(:) * Bmat(:,i,-1) ) ), abs( sum( w_lgl(:) * Bmat(:,i,1) ) ) )
+      ! (c) reflection symmetry: J B-1 J = B+1, J B0 J = B0
+      do j=1, Np
+        err_sym = max( err_sym, &
+          abs( Bmat(Np+1-i,Np+1-j,-1) - Bmat(i,j,1) ), abs( Bmat(Np+1-i,Np+1-j,0) - Bmat(i,j,0) ) )
+      end do
+    end do
+    ! (d) reproduction of polynomials representable on the input elements (degree <= min(D,Np-1))
+    nd_max = min( PolyDegRec, PolyOrder )
+    allocate( q_in(Np,-1:1), q_out(Np) )
+    err_poly = 0.0_DP
+    do nd=0, nd_max
+      q_in(:,:) = 0.0_DP
+      do k=-hw, hw
+        q_in(:,k) = ( real(k,kind=DP) + 0.5_DP * xi(:) )**nd
+      end do
+      q_out(:) = matmul( Bmat(:,:,-1), q_in(:,-1) ) + matmul( Bmat(:,:,0), q_in(:,0) ) + matmul( Bmat(:,:,1), q_in(:,1) )
+      err_poly = max( err_poly, maxval( abs( q_out(:) - ( 0.5_DP * xi(:) )**nd ) ) )
+    end do
+
+    LOG_INFO("MeshFieldFilterOperationBase_prepair_moment_recon_matrix",'(a,i0,a,i0,a,i0,a,i0)') &
+      "A{S}M{M} reconstruction: S=", NSten, ", M=", MomOrd, ", D=", PolyDegRec, ", Np=", Np
+    LOG_INFO("MeshFieldFilterOperationBase_prepair_moment_recon_matrix",'(a,4es10.2)') &
+      "  self-check errors (row sum, w^T B0 - w^T, w^T B+-1, reflection):", err_rowsum, err_cons_c, err_cons_n, err_sym
+    LOG_INFO("MeshFieldFilterOperationBase_prepair_moment_recon_matrix",'(a,i0,a,es10.2)') &
+      "  self-check error (polynomial reproduction up to degree ", nd_max, "):", err_poly
+    if ( max( err_rowsum, err_sym, err_poly ) > TOL_CHECK ) then
+      LOG_WARN("MeshFieldFilterOperationBase_prepair_moment_recon_matrix",*) "The self-check errors exceed the tolerance. Check!"
+    end if
+    ! The element mean is exactly preserved only when the LGL quadrature integrates p exactly (D <= 2Np-3).
+    if ( PolyDegRec <= 2*Np - 3 .and. max( err_cons_c, err_cons_n ) > TOL_CHECK ) then
+      LOG_WARN("MeshFieldFilterOperationBase_prepair_moment_recon_matrix",*) "The element mean is not preserved within the tolerance. Check!"
+    end if
+
+    deallocate( xi, w_lgl, xq, wq, Vmat, invVmat, Amat, invAmat, Wmat, Gmat, Bmat, P_m, P_p, q_in, q_out )
+    return
+  end subroutine MeshFieldFilterOperationBase_prepair_moment_recon_matrix
+
+  !> Prepare the matrices of NotchB, a notch-type filter with zero response at all element harmonics (lambda = Delta/n).
+  !!
+  !! The operator is q_out = (1-beta) S2 S1 q + beta B q, where
+  !!   S1 : convolution with K1 = box_Delta * P (support |s| <= Delta). The factor box_Delta gives H = 0 at k Delta = 2 pi n.
+  !!   S2 : convolution with G (support |s| <= Delta), which compensates the passband (lambda >= 1.5 Delta).
+  !!   B  : the same filter (K1 * G) scaled by 1/2 (support |s| <= Delta). Its response at lambda = Delta is ~1.
+  !! beta = eps / H_B(lambda=Delta) gives the response eps at lambda = Delta, while H ~ 0 is kept for lambda <= Delta/2.
+  !! Each operator only uses the neighboring elements, so S2 S1 is applied in two stages with a halo exchange between them.
+  !! Each output is the value of the convolution at the LGL nodes (translation invariant except for the nodal evaluation).
+  !! The matrices are constructed in double precision. The transposes are stored as
+  !!   S1: Ml_tr, Mc_tr, Mr_tr,  S2: NotchB_S2{l,c,r}_tr,  B: NotchB_B{l,c,r}_tr.
+!OCL SERIAL
+  subroutine MeshFieldFilterOperationBase_prepair_notchB_matrix( this, Nnode_h1D, eps )
+    implicit none
+    class(MeshFieldFilterOperationBase), intent(inout) :: this
+    integer, intent(in) :: Nnode_h1D !< Number of nodes in 1D horizontal direction
+    real(RP), intent(in) :: eps      !< Response at lambda = Delta
+
+    integer :: Np, PolyOrder
+    integer, parameter :: Nq = 16
+    real(DP) :: xq(Nq), wq(Nq)
+    real(DP), allocatable :: xi(:), w_lgl(:)
+    real(DP), allocatable :: Vmat(:,:), invVmat(:,:), P_m(:)
+    real(DP), allocatable :: B1(:,:,:), B2(:,:,:), BB(:,:,:)
+    integer :: i, j, k, ierr
+
+    real(DP), parameter :: PI_DP = 3.14159265358979323846_DP
+    real(DP) :: H0_D, H0_2D, H0_15D, HB_D, HB_D_chk, beta
+    real(DP) :: err_rowsum, err_sym, err_notch, err_lin, err_hb
+    real(DP), parameter :: TOL_CHECK = 1.0E-10_DP
+    !--------------------------------------------------
+
+    Np = Nnode_h1D
+    PolyOrder = Np - 1
+
+    if ( eps < 0.0_RP .or. eps >= 1.0_RP ) then
+      LOG_ERROR("MeshFieldFilterOperationBase_prepair_notchB_matrix",*) "NotchB_eps must be in [0, 1). Check! eps=", eps
+      call PRC_abort
+    end if
+
+    this%hHaloSize = Np
+
+    allocate( xi(Np), w_lgl(Np), Vmat(Np,Np), invVmat(Np,Np), P_m(0:PolyOrder) )
+    allocate( B1(Np,Np,-1:1), B2(Np,Np,-1:1), BB(Np,Np,-1:1) )
+
+    call gen_lgl_pt_dp( PolyOrder, xi, w_lgl )
+    call gen_gl_pt_dp( Nq, xq, wq )
+    do j=1, Np
+      call legendre_poly_dp( PolyOrder, xi(j), P_m(:) )
+      Vmat(j,:) = P_m(:)
+    end do
+    call invert_matrix_dp( Np, Vmat, invVmat, ierr )
+    if ( ierr /= 0 ) then
+      LOG_ERROR("MeshFieldFilterOperationBase_prepair_notchB_matrix",*) "Failed to invert the Vandermonde matrix."
+      call PRC_abort
+    end if
+
+    !- Matrices of the convolutions evaluated at the LGL nodes
+    call notchB_kernel_matrix( B1, NOTCHB_KERNEL_K1, Np, xi, invVmat, Nq, xq, wq )
+    call notchB_kernel_matrix( B2, NOTCHB_KERNEL_G,  Np, xi, invVmat, Nq, xq, wq )
+
+    !- Responses (continuous): H0 = H_K1 * H_G, H_B(a) = H0(a/2)
+    H0_D   = notchB_kernel_cos_moment( NOTCHB_KERNEL_K1, 2.0_DP*PI_DP,        Nq, xq, wq ) &
+           * notchB_kernel_cos_moment( NOTCHB_KERNEL_G,  2.0_DP*PI_DP,        Nq, xq, wq )
+    H0_2D  = notchB_kernel_cos_moment( NOTCHB_KERNEL_K1, PI_DP,               Nq, xq, wq ) &
+           * notchB_kernel_cos_moment( NOTCHB_KERNEL_G,  PI_DP,               Nq, xq, wq )
+    H0_15D = notchB_kernel_cos_moment( NOTCHB_KERNEL_K1, 2.0_DP*PI_DP/1.5_DP, Nq, xq, wq ) &
+           * notchB_kernel_cos_moment( NOTCHB_KERNEL_G,  2.0_DP*PI_DP/1.5_DP, Nq, xq, wq )
+    HB_D     = H0_2D
+    beta = real(eps,kind=DP) / HB_D
+    this%NotchB_beta = real(beta, kind=RP)
+
+    err_hb = 0.0_DP
+    if ( eps > 0.0_RP ) then
+      call notchB_kernel_matrix( BB, NOTCHB_KERNEL_B, Np, xi, invVmat, Nq, xq, wq )
+      ! Consistency between the half-scale kernel (convolution evaluated by quadrature) and H0(a/2)
+      HB_D_chk = notchB_kernel_cos_moment( NOTCHB_KERNEL_B, 2.0_DP*PI_DP, Nq, xq, wq )
+      err_hb = abs( HB_D_chk - HB_D )
+    end if
+
+    allocate( this%Ml_tr(Np,Np), this%Mc_tr(Np,Np), this%Mr_tr(Np,Np) )
+    allocate( this%NotchB_S2l_tr(Np,Np), this%NotchB_S2c_tr(Np,Np), this%NotchB_S2r_tr(Np,Np) )
+    this%Ml_tr(:,:) = real( transpose( B1(:,:,-1) ), kind=RP )
+    this%Mc_tr(:,:) = real( transpose( B1(:,:, 0) ), kind=RP )
+    this%Mr_tr(:,:) = real( transpose( B1(:,:,+1) ), kind=RP )
+    this%NotchB_S2l_tr(:,:) = real( transpose( B2(:,:,-1) ), kind=RP )
+    this%NotchB_S2c_tr(:,:) = real( transpose( B2(:,:, 0) ), kind=RP )
+    this%NotchB_S2r_tr(:,:) = real( transpose( B2(:,:,+1) ), kind=RP )
+    if ( eps > 0.0_RP ) then
+      allocate( this%NotchB_Bl_tr(Np,Np), this%NotchB_Bc_tr(Np,Np), this%NotchB_Br_tr(Np,Np) )
+      this%NotchB_Bl_tr(:,:) = real( transpose( BB(:,:,-1) ), kind=RP )
+      this%NotchB_Bc_tr(:,:) = real( transpose( BB(:,:, 0) ), kind=RP )
+      this%NotchB_Br_tr(:,:) = real( transpose( BB(:,:,+1) ), kind=RP )
+    end if
+
+    !- Self-check of the properties of the operators --------------
+    err_rowsum = 0.0_DP; err_sym = 0.0_DP; err_notch = 0.0_DP; err_lin = 0.0_DP
+    call check_matrix( B1 )
+    call check_matrix( B2 )
+    if ( eps > 0.0_RP ) call check_matrix( BB )
+    ! Stage 1 maps any element-periodic pattern to its element mean: sum_k B1(i,j,k) = w_j / 2
+    do i=1, Np
+    do j=1, Np
+      err_notch = max( err_notch, abs( B1(i,j,-1) + B1(i,j,0) + B1(i,j,1) - 0.5_DP * w_lgl(j) ) )
+    end do
+    end do
+
+    LOG_INFO("MeshFieldFilterOperationBase_prepair_notchB_matrix",'(a,es12.4,a,es12.4,a,i0)') &
+      "NotchB: eps=", eps, ", beta=", beta, ", Np=", Np
+    LOG_INFO("MeshFieldFilterOperationBase_prepair_notchB_matrix",'(a,3f10.6,a,f10.6)') &
+      "  H0 (continuous) at lambda = 2, 1.5, 1 Delta:", H0_2D, H0_15D, H0_D, ";  H at lambda = Delta:", (1.0_DP-beta)*H0_D + beta*HB_D
+    LOG_INFO("MeshFieldFilterOperationBase_prepair_notchB_matrix",'(a,5es10.2)') &
+      "  self-check errors (row sum, reflection, notch of stage 1, linear reproduction, H_B):", &
+      err_rowsum, err_sym, err_notch, err_lin, err_hb
+    if ( max( err_rowsum, err_sym, err_notch, err_lin, err_hb, abs(H0_D) ) > TOL_CHECK ) then
+      LOG_WARN("MeshFieldFilterOperationBase_prepair_notchB_matrix",*) "The self-check errors exceed the tolerance. Check!"
+    end if
+
+    deallocate( xi, w_lgl, Vmat, invVmat, P_m, B1, B2, BB )
+    return
+  contains
+    subroutine check_matrix( Bm )
+      implicit none
+      real(DP), intent(in) :: Bm(Np,Np,-1:1)
+      integer :: ii, jj, kk
+      real(DP) :: q_out
+      !------------------
+      do ii=1, Np
+        ! (a) constants are preserved
+        err_rowsum = max( err_rowsum, abs( sum( Bm(ii,:,-1) + Bm(ii,:,0) + Bm(ii,:,1) ) - 1.0_DP ) )
+        ! (b) reflection symmetry: J B-1 J = B+1, J B0 J = B0
+        do jj=1, Np
+          err_sym = max( err_sym, &
+            abs( Bm(Np+1-ii,Np+1-jj,-1) - Bm(ii,jj,1) ), abs( Bm(Np+1-ii,Np+1-jj,0) - Bm(ii,jj,0) ) )
+        end do
+        ! (c) linear functions are reproduced (symmetric kernels with unit integral)
+        q_out = 0.0_DP
+        do kk=-1, 1
+          q_out = q_out + sum( Bm(ii,:,kk) * ( real(kk,kind=DP) + 0.5_DP * ( xi(:) + 1.0_DP ) ) )
+        end do
+        err_lin = max( err_lin, abs( q_out - 0.5_DP * ( xi(ii) + 1.0_DP ) ) )
+      end do
+      return
+    end subroutine check_matrix
+  end subroutine MeshFieldFilterOperationBase_prepair_notchB_matrix
+
+  !> Kernels of NotchB as functions of s (in units of the element width Delta)
+!OCL SERIAL
+  function notchB_kernel( kid, s, Nq, xq, wq ) result(K)
+    implicit none
+    integer, intent(in) :: kid
+    real(DP), intent(in) :: s
+    integer, intent(in) :: Nq
+    real(DP), intent(in) :: xq(Nq), wq(Nq)
+    real(DP) :: K
+
+    real(DP) :: pts(5), t, a, b
+    integer :: npt, ip, iq
+    !--------------------------------------------------
+
+    K = 0.0_DP
+    if ( abs(s) > 1.0_DP ) return
+
+    select case( kid )
+    case( NOTCHB_KERNEL_K1 )
+      K = notchB_K1( s )
+    case( NOTCHB_KERNEL_G )
+      K = notchB_G( s )
+    case( NOTCHB_KERNEL_B )
+      ! K_B(s) = int K1h(t) Gh(s-t) dt, K1h(t) = 2 K1(2t) (|t| <= 1/2), Gh(u) = 2 G(2u) (|u| <= 1/2)
+      pts(:) = (/ -0.5_DP, 0.0_DP, 0.5_DP, s - 0.5_DP, s + 0.5_DP /)
+      call sort_unique_dp( pts, npt, -0.5_DP, 0.5_DP )
+      do ip=1, npt-1
+        a = pts(ip); b = pts(ip+1)
+        do iq=1, Nq
+          t = a + 0.5_DP * ( b - a ) * ( xq(iq) + 1.0_DP )
+          if ( abs( s - t ) <= 0.5_DP ) &
+            K = K + 0.5_DP * ( b - a ) * wq(iq) * 2.0_DP * notchB_K1( 2.0_DP * t ) * 2.0_DP * notchB_G( 2.0_DP * ( s - t ) )
+        end do
+      end do
+    end select
+    return
+  contains
+    !> K1(s) = int_{s-1/2}^{s+1/2} P(u) du (clipped to |u| <= 1/2), P(u) = 2 sum_n p_n P_2n(2u)
+    function notchB_K1( s_ ) result(v)
+      real(DP), intent(in) :: s_
+      real(DP) :: v
+      v = 0.0_DP
+      if ( abs(s_) > 1.0_DP ) return
+      v = antideriv_P( min( s_ + 0.5_DP, 0.5_DP ) ) - antideriv_P( max( s_ - 0.5_DP, -0.5_DP ) )
+    end function notchB_K1
+    !> F(u) = sum_n p_n int_0^{2u} P_2n(t) dt, using int P_m = (P_{m+1} - P_{m-1}) / (2m+1)
+    function antideriv_P( u ) result(v)
+      real(DP), intent(in) :: u
+      real(DP) :: v
+      real(DP) :: PL(0:2*NOTCHB_NP)
+      integer :: n
+      call legendre_poly_dp( 2*NOTCHB_NP, 2.0_DP * u, PL(:) )
+      v = NOTCHB_COEF_P(0) * PL(1)
+      do n=1, NOTCHB_NP-1
+        v = v + NOTCHB_COEF_P(n) * ( PL(2*n+1) - PL(2*n-1) ) / real(4*n+1,kind=DP)
+      end do
+    end function antideriv_P
+    !> G(s) = sum_n c_n P_2n(s), |s| <= 1
+    function notchB_G( s_ ) result(v)
+      real(DP), intent(in) :: s_
+      real(DP) :: v
+      real(DP) :: PL(0:2*NOTCHB_NG-2)
+      integer :: n
+      v = 0.0_DP
+      if ( abs(s_) > 1.0_DP ) return
+      call legendre_poly_dp( 2*NOTCHB_NG-2, s_, PL(:) )
+      do n=0, NOTCHB_NG-1
+        v = v + NOTCHB_COEF_G(n) * PL(2*n)
+      end do
+    end function notchB_G
+  end function notchB_kernel
+
+  !> Matrices B(i,j,k) = int_{element k} K(x_i - y) l_j(y) dy (k = -1, 0, +1), normalized to unit row sums.
+  !! The integration is split at the breakpoints of the kernels so that the Gauss-Legendre quadrature is exact.
+!OCL SERIAL
+  subroutine notchB_kernel_matrix( Bm, kid, Np, xi, invVmat, Nq, xq, wq )
+    implicit none
+    integer, intent(in) :: Np
+    real(DP), intent(out) :: Bm(Np,Np,-1:1)
+    integer, intent(in) :: kid
+    real(DP), intent(in) :: xi(Np)
+    real(DP), intent(in) :: invVmat(Np,Np)
+    integer, intent(in) :: Nq
+    real(DP), intent(in) :: xq(Nq), wq(Nq)
+
+    real(DP), parameter :: s_brk(5) = (/ -1.0_DP, -0.5_DP, 0.0_DP, 0.5_DP, 1.0_DP /)
+    real(DP) :: pts(7), x0, a, b, y, w, Kv, ksum
+    real(DP) :: P_m(0:Np-1), lagr(Np)
+    integer :: i, k, npt, ip, iq
+    !--------------------------------------------------
+
+    Bm(:,:,:) = 0.0_DP
+    do i=1, Np
+      x0 = 0.5_DP * ( xi(i) + 1.0_DP )
+      do k=-1, 1
+        pts(1:5) = x0 - s_brk(:)
+        pts(6) = real(k,kind=DP); pts(7) = real(k+1,kind=DP)
+        call sort_unique_dp( pts, npt, real(k,kind=DP), real(k+1,kind=DP) )
+        do ip=1, npt-1
+          a = pts(ip); b = pts(ip+1)
+          do iq=1, Nq
+            y = a + 0.5_DP * ( b - a ) * ( xq(iq) + 1.0_DP )
+            w = 0.5_DP * ( b - a ) * wq(iq)
+            Kv = notchB_kernel( kid, x0 - y, Nq, xq, wq )
+            call legendre_poly_dp( Np-1, 2.0_DP * ( y - real(k,kind=DP) ) - 1.0_DP, P_m(:) )
+            lagr(:) = matmul( P_m(:), invVmat(:,:) )
+            Bm(i,:,k) = Bm(i,:,k) + w * Kv * lagr(:)
+          end do
+        end do
+      end do
+    end do
+
+    ! The kernels have unit integrals by design; remove the small residual of the design.
+    ksum = notchB_kernel_cos_moment( kid, 0.0_DP, Nq, xq, wq )
+    Bm(:,:,:) = Bm(:,:,:) / ksum
+    return
+  end subroutine notchB_kernel_matrix
+
+  !> int_{-1}^{1} K(s) cos(a s) ds (continuous response of an even kernel)
+!OCL SERIAL
+  function notchB_kernel_cos_moment( kid, a, Nq, xq, wq ) result(H)
+    implicit none
+    integer, intent(in) :: kid
+    real(DP), intent(in) :: a
+    integer, intent(in) :: Nq
+    real(DP), intent(in) :: xq(Nq), wq(Nq)
+    real(DP) :: H
+
+    integer, parameter :: NSEG = 16 ! sub-intervals of width 1/8 (aligned with the breakpoints)
+    real(DP) :: sl, sr, s
+    integer :: ip, iq
+    !--------------------------------------------------
+    H = 0.0_DP
+    do ip=1, NSEG
+      sl = -1.0_DP + 2.0_DP * real(ip-1,kind=DP) / real(NSEG,kind=DP)
+      sr = sl + 2.0_DP / real(NSEG,kind=DP)
+      do iq=1, Nq
+        s = sl + 0.5_DP * ( sr - sl ) * ( xq(iq) + 1.0_DP )
+        H = H + 0.5_DP * ( sr - sl ) * wq(iq) * notchB_kernel( kid, s, Nq, xq, wq ) * cos( a * s )
+      end do
+    end do
+    return
+  end function notchB_kernel_cos_moment
+
+  !> Sort values in ascending order, remove duplicates, and keep only those in [lb, ub]
+!OCL SERIAL
+  subroutine sort_unique_dp( v, n, lb, ub )
+    implicit none
+    real(DP), intent(inout) :: v(:)
+    integer, intent(out) :: n
+    real(DP), intent(in) :: lb, ub
+
+    real(DP) :: tmp(size(v)), t
+    integer :: i, j, m
+    real(DP), parameter :: TOL = 1.0E-14_DP
+    !--------------------------------------------------
+    m = 0
+    do i=1, size(v)
+      if ( v(i) >= lb - TOL .and. v(i) <= ub + TOL ) then
+        m = m + 1; tmp(m) = min( max( v(i), lb ), ub )
+      end if
+    end do
+    do i=2, m
+      t = tmp(i); j = i - 1
+      do while ( j >= 1 )
+        if ( tmp(j) <= t ) exit
+        tmp(j+1) = tmp(j); j = j - 1
+      end do
+      tmp(j+1) = t
+    end do
+    n = 0
+    do i=1, m
+      if ( n == 0 ) then
+        n = 1; v(1) = tmp(i)
+      else if ( tmp(i) - v(n) > TOL ) then
+        n = n + 1; v(n) = tmp(i)
+      end if
+    end do
+    return
+  end subroutine sort_unique_dp
+
+  !> Parse a name of the form 'A{S}M{M}' (e.g., 'A3M3').
+  !! Return .true. and set S and M if the name matches the form.
+!OCL SERIAL
+  function parse_moment_recon_name( optr_name, NSten, MomOrd ) result(matched)
+    implicit none
+    character(*), intent(in) :: optr_name
+    integer, intent(out) :: NSten
+    integer, intent(out) :: MomOrd
+    logical :: matched
+
+    character(len=len_trim(optr_name)) :: str
+    integer :: iM, ierr
+    !--------------------------------------------------
+
+    matched = .false.
+    NSten = -1; MomOrd = -1
+    str = trim(adjustl(optr_name))
+    if ( len_trim(str) < 4 ) return
+    if ( str(1:1) /= 'A' ) return
+    iM = index( str, 'M' )
+    if ( iM < 3 .or. iM == len_trim(str) ) return
+    if ( verify( str(2:iM-1), '0123456789' ) /= 0 ) return
+    if ( verify( str(iM+1:len_trim(str)), '0123456789' ) /= 0 ) return
+
+    read(str(2:iM-1),*,iostat=ierr) NSten
+    if ( ierr /= 0 ) return
+    read(str(iM+1:len_trim(str)),*,iostat=ierr) MomOrd
+    if ( ierr /= 0 ) return
+
+    matched = .true.
+    return
+  end function parse_moment_recon_name
+
+  !> Legendre polynomials P_0..P_n at x (double precision, three-term recurrence)
+!OCL SERIAL
+  subroutine legendre_poly_dp( n, x, P )
+    implicit none
+    integer, intent(in) :: n
+    real(DP), intent(in) :: x
+    real(DP), intent(out) :: P(0:n)
+
+    integer :: l
+    !--------------------------------------------------
+
+    P(0) = 1.0_DP
+    if ( n >= 1 ) P(1) = x
+    do l=1, n-1
+      P(l+1) = ( real(2*l+1,kind=DP) * x * P(l) - real(l,kind=DP) * P(l-1) ) / real(l+1,kind=DP)
+    end do
+    return
+  end subroutine legendre_poly_dp
+
+  !> Legendre-Gauss-Lobatto nodes (ascending order, -1 to 1) and weights of order N in double precision
+!OCL SERIAL
+  subroutine gen_lgl_pt_dp( N, x, w )
+    implicit none
+    integer, intent(in) :: N
+    real(DP), intent(out) :: x(N+1)
+    real(DP), intent(out) :: w(N+1)
+
+    integer :: j, it
+    real(DP) :: P(0:N), xold
+    !--------------------------------------------------
+
+    do j=1, N+1
+      ! Newton iteration for (1-x^2) P_N'(x) = 0 based on the Chebyshev-Gauss-Lobatto initial guess
+      x(j) = - cos( ( 4.0_DP * atan(1.0_DP) ) * real(j-1,kind=DP) / real(N,kind=DP) )
+      do it=1, 100
+        xold = x(j)
+        call legendre_poly_dp( N, x(j), P )
+        x(j) = xold - ( x(j) * P(N) - P(N-1) ) / ( real(N+1,kind=DP) * P(N) )
+        if ( abs( x(j) - xold ) < 1.0E-15_DP ) exit
+      end do
+      call legendre_poly_dp( N, x(j), P )
+      w(j) = 2.0_DP / ( real(N*(N+1),kind=DP) * P(N)**2 )
+    end do
+    return
+  end subroutine gen_lgl_pt_dp
+
+  !> Gauss-Legendre nodes and weights with n points in double precision
+!OCL SERIAL
+  subroutine gen_gl_pt_dp( n, x, w )
+    implicit none
+    integer, intent(in) :: n
+    real(DP), intent(out) :: x(n)
+    real(DP), intent(out) :: w(n)
+
+    integer :: i, it
+    real(DP) :: P(0:n), dPn, xold
+    !--------------------------------------------------
+
+    do i=1, n
+      x(i) = - cos( ( 4.0_DP * atan(1.0_DP) ) * ( real(i,kind=DP) - 0.25_DP ) / ( real(n,kind=DP) + 0.5_DP ) )
+      do it=1, 100
+        xold = x(i)
+        call legendre_poly_dp( n, xold, P )
+        dPn = real(n,kind=DP) * ( xold * P(n) - P(n-1) ) / ( xold**2 - 1.0_DP )
+        x(i) = xold - P(n) / dPn
+        if ( abs( x(i) - xold ) < 1.0E-15_DP ) exit
+      end do
+      call legendre_poly_dp( n, x(i), P )
+      dPn = real(n,kind=DP) * ( x(i) * P(n) - P(n-1) ) / ( x(i)**2 - 1.0_DP )
+      w(i) = 2.0_DP / ( ( 1.0_DP - x(i)**2 ) * dPn**2 )
+    end do
+    return
+  end subroutine gen_gl_pt_dp
+
+  !> Inverse of a small dense matrix in double precision (Gauss-Jordan elimination with partial pivoting)
+!OCL SERIAL
+  subroutine invert_matrix_dp( n, A, Ainv, ierr )
+    implicit none
+    integer, intent(in) :: n
+    real(DP), intent(in) :: A(n,n)
+    real(DP), intent(out) :: Ainv(n,n)
+    integer, intent(out) :: ierr
+
+    real(DP) :: Wk(n,2*n), rowtmp(2*n), piv
+    integer :: i, ip, r
+    !--------------------------------------------------
+
+    ierr = 0
+    Wk(:,:) = 0.0_DP
+    Wk(:,1:n) = A(:,:)
+    do i=1, n
+      Wk(i,n+i) = 1.0_DP
+    end do
+
+    do i=1, n
+      ip = i - 1 + maxloc( abs( Wk(i:n,i) ), dim=1 )
+      if ( abs( Wk(ip,i) ) <= tiny(1.0_DP) ) then
+        ierr = 1
+        return
+      end if
+      if ( ip /= i ) then
+        rowtmp(:) = Wk(i,:); Wk(i,:) = Wk(ip,:); Wk(ip,:) = rowtmp(:)
+      end if
+      piv = Wk(i,i)
+      Wk(i,:) = Wk(i,:) / piv
+      do r=1, n
+        if ( r /= i ) Wk(r,:) = Wk(r,:) - Wk(r,i) * Wk(i,:)
+      end do
+    end do
+    Ainv(:,:) = Wk(:,n+1:2*n)
+    return
+  end subroutine invert_matrix_dp
 end module scale_meshfield_filter_operation_base

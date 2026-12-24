@@ -203,6 +203,7 @@ contains
     character(len=H_SHORT) :: PostGLFilter_ConvFilterShape = 'GAUSSIAN'
     integer :: PostGLFilter_Nnodeh1D_reconst = -1
     real(RP) :: PostGLFilter_GaussinWidthFac = 1.5_RP
+    real(RP) :: PostGLFilter_NotchB_eps = 0.0_RP !< NotchB: response at lambda = Delta (element width)
     real(RP) :: PostModalFilter_ALPHA_h = 0.0_RP
     real(RP) :: PostModalFilter_EtaC_h  = 0.0_RP
     integer :: PostModalFilter_ORDER_h  = 16    
@@ -224,6 +225,7 @@ contains
       PostGLFilter_Type, &
       PostGLFilter_Nnodeh1D_reconst, &
       PostGLFilter_GaussinWidthFac, &
+      PostGLFilter_NotchB_eps, &
       PostModalFilter_ALPHA_h, & 
       PostModalFilter_EtaC_h, &
       PostModalFilter_ORDER_h, &
@@ -401,7 +403,7 @@ contains
 
     !-
     select case( trim(PostGLFilter_Type) )
-    case ('ConvolFilter', 'Reconstruction', 'Reconstruction2')
+    case ('ConvolFilter', 'Reconstruction', 'Reconstruction2', 'NotchB')
       this%gFilter_flag = .true.
     case ('None', 'ModalFilter')
       this%gFilter_flag = .false.
@@ -422,7 +424,8 @@ contains
       call this%gFilter_phy_mp%Init( PostGLFilter_Type, &
         PostGLFilter_ConvFilterShape, PostGLFilter_GaussinWidthFac, &
         PostGLFilter_Nnodeh1D_reconst,                              &
-        PostFilteredTendNum, 0, 0, atm_mesh%ptr_mesh            )
+        PostFilteredTendNum, 0, 0, atm_mesh%ptr_mesh,           &
+        NotchB_eps=PostGLFilter_NotchB_eps                         )
     end if
 
     if ( PostModalFilter_ALPHA_h > 0.0_RP .or. PostModalFilter_ALPHA_v > 0.0_RP ) then

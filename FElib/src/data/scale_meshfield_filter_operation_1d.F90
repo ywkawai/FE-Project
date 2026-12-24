@@ -37,6 +37,7 @@ module scale_meshfield_filter_operation_1d
     MeshFieldFilterOperationBase_Init, MeshFieldFilterOperationBase_Final, &
     FILTER_OPTRTYPE_CONVFILTER,                                            &
     FILTER_OPTRTYPE_RECONSTRUCT, FILTER_OPTRTYPE_RECONSTRUCT2,             &
+    FILTER_OPTRTYPE_MOMENT_RECON, FILTER_OPTRTYPE_NOTCHB,                  &
     FILTER_OPTRTYPE_RECONSTRUCT2_GL, &
     FILTER_OPTRTYPE_INTERFACE_CORRECTION, &
     apply_filter1d_x => MeshFieldFilterOperationBase_apply_filter1d_x,       &
@@ -75,6 +76,7 @@ module scale_meshfield_filter_operation_1d
   !++ Private type & procedure
   !
   private :: extract_tmp1D
+  private :: MeshFieldFilterOperation1D_apply_notchB
 
   !-----------------------------------------------------------------------------
   !
@@ -89,7 +91,7 @@ contains
     FilterShape, FilterWidthFac,     &
     Nnode_1D_reconst,                &
     sfield_num,                      &
-    mesh1D, Nnode_1D_GL, IF_r )
+    mesh1D, Nnode_1D_GL, IF_r, NotchB_eps )
     implicit none
     class(MeshFieldFilterOperation1D), intent(inout) :: this
     class(MeshBase1D), intent(in) :: mesh1D
@@ -100,11 +102,12 @@ contains
     integer, intent(in) :: sfield_num
     integer, intent(in), optional :: Nnode_1D_GL
     integer, intent(in), optional :: IF_r
+    real(RP), intent(in), optional :: NotchB_eps !< NotchB: response at lambda = Delta
     !------------------------------------------
 
     call MeshFieldFilterOperationBase_Init( this, mesh1D%refElem1D%Np, &
       FilterOptrType, FilterShape, FilterWidthFac, &
-      Nnode_1D_reconst, Nnode_1D_GL, IF_r )
+      Nnode_1D_reconst, Nnode_1D_GL, IF_r, NotchB_eps )
     
     if (present(Nnode_1D_GL)) then
       this%Nnode_GL = Nnode_1D_GL
@@ -155,6 +158,12 @@ contains
     do iv=1, this%vars_comm%field_num_tot
       comm_vars_list(iv)%field1D => q_list(iv)
     end do
+
+    if ( this%operator_type == FILTER_OPTRTYPE_NOTCHB ) then
+      call MeshFieldFilterOperation1D_apply_notchB( this, q_list, comm_vars_list, mesh1D )
+      return
+    end if
+
     call this%vars_comm%Put(comm_vars_list, 1)
     call this%vars_comm%Exchange()
     call this%vars_comm%Get(comm_vars_list, 1)
@@ -175,7 +184,7 @@ contains
         case (FILTER_OPTRTYPE_RECONSTRUCT)
           call apply_reconst1d_x( q_list(iv)%local(n)%val, &
             tmp1D, this%Minv_Ml_tr, this%Minv_Mc_tr, this%Minv_Mr_tr, this%IntrpMat, elem1D%Np, 1, 1, lmesh1D%Ne, this%Nnode_h1D_reconst, lmesh1D )
-        case (FILTER_OPTRTYPE_RECONSTRUCT2)
+        case (FILTER_OPTRTYPE_RECONSTRUCT2, FILTER_OPTRTYPE_MOMENT_RECON)
           call apply_reconst1d_x_2( q_list(iv)%local(n)%val, &
             tmp1D, this%Ml_tr, this%Mc_tr, this%Mr_tr, elem1D%Np, 1, 1, lmesh1D%Ne, this%Nnode_h1D_reconst, lmesh1D )
         case (FILTER_OPTRTYPE_INTERFACE_CORRECTION)
@@ -188,6 +197,81 @@ contains
     end do    
     return
   end subroutine MeshFieldFilterOperation1D_apply_filter
+
+  !> Apply NotchB: halo exchange -> stage 1 (S1) and the half-scale operator (B) -> halo exchange
+  !! -> stage 2 (S2) -> q = (1-beta) S2 S1 q + beta B q.
+!OCL serial
+  subroutine MeshFieldFilterOperation1D_apply_notchB( this, q_list, comm_vars_list, mesh1D )
+    implicit none
+    class(MeshFieldFilterOperation1D), intent(inout) :: this
+    type(MeshField1D), intent(inout), target :: q_list(this%vars_comm%field_num_tot)
+    type(MeshFieldContainer), intent(inout) :: comm_vars_list(this%vars_comm%field_num_tot)
+    class(MeshBase1D), intent(in), target :: mesh1D
+
+    class(LocalMesh1D), pointer :: lmesh1D
+    class(ElementBase1D), pointer :: elem1D
+    real(RP), allocatable :: tmp1D(:,:,:)
+    real(RP), allocatable :: qB(:,:,:,:)
+    logical :: use_B
+    integer :: iv, n, nsz, NeA_max
+    real(RP) :: beta
+    !-----------------------------------------------------
+
+    beta = this%NotchB_beta
+    use_B = allocated( this%NotchB_Bl_tr )
+    if ( use_B ) then
+      NeA_max = 0
+      do n=1, mesh1D%LOCAL_MESH_NUM
+        NeA_max = max( NeA_max, mesh1D%lcmesh_list(n)%NeA )
+      end do
+      allocate( qB(mesh1D%refElem1D%Np,NeA_max,this%vars_comm%field_num_tot,mesh1D%LOCAL_MESH_NUM) )
+    end if
+
+    !-- Stage 1 and the half-scale operator
+    call this%vars_comm%Put(comm_vars_list, 1)
+    call this%vars_comm%Exchange()
+    call this%vars_comm%Get(comm_vars_list, 1)
+
+    do n=1, mesh1D%LOCAL_MESH_NUM
+      lmesh1D => mesh1D%lcmesh_list(n)
+      elem1D => lmesh1D%refElem1D
+      allocate( tmp1D(-this%hHaloSize+1:elem1D%Np+this%hHaloSize,0:2,lmesh1D%Ne) )
+      do iv=1, this%vars_comm%field_num_tot
+        call extract_tmp1D( tmp1D, &
+          q_list(iv)%local(n)%val, q_list(iv)%local(n)%val, lmesh1D, elem1D, lmesh1D%VMapP, this%hHaloSize )
+        if ( use_B ) &
+          call apply_reconst1d_x_2( qB(:,:,iv,n), tmp1D, this%NotchB_Bl_tr, this%NotchB_Bc_tr, this%NotchB_Br_tr, &
+            elem1D%Np, 1, 1, lmesh1D%Ne, elem1D%Np, lmesh1D )
+        call apply_reconst1d_x_2( q_list(iv)%local(n)%val, tmp1D, this%Ml_tr, this%Mc_tr, this%Mr_tr, &
+          elem1D%Np, 1, 1, lmesh1D%Ne, elem1D%Np, lmesh1D )
+      end do
+      deallocate( tmp1D )
+    end do
+
+    !-- Stage 2 and blending
+    call this%vars_comm%Put(comm_vars_list, 1)
+    call this%vars_comm%Exchange()
+    call this%vars_comm%Get(comm_vars_list, 1)
+
+    do n=1, mesh1D%LOCAL_MESH_NUM
+      lmesh1D => mesh1D%lcmesh_list(n)
+      elem1D => lmesh1D%refElem1D
+      nsz = lmesh1D%Ne
+      allocate( tmp1D(-this%hHaloSize+1:elem1D%Np+this%hHaloSize,0:2,lmesh1D%Ne) )
+      do iv=1, this%vars_comm%field_num_tot
+        call extract_tmp1D( tmp1D, &
+          q_list(iv)%local(n)%val, q_list(iv)%local(n)%val, lmesh1D, elem1D, lmesh1D%VMapP, this%hHaloSize )
+        call apply_reconst1d_x_2( q_list(iv)%local(n)%val, tmp1D, this%NotchB_S2l_tr, this%NotchB_S2c_tr, this%NotchB_S2r_tr, &
+          elem1D%Np, 1, 1, lmesh1D%Ne, elem1D%Np, lmesh1D )
+        if ( use_B ) &
+          q_list(iv)%local(n)%val(:,1:nsz) = ( 1.0_RP - beta ) * q_list(iv)%local(n)%val(:,1:nsz) + beta * qB(:,1:nsz,iv,n)
+      end do
+      deallocate( tmp1D )
+    end do
+
+    if ( use_B ) deallocate( qB )
+    return
+  end subroutine MeshFieldFilterOperation1D_apply_notchB
 
 
   !> Apply filter operation to 1D mesh field data

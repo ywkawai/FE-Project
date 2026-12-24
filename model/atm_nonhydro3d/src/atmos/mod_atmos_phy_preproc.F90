@@ -281,7 +281,7 @@ contains
   subroutine PhysPreProcGlobalFilter_Init( this, &
     GLFilterOptrType, GLFilterShape, GLFilterWidthFac,  &
     Nnode_h1D_reconst, &
-    mesh3D )
+    mesh3D, NotchB_eps )
     implicit none
     class(PhysPreProcGlobalFilter), intent(inout) :: this
     character(len=*), intent(in) :: GLFilterOptrType
@@ -289,6 +289,7 @@ contains
     real(RP), intent(in) :: GLFilterWidthFac
     integer, intent(in) :: Nnode_h1D_reconst
     class(MeshBase3D), intent(in), target :: mesh3D
+    real(RP), intent(in), optional :: NotchB_eps !< NotchB: response at lambda = Delta
 
     integer :: iq
     character(len=H_SHORT) :: varname
@@ -297,9 +298,9 @@ contains
     this%mesh3D => mesh3D
     
     call this%gFilter_prgvar%Init( GLFilterOptrType, GLFilterShape, GLFilterWidthFac, Nnode_h1D_reconst, &
-      PRGVAR_NUM, 0, 0, mesh3D )
+      PRGVAR_NUM, 0, 0, mesh3D, NotchB_eps=NotchB_eps )
     call this%gFilter_trcvar%Init( GLFilterOptrType, GLFilterShape, GLFilterWidthFac, Nnode_h1D_reconst, &
-      max(1,QA), 0, 0, mesh3D )
+      max(1,QA), 0, 0, mesh3D, NotchB_eps=NotchB_eps )
     
     allocate( this%RHOQ(0:QA) )
     do iq=0, QA
