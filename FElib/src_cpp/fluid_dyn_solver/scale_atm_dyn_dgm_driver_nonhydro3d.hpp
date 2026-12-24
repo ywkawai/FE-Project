@@ -1,21 +1,26 @@
 /*
  * @par Description
  * Driver of the regional atmospheric nonhydrostatic 3D dynamical core (DGM):
- * advances the prognostic variables by one time step with the explicit RK
+ * advances the prognostic variables by one time step with the explicit or IMEX RK
  * scheme, the halo exchange, the boundary conditions and the modal filter.
  * Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_driver_nonhydro3d.F90
  * (AtmDynDGMDriver_nonhydro3d: Init, update, update_phyd_hgrad, Final), for the
- * RHOT HEVE scheme without the hiding of the halo exchange.
+ * RHOT HEVE and HEVI schemes without the hiding of the halo exchange.
  *
  * One step (Update), as in Fortran update:
+ *   HEVI: keep the state at the time level n           (PROF ATM_DYN_update_pre)
  *   for each RK stage:
- *     exchange the halos of the prognostic variables  (PROF ATM_DYN_exchange_prgv)
+ *     HEVI: for each local mesh: implicit tendencies    (ATM_DYN_cal_vi)
+ *                          (RhotHevi::CalVi) and the update with them (ATM_DYN_store_impl)
+ *     exchange the halos of the prognostic variables  (ATM_DYN_exchange_prgv)
  *     PRES, DPRES (CalcPressure)                       (ATM_DYN_cal_pres)
  *     exchange the halo of DPRES                       (ATM_DYN_exchange_prgv)
  *     for each local mesh: boundary conditions         (ATM_DYN_applyBC_prgv)
  *     for each local mesh: tendencies into the tendency buffers of the RK scheme
- *                          (RhotHeve::CalTend)         (ATM_DYN_update_caltend_ex)
+ *                          (CalTend of the scheme)     (ATM_DYN_update_caltend_ex)
+ *                          the mass flux for the tracers, if given (ATM_DYN_tavg_mflx)
  *                          and the stage update        (ATM_DYN_update_advance)
+ *   HEVI: release the LU factors kept within the step
  *   modal filter, if enabled                           (ATM_DYN_update_modalfilter)
  *   PRES, DPRES of the new state                       (ATM_DYN_update_post)
  * The items are measured with common::ProfStart/ProfEnd (level 2), with the
@@ -35,9 +40,10 @@
  * scheme, the boundary conditions and the modal filter.
  *
  * Differences from the Fortran version:
- *  - Only the RHOT HEVE scheme (EQS_TYPE NONHYDRO3D_HEVE / NONHYDRO3D_RHOT_HEVE),
- *    explicit RK schemes, no hiding of the halo exchange, no sponge layer, no
- *    tracer mass fluxes: other settings throw std::invalid_argument.
+ *  - Only the RHOT schemes: HEVE (EQS_TYPE NONHYDRO3D_HEVE / NONHYDRO3D_RHOT_HEVE)
+ *    with an explicit RK scheme, and HEVI (NONHYDRO3D_HEVI / NONHYDRO3D_RHOT_HEVI) with
+ *    an IMEX one; no hiding of the halo exchange, no sponge layer. Other settings and combinations throw std::invalid_argument (Fortran does
+ *    not check the combination of EQS_TYPE and TINTEG_TYPE).
  *  - The parameters are given (DriverParams) instead of read from the namelists.
  *  - The halos of the hydrostatic fields are exchanged by SetHydrostaticState
  *    (in Fortran, by the variable managers of the model), which also computes
@@ -65,6 +71,7 @@
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_bnd.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_modalfilter.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_heve.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
 
 namespace FElib {
@@ -77,15 +84,16 @@ using data::MeshField3D;
 using ElemOpRef = std::variant<const element::ElementOperationTensorProd3D*, const element::ElementOperationGeneral*>;
 
 //! Parameters of the driver (the Fortran namelists PARAM_ATMOS_DYN,
-//! PARAM_ATMOS_DYN_MODALFILTER and PARAM_ATMOS_DYN_BND).
+//! PARAM_ATMOS_DYN_MODALFILTER, PARAM_ATMOS_DYN_BND and PARAM_ATMOS_DYN_HEVI_VI_SOLVER).
 struct DriverNonhydro3DParams {
-    std::string eqs_type = "NONHYDRO3D_HEVE";  //< EQS_TYPE (only the RHOT HEVE scheme)
-    std::string tint_type = "ERK_SSP_4s3o";    //< TINTEG_TYPE (explicit schemes)
+    std::string eqs_type = "NONHYDRO3D_HEVE";  //< EQS_TYPE (the RHOT HEVE or HEVI scheme)
+    std::string tint_type = "ERK_SSP_4s3o";    //< TINTEG_TYPE (HEVE: explicit, HEVI: IMEX schemes)
     Real dt = 0.0;                             //< TIME_DT [s] (> 0)
     bool modal_filter_flag = false;            //< MODALFILTER_FLAG
     //! MF_ETAC_h, MF_ALPHA_h, MF_ORDER_h and the vertical ones (defaults as in Fortran).
     element::ModalFilterParams mf_h{2.0 / 3.0, 36.0, 16}, mf_v{2.0 / 3.0, 36.0, 16};
-    AtmDynBndParams bnd;  //< boundary conditions
+    AtmDynBndParams bnd;      //< boundary conditions
+    bool vi_reuse_lu = true;  //< VI_reuse_lu_flag (HEVI): see RhotHevi::RhotHevi
 };
 
 //! The prognostic variables (kNodesVal fields on the mesh of the driver).
@@ -107,6 +115,19 @@ struct AuxVars {
     MeshField3D& Rtot;
     MeshField3D& CVtot;
     MeshField3D& CPtot;
+};
+
+//! What the tracer advection needs from a step of the dynamical core (output of Update; Fortran
+//! DENS_TRC, DENS0_TRC, MFLX_*_tavg and ALPH_DENS_*_tavg; see scale_atm_dyn_dgm_trcadvect3d_heve.hpp).
+//! The driver of the tracer advection (AtmDynDGMDriverTrcAdv3D) owns the fields.
+struct TracerMassFlux {
+    MeshField3D& DDENS_TRC;         //< DDENS after the step, before the modal filter
+    MeshField3D& DDENS0_TRC;        //< DDENS before the step
+    MeshField3D& MFLX_x_tavg;       //< mass flux averaged over the RK stages
+    MeshField3D& MFLX_y_tavg;
+    MeshField3D& MFLX_z_tavg;
+    MeshField3D& alph_dens_M_tavg;  //< coefficients of the stabilization term (kNodesFaceVal fields)
+    MeshField3D& alph_dens_P_tavg;
 };
 
 //! The tendencies of physical processes (Fortran PHYTENDS).
@@ -144,13 +165,17 @@ public:
 
     //! Advances prg by one time step dt (Fortran update); also sets aux.PRES and
     //! DPRES() of the new state. Rtot, CVtot and CPtot are read in the interior only.
+    //! @param trc_mflx if not nullptr, the mass flux for the tracer advection is also computed; it
+    //!        does not change the other results (Fortran: if QA > 0).
     //! @throws std::invalid_argument if a field is not on the mesh of the driver;
     //!         std::logic_error if SetHydrostaticState has not been called.
-    void Update(PrgVars& prg, AuxVars& aux, const PhyTends& tp, const MeshField2D& coriolis);
+    void Update(PrgVars& prg, AuxVars& aux, const PhyTends& tp, const MeshField2D& coriolis,
+                TracerMassFlux* trc_mflx = nullptr);
 
     Real Dt() const noexcept { return params_.dt; }
     int Nstage() const;
     const DriverNonhydro3DParams& Params() const noexcept { return params_; }
+    const AtmDynBnd& BoundaryCond() const noexcept { return bnd_; }
     const MeshField3D& DPRES() const noexcept { return DPRES_; }
     const MeshField3D& DPhydDx() const noexcept { return DPhydDx_; }
     const MeshField3D& DPhydDy() const noexcept { return DPhydDy_; }
@@ -158,7 +183,7 @@ public:
 private:
     template <typename ElemOp, typename Filter>
     void UpdateImpl(const ElemOp& op, const Filter* filter, PrgVars& prg, AuxVars& aux, const PhyTends& tp,
-                    const MeshField2D& coriolis);
+                    const MeshField2D& coriolis, TracerMassFlux* trc_mflx);
     void CheckOnMesh(const char* who, std::initializer_list<const data::MeshFieldBase*> fields) const;
     void CheckOnMesh2D(const char* who, const MeshField2D& f) const;
 
@@ -169,7 +194,7 @@ private:
 
     MeshField3D DPRES_, DPhydDx_, DPhydDy_;
     std::vector<common::TimeIntRK<2>> tint_;  //< one per local mesh
-    nonhydro3d::RhotHeve heve_;
+    std::variant<nonhydro3d::RhotHeve, nonhydro3d::RhotHevi> scheme_;  //< EQS_TYPE
     AtmDynBnd bnd_;
     AtmDynModalFilter filter_apply_;
     //! The modal filter (matching the element operation), if enabled.

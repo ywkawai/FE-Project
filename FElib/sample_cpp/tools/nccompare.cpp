@@ -2,7 +2,7 @@
  * nccompare: compare two netCDF files written by the history output, e.g. those
  * of the C++ and the Fortran versions of a sample.
  *
- * Usage: nccompare [-t TOL] [-x ATTR]... FILE1 FILE2
+ * Usage: nccompare [-t TOL] [-a VAR=ATOL]... [-x ATTR]... FILE1 FILE2
  *
  * Checks that the files have the same dimensions, variables and attributes
  * (except created_date, rankid and those given by -x, e.g. -x source (the commit) for files
@@ -10,6 +10,9 @@
  * maximum absolute difference and that divided by the maximum absolute value
  * in FILE2. The exit status is 0 if every relative difference is <= TOL
  * (default 0: the same values), 1 otherwise, 2 on an error.
+ * A variable VAR given by -a also passes if its maximum absolute difference is
+ * <= ATOL: for a field that is zero except for rounding errors, whose relative
+ * difference has no meaning.
  */
 
 #include <netcdf.h>
@@ -19,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -84,11 +88,20 @@ int CompareAttributes(int nc1, int nc2, int v1, int v2, const std::string& where
 int main(int argc, char** argv)
 {
     double tol = 0.0;
+    std::map<std::string, double> atol;  // variable -> ATOL
     std::vector<std::string> files;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "-t" && i + 1 < argc) {
             tol = std::atof(argv[++i]);
+        } else if (a == "-a" && i + 1 < argc) {
+            const std::string s = argv[++i];
+            const auto eq = s.find('=');
+            if (eq == std::string::npos || eq == 0 || eq + 1 == s.size()) {
+                std::cerr << "nccompare: -a needs VAR=ATOL, not " << s << "\n";
+                return 2;
+            }
+            atol[s.substr(0, eq)] = std::atof(s.c_str() + eq + 1);
         } else if (a == "-x" && i + 1 < argc) {
             g_skip_attributes.push_back(argv[++i]);
         } else {
@@ -96,7 +109,7 @@ int main(int argc, char** argv)
         }
     }
     if (files.size() != 2) {
-        std::cerr << "usage: " << argv[0] << " [-t TOL] [-x ATTR]... FILE1 FILE2\n";
+        std::cerr << "usage: " << argv[0] << " [-t TOL] [-a VAR=ATOL]... [-x ATTR]... FILE1 FILE2\n";
         return 2;
     }
     try {
@@ -198,8 +211,12 @@ int main(int argc, char** argv)
                 dmax = (d > dmax || std::isnan(d)) ? d : dmax;
             }
             const double rel = (amax > 0.0) ? dmax / amax : dmax;
-            worst = (rel > worst || std::isnan(rel)) ? rel : worst;
-            std::printf("  %-16s %8zu %14.6e %14.6e %12.4e\n", name, n, amax, dmax, rel);
+            const auto it = atol.find(name);
+            const bool abs_ok = !(rel <= tol) && it != atol.end() && dmax <= it->second;
+            if (!abs_ok) worst = (rel > worst || std::isnan(rel)) ? rel : worst;
+            std::printf("  %-16s %8zu %14.6e %14.6e %12.4e", name, n, amax, dmax, rel);
+            if (abs_ok) std::printf("  (absolute difference <= %g)", it->second);
+            std::printf("\n");
         }
         nc_close(nc1);
         nc_close(nc2);

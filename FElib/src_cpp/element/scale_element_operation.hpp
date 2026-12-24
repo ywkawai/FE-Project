@@ -539,6 +539,71 @@ FELIB_ELEMENT_OPERATION_APPLY(ApplyDy, Dy, false)
 FELIB_ELEMENT_OPERATION_APPLY(ApplyDz, Dz, false)
 //! out = VFilterPM1 q
 FELIB_ELEMENT_OPERATION_APPLY(ApplyVFilterPM1, VFilterPM1, false)
+#ifndef _OPENACC
+namespace operation_detail {
+//! out(i) = s + sum of a(i, c) * x(incx * c) for the K columns of a (column-major, m rows), in the
+//! order of the columns, with s = 0 (Add = false) or s = out(i). The loop over the rows is vectorized.
+template <std::size_t K, bool Add, typename M>
+inline void ColumnsHost(M m_, const Real* __restrict a, const Real* __restrict x, std::size_t incx, Real* __restrict out)
+{
+    const std::size_t m = m_;
+    FELIB_OMP_SIMD(omp simd)
+    for (std::size_t i = 0; i < m; ++i) {
+        Real s = Add ? out[i] : Real(0);
+        for (std::size_t c = 0; c < K; ++c) s += a[i + m * c] * x[incx * c];
+        out[i] = s;
+    }
+}
+
+//! out = A x for a dense matrix A (m, n) (column-major) on the host; the elements of x are incx
+//! apart. The columns are taken four at a time (first the n % 4 columns that are left over): so the
+//! coefficients and the partial sums fit in the registers for any n, and A is read along the
+//! columns. The terms are added in the order of the columns, as in the dot product of each row
+//! (VFilterPM1, FilterX, ...), so the results are the same. The dot products of a dense (Np, Np)
+//! matrix read A with a stride of Np reals (4 KiB for p = 7), which was about 8 times slower
+//! for p = 7. m, n: std::size_t or Fixed<N>; up to Fixed<6>, all the columns are taken at once.
+template <typename M, typename N>
+inline void DenseMatVecHost(M m, N n_, const Real* __restrict a, const Real* __restrict x, std::size_t incx,
+                            Real* __restrict out)
+{
+    if constexpr (!std::is_same_v<N, std::size_t>) {
+        if constexpr (N::value <= 6) {  // all fit in the registers: 7 % faster for p = 5
+            ColumnsHost<N::value, false>(m, a, x, incx, out);
+            return;
+        }
+    }
+    const std::size_t n = n_;
+    std::size_t c = n % 4;
+    if (c == 0) {
+        c = 4;
+        ColumnsHost<4, false>(m, a, x, incx, out);
+    } else if (c == 1) {
+        ColumnsHost<1, false>(m, a, x, incx, out);
+    } else if (c == 2) {
+        ColumnsHost<2, false>(m, a, x, incx, out);
+    } else {
+        ColumnsHost<3, false>(m, a, x, incx, out);
+    }
+    for (; c < n; c += 4) ColumnsHost<4, true>(m, a + m * c, x + incx * c, incx, out);
+}
+}  // namespace operation_detail
+
+//! ApplyVFilterPM1 of the general operator on the host: element by element (DenseMatVecHost).
+//! out must not share memory with q.
+template <typename MemSpace>
+void ApplyVFilterPM1(const General3DOp<MemSpace>& op, utility::DeviceView<const Real, 2> q,
+                     utility::DeviceView<Real, 2> out, utility::Queue = utility::kQueueDefault)
+{
+    operation_detail::CheckShape(op.Np(), op.NfpTot(), q.extent(0), q.extent(1), out.extent(0), out.extent(1), false,
+                                 "ApplyVFilterPM1");
+    const std::size_t ne = q.extent(1);
+    FELIB_OMP(omp parallel for)
+    for (std::size_t ke = 0; ke < ne; ++ke) {
+        operation_detail::DenseMatVecHost(op.Np(), op.Np(), op.VFilterMat.data(), &q(0, ke), 1, &out(0, ke));
+    }
+}
+#endif
+
 //! out = Lift fq   (q is the face values, (NfpTot, Ne))
 FELIB_ELEMENT_OPERATION_APPLY(ApplyLift, Lift, true)
 //! out = Lift fq with the bottom and top faces only (Fortran: LiftV)
@@ -594,7 +659,7 @@ struct IsTensorProd3DOp : std::false_type {};
 template <typename NH, typename NV, typename MemSpace>
 struct IsTensorProd3DOp<TensorProd3DOp<NH, NV, MemSpace>> : std::true_type {};
 
-//! Per node (the device, and General3DOp on the host): kernel 1 writes the fluxes of
+//! Per node (the device): kernel 1 writes the fluxes of
 //! all nodes to work, kernel 2 computes div at each node and calls tend (TensorProd3DOp:
 //! in the order of the Fortran GPU kernel, DivFortranGpuOrder).
 template <std::size_t NVar, typename O, typename FluxFn, typename TendFn>
@@ -649,6 +714,68 @@ constexpr std::size_t BufferLeadingDim(std::size_t n)
 {
     const std::size_t ld = (n + 7) / 8 * 8;
     return (ld / 8) % 2 == 0 ? ld + 8 : ld;
+}
+
+//! dx = Dx f, dy = Dy f, dz = Dz f for one element (host, tensor-product), for the gradient: the 1D
+//! passes of DivTensorProdHost, which does not call these functions because it became slower with
+//! them (by 13 % in the tendencies of the HEVE scheme, GCC 12).
+template <typename NH, typename NV>
+inline void DiffXHost(NH nh, NV nv, const Real* __restrict dh, const Real* __restrict f, Real* __restrict dx)
+{
+    for (std::size_t jk = 0; jk < nh * nv; ++jk) {
+        FELIB_OMP_SIMD(omp simd)
+        for (std::size_t i = 0; i < nh; ++i) {
+            dx[i + nh * jk] = SumFortranOrder(
+                nh, [&](std::size_t l) { return dh[i + nh * l]; }, [&](std::size_t l) { return f[l + nh * jk]; });
+        }
+    }
+}
+template <typename NH, typename NV>
+inline void DiffYHost(NH nh, NV nv, const Real* __restrict dh, const Real* __restrict f, Real* __restrict dy)
+{
+    const std::size_t nh2 = nh * nh;
+    for (std::size_t k = 0; k < nv; ++k) {
+        for (std::size_t j = 0; j < nh; ++j) {
+            FELIB_OMP_SIMD(omp simd)
+            for (std::size_t i = 0; i < nh; ++i) {
+                dy[i + nh * j + nh2 * k] = SumFortranOrder(
+                    nh, [&](std::size_t l) { return f[i + nh * l + nh2 * k]; },
+                    [&](std::size_t l) { return dh[j + nh * l]; });
+            }
+        }
+    }
+}
+template <typename NH, typename NV>
+inline void DiffZHost(NH nh, NV nv, const Real* __restrict dv, const Real* __restrict f, Real* __restrict dz)
+{
+    const std::size_t nh2 = nh * nh;
+    for (std::size_t k = 0; k < nv; ++k) {
+        FELIB_OMP_SIMD(omp simd)
+        for (std::size_t ij = 0; ij < nh2; ++ij) {
+            dz[ij + nh2 * k] = SumFortranOrder(
+                nv, [&](std::size_t l) { return f[ij + nh2 * l]; }, [&](std::size_t l) { return dv[k + nv * l]; });
+        }
+    }
+}
+
+//! out = e d + Lift fq for one element (host, tensor-product; see TensorProd3DOp::Lift).
+template <typename NH, typename NV>
+inline void AddLiftHost(NH nh, NV nv, const Real* __restrict lh, const Real* __restrict lv, const Real* __restrict fq,
+                        const Real* __restrict e, const Real* __restrict d, Real* __restrict out)
+{
+    const std::size_t nh2 = nh * nh, nfph = nh * nv, is = 4 * nfph;
+    for (std::size_t k = 0; k < nv; ++k) {
+        for (std::size_t j = 0; j < nh; ++j) {
+            FELIB_OMP_SIMD(omp simd)
+            for (std::size_t i = 0; i < nh; ++i) {
+                const Real lift = lh[j] * fq[i + k * nh] + lh[i + nh] * fq[nfph + j + k * nh] +
+                                  lh[j + nh] * fq[2 * nfph + i + k * nh] + lh[i] * fq[3 * nfph + j + k * nh] +
+                                  lv[k] * fq[is + i + j * nh] + lv[k + nv] * fq[is + nh2 + i + j * nh];
+                const std::size_t n = i + nh * j + nh2 * k;
+                out[n] = e[n] * d[n] + lift;
+            }
+        }
+    }
 }
 
 //! out = (E11 Dx fx + E22 Dy fy + E33 Dz fz + Lift fq) / g for one element and one
@@ -706,12 +833,36 @@ inline void DivTensorProdHost(NH nh, NV nv, const Real* __restrict dh, const Rea
     }
 }
 
-//! Host, tensor-product: element by element, the fluxes in a per-thread buffer
-//! (3 NVar arrays), div by DivTensorProdHost (NVar arrays, with 3 arrays of work for the
-//! derivatives), then tend; the loops over the nodes are vectorized over ij.
+//! out = (E11 Dx fx + E22 Dy fy + E33 Dz fz + Lift fq) / g for one element and one
+//! variable (host, General3DOp), as the Fortran CPU kernels (element_operation_general_Div
+//! and the tendency loop of cal_tend): the ELL products run over the rows in the innermost
+//! loop (EllView::MatVec). With the row-wise products of the member functions (RowDot at
+//! each node), nothing was vectorized, and the tracer advection took 1.6 times as long.
+//! dx, dy, dz, dl: Np each, work; no array may overlap another.
+template <typename O>
+inline void DivGeneralHost(const O& o, const Real* __restrict fx, const Real* __restrict fy,
+                           const Real* __restrict fz, const Real* __restrict fq, const Real* __restrict e11,
+                           const Real* __restrict e22, const Real* __restrict e33, const Real* __restrict g,
+                           Real* __restrict dx, Real* __restrict dy, Real* __restrict dz, Real* __restrict dl,
+                           Real* __restrict out)
+{
+    o.DxMat.MatVec(fx, dx);
+    o.DyMat.MatVec(fy, dy);
+    o.DzMat.MatVec(fz, dz);
+    o.LiftMat.MatVec(fq, dl);
+    const std::size_t np = o.Np();
+    FELIB_OMP_SIMD(omp simd)
+    for (std::size_t n = 0; n < np; ++n) {
+        out[n] = (e11[n] * dx[n] + e22[n] * dy[n] + e33[n] * dz[n] + dl[n]) / g[n];
+    }
+}
+
+//! Host: element by element, the fluxes in a per-thread buffer (3 NVar arrays), div by
+//! DivTensorProdHost or DivGeneralHost (NVar arrays, with up to 4 arrays of work for the
+//! terms of one variable), then tend; the loops over the nodes are vectorized over ij.
 template <std::size_t NVar, typename O, typename FluxFn, typename TendFn>
-void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::DeviceView<const Real, 3> fq,
-                            const DivMetric& mt, TendFn tend)
+void FusedDivHost(const O& o, std::size_t ne, FluxFn flux, utility::DeviceView<const Real, 3> fq,
+                  const DivMetric& mt, TendFn tend)
 {
     const std::size_t np = o.Np();
     // The leading dimension of the buffers: Np rounded up to a cache line (8 reals), and an odd
@@ -723,9 +874,9 @@ void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::De
     {
         const FluxFn fl = flux;  // per-thread copies (no reloads through a shared functor)
         const TendFn tl = tend;
-        Real* const fb = HostThreadBuffer((4 * NVar + 3) * ld);  // fb[(v * 3 + d) * ld + n]
+        Real* const fb = HostThreadBuffer((4 * NVar + 4) * ld);  // fb[(v * 3 + d) * ld + n]
         Real* const db = fb + 3 * NVar * ld;  // db[v * ld + n]
-        Real* const tb = db + NVar * ld;  // tb[d * ld + n]: the derivatives of one variable
+        Real* const tb = db + NVar * ld;  // tb[d * ld + n]: the derivatives (and Lift) of one variable
         FELIB_OMP(omp for)
         for (std::size_t ke = 0; ke < ne; ++ke) {
             for (std::size_t k = 0; k < o.nv; ++k) {
@@ -740,9 +891,15 @@ void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::De
             }
             for (std::size_t v = 0; v < NVar; ++v) {
                 const Real* fv = fb + 3 * v * ld;
-                DivTensorProdHost(o.nh, o.nv, o.Dh.data(), o.Dv.data(), o.LiftH.data(), o.LiftV.data(), fv, fv + ld,
-                                  fv + 2 * ld, &fq(0, v, ke), &mt.e11(0, ke), &mt.e22(0, ke), &mt.e33(0, ke),
-                                  &mt.gsqrt(0, ke), tb, tb + ld, tb + 2 * ld, db + v * ld);
+                if constexpr (IsTensorProd3DOp<O>::value) {
+                    DivTensorProdHost(o.nh, o.nv, o.Dh.data(), o.Dv.data(), o.LiftH.data(), o.LiftV.data(), fv,
+                                      fv + ld, fv + 2 * ld, &fq(0, v, ke), &mt.e11(0, ke), &mt.e22(0, ke),
+                                      &mt.e33(0, ke), &mt.gsqrt(0, ke), tb, tb + ld, tb + 2 * ld, db + v * ld);
+                } else {
+                    DivGeneralHost(o, fv, fv + ld, fv + 2 * ld, &fq(0, v, ke), &mt.e11(0, ke), &mt.e22(0, ke),
+                                   &mt.e33(0, ke), &mt.gsqrt(0, ke), tb, tb + ld, tb + 2 * ld, tb + 3 * ld,
+                                   db + v * ld);
+                }
             }
             for (std::size_t k = 0; k < o.nv; ++k) {
                 FELIB_OMP_SIMD(omp simd)
@@ -780,11 +937,12 @@ void FusedDivTensorProdHost(const O& o, std::size_t ne, FluxFn flux, utility::De
 //! work: (Np, 3, NVar, Ne), the fluxes of all nodes for the per-node implementation.
 //!
 //! Implementations:
-//!  - device, and General3DOp: per node (two kernels: the fluxes to work, then div and
-//!    tend at each node with the member functions)
-//!  - host (built without OpenACC), TensorProd3DOp: element by element, the fluxes in a
-//!    per-thread buffer and div by 1D passes vectorized over i, as the Fortran CPU
-//!    kernels; work is not touched and may be empty.
+//!  - device: per node (two kernels: the fluxes to work, then div and tend at each node
+//!    with the member functions)
+//!  - host (built without OpenACC): element by element, the fluxes in a per-thread buffer
+//!    and div by vectorized loops over the nodes (TensorProd3DOp: 1D passes, General3DOp:
+//!    the ELL products column by column), as the Fortran CPU kernels; work is not touched
+//!    and may be empty.
 //! @throws std::invalid_argument on a shape mismatch.
 template <std::size_t NVar, typename Op, typename FluxFn, typename TendFn>
 void FusedDiv(const Op& op, std::size_t ne, FluxFn flux, utility::DeviceView<const Real, 3> fq,
@@ -792,21 +950,140 @@ void FusedDiv(const Op& op, std::size_t ne, FluxFn flux, utility::DeviceView<con
               utility::Queue queue = utility::kQueueDefault)
 {
     static_assert(NVar > 0, "FusedDiv: NVar must be positive");
-#ifdef _OPENACC
-    constexpr bool kHostBlock = false;
-#else
-    constexpr bool kHostBlock = operation_detail::IsTensorProd3DOp<Op>::value;
-#endif
-    operation_detail::CheckFusedDivArgs(op.Np(), op.NfpTot(), NVar, ne, fq, metric, work, !kHostBlock);
+    operation_detail::CheckFusedDivArgs(op.Np(), op.NfpTot(), NVar, ne, fq, metric, work, utility::kHasDevice);
     if (ne == 0) return;
     DispatchExtents(op, [&](const auto& o) {
-#ifndef _OPENACC
-        if constexpr (kHostBlock) {
-            operation_detail::FusedDivTensorProdHost<NVar>(o, ne, flux, fq, metric, tend);
-            return;
-        }
-#endif
+#ifdef _OPENACC
         operation_detail::FusedDivPerNode<NVar>(o, ne, flux, fq, metric, tend, work, queue);
+#else
+        (void)queue;
+        operation_detail::FusedDivHost<NVar>(o, ne, flux, fq, metric, tend);
+#endif
+    });
+}
+
+namespace operation_detail {
+void CheckFusedGradArgs(std::size_t np, std::size_t nfptot, std::size_t ne, utility::DeviceView<const Real, 3> fq,
+                        const DivMetric& metric, utility::DeviceView<Real, 3> work, bool use_work);
+
+//! Device: kernel 1 writes the values of all nodes to work, kernel 2 computes the gradient at each node.
+template <typename O, typename ValFn, typename OutFn>
+void FusedGradPerNode(const O& o, std::size_t ne, ValFn val, utility::DeviceView<const Real, 3> fq,
+                      const DivMetric& mt, OutFn out, utility::DeviceView<Real, 3> work, bool vertical,
+                      utility::Queue queue)
+{
+    LaunchNodes(o, ne, queue, [=](std::size_t ij, std::size_t k, std::size_t ke) {
+        const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
+        Real q[2];
+        val(o, nd, q);
+        work(nd.n, 0, ke) = q[0];
+        work(nd.n, 1, ke) = q[1];
+    });
+    const utility::DeviceView<const Real, 3> wc = work;
+    LaunchNodes(o, ne, queue, [=](std::size_t ij, std::size_t k, std::size_t ke) {
+        const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
+        const std::size_t i = ij % o.nh, j = ij / o.nh;
+        const Real *qh = &wc(0, 0, ke), *qv = &wc(0, 1, ke);
+        const Real *f0 = &fq(0, 0, ke), *f1 = &fq(0, 1, ke), *f2 = &fq(0, 2, ke);
+        Real g[3];
+        g[0] = mt.e11(nd.n, ke) * o.Dx([&](std::size_t m) { return qh[m]; }, i, j, k) +
+               o.Lift([&](std::size_t fp) { return f0[fp]; }, i, j, k);
+        g[1] = mt.e22(nd.n, ke) * o.Dy([&](std::size_t m) { return qh[m]; }, i, j, k) +
+               o.Lift([&](std::size_t fp) { return f1[fp]; }, i, j, k);
+        g[2] = 0.0;
+        if (vertical) {
+            g[2] = mt.e33(nd.n, ke) * o.Dz([&](std::size_t m) { return qv[m]; }, i, j, k) +
+                   o.Lift([&](std::size_t fp) { return f2[fp]; }, i, j, k);
+        }
+        out(o, nd, g);
+    });
+}
+
+#ifndef _OPENACC
+//! Host: element by element, with the values and the gradient in a per-thread buffer and
+//! vectorized loops over the nodes, as FusedDivHost.
+template <typename O, typename ValFn, typename OutFn>
+void FusedGradHost(const O& o, std::size_t ne, ValFn val, utility::DeviceView<const Real, 3> fq, const DivMetric& mt,
+                   OutFn out, bool vertical)
+{
+    const std::size_t np = o.Np();
+    const std::size_t ld = BufferLeadingDim(np);
+    FELIB_OMP(omp parallel)
+    {
+        const ValFn vl = val;
+        const OutFn ol = out;
+        Real* const qh = HostThreadBuffer(7 * ld);
+        Real *const qv = qh + ld, *const gb = qh + 2 * ld, *const d = qh + 5 * ld, *const lf = qh + 6 * ld;
+        for (std::size_t n = 0; n < np; ++n) gb[2 * ld + n] = 0.0;
+        FELIB_OMP(omp for)
+        for (std::size_t ke = 0; ke < ne; ++ke) {
+            for (std::size_t k = 0; k < o.nv; ++k) {
+                FELIB_OMP_SIMD(omp simd)
+                for (std::size_t ij = 0; ij < o.nh * o.nh; ++ij) {
+                    const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
+                    Real q[2];
+                    vl(o, nd, q);
+                    qh[nd.n] = q[0];
+                    qv[nd.n] = q[1];
+                }
+            }
+            const Real* const e[3] = {&mt.e11(0, ke), &mt.e22(0, ke), &mt.e33(0, ke)};
+            for (std::size_t c = 0; c < (vertical ? 3u : 2u); ++c) {
+                Real* const g = gb + c * ld;
+                if constexpr (IsTensorProd3DOp<O>::value) {
+                    if (c == 0) DiffXHost(o.nh, o.nv, o.Dh.data(), qh, d);
+                    if (c == 1) DiffYHost(o.nh, o.nv, o.Dh.data(), qh, d);
+                    if (c == 2) DiffZHost(o.nh, o.nv, o.Dv.data(), qv, d);
+                    AddLiftHost(o.nh, o.nv, o.LiftH.data(), o.LiftV.data(), &fq(0, c, ke), e[c], d, g);
+                } else {
+                    (c == 0 ? o.DxMat : (c == 1 ? o.DyMat : o.DzMat)).MatVec(c == 2 ? qv : qh, d);
+                    o.LiftMat.MatVec(&fq(0, c, ke), lf);
+                    const Real* const ec = e[c];
+                    FELIB_OMP_SIMD(omp simd)
+                    for (std::size_t n = 0; n < np; ++n) g[n] = ec[n] * d[n] + lf[n];
+                }
+            }
+            for (std::size_t k = 0; k < o.nv; ++k) {
+                FELIB_OMP_SIMD(omp simd)
+                for (std::size_t ij = 0; ij < o.nh * o.nh; ++ij) {
+                    const NodeIndex nd{ij, k, ij + k * o.nh * o.nh, ke};
+                    const Real g[3] = {gb[nd.n], gb[ld + nd.n], gb[2 * ld + nd.n]};
+                    ol(o, nd, g);
+                }
+            }
+        }
+    }
+}
+#endif
+}  // namespace operation_detail
+
+//! The gradient of a scalar with the face terms (local DGM), fused with the evaluation of the
+//! scalar and the use of the result: at every node of the Ne elements,
+//!
+//!   out(o, nd, g)  with  g[0] = E11 Dx q0 + Lift fq_0, g[1] = E22 Dy q0 + Lift fq_1,
+//!                        g[2] = E33 Dz q1 + Lift fq_2   (0 unless vertical),
+//!   val(o, nd, q)  giving q[0] = q0 (differentiated horizontally) and q[1] = q1 (vertically).
+//!
+//! Signatures and rules as FusedDiv:
+//!   val: void(const auto& o, const NodeIndex& nd, Real (&q)[2])
+//!   out: void(const auto& o, const NodeIndex& nd, const Real (&g)[3])
+//! fq: (NfpTot, 3, Ne), the face terms of the three components; metric: gsqrt is not used;
+//! work: (Np, 2, Ne) on the device, not touched on the host (may be empty).
+//! @throws std::invalid_argument on a shape mismatch.
+template <typename Op, typename ValFn, typename OutFn>
+void FusedGrad(const Op& op, std::size_t ne, ValFn val, utility::DeviceView<const Real, 3> fq, const DivMetric& metric,
+               OutFn out, utility::DeviceView<Real, 3> work, bool vertical = true,
+               utility::Queue queue = utility::kQueueDefault)
+{
+    operation_detail::CheckFusedGradArgs(op.Np(), op.NfpTot(), ne, fq, metric, work, utility::kHasDevice);
+    if (ne == 0) return;
+    DispatchExtents(op, [&](const auto& o) {
+#ifdef _OPENACC
+        operation_detail::FusedGradPerNode(o, ne, val, fq, metric, out, work, vertical, queue);
+#else
+        (void)queue;
+        operation_detail::FusedGradHost(o, ne, val, fq, metric, out, vertical);
+#endif
     });
 }
 
@@ -815,79 +1092,60 @@ void CheckFilterArgs(std::size_t np, utility::DeviceView<const Real, 2> q, utili
                      utility::DeviceView<Real, 2> work, bool use_work);
 
 #ifndef _OPENACC
-//! One 1D pass of the host tensor-product filter over an element:
-//!   out(i, j, k) = sum_l F(a, l) in(...)   with a = i (x), j (y) or k (z),
-//! as out(m, c) = sum_l F(r, l) in(m + s*l + c0) on the loops given by the caller.
-//! The __restrict parameters let the compiler keep the coefficients in registers
-//! (the buffers and the matrices are separate arrays).
-template <typename NH, typename NV>
-inline void FilterPassX(NH nh, NV nv, const Real* __restrict fh, const Real* __restrict in, Real* __restrict out)
+//! nh * nh, as a compile-time extent if nh is one.
+template <std::size_t N>
+constexpr Fixed<N * N> Square(Fixed<N>) { return {}; }
+constexpr std::size_t Square(std::size_t n) { return n * n; }
+
+//! out = FilterMat in for one element (host). The tensor-product filter runs its three 1D passes
+//! in a row, as the Fortran CPU kernel (element_operation_kernel_matvec_ModalFilter_P*): in x, each
+//! line in x is the product of Fh and the line; in y and z, the layers in y or z are the columns and
+//! a row of the 1D matrix the coefficients. work: 2 Np reals. The arrays must not overlap.
+template <typename NH, typename NV, typename MemSpace>
+inline void ModalFilterElementHost(const ModalFilter3DTensorProdOp<NH, NV, MemSpace>& o, const Real* __restrict in,
+                                   Real* __restrict work, Real* __restrict out)
 {
-    for (std::size_t jk = 0; jk < nh * nv; ++jk) {
-        FELIB_OMP_SIMD(omp simd)
-        for (std::size_t i = 0; i < nh; ++i) {
-            Real s = 0;
-            for (std::size_t l = 0; l < nh; ++l) s += fh[i + nh * l] * in[l + nh * jk];
-            out[i + nh * jk] = s;
-        }
-    }
-}
-template <typename NH, typename NV>
-inline void FilterPassY(NH nh, NV nv, const Real* __restrict fh, const Real* __restrict in, Real* __restrict out)
-{
+    const std::size_t nh = o.nh, nv = o.nv, nh2 = nh * nh;
+    const Real *const fh = o.Fh.data(), *const fv = o.Fv.data();
+    Real* const w2 = work + nh2 * nv;
+    for (std::size_t jk = 0; jk < nh * nv; ++jk) DenseMatVecHost(o.nh, o.nh, fh, in + nh * jk, 1, work + nh * jk);
     for (std::size_t k = 0; k < nv; ++k) {
         for (std::size_t j = 0; j < nh; ++j) {
-            FELIB_OMP_SIMD(omp simd)
-            for (std::size_t i = 0; i < nh; ++i) {
-                Real s = 0;
-                for (std::size_t l = 0; l < nh; ++l) s += fh[j + nh * l] * in[i + nh * l + nh * nh * k];
-                out[i + nh * j + nh * nh * k] = s;
-            }
+            DenseMatVecHost(o.nh, o.nh, work + nh2 * k, fh + j, nh, w2 + nh * j + nh2 * k);
         }
     }
+    for (std::size_t k = 0; k < nv; ++k) DenseMatVecHost(Square(o.nh), o.nv, w2, fv + k, nv, out + nh2 * k);
 }
-template <typename NH, typename NV>
-inline void FilterPassZ(NH nh, NV nv, const Real* __restrict fv, const Real* __restrict in, Real* __restrict out)
+template <typename MemSpace>
+inline void ModalFilterElementHost(const ModalFilter3DGeneralOp<MemSpace>& o, const Real* __restrict in, Real*,
+                                   Real* __restrict out)
 {
-    for (std::size_t k = 0; k < nv; ++k) {
-        FELIB_OMP_SIMD(omp simd)
-        for (std::size_t ij = 0; ij < nh * nh; ++ij) {
-            Real s = 0;
-            for (std::size_t l = 0; l < nv; ++l) s += fv[k + nv * l] * in[ij + nh * nh * l];
-            out[ij + nh * nh * k] = s;
-        }
-    }
+    DenseMatVecHost(o.Np(), o.Np(), o.FilterMat.data(), in, 1, out);
 }
 
-//! Host version of the tensor-product filter: the three passes of one element in a row
-//! through a per-thread buffer (2 Np), as the Fortran CPU kernel
-//! (element_operation_kernel_matvec_ModalFilter_P*). q and out are each accessed once
-//! (the three batched passes move the data three times), and the loops over i (x, y)
-//! and ij (z) are vectorized.
-template <typename O>
-void ModalFilterTensorProdHost(const O& o, utility::DeviceView<const Real, 2> q, utility::DeviceView<Real, 2> out)
+//! ApplyModalFilter on the host: element by element, so that q and out are each accessed once
+//! (the three batched passes of the tensor-product filter move the data three times).
+template <typename Op>
+void ApplyModalFilterHost(const Op& op, utility::DeviceView<const Real, 2> q, utility::DeviceView<Real, 2> out)
 {
-    const std::size_t ne = q.extent(1), np = o.Np();
-    FELIB_OMP(omp parallel)
-    {
-        Real* const t1 = HostThreadBuffer(2 * np);
-        Real* const t2 = t1 + np;
-        FELIB_OMP(omp for)
-        for (std::size_t ke = 0; ke < ne; ++ke) {
-            FilterPassX(o.nh, o.nv, o.Fh.data(), &q(0, ke), t1);
-            FilterPassY(o.nh, o.nv, o.Fh.data(), t1, t2);
-            FilterPassZ(o.nh, o.nv, o.Fv.data(), t2, &out(0, ke));
+    DispatchExtents(op, [&](const auto& o) {
+        const std::size_t ne = q.extent(1);
+        FELIB_OMP(omp parallel)
+        {
+            Real* const work = HostThreadBuffer(2 * o.Np());
+            FELIB_OMP(omp for)
+            for (std::size_t ke = 0; ke < ne; ++ke) ModalFilterElementHost(o, &q(0, ke), work, &out(0, ke));
         }
-    }
+    });
 }
 #endif
 }  // namespace operation_detail
 
 //! out = FilterMat q (Fortran: ModalFilter_tracer, and ModalFilter_var5 for each variable).
 //! The tensor-product filter runs three kernels, q -> out -> work -> out; work (Np, Ne) is
-//! scratch. On the host (built without OpenACC) it runs the three passes element by
-//! element instead (ModalFilterTensorProdHost) and does not touch work. The general
-//! filter runs one kernel and does not touch work.
+//! scratch. The general filter runs one kernel and does not touch work. On the host (built
+//! without OpenACC) both run element by element instead (ModalFilterElementHost) and do not
+//! touch work.
 //! @throws std::invalid_argument on a shape mismatch, or if out shares memory with q
 //!         (or, for the tensor-product filter, work with q or out).
 template <typename MemSpace>
@@ -898,7 +1156,7 @@ void ApplyModalFilter(const ModalFilter3DTensorProdOp<std::size_t, std::size_t, 
     operation_detail::CheckFilterArgs(op.Np(), q, out, work, true);
 #ifndef _OPENACC
     (void)queue;
-    DispatchExtents(op, [&](const auto& o) { operation_detail::ModalFilterTensorProdHost(o, q, out); });
+    operation_detail::ApplyModalFilterHost(op, q, out);
 #else
     const std::size_t ne = q.extent(1);
     const utility::DeviceView<const Real, 2> outc = out, workc = work;
@@ -923,10 +1181,15 @@ void ApplyModalFilter(const ModalFilter3DGeneralOp<MemSpace>& op, utility::Devic
                       utility::Queue queue = utility::kQueueDefault)
 {
     operation_detail::CheckFilterArgs(op.Np(), q, out, work, false);
+#ifndef _OPENACC
+    (void)queue;
+    operation_detail::ApplyModalFilterHost(op, q, out);
+#else
     operation_detail::ForEachNode(op, q.extent(1), queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
         const Real* qe = &q(0, ke);
         out(ij + k * o.nh * o.nh, ke) = o.Filter([&](std::size_t n) { return qe[n]; }, ij % o.nh, ij / o.nh, k);
     });
+#endif
 }
 
 }  // namespace element

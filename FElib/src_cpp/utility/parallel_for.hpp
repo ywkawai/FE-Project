@@ -23,7 +23,7 @@
  * Rules for the lambda:
  *   - Capture by value ([=]). Views must be DeviceSpace views (or raw device
  *     pointers): the launcher runs on the device when built with OpenACC.
- *   - Iterations must be independent (no reductions yet). On the host the
+ *   - Iterations must be independent (to count nodes, use ParallelCount). On the host the
  *     innermost loop is an `omp simd` loop, which relies on this too.
  *
  * Device (OpenACC): the lambda is copied to device memory once per launch
@@ -335,6 +335,52 @@ void ParallelForGangVector(std::integral_constant<std::size_t, N0>, std::size_t 
 #else
     ParallelFor(N0, n1, n2, f, q);
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// Reduction
+// ---------------------------------------------------------------------------
+
+//! The number of the index points (i0, i1) at which the lambda returns true (flat
+//! mapping). Waits for queue q, and returns the number when it is on the host.
+template <typename F>
+std::size_t ParallelCount(std::size_t n0, std::size_t n1, F f, Queue q = kQueueDefault)
+{
+    std::size_t count = 0;
+#ifdef _OPENACC
+    Fence(q);
+    if (const F* const fp = detail::StageLaunchArg(f, acc_async_sync)) {
+#pragma acc parallel loop gang vector collapse(2) deviceptr(fp) reduction(+ : count)
+        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                count += (*fp)(i0, i1) ? 1 : 0;
+            }
+        }
+    } else {
+#pragma acc parallel loop gang vector collapse(2) copyin(f) reduction(+ : count)
+        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                count += f(i0, i1) ? 1 : 0;
+            }
+        }
+    }
+#else
+    (void)q;
+    FELIB_OMP(omp parallel reduction(+ : count))
+    {
+        const F fl = f;
+        FELIB_OMP(omp for)
+        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+            std::size_t c = 0;
+            FELIB_OMP_SIMD(omp simd reduction(+ : c))
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                c += fl(i0, i1) ? 1 : 0;
+            }
+            count += c;
+        }
+    }
+#endif
+    return count;
 }
 
 }  // namespace utility

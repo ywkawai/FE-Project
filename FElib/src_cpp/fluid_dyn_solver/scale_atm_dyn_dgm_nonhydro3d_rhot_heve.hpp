@@ -28,7 +28,8 @@
  *    operator has them).
  *  - CheckFaceNormal throws std::runtime_error instead of PRC_abort.
  *  - The work arrays (the boundary flux, and the fluxes of FusedDiv on the
- *    device) are kept by RhotHeve and grown on demand, instead of automatic
+ *    device, or the filtered DDENS for ElementOperationGeneral on the host) are
+ *    kept by RhotHeve and grown on demand, instead of automatic
  *    arrays.
  * Not ported yet: cal_tend_cco and add_bnd_contrib_generalvc (the variant that
  * hides the halo exchange; with the driver, S4), the GPU variants
@@ -128,6 +129,7 @@ private:
 
     utility::DualArray<Real> del_flux_;
     utility::DualArray<Real> work_;
+    utility::DualArray<Real> drho_;  //< (Np, Ne): VFilterPM1 of DDENS (only the general operator on the host)
 };
 
 extern template void RhotHeve::CalTend<element::ElementOperationTensorProd3D>(

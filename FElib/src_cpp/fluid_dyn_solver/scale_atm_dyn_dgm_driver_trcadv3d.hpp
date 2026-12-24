@@ -1,0 +1,156 @@
+/*
+ * @par Description
+ * Driver of the tracer advection (DGM): advances the tracers (mixing ratios) by one
+ * time step with an explicit RK scheme, the halo exchange, the boundary conditions, the
+ * limiter and the modal filter.
+ * Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_driver_trcadv3d.F90
+ * (AtmDynDGMDriver_trcadv3d: Init, update, setup_trcbuf, Final).
+ *
+ * Usage in a step coupled with the dynamical core:
+ *   auto mflx = trc.MassFlux();
+ *   dyn.Update(prg, aux, tp, coriolis, &mflx);   // the averaged mass flux
+ *   trc.Update(qtrc, rhoq_tp, prg, aux);
+ * With only_traceradv, dyn.Update is not called, and the tracers are advected by the flow
+ * (MOMX, MOMY, MOMZ) and the density of prg, which are not changed.
+ *
+ * One step (Update), as in Fortran update:
+ *   exchange the halos of the mass flux, apply its boundary conditions, and compute the
+ *   quantities common to all the tracers and stages     (PROF ATM_DYN_trc_update_pre)
+ *   for each RK stage, for all the advected tracers together   (ATM_DYN_trc_update)
+ *     exchange the halos of the tracers; numerical flux and FCT coefficients (CalcFctCoef)
+ *     exchange the halos of the FCT coefficients; tendencies (CalTend) and the stage update
+ *     (TimeIntRK::AdvanceTracerVar)
+ *     after the last stage: the modal filter, if enabled, and TMAR, if the limiter is enabled
+ *   convert the tracers to the mixing ratios to the final density (after the modal filter of
+ *   the dynamical core)
+ *   the tracers that are not advected: only the tendencies RHOQ_tp are applied
+ *
+ * Differences from the Fortran version:
+ *  - The negative values that remain in an element are removed with TMAR also when the tracers
+ *    are coupled with the dynamical core. Fortran uses TMAR only with ONLY_TRACERADV_FLAG and
+ *    otherwise the negative fixer of the cloud microphysics
+ *    (atm_phy_cloud_dgm_common_negative_fixer), which assumes water species.
+ *    TODO: port it together with the moist processes.
+ *  - Only passive tracers: a tracer with mass throws std::invalid_argument, so Rtot, CVtot, CPtot
+ *    and PRES do not depend on the tracers and are not updated (Fortran
+ *    update_pressure_specific_heat).
+ *  - The list of the tracers is given to the constructor, so the tracers must be registered
+ *    before (Fortran reads scale_tracer at the first call of update). The model passes that of the
+ *    SCALE library (common::TracerGet); this driver does not depend on it.
+ *  - With the limiter, a scheme that is not in the Shu-Osher form (e.g. ERK_RK4) throws (Fortran
+ *    divides by 0).
+ *
+ * @author Yuta Kawai, Team SCALE
+ */
+#pragma once
+
+#include <memory>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "common/scale_proc_context.hpp"
+#include "common/scale_timeint_rk.hpp"
+#include "data/scale_meshfield_base.hpp"
+#include "data/scale_meshfieldcomm_cubedom3d.hpp"
+#include "element/scale_element_modalfilter.hpp"
+#include "element/scale_element_operation.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_bnd.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_nonhydro3d.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_modalfilter.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_trcadvect3d_heve.hpp"
+#include "mesh/scale_mesh_cubedom3d.hpp"
+
+namespace FElib {
+namespace fluid_dyn_solver {
+
+//! Parameters of the driver (the Fortran namelists PARAM_ATMOS_DYN and
+//! PARAM_ATMOS_DYN_TRACER_MODALFILTER).
+struct DriverTrcAdv3DParams {
+    std::string tint_type = "ERK_SSP_3s3o";  //< TINTEG_TYPE_TRACER (an explicit scheme)
+    Real dt = 0.0;                           //< TIME_DT [s] (> 0): the step of the dynamical core
+    bool only_traceradv = false;             //< ONLY_TRACERADV_FLAG
+    bool disable_limiter = false;            //< TRACERADV_DISABLE_LIMITER: neither FCT nor TMAR
+    bool modal_filter_flag = false;          //< TRACERADV_MODALFILTER_FLAG
+    element::ModalFilterParams mf_h{2.0 / 3.0, 36.0, 16}, mf_v{2.0 / 3.0, 36.0, 16};
+};
+
+//! What the driver needs to know about a tracer.
+struct TracerSpec {
+    std::string name;
+    bool advc = true;   //< TRACER_ADVC: advected
+    bool mass = false;  //< TRACER_MASS: has mass (not supported)
+};
+
+class AtmDynDGMDriverTrcAdv3D {
+public:
+    //! Collective over proc.comm.
+    //! @param proc communicator of the processes of mesh (its size and rank must equal the mesh's).
+    //! @param mesh mesh; must outlive the driver.
+    //! @param op element operation for the element of mesh; must outlive the driver.
+    //! @param bnd boundary conditions on mesh, those of the dynamical core; must outlive the driver.
+    //! @param tracers all the tracers, in the order of the fields given to Update.
+    //! @throws std::invalid_argument for an unsupported setting or tracer, a non-positive dt,
+    //!         an op that does not match the element, or proc that does not match mesh.
+    AtmDynDGMDriverTrcAdv3D(const common::ProcContext& proc, const mesh::MeshCubeDom3D& mesh, ElemOpRef op,
+                            const AtmDynBnd& bnd, const DriverTrcAdv3DParams& params,
+                            const std::vector<TracerSpec>& tracers);
+    ~AtmDynDGMDriverTrcAdv3D();
+
+    AtmDynDGMDriverTrcAdv3D(const AtmDynDGMDriverTrcAdv3D&) = delete;
+    AtmDynDGMDriverTrcAdv3D& operator=(const AtmDynDGMDriverTrcAdv3D&) = delete;
+
+    //! The fields that AtmDynDGMDriverNonhydro3D::Update fills for the next Update (not used with
+    //! only_traceradv).
+    TracerMassFlux MassFlux();
+
+    //! Advances the tracers by one time step dt.
+    //! @param qtrc the mixing ratios of the tracers (in/out)
+    //! @param rhoq_tp the tendencies of rho q by physical processes
+    //! @param prg the state after the step of the dynamical core (only read)
+    //! @param aux only DENS_hyd is read; with only_traceradv its halo must be filled
+    //!        (AtmDynDGMDriverNonhydro3D::SetHydrostaticState)
+    //! @throws std::invalid_argument if the numbers of the fields are not that of the tracers, or a
+    //!         field is not on the mesh of the driver.
+    void Update(const std::vector<MeshField3D*>& qtrc, const std::vector<const MeshField3D*>& rhoq_tp, PrgVars& prg,
+                AuxVars& aux);
+
+    const DriverTrcAdv3DParams& Params() const noexcept { return params_; }
+    int TracerNum() const noexcept { return static_cast<int>(tracers_.size()); }
+    int AdvectedTracerNum() const noexcept { return static_cast<int>(adv_list_.size()); }
+
+private:
+    template <typename ElemOp, typename Filter>
+    void UpdateImpl(const ElemOp& op, const Filter* filter, const std::vector<MeshField3D*>& qtrc,
+                    const std::vector<const MeshField3D*>& rhoq_tp, PrgVars& prg, AuxVars& aux);
+    void PrepareMassFlux(PrgVars& prg, AuxVars& aux);
+    trcadvect3d::MassFluxViews MflxViews(int n) const;
+    void CheckOnMesh(const MeshField3D* f) const;
+
+    common::ProcContext proc_;
+    const mesh::MeshCubeDom3D* mesh_ = nullptr;
+    ElemOpRef op_;
+    const AtmDynBnd* bnd_ = nullptr;
+    DriverTrcAdv3DParams params_;
+    std::vector<TracerSpec> tracers_;
+    std::vector<int> adv_list_;  //< the indices of the advected tracers
+
+    trcadvect3d::TrcAdvect3DHeve scheme_;
+    std::vector<common::TimeIntRK<2>> tint_;  //< one per local mesh
+    AtmDynModalFilter filter_apply_;
+    std::variant<std::monostate, element::ModalFilter3DTensorProd, element::ModalFilter3DGeneral> filter_;
+
+    MeshField3D ddens_trc_, ddens0_trc_, mflx_x_, mflx_y_, mflx_z_;
+    MeshField3D alph_dens_M_, alph_dens_P_, momflx_M_, momflx_P_, JFscale_;  //< kNodesFaceVal
+    MeshField3D cflx_x_, cflx_y_, cflx_z_;
+    MeshField3D qtrc_tmp_;  //< work of the tracers that are not advected
+    std::vector<MeshField3D> qtrc_adv_, fct_coef_;    //< one per advected tracer
+    std::vector<MeshField3D> numflux_, upw_sign_;     //< one per advected tracer (kNodesFaceVal)
+
+    std::unique_ptr<data::MeshFieldCommCubeDom3D> comm_mflx_;             //< (DDENS_TRC,) MFLX_z, MFLX_x/y (h-vector)
+    std::unique_ptr<data::MeshFieldCommCubeDom3D> comm_qtrc_, comm_fct_;    //< all the advected tracers
+    bool dyn_mflx_given_ = false;  //< MassFlux() has been called
+};
+
+}  // namespace fluid_dyn_solver
+}  // namespace FElib

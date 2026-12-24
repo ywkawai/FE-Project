@@ -25,7 +25,8 @@ OBJS_NAME_COMMON = \
 	scale_const.o       \
 	scale_cbind_scalelib.o \
 	scale_namelist.o \
-	scale_namelist_log.o
+	scale_namelist_log.o \
+	scale_time_manager.o
 
 OBJS_NAME_ELEMENT = \
 	scale_element_lgl1d.o \
@@ -53,7 +54,8 @@ OBJS_NAME_MESH = \
 	scale_mesh_rectdom2d.o \
 	scale_mesh_cubedom3d.o \
 	scale_mesh_bndinfo.o \
-	scale_meshutil_vcoord.o
+	scale_meshutil_vcoord.o \
+	scale_mesh_topography.o
 
 OBJS_NAME_DATA = \
 	scale_localmeshfield_base.o \
@@ -67,9 +69,14 @@ OBJS_NAME_DATA = \
 OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_nonhydro3d_common.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o \
+	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.o \
+	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o \
 	scale_atm_dyn_dgm_bnd.o \
 	scale_atm_dyn_dgm_modalfilter.o \
+	scale_atm_dyn_dgm_trcadvect3d_heve.o \
 	scale_atm_dyn_dgm_driver_nonhydro3d.o \
+	scale_atm_dyn_dgm_driver_trcadv3d.o \
+	scale_atm_dyn_dgm_nonhydro3d_numdiff.o \
 	scale_atm_dyn_dgm_hydrostatic.o
 
 OBJS_NAME_FILE = \
@@ -211,6 +218,9 @@ allclean: distclean
 $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_common.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_hydrostatic.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_dyn_dgm_trcadvect3d_heve.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -MT $@ -o $@ -c $<

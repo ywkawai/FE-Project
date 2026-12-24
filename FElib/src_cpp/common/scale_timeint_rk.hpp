@@ -123,6 +123,19 @@ public:
     //! @param nowstage 0-based stage index.
     Real GetImplicitDiagFac(int nowstage) const { return dt_ * CoefNxN(coef_a_im_)(nowstage, nowstage); }
 
+    //! Coefficients b and c of the Butcher table at a stage (0-based), of the explicit and the implicit parts.
+    //! CoefBIm is 0 for explicit schemes.
+    Real CoefBEx(int nowstage) const { return coef_b_ex_.at(static_cast<std::size_t>(nowstage)); }
+    Real CoefBIm(int nowstage) const { return imex_flag_ ? coef_b_im_.at(static_cast<std::size_t>(nowstage)) : 0.0; }
+    Real CoefCEx(int nowstage) const { return coef_c_ex_.at(static_cast<std::size_t>(nowstage)); }
+    //! gamma / sigma of the Shu-Osher form of the stage update, gam_ex(s+1, s) / sig_ex(s+1, s): the ratio of the
+    //! length of the forward Euler step in the stage to dt. Not finite or 0 if the scheme does not have that form.
+    Real EulerStepRatio(int nowstage) const
+    {
+        const auto s = static_cast<std::size_t>(nowstage);
+        return CoefN1xN(coef_gam_ex_)(s + 1, s) / CoefN1xN(coef_sig_ex_)(s + 1, s);
+    }
+
     int Nstage() const noexcept { return nstage_; }
     int TendBufSize() const noexcept { return tend_buf_size_; }
     int VarNum() const noexcept { return var_num_; }
@@ -162,6 +175,10 @@ public:
     //! at the first stage then does not save it again.
     void StoreVar0(FieldView q, int varID, const Box& box);
 
+    //! The state at the time level n of a variable (Fortran var0_1D/2D/3D), kept from StoreVar0
+    //! or the first stage to the end of the step.
+    FieldView Var0(int varID) const;
+
     //! Apply the implicit part of the current stage, after the implicit
     //! tendency has been written to TendBufIm(). At the first stage, var0 is also
     //! saved unless StoreVar0 was called in this step. No-op if !ImexFlag().
@@ -195,7 +212,6 @@ private:
                           ConstFieldView dw, ConstFieldView dw0, ConstFieldView w_base);
 
     // Per-variable device views of the buffers
-    FieldView Var0(int varID) const;
     FieldView VarTmp(int varID) const;
     utility::View<Real, Rank + 1, utility::DeviceSpace> TendEx(int varID) const;  //!< (size..., tend_buf_size)
     utility::View<Real, Rank + 1, utility::DeviceSpace> TendIm(int varID) const;

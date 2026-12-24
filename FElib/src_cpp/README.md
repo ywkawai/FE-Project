@@ -3,8 +3,9 @@
 This directory holds an experimental C++17 port of FElib. The library is
 `libScaleFECoreCpp`, with OpenACC for GPUs. **The Fortran FElib
 (`FElib/src`) is still the reference implementation**, and the models and
-samples in the top directory do not use the C++ code. The C++ API may change
-without notice.
+samples in the top directory do not use the C++ code, except
+`model/atm_nonhydro3d_cpp`, the C++ version of the regional atmospheric model.
+The C++ API may change without notice.
 
 This document is for co-developers and experienced users. It describes the
 layout, how to build and test, and the conventions of the C++ code.
@@ -13,13 +14,14 @@ layout, how to build and test, and the conventions of the C++ code.
 
 | Fortran (`FElib/src/`) | C++ (`FElib/src_cpp/`) | Status |
 |---|---|---|
-| `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants |
+| `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants, time steps of the model components |
 | `element/` | `element/` | Line, quadrilateral and hexahedral elements; element operations (tensor-product and general 3D); modal filters |
-| `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and terrain-following vertical coordinate). Cubed-sphere meshes are not ported |
+| `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and topography and terrain-following vertical coordinate). Cubed-sphere meshes are not ported |
 | `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box; GPU-aware MPI) |
 | `file/` | `file/` | History output (1D/2D/3D, through the SCALE FILE_HISTORY), monitor, netCDF files of mesh fields and restart files (through the SCALE FILE), numerical error analysis (1D/2D/3D) |
-| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional nonhydrostatic dynamical core (HEVE, `rhot` form): tendencies, boundary conditions, modal filter, hydrostatic base state, a driver |
-| `model_framework/`, physics | — | Not ported |
+| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional nonhydrostatic dynamical core (HEVE and HEVI, `rhot` form): tendencies, vertically implicit solver, boundary conditions, modal filter, hydrostatic base state, a driver |
+| `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
+| physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
 (`bind(C)` wrappers in `FElib/src/common/scale_cbind_scalelib.F90` and
@@ -34,10 +36,10 @@ own namelist groups with `common/scale_namelist`.
 ```
 FElib/src_cpp/          the library
   utility/              View, DualArray (host/device arrays), ParallelFor (OpenACC / OpenMP)
-  common/ element/ mesh/ data/ file/ fluid_dyn_solver/
+  common/ element/ mesh/ data/ file/ fluid_dyn_solver/ model_framework/
                         follow the directories of FElib/src
   felib/                umbrella headers for programs: common, mesh_1d/2d/3d,
-                        meshfield, meshfield_comm, file
+                        meshfield, meshfield_comm, file, model_framework
 FElib/test_cpp/
   unit/<dir>/<module>/  unit tests (C++ only, no Fortran needed)
   cbind/                tests of the C bindings (with SCALE and FElib Fortran)
@@ -46,10 +48,14 @@ FElib/test_cpp/
 FElib/sample_cpp/
   advect1d/ advect2d/ advect3d/
                         C++ versions of sample/advect1d, 2d, 3d (history output, numerical errors)
-  atm_nonhydro3d/       a thin C++ version of model/atm_nonhydro3d (scale-dg_init and
-                        scale-dg, dynamical core only) for the inertia gravity wave
   auxiliary/            helpers shared by the samples
   tools/                nccompare (netCDF files), numerrcompare (LOG_NUMERROR.peall)
+model/atm_nonhydro3d_cpp/
+                        C++ version of the regional model model/atm_nonhydro3d
+                        (scale-dg_cpp_init, scale-dg_cpp; dynamics of the dry atmosphere
+                        and passive tracers)
+  src/                  the model; user/user_base.hpp: the interface of the user part
+  test/case/            test cases, each with its user part (user.cpp)
 ```
 
 ## Requirements and supported systems
@@ -96,6 +102,10 @@ make bench_build     # build the benchmarks (run them with `make -C <dir> run`)
 The MPI unit tests run with a few processes. With OpenACC, run the tests on
 a GPU node (for example in a batch job).
 
+`compare/numdiff` is for the CPU only: the Fortran numerical diffusion has no
+OpenACC directives, and the test stops in its halo exchange when it is built with
+OpenACC. On the GPU, compare the C++ results with those on the CPU instead.
+
 ## Samples
 
 ```sh
@@ -103,17 +113,35 @@ cd FElib/sample_cpp/advect1d     # also advect2d, advect3d
 make && make run     # test.conf is the same as that of sample/advect1d
 make compare         # compare history.pe000000.nc and LOG_NUMERROR.peall with
                      # those of ../../../sample/advect1d (run with the same test.conf)
+```
 
-cd FElib/sample_cpp/atm_nonhydro3d
-make && make run     # dg_init and dg_run with init.conf and run.conf (4 processes),
-                     # the files of model/atm_nonhydro3d/test/case/inertia_gravity_wave
-make compare         # compare the init, restart and history files with those of
+## Model
+
+```sh
+make build-model-atm3d-cpp       # in the top directory: FElib, the C++ library and the model
+                                 # (not included in `make all`)
+
+cd model/atm_nonhydro3d_cpp/test/case/inertia_gravity_wave
+make && make run     # build with user.cpp, then run scale-dg_cpp_init and scale-dg_cpp
+                     # with init.conf and run.conf (4 processes), the files of
+                     # model/atm_nonhydro3d/test/case/inertia_gravity_wave
+make compare         # compare the init, topography, restart and history files with those of
                      # scale-dg in that directory (run with the same files)
 ```
 
+The other test cases are `rising_thermal_bubble/dry` (8 processes), `baroclinic_wave`
+(8 processes; HEVI), `density_current` (4 processes; with the numerical diffusion),
+`tracer_advection` (4 processes; a passive tracer in a prescribed wind) and the three of
+`mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case` and
+`Schaer_case`: 8 processes; one `user.cpp` for the three). In `mountain_wave`,
+`scale-dg_cpp_init` also makes the topography file (`PARAM_MKTOPO`).
+
+A test case adds tracers by registering them to the SCALE library in
+`UserBase::RegisterTracers` (see `tracer_advection/user.cpp`).
+
 The C++ and Fortran results agree to rounding, not always bit for bit:
 gfortran vectorizes `exp`, `sin` and `pow` with libmvec, which rounds
-differently (in atm_nonhydro3d, relative differences of 1e-7 after 700 s).
+differently (in the inertia gravity wave, relative differences of 1e-7 after 700 s).
 
 ## Conventions
 
@@ -149,7 +177,13 @@ differently (in atm_nonhydro3d, relative differences of 1e-7 after 700 s).
 - Only the domains used by the regional model are ported (1D, rectangular, box).
 - The Fortran 1D history output (which the C++ code calls) supports only one
   process.
-- Of the dynamical cores, only the regional HEVE (`rhot` form) is ported,
-  and it is tested with flat terrain only. HEVI, the global cores and the
-  model framework are not.
+- Of the dynamical cores, only the regional HEVE and HEVI (`rhot` form) are
+  ported. The `etot` and split forms and the global cores are not. With
+  topography, they are compared with the Fortran version only in short runs of
+  the mountain wave cases (HEVE: up to 960 s, HEVI: 12 s). The baroclinic wave
+  (HEVI) is compared for the first 2 hours.
+- Only passive tracers are supported. When the tracers are coupled with the
+  dynamical core and the limiter is on, the negative values are removed in a
+  different way from Fortran (which uses the negative fixer of the cloud
+  microphysics), so the results differ; without the limiter they agree.
 - Only `Linux64-gnu-ompi` and `Aquarius` have C++ settings in their Makedef.

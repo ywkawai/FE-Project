@@ -245,8 +245,8 @@ void RhotHeve::CalTend(const TendViews& dt, const LocalMeshField3D& DDENS, const
     }
     if (ne == 0) return;
 
-    // FusedDiv uses the work array except on the host with the tensor-product operator.
-    constexpr bool kUseWork = utility::kHasDevice || !std::is_same<ElemOp, element::ElementOperationTensorProd3D>::value;
+    // FusedDiv uses the work array on the device only.
+    constexpr bool kUseWork = utility::kHasDevice;
     Reserve(np, nfptot, ne, kUseWork);
     const auto del_flux = del_flux_.DeviceView<3>(nfptot, static_cast<std::size_t>(kPrgVarNum), ne);
     const auto work = kUseWork ? work_.DeviceView<4>(np, std::size_t{3}, static_cast<std::size_t>(kPrgVarNum), ne)
@@ -328,12 +328,24 @@ void RhotHeve::CalTend(const TendViews& dt, const LocalMeshField3D& DDENS, const
         F[2][kPrgVarMOMY] = mz * v + gdpres * g23;
     };
 
+    // The vertically filtered DDENS. With the general operator (a dense matrix) on the host, it is
+    // calculated here for whole elements, which is much faster than at each node in tend.
+    constexpr bool kDrhoArray = !utility::kHasDevice && std::is_same_v<ElemOp, element::ElementOperationGeneral>;
+    if (kDrhoArray && drho_.size() < np * ne) drho_ = utility::DualArray<Real>(np * ne);
+    const utility::DeviceView<Real, 2> drho_all(drho_.DeviceView().data(), np, kDrhoArray ? ne : 0);
+    if constexpr (kDrhoArray) element::ApplyVFilterPM1(o, CV2(in.ddens.data(), np, ne), drho_all);
+
     // The tendencies at a node; div = (E11 Dx Fx + E22 Dy Fy + E33 Dz Fz + Lift del_flux) / Gsqrt.
     const auto tend = [=](const auto& op_, const element::NodeIndex& nd, const Real(&div)[kPrgVarNum]) {
         const std::size_t n = nd.n, ke = nd.ke;
         const std::size_t ke2d = static_cast<std::size_t>(in.emap(ke));
-        const Real* dd = &in.ddens(0, ke);
-        const Real drho = op_.VFilterPM1([&](std::size_t q) { return dd[q]; }, nd.ij % op_.nh, nd.ij / op_.nh, nd.k);
+        Real drho;
+        if constexpr (kDrhoArray) {
+            drho = drho_all(n, ke);
+        } else {
+            const Real* dd = &in.ddens(0, ke);
+            drho = op_.VFilterPM1([&](std::size_t q) { return dd[q]; }, nd.ij % op_.nh, nd.ij / op_.nh, nd.k);
+        }
         const Real drhot = in.drhot(n, ke);
 
         dens_dt(n, ke) = -div[kPrgVarDDENS] + in.dens_tp(n, ke);

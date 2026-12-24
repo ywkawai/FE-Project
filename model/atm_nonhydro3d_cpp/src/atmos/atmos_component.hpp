@@ -1,0 +1,70 @@
+/*
+ * @par Description
+ * The component of the atmosphere (mod_atmos_component of model/atm_nonhydro3d):
+ * the settings of PARAM_ATMOS, the mesh, the variables and the processes, of
+ * which only the dynamics is supported.
+ *
+ * There are no base classes of the components and the processes: a process is a
+ * member (std::optional, empty if it is not used), and this class calls them in
+ * the order of the Fortran model. See atmos_dyn.hpp for the conventions.
+ *
+ * @author Yuta Kawai, Team SCALE
+ */
+#pragma once
+
+#include <optional>
+#include <string>
+
+#include "atmos/atmos_dyn.hpp"
+#include "atmos/atmos_mesh_rm.hpp"
+#include "atmos/atmos_vars.hpp"
+#include "felib/common.hpp"
+#include "felib/file.hpp"
+
+namespace ScaleDG {
+
+class AtmosComponent {
+public:
+    //! What the program does with the atmosphere.
+    enum class Mode {
+        Preprocess,  //!< makes the initial data: no time integration, no history and monitor, no processes
+        Integration  //!< the time integration (after TimeManagerInit(true) and FileMonitorMeshField::Setup)
+    };
+
+    //! Fortran setup and setup_vars.
+    //! @param restart the main restart file; must outlive the component.
+    //! @throws std::invalid_argument for an unsupported setting.
+    AtmosComponent(const FElib::common::ProcContext& proc, const std::string& conf,
+                   FElib::file::FileRestartMeshField& restart, Mode mode);
+    AtmosComponent(const AtmosComponent&) = delete;
+    AtmosComponent& operator=(const AtmosComponent&) = delete;
+
+    FElib::common::TimeManagerComponent& TimeManager() noexcept { return tm_; }
+    AtmosMeshRM& Mesh() noexcept { return mesh_; }
+    const AtmosMeshRM& Mesh() const noexcept { return mesh_; }
+    AtmosVars& Vars() noexcept { return vars_; }
+    //! The history output of the mesh.
+    //! @throws std::bad_optional_access in the preprocess.
+    const FElib::file::FileHistoryMeshField& Hist() const { return hist_.value(); }
+
+    //! Reads the restart data and sets the state of the processes.
+    void ReadRestart();
+    //! Writes the restart data at the current time.
+    void WriteRestart();
+    //! One step of the atmosphere: the processes to be done at this step, and the range check.
+    void Update();
+    //! Puts the history items.
+    void History();
+    //! Puts the monitor items.
+    void Monitor();
+
+private:
+    FElib::common::ProcContext proc_;
+    FElib::common::TimeManagerComponent tm_;
+    AtmosMeshRM mesh_;
+    AtmosVars vars_;
+    std::optional<FElib::file::FileHistoryMeshField> hist_;
+    std::optional<AtmosDyn> dyn_;
+};
+
+}  // namespace ScaleDG

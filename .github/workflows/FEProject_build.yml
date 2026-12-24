@@ -182,6 +182,9 @@ jobs:
         echo "Build 3D nonhydrostatic atmospheric model"
         make -j 2 -C atm_nonhydro3d/src
       
+        echo "Build 3D nonhydrostatic atmospheric model (C++ version)"
+        make -j 2 -C atm_nonhydro3d_cpp/src
+
         echo "Build 3D nonhydrostatic atmospheric model / util / regrid_tool"
         make -j 2 -C atm_nonhydro3d/util/regrid_tool
 

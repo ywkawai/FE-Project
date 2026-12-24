@@ -21,6 +21,10 @@
  *  - the modal filter is applied once at the end of the step: one step with the
  *    filter equals one step without it followed by AtmDynModalFilter::Apply and
  *    CalcPressure;
+ *  - HEVI (with IMEX_ARK324 and IMEX_ARK232): the state at rest, the conservation, the
+ *    decomposition and the element operations as above; the reuse of the LU factors does
+ *    not change the results without topography; the difference from HEVE decreases by about
+ *    8 when dt is halved (third order);
  *  - the argument checks.
  * The fields are filled on the host, copied to the device, advanced there and
  * copied back. No profiler backend is registered (common/scale_prof.hpp), so the
@@ -249,12 +253,12 @@ void TestRestState()
     }
 }
 
-void CheckConservation(const std::string& name, const InitOpt& opt, bool filter)
+void CheckConservation(const std::string& name, const InitOpt& opt, const fd::DriverNonhydro3DParams& params)
 {
     Case c(3, Layout{2, 2, 4}, opt);
     const Real mass = c.Integral(c.aux[DENS_hyd]);
     const Real d0 = c.Integral(c.prg[DDENS]), t0 = c.Integral(c.prg[THERM]);
-    Run<ElementOperationTensorProd3D>(c, ProcContext::FromComm(MPI_COMM_SELF), Params(filter), 10);
+    Run<ElementOperationTensorProd3D>(c, ProcContext::FromComm(MPI_COMM_SELF), params, 10);
     const Real dd = std::abs(c.Integral(c.prg[DDENS]) - d0) / mass;
     const Real tscale = c.Integral(c.aux[THERM_hyd]);
     const Real dt = std::abs(c.Integral(c.prg[THERM]) - t0) / tscale;
@@ -269,10 +273,10 @@ void CheckConservation(const std::string& name, const InitOpt& opt, bool filter)
 void TestConservation()
 {
     std::cout << "TestConservation\n";
-    CheckConservation("closed box", InitOpt{true, 0.0, false}, false);
-    CheckConservation("closed box, modal filter", InitOpt{true, 0.0, false}, true);
-    CheckConservation("periodic in x and y, u0 = 10 m/s", InitOpt{true, 10.0, true}, false);
-    CheckConservation("periodic in x and y, u0 = 10 m/s, modal filter", InitOpt{true, 10.0, true}, true);
+    CheckConservation("closed box", InitOpt{true, 0.0, false}, Params(false));
+    CheckConservation("closed box, modal filter", InitOpt{true, 0.0, false}, Params(true));
+    CheckConservation("periodic in x and y, u0 = 10 m/s", InitOpt{true, 10.0, true}, Params(false));
+    CheckConservation("periodic in x and y, u0 = 10 m/s, modal filter", InitOpt{true, 10.0, true}, Params(true));
 }
 
 void TestBubbleRises()
@@ -513,6 +517,77 @@ void TestFilterAtEndOfStep()
                                       ")");
 }
 
+fd::DriverNonhydro3DParams HeviParams(bool filter, const std::string& tint = "IMEX_ARK324")
+{
+    auto p = Params(filter);
+    p.eqs_type = "NONHYDRO3D_HEVI";
+    p.tint_type = tint;
+    return p;
+}
+
+void TestHevi()
+{
+    std::cout << "TestHevi\n";
+    const auto self = ProcContext::FromComm(MPI_COMM_SELF);
+    {
+        Case c(3, Layout{2, 2, 4}, InitOpt{false, 0.0, false});
+        Run<ElementOperationTensorProd3D>(c, self, HeviParams(false), 10);
+        const Real tol[kNumPrg] = {1e-12, 1e-9, 1e-9, 1e-9, 1e-9};
+        for (int v = 0; v < kNumPrg; ++v) {
+            const Real m = MaxAbs(c, v);
+            Check(m <= tol[v], std::string("HEVI, rest state: max|") + kPrgName[v] + "| after 10 steps = " + Str(m));
+        }
+    }
+    for (const char* tint : {"IMEX_ARK324", "IMEX_ARK232"}) {
+        const std::string name = std::string("HEVI, ") + tint;
+        CheckConservation(name + ", closed box", InitOpt{true, 0.0, false}, HeviParams(false, tint));
+        CheckConservation(name + ", periodic, u0 = 10 m/s, modal filter", InitOpt{true, 10.0, true},
+                          HeviParams(true, tint));
+    }
+
+    const InitOpt opt{true, 10.0, true};
+    const auto params = HeviParams(true);
+    Case ref(3, Layout{1, 1, 1}, opt), tiles(3, Layout{2, 2, 4}, opt), gen(3, Layout{2, 2, 4}, opt),
+        noreuse(3, Layout{2, 2, 4}, opt);
+    Run<ElementOperationTensorProd3D>(ref, self, params, 5);
+    Run<ElementOperationTensorProd3D>(tiles, self, params, 5);
+    Run<ElementOperationGeneral>(gen, self, params, 5);
+    auto pn = params;
+    pn.vi_reuse_lu = false;
+    Run<ElementOperationTensorProd3D>(noreuse, self, pn, 5);
+    const Real d1 = MaxRelDiff(ref, tiles), d2 = MaxRelDiff(tiles, gen), d3 = MaxRelDiff(tiles, noreuse);
+    Check(d1 <= 1e-12, "HEVI, 1 tile vs 2 x 2 tiles on one process: max relative difference " + Str(d1));
+    Check(d2 <= 1e-12, "HEVI, tensor-product vs general element operation: max relative difference " + Str(d2));
+    Check(d3 <= 1e-12, "HEVI, the LU factors reused vs computed at each stage: max relative difference " + Str(d3));
+
+    int size = 1, rank = 0;
+    MPI_Comm_size(MPI_COMM_WORLD, &size);
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if (size == 4) {
+        Case dist(3, Layout{2, 2, 1, 4, rank, MPI_COMM_WORLD}, opt);
+        Run<ElementOperationTensorProd3D>(dist, ProcContext::FromComm(MPI_COMM_WORLD), params, 5);
+        Real d4 = MaxRelDiff(ref, dist);
+        MPI_Allreduce(MPI_IN_PLACE, &d4, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+        Check(d4 <= 1e-12, "HEVI, 1 tile vs 2 x 2 tiles over 4 processes: max relative difference " + Str(d4));
+    }
+
+    // Against HEVE with a small dt: the two schemes have the same spatial discretization.
+    const Real T = 1.6;
+    auto run = [&](bool hevi, Real dt) {
+        auto c = std::make_unique<Case>(3, Layout{2, 2, 4}, opt);
+        auto p = hevi ? HeviParams(false) : Params(false);
+        p.dt = dt;
+        Run<ElementOperationTensorProd3D>(*c, self, p, static_cast<int>(std::lround(T / dt)));
+        return c;
+    };
+    const auto heve = run(false, 0.05);
+    const Real e1 = MaxRelDiff(*heve, *run(true, 0.4)), e2 = MaxRelDiff(*heve, *run(true, 0.2)),
+               e3 = MaxRelDiff(*heve, *run(true, 0.1));
+    Check(e1 / e2 > 6.0 && e2 / e3 > 6.0 && e3 < 1e-3,
+          "HEVI (IMEX_ARK324) approaches HEVE: relative differences " + Str(e1) + ", " + Str(e2) + ", " + Str(e3) +
+              " with dt = 0.4, 0.2, 0.1");
+}
+
 void TestArgs()
 {
     std::cout << "TestArgs\n";
@@ -527,12 +602,14 @@ void TestArgs()
         modify(p);
         return p;
     };
+    CheckThrows([&] { fd::AtmDynDGMDriverNonhydro3D d(proc, c.mesh, &op, with([](auto& p) { p.eqs_type = "NONHYDRO3D_ETOT_HEVI"; })); },
+                "EQS_TYPE NONHYDRO3D_ETOT_HEVI (not supported)");
     CheckThrows([&] { fd::AtmDynDGMDriverNonhydro3D d(proc, c.mesh, &op, with([](auto& p) { p.eqs_type = "NONHYDRO3D_HEVI"; })); },
-                "EQS_TYPE NONHYDRO3D_HEVI (not supported)");
+                "HEVI with an explicit scheme");
     CheckThrows([&] { fd::AtmDynDGMDriverNonhydro3D d(proc, c.mesh, &op, with([](auto& p) { p.dt = 0.0; })); },
                 "dt = 0");
     CheckThrows([&] { fd::AtmDynDGMDriverNonhydro3D d(proc, c.mesh, &op, with([](auto& p) { p.tint_type = "IMEX_ARK324"; })); },
-                "an IMEX scheme");
+                "HEVE with an IMEX scheme");
     CheckThrows([&] { fd::AtmDynDGMDriverNonhydro3D d(proc, c.mesh, &op, with([](auto& p) { p.tint_type = "NO_SUCH_RK"; })); },
                 "an unknown RK scheme");
     CheckThrows([&] { fd::AtmDynDGMDriverNonhydro3D d(proc, c.mesh, &op, with([](auto& p) { p.bnd.vel_bc[0] = "BAD"; })); },
@@ -583,6 +660,7 @@ int main(int argc, char** argv)
         TestEulerStep();
         TestTimeOrder();
         TestFilterAtEndOfStep();
+        TestHevi();
         TestArgs();
     });
 }

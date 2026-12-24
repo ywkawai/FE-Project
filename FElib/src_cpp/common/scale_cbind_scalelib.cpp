@@ -18,6 +18,7 @@ void felib_cbind_prof_rapreport();
 void felib_cbind_prof_get_rap_level(int* level);
 void felib_cbind_prc_abort();
 void felib_cbind_calendar_setup();
+void felib_cbind_calendar_unit2sec(double* second, double val, const char* unit);
 void felib_cbind_time_manager_init(int setup_tinteg, const char* restart_in_basename);
 void felib_cbind_time_manager_final();
 void felib_cbind_time_manager_checkstate();
@@ -25,6 +26,12 @@ void felib_cbind_time_manager_advance();
 void felib_cbind_time_manager_report_timeintervals();
 void felib_cbind_time_get_state(FElib::common::TimeState* st);
 void felib_cbind_time_gettimelabel(char* label, int len);
+void felib_cbind_tracer_regist(const char* name, const char* desc, const char* unit,
+                               const FElib::common::TracerAttr* attr, int* iq);
+void felib_cbind_tracer_get_num(int* num);
+void felib_cbind_tracer_get(int iq, char* name, char* desc, char* unit, int str_len, FElib::common::TracerAttr* attr);
+void felib_cbind_tracer_inq_id(const char* name, int* iq);
+void felib_cbind_tracer_finalize();
 }
 
 namespace FElib {
@@ -79,6 +86,12 @@ void ScaleAbort(const std::string& where, const std::string& msg)
 }
 
 void CalendarSetup() { felib_cbind_calendar_setup(); }
+double CalendarUnitToSec(double value, const std::string& unit)
+{
+    double sec = 0.0;
+    felib_cbind_calendar_unit2sec(&sec, value, unit.c_str());
+    return sec;
+}
 void TimeManagerInit(bool setup_time_integration, const std::string& restart_in_basename)
 {
     felib_cbind_time_manager_init(setup_time_integration ? 1 : 0, restart_in_basename.c_str());
@@ -100,6 +113,45 @@ std::string TimeLabel()
     felib_cbind_time_gettimelabel(label, static_cast<int>(sizeof(label)));
     return label;
 }
+
+int TracerRegist(const std::string& name, const std::string& desc, const std::string& unit, const TracerAttr& attr)
+{
+    if (name.empty()) throw std::invalid_argument("TracerRegist: the name is empty");
+    if (TracerInqId(name) >= 0) throw std::invalid_argument("TracerRegist: " + name + " is already registered");
+    int iq = 0;
+    felib_cbind_tracer_regist(name.c_str(), desc.c_str(), unit.c_str(), &attr, &iq);
+    if (iq < 1) throw std::invalid_argument("TracerRegist: the name, description or unit of " + name + " is too long");
+    return iq - 1;
+}
+
+int TracerNum()
+{
+    int num = 0;
+    felib_cbind_tracer_get_num(&num);
+    return num;
+}
+
+int TracerInqId(const std::string& name)
+{
+    int iq = -1;
+    felib_cbind_tracer_inq_id(name.c_str(), &iq);
+    return iq < 1 ? -1 : iq - 1;
+}
+
+TracerInfo TracerGet(int iq)
+{
+    if (iq < 0 || iq >= TracerNum()) throw std::out_of_range("TracerGet: no tracer " + std::to_string(iq));
+    constexpr int kLen = 256;  // > H_SHORT, H_MID
+    char name[kLen], desc[kLen], unit[kLen];
+    TracerInfo t;
+    felib_cbind_tracer_get(iq + 1, name, desc, unit, kLen, &t.attr);
+    t.name = name;
+    t.desc = desc;
+    t.unit = unit;
+    return t;
+}
+
+void TracerFinalize() { felib_cbind_tracer_finalize(); }
 
 }  // namespace common
 }  // namespace FElib
