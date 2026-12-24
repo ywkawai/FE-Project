@@ -82,6 +82,7 @@ module mod_atmos_dyn
     procedure, public :: calc_tendency => AtmosDyn_calc_tendency
     procedure, public :: update => AtmosDyn_update
     procedure, public :: finalize => AtmosDyn_finalize
+    procedure, public :: history => AtmosDyn_history
   end type AtmosDyn
 
   !-----------------------------------------------------------------------------
@@ -130,6 +131,11 @@ contains
     logical :: ONLY_TRACERADV_FLAG        = .false. !< Flag to set whether we only treat tracer advection equations considering advection test cases
     logical :: TRACERADV_DISABLE_LIMITER  = .false. !< Flag to disable limiters for ensuring non-negative values
     logical :: TRACERADV_MODALFILTER_FLAG = .false. !< Flag to whether a modal filtering is used for tracer variables
+    logical :: TRACERADV_DIAG_QV          = .false. !< Flag to diagnose the tendencies of rho*QV by the tracer advection (DYN_QV_t_adv), the negative fixer (DYN_QV_t_negfix) and the physics used in the tracer update (DYN_QV_t_phys) for the history output
+    logical :: TRACERADV_DIAG_QV_ADVSPLIT = .false. !< Flag to split DYN_QV_t_adv into DYN_QV_t_rkadv (= adv - mfilter), DYN_QV_t_fct (FCT limiter), DYN_QV_t_dissh / DYN_QV_t_dissv (dissipative part of the numerical flux at the horizontal / vertical faces) and DYN_QV_t_mfilter (tracer modal filter); requires TRACERADV_DIAG_QV, about 4 times the cost of the QV advection
+    logical :: TRACERADV_NEGFIX_PE_UNIFORM = .false. !< Flag whether the negative fixer after the tracer advection removes the change in the potential energy of an element uniformly in temperature (.false.: Delta(rho)*g*z is removed at each node)
+    logical :: TRACERADV_NEGFIX_COLUMN = .false. !< Flag whether the negative fixer after the tracer advection takes the water mass added by the truncation of negative values from the same vertical column of nodes in the element (.false.: rescaling over the whole element)
+    logical :: TRACERADV_NEGFIX_ADD_ENTHALPY = .false. !< Flag whether the water mass added (removed) by the negative fixer carries its enthalpy cp*T (.false.: internal energy cv*T); with TRACERADV_NEGFIX_PE_UNIFORM the potential temperature is kept approximately unchanged
     logical :: HIDE_MPI_COMM_FLAG         = .false.
     
     namelist / PARAM_ATMOS_DYN /       &
@@ -144,6 +150,11 @@ contains
       ONLY_TRACERADV_FLAG,             &
       TRACERADV_DISABLE_LIMITER,       &
       TRACERADV_MODALFILTER_FLAG,      &
+      TRACERADV_DIAG_QV,               &
+      TRACERADV_DIAG_QV_ADVSPLIT,      &
+      TRACERADV_NEGFIX_PE_UNIFORM,     &
+      TRACERADV_NEGFIX_ADD_ENTHALPY,   &
+      TRACERADV_NEGFIX_COLUMN,         &
       HIDE_MPI_COMM_FLAG
     
     class(AtmosMesh), pointer     :: atm_mesh
@@ -204,7 +215,12 @@ contains
     call this%trcadv_driver%Init( "TRCADV3D_HEVE", &
       TINTEG_TYPE_TRACER, dtsec,                                        &
       TRACERADV_MODALFILTER_FLAG, TRACERADV_DISABLE_LIMITER,            &
-      atm_mesh, this%dyncore_driver%boundary_cond, ONLY_TRACERADV_FLAG  )
+      atm_mesh, this%dyncore_driver%boundary_cond, ONLY_TRACERADV_FLAG, &
+      diag_qv_flag=TRACERADV_DIAG_QV,                                   &
+      diag_qv_split_flag=TRACERADV_DIAG_QV_ADVSPLIT,                    &
+      negfix_pe_uniform=TRACERADV_NEGFIX_PE_UNIFORM,                    &
+      negfix_add_enthalpy=TRACERADV_NEGFIX_ADD_ENTHALPY,                &
+      negfix_column=TRACERADV_NEGFIX_COLUMN                             )
 
     !- Setup the numerical diffusion
     this%CALC_NUMDIFF_FLAG = NUMDIFF_FLAG
@@ -377,6 +393,76 @@ contains
 
     return  
   end subroutine AtmosDyn_finalize  
+
+!> Put the diagnosed tendencies of rho*QV by the tracer advection and the negative fixer to the history
+!!
+!! The tendencies are summed over the dynamical steps in a model time step (TIME_DT of PARAM_TIME) by the
+!! tracer advection driver. This subroutine is called once per model time step: it puts the mean over the
+!! dynamical steps and resets the sums, so that a time average (HISTORY_ITEM taverage=.true.) includes all
+!! the dynamical steps. A second put in the same model time step would get no weight in the time average.
+!!
+!OCL SERIAL
+  subroutine AtmosDyn_history( this )
+    use scale_file_history_meshfield, only: FILE_HISTORY_meshfield_in
+    implicit none
+    class(AtmosDyn), intent(inout) :: this
+
+    integer :: n
+    integer :: ke
+    real(RP) :: rcount
+    class(LocalMesh3D), pointer :: lcmesh3D
+    !--------------------------------------------------
+
+    if (.not. this%IsActivated()) return
+    if ( .not. this%trcadv_driver%diag_qv_flag ) return
+    if ( this%trcadv_driver%diag_qv_count == 0 ) return
+
+    rcount = 1.0_RP / real( this%trcadv_driver%diag_qv_count, kind=RP )
+    associate( adv => this%trcadv_driver%diag_qv_adv, negfix => this%trcadv_driver%diag_qv_negfix, &
+               phys => this%trcadv_driver%diag_qv_phys, negfix_t => this%trcadv_driver%diag_rhot_negfix )
+    do n=1, adv%mesh%LOCAL_MESH_NUM
+      lcmesh3D => adv%mesh%lcmesh_list(n)
+      !$omp parallel do
+      do ke=lcmesh3D%NeS, lcmesh3D%NeE
+        adv   %local(n)%val(:,ke) = adv   %local(n)%val(:,ke) * rcount
+        negfix%local(n)%val(:,ke) = negfix%local(n)%val(:,ke) * rcount
+        phys  %local(n)%val(:,ke) = phys  %local(n)%val(:,ke) * rcount
+        negfix_t%local(n)%val(:,ke) = negfix_t%local(n)%val(:,ke) * rcount
+      end do
+    end do
+    call FILE_HISTORY_meshfield_in( adv,    "tendency of rho*QV by the tracer advection (incl. FCT limiter and modal filter, excl. physics)" )
+    call FILE_HISTORY_meshfield_in( negfix, "tendency of rho*QV by the negative fixer after the tracer advection" )
+    call FILE_HISTORY_meshfield_in( phys,   "physics tendency of rho*QV used in the tracer update (MP, BL, surface flux)" )
+    call FILE_HISTORY_meshfield_in( negfix_t, "tendency of the thermodynamic variable (rho*theta) by the negative fixer after the tracer advection" )
+    end associate
+
+    if ( this%trcadv_driver%diag_qv_split_flag ) then
+      associate( rkadv => this%trcadv_driver%diag_qv_rkadv, fct => this%trcadv_driver%diag_qv_fct,     &
+                 dissh => this%trcadv_driver%diag_qv_dissh, dissv => this%trcadv_driver%diag_qv_dissv, &
+                 mfilter => this%trcadv_driver%diag_qv_mfilter )
+      do n=1, rkadv%mesh%LOCAL_MESH_NUM
+        lcmesh3D => rkadv%mesh%lcmesh_list(n)
+        !$omp parallel do
+        do ke=lcmesh3D%NeS, lcmesh3D%NeE
+          rkadv  %local(n)%val(:,ke) = rkadv  %local(n)%val(:,ke) * rcount
+          fct    %local(n)%val(:,ke) = fct    %local(n)%val(:,ke) * rcount
+          dissh  %local(n)%val(:,ke) = dissh  %local(n)%val(:,ke) * rcount
+          dissv  %local(n)%val(:,ke) = dissv  %local(n)%val(:,ke) * rcount
+          mfilter%local(n)%val(:,ke) = mfilter%local(n)%val(:,ke) * rcount
+        end do
+      end do
+      call FILE_HISTORY_meshfield_in( rkadv,   "tendency of rho*QV by the tracer advection before the modal filter (excl. physics)" )
+      call FILE_HISTORY_meshfield_in( fct,     "tendency of rho*QV by the FCT limiter of the tracer advection" )
+      call FILE_HISTORY_meshfield_in( dissh,   "tendency of rho*QV by the dissipative part of the numerical flux at the horizontal faces" )
+      call FILE_HISTORY_meshfield_in( dissv,   "tendency of rho*QV by the dissipative part of the numerical flux at the vertical faces" )
+      call FILE_HISTORY_meshfield_in( mfilter, "tendency of rho*QV by the tracer modal filter" )
+      end associate
+    end if
+
+    call this%trcadv_driver%Reset_diag_qv()
+
+    return
+  end subroutine AtmosDyn_history
 
   !--- private ---------------
 

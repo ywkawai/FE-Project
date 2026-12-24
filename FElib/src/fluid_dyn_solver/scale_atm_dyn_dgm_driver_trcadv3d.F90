@@ -137,10 +137,51 @@ module scale_atm_dyn_dgm_driver_trcadv3d
     ! boundary_condition
     type(AtmDynBnd), pointer :: boundary_cond
 
+    ! Diagnostics of the tendencies of rho*QV (sums over the calls of Update since the last reset)
+    !  diag_qv_adv   : tracer advection with the FCT limiter, the numerical flux and the modal filter
+    !                  (the physics tendency RHOQ_tp, which is integrated in the tracer update, is excluded)
+    !  diag_qv_negfix: negative fixer applied after the tracer advection
+    !  diag_qv_phys  : physics tendency RHOQ_tp actually used in the tracer update (MP, BL, surface flux, ...;
+    !                  computed at the end of the previous model step)
+    logical :: diag_qv_flag = .false.
+    integer :: diag_qv_iq   = -1
+    integer :: diag_qv_count = 0
+    type(MeshField3D) :: diag_qv_adv
+    type(MeshField3D) :: diag_qv_negfix
+    type(MeshField3D) :: diag_qv_phys
+    type(MeshField3D) :: diag_qv_work  ! work array: rho*QV before an update
+    type(MeshField3D) :: diag_rhot_negfix ! change in the thermodynamic variable (DRHOT) by the negative fixer
+    type(MeshField3D) :: diag_rhot_work   ! work array: DRHOT before the negative fixer
+
+    ! Split of the advection tendency of rho*QV (diag_qv_split_flag; requires diag_qv_flag). With the tendencies
+    ! T_i of the RK stages i and the Butcher weights b_i (sum_i b_i T_i * dt = change of rho*QV in a step):
+    !  diag_qv_rkadv  : sum_i b_i T_i - RHOQ_tp (advection before the modal filter; rkadv + mfilter = adv)
+    !  diag_qv_fct    : sum_i b_i ( T_i - T_i(R=1) ), contribution of the FCT limiter (fct_coef R)
+    !  diag_qv_dissh  : sum_i b_i ( T_i(R=1) - T_i(R=1, alpha_h=0) ), dissipative part of the numerical flux
+    !                   (alpha * jump) at the horizontal faces
+    !  diag_qv_dissv  : the same at the vertical faces
+    !  diag_qv_mfilter: tracer modal filter (change of rho*QV / dt)
+    ! The remaining part rkadv - fct - dissh - dissv is the advection with the central numerical flux.
+    ! The stage tendencies are evaluated at the actual stage states, so the solution is not changed.
+    logical :: diag_qv_split_flag = .false.
+    type(MeshField3D) :: diag_qv_rkadv
+    type(MeshField3D) :: diag_qv_fct
+    type(MeshField3D) :: diag_qv_dissh
+    type(MeshField3D) :: diag_qv_dissv
+    type(MeshField3D) :: diag_qv_mfilter
+
+    ! Negative fixer: if .true., the change in the potential energy of an element is removed uniformly in temperature
+    logical :: negfix_pe_uniform = .false.
+    ! Negative fixer: if .true., the added (removed) water mass carries its enthalpy instead of its internal energy
+    logical :: negfix_add_enthalpy = .false.
+    ! Negative fixer: if .true., the added water mass is taken from the same vertical column of nodes in the element
+    logical :: negfix_column = .false.
+
   contains
     procedure :: Init => AtmDynDGMDriver_trcadv3d_Init
     procedure :: Final => AtmDynDGMDriver_trcadv3d_Final
     procedure :: Update => AtmDynDGMDriver_trcadv3d_update
+    procedure :: Reset_diag_qv => AtmDynDGMDriver_trcadv3d_reset_diag_qv
   end type AtmDynDGMDriver_trcadv3d
 
   type :: MeshField3DPtr
@@ -201,13 +242,15 @@ module scale_atm_dyn_dgm_driver_trcadv3d
 
   private :: setup_modalfilter
   private :: setup_trcbuf
+  private :: diag_qv_split_stage
 
 contains
 !OCL SERIAL  
   subroutine AtmDynDGMDriver_trcadv3d_Init( this, &
     eqs_type_name, tint_type_name, dtsec,               &
     modal_filter_flag, disable_limiter,                 &
-    model_mesh3D, boundary_cond, ONLY_TRACERADV_FLAG    )
+    model_mesh3D, boundary_cond, ONLY_TRACERADV_FLAG,   &
+    diag_qv_flag, negfix_pe_uniform, negfix_add_enthalpy, diag_qv_split_flag, negfix_column )
 
     use scale_localmeshfield_base, only: LOCAL_MESHFIELD_TYPE_NODES_FACEVAL
     implicit none
@@ -221,6 +264,11 @@ contains
     class(ModelMesh3D), intent(inout), target :: model_mesh3D
     class(AtmDynBnd), intent(in), target :: boundary_cond
     logical, intent(in) :: ONLY_TRACERADV_FLAG
+    logical, intent(in), optional :: diag_qv_flag !< Flag whether the tendencies of rho*QV by the tracer advection and the negative fixer are diagnosed
+    logical, intent(in), optional :: diag_qv_split_flag !< Flag whether the advection tendency of rho*QV is split into FCT, numerical dissipation (h/v) and modal filter (requires diag_qv_flag)
+    logical, intent(in), optional :: negfix_pe_uniform !< Flag whether the negative fixer removes the change in the potential energy of an element uniformly in temperature
+    logical, intent(in), optional :: negfix_column !< Flag whether the negative fixer takes the added water mass from the same vertical column of nodes in the element
+    logical, intent(in), optional :: negfix_add_enthalpy !< Flag whether the water mass added by the negative fixer carries its enthalpy (cp*T) instead of its internal energy (cv*T)
 
     class(MeshBase3D), pointer :: mesh3D
     class(HexahedralElement), pointer :: refElem3D
@@ -327,8 +375,86 @@ contains
       call setup_modalfilter( this, refElem3D, model_mesh3D%element3D_operation )
     end if
 
+    !- initialize the diagnostics of the tendencies of rho*QV
+    this%diag_qv_flag = .false.
+    if ( present(diag_qv_flag) ) this%diag_qv_flag = diag_qv_flag
+    if ( this%diag_qv_flag ) then
+      call this%diag_qv_adv   %Init( "DYN_QV_t_adv",    "kg/m3/s", mesh3D )
+      call this%diag_qv_negfix%Init( "DYN_QV_t_negfix", "kg/m3/s", mesh3D )
+      call this%diag_qv_phys  %Init( "DYN_QV_t_phys",   "kg/m3/s", mesh3D )
+      call this%diag_qv_work  %Init( "DYN_QV_work",     "kg/m3",   mesh3D )
+      call this%diag_rhot_negfix%Init( "DYN_RHOT_t_negfix", "kg/m3.K/s", mesh3D )
+      call this%diag_rhot_work  %Init( "DYN_RHOT_work",     "kg/m3.K",   mesh3D )
+      this%diag_qv_split_flag = .false.
+      if ( present(diag_qv_split_flag) ) this%diag_qv_split_flag = diag_qv_split_flag
+      if ( this%diag_qv_split_flag ) then
+        call this%diag_qv_rkadv  %Init( "DYN_QV_t_rkadv",   "kg/m3/s", mesh3D )
+        call this%diag_qv_fct    %Init( "DYN_QV_t_fct",     "kg/m3/s", mesh3D )
+        call this%diag_qv_dissh  %Init( "DYN_QV_t_dissh",   "kg/m3/s", mesh3D )
+        call this%diag_qv_dissv  %Init( "DYN_QV_t_dissv",   "kg/m3/s", mesh3D )
+        call this%diag_qv_mfilter%Init( "DYN_QV_t_mfilter", "kg/m3/s", mesh3D )
+        LOG_INFO("AtmDynDGMDriver_trcadv3d_Init",*) 'Split the advection tendency of rho*QV (FCT, numerical dissipation h/v, modal filter)'
+      end if
+      call this%Reset_diag_qv()
+      LOG_INFO("AtmDynDGMDriver_trcadv3d_Init",*) 'Diagnose the tendencies of rho*QV by the tracer advection and the negative fixer'
+    end if
+
+    this%negfix_pe_uniform = .false.
+    if ( present(negfix_pe_uniform) ) this%negfix_pe_uniform = negfix_pe_uniform
+    if ( this%negfix_pe_uniform ) then
+      LOG_INFO("AtmDynDGMDriver_trcadv3d_Init",*) 'Negative fixer: the change in the potential energy of an element is removed uniformly in temperature'
+    end if
+    this%negfix_add_enthalpy = .false.
+    if ( present(negfix_add_enthalpy) ) this%negfix_add_enthalpy = negfix_add_enthalpy
+    if ( this%negfix_add_enthalpy ) then
+      LOG_INFO("AtmDynDGMDriver_trcadv3d_Init",*) 'Negative fixer: the added water mass carries its enthalpy (cp*T)'
+    end if
+    this%negfix_column = .false.
+    if ( present(negfix_column) ) this%negfix_column = negfix_column
+    if ( this%negfix_column ) then
+      LOG_INFO("AtmDynDGMDriver_trcadv3d_Init",*) 'Negative fixer: the added water mass is taken from the same vertical column of nodes'
+    end if
+
     return
   end subroutine AtmDynDGMDriver_trcadv3d_Init
+
+!> Reset the sums of the diagnosed tendencies of rho*QV
+!OCL SERIAL
+  subroutine AtmDynDGMDriver_trcadv3d_reset_diag_qv( this )
+    implicit none
+    class(AtmDynDGMDriver_trcadv3d), intent(inout) :: this
+
+    integer :: n
+    integer :: ke
+    class(LocalMesh3D), pointer :: lcmesh3D
+    !-----------------------------------------------------------------------------
+
+    if ( .not. this%diag_qv_flag ) return
+
+    do n=1, this%diag_qv_adv%mesh%LOCAL_MESH_NUM
+      lcmesh3D => this%diag_qv_adv%mesh%lcmesh_list(n)
+      !$omp parallel do
+      do ke=lcmesh3D%NeS, lcmesh3D%NeE
+        this%diag_qv_adv   %local(n)%val(:,ke) = 0.0_RP
+        this%diag_qv_negfix%local(n)%val(:,ke) = 0.0_RP
+        this%diag_qv_phys  %local(n)%val(:,ke) = 0.0_RP
+        this%diag_rhot_negfix%local(n)%val(:,ke) = 0.0_RP
+      end do
+      if ( this%diag_qv_split_flag ) then
+        !$omp parallel do
+        do ke=lcmesh3D%NeS, lcmesh3D%NeE
+          this%diag_qv_rkadv  %local(n)%val(:,ke) = 0.0_RP
+          this%diag_qv_fct    %local(n)%val(:,ke) = 0.0_RP
+          this%diag_qv_dissh  %local(n)%val(:,ke) = 0.0_RP
+          this%diag_qv_dissv  %local(n)%val(:,ke) = 0.0_RP
+          this%diag_qv_mfilter%local(n)%val(:,ke) = 0.0_RP
+        end do
+      end if
+    end do
+    this%diag_qv_count = 0
+
+    return
+  end subroutine AtmDynDGMDriver_trcadv3d_reset_diag_qv
 
 !OCL SERIAL
   subroutine AtmDynDGMDriver_trcadv3d_update( this, &
@@ -373,9 +499,22 @@ contains
 
     integer :: iq, iqa
     type(MeshField3DPtr) :: QTRC_list(QA), RHOQ_tp_list(QA)
+    logical :: is_diag_split
+    real(RP) :: dt_diag
+    real(RP), allocatable :: rhoq_save(:,:)
     !-----------------------------------------------------------------------------
     
     !-- prepairation
+
+    if ( this%diag_qv_flag .and. this%diag_qv_iq < 0 ) then
+      do iq = 1, QA
+        if ( trim(TRACER_NAME(iq)) == 'QV' ) this%diag_qv_iq = iq
+      end do
+      if ( this%diag_qv_iq < 0 ) then
+        LOG_ERROR("AtmDynDGMDriver_trcadv3d_update",*) 'QV is not found in the tracers, although the diagnostics of QV is requested.'
+        call PRC_abort
+      end if
+    end if
 
     call PROF_rapstart( 'ATM_DYN_trc_update_pre', 2)
     call PROG_VARS%Get3D(DENS_VID , DDENS)
@@ -463,6 +602,18 @@ contains
 
     dt = this%tint(1)%Get_deltime()
 
+    if ( this%diag_qv_flag ) then ! rho*QV before the update (density at the beginning of the dynamical step)
+      call TRC_VARS%Get3D( this%diag_qv_iq, QTRC )
+      do n=1, mesh3D%LOCAL_MESH_NUM
+        lcmesh3D => mesh3D%lcmesh_list(n)
+        !$omp parallel do
+        do ke=lcmesh3D%NeS, lcmesh3D%NeE
+          this%diag_qv_work%local(n)%val(:,ke) = &
+            ( DENS_hyd%local(n)%val(:,ke) + DDENS0_TRC%local(n)%val(:,ke) ) * QTRC%local(n)%val(:,ke)
+        end do
+      end do
+    end if
+
     !* Advected tracers
     !  The RK stages are advanced for all the advected tracers together,
     !  so that the halo data of the tracers and FCT coefficients are exchanged at once at each stage.
@@ -520,6 +671,7 @@ contains
 
         do iqa = 1, this%QADV
           iq = this%adv_list(iqa)
+          is_diag_split = this%diag_qv_flag .and. this%diag_qv_split_flag .and. ( iq == this%diag_qv_iq )
 
           do n=1, mesh3D%LOCAL_MESH_NUM
             lcmesh3D => mesh3D%lcmesh_list(n)
@@ -537,6 +689,11 @@ contains
               RHOQ_tp_list(iqa)%ptr%local(n)%val,                                           & ! (in)
               element_operation,                                                            & ! (in)
               lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D  ) ! (in)
+            if ( is_diag_split ) then
+              call diag_qv_split_stage( this, n, iqa, &
+                this%tint(n)%tend_buf2D_ex(:,:,iq,tintbuf_ind), this%tint(n)%coef_b_ex(rkstage), & ! (in)
+                RHOQ_tp_list(iqa)%ptr%local(n)%val, element_operation, lcmesh3D                  ) ! (in)
+            end if
             call PROF_rapend( 'ATM_DYN_update_caltend_ex_trc', 3)
 
             call PROF_rapstart( 'ATM_DYN_update_advance_trc', 3)                
@@ -547,12 +704,30 @@ contains
             call PROF_rapend( 'ATM_DYN_update_advance_trc', 3)
 
             if ( rkstage == this%tint(1)%nstage .and. this%MODALFILTER_FLAG ) then
+              if ( is_diag_split ) then ! rho*QV before the modal filter
+                allocate( rhoq_save(lcmesh3D%refElem3D%Np,lcmesh3D%NeA) )
+                !$omp parallel do
+                do ke=lcmesh3D%NeS, lcmesh3D%NeE
+                  rhoq_save(:,ke) = ( DENS_hyd%local(n)%val(:,ke) + DDENS_TRC%local(n)%val(:,ke) ) &
+                                  * this%QTRC_ADV(iqa)%local(n)%val(:,ke)
+                end do
+              end if
               call PROF_rapstart( 'ATM_DYN_update_qtrc_modalfilter', 3)
               call atm_dyn_dgm_tracer_modalfilter_apply( &
                 this%QTRC_ADV(iqa)%local(n)%val,                                   & ! (inout)
                 DENS_hyd%local(n)%val, DDENS_TRC%local(n)%val, DDENS%local(n)%val, & ! (in)
                 lcmesh3D, lcmesh3D%refElem3D, element_operation                    ) ! (in)
               call PROF_rapend( 'ATM_DYN_update_qtrc_modalfilter', 3)
+              if ( is_diag_split ) then ! (rho*QV after - before the modal filter) / dt
+                dt_diag = this%tint(n)%Get_deltime()
+                !$omp parallel do
+                do ke=lcmesh3D%NeS, lcmesh3D%NeE
+                  this%diag_qv_mfilter%local(n)%val(:,ke) = this%diag_qv_mfilter%local(n)%val(:,ke) &
+                    + ( ( DENS_hyd%local(n)%val(:,ke) + DDENS_TRC%local(n)%val(:,ke) )               &
+                        * this%QTRC_ADV(iqa)%local(n)%val(:,ke) - rhoq_save(:,ke) ) / dt_diag
+                end do
+                deallocate( rhoq_save )
+              end if
             end if
 
             if (  rkstage == this%tint(1)%nstage &
@@ -644,6 +819,24 @@ contains
 
     end do ! end do for iq
 
+    if ( this%diag_qv_flag ) then ! (rho*QV after - before) / dt - physics tendency
+      call TRC_VARS%Get3D( this%diag_qv_iq, QTRC )
+      call PHYTENDS%Get3D( PHYTEND_NUM1 + this%diag_qv_iq, RHOQ_tp )
+      do n=1, mesh3D%LOCAL_MESH_NUM
+        lcmesh3D => mesh3D%lcmesh_list(n)
+        dt_diag = this%tint(n)%Get_deltime()
+        !$omp parallel do
+        do ke=lcmesh3D%NeS, lcmesh3D%NeE
+          this%diag_qv_adv%local(n)%val(:,ke) = this%diag_qv_adv%local(n)%val(:,ke)                     &
+            + ( ( DENS_hyd%local(n)%val(:,ke) + DDENS%local(n)%val(:,ke) ) * QTRC%local(n)%val(:,ke)   &
+                - this%diag_qv_work%local(n)%val(:,ke) ) / dt_diag                                      &
+            - RHOQ_tp%local(n)%val(:,ke)
+          this%diag_qv_phys%local(n)%val(:,ke) = this%diag_qv_phys%local(n)%val(:,ke) &
+            + RHOQ_tp%local(n)%val(:,ke)
+        end do
+      end do
+    end if
+
     ! Update pressure
     call update_pressure_specific_heat( PRES, Rtot, CVtot, CPtot, & ! (inout)
       TRC_VARS, PROG_VARS, AUX_VARS, dyn_driver, mesh3D           ) ! (in)
@@ -652,12 +845,44 @@ contains
     if (         .not. this%disable_limiter       & 
          .and. ( .not. this%ONLY_TRACERADV_FLAG ) ) then
 
+      if ( this%diag_qv_flag ) then ! rho*QV before the negative fixer
+        call TRC_VARS%Get3D( this%diag_qv_iq, QTRC )
+        do n=1, mesh3D%LOCAL_MESH_NUM
+          lcmesh3D => mesh3D%lcmesh_list(n)
+          !$omp parallel do
+          do ke=lcmesh3D%NeS, lcmesh3D%NeE
+            this%diag_qv_work%local(n)%val(:,ke) = &
+              ( DENS_hyd%local(n)%val(:,ke) + DDENS%local(n)%val(:,ke) ) * QTRC%local(n)%val(:,ke)
+            this%diag_rhot_work%local(n)%val(:,ke) = THERM%local(n)%val(:,ke)
+          end do
+        end do
+      end if
+
       call PROF_rapstart( 'ATM_DYN_trc_negative_fixer', 2)          
       call fix_negative_val( &
         TRC_VARS, DDENS, THERM, PRES, CVtot, CPtot, Rtot,               & ! (inout)
-        DENS_hyd, PRES_hyd, dt, mesh3D, dyn_driver%Is_THERMVAR_RHOT()   ) ! (in)
+        DENS_hyd, PRES_hyd, dt, mesh3D, dyn_driver%Is_THERMVAR_RHOT(),  & ! (in)
+        this%negfix_pe_uniform, this%negfix_add_enthalpy,               & ! (in)
+        this%negfix_column                                              ) ! (in)
       call PROF_rapend( 'ATM_DYN_trc_negative_fixer', 2)
+
+      if ( this%diag_qv_flag ) then ! (rho*QV after - before the negative fixer) / dt
+        do n=1, mesh3D%LOCAL_MESH_NUM
+          lcmesh3D => mesh3D%lcmesh_list(n)
+          dt_diag = this%tint(n)%Get_deltime()
+          !$omp parallel do
+          do ke=lcmesh3D%NeS, lcmesh3D%NeE
+            this%diag_qv_negfix%local(n)%val(:,ke) = this%diag_qv_negfix%local(n)%val(:,ke)               &
+              + ( ( DENS_hyd%local(n)%val(:,ke) + DDENS%local(n)%val(:,ke) ) * QTRC%local(n)%val(:,ke)   &
+                  - this%diag_qv_work%local(n)%val(:,ke) ) / dt_diag
+            this%diag_rhot_negfix%local(n)%val(:,ke) = this%diag_rhot_negfix%local(n)%val(:,ke) &
+              + ( THERM%local(n)%val(:,ke) - this%diag_rhot_work%local(n)%val(:,ke) ) / dt_diag
+          end do
+        end do
+      end if
     end if
+
+    if ( this%diag_qv_flag ) this%diag_qv_count = this%diag_qv_count + 1
 
     call PROF_rapend( 'ATM_DYN_trc_update', 2)
 
@@ -757,6 +982,22 @@ contains
 
     call atm_dyn_dgm_trcadvect3d_heve_Final()
 
+    if ( this%diag_qv_flag ) then
+      call this%diag_qv_adv   %Final()
+      call this%diag_qv_negfix%Final()
+      call this%diag_qv_phys  %Final()
+      call this%diag_qv_work  %Final()
+      call this%diag_rhot_negfix%Final()
+      call this%diag_rhot_work  %Final()
+      if ( this%diag_qv_split_flag ) then
+        call this%diag_qv_rkadv  %Final()
+        call this%diag_qv_fct    %Final()
+        call this%diag_qv_dissh  %Final()
+        call this%diag_qv_dissv  %Final()
+        call this%diag_qv_mfilter%Final()
+      end if
+    end if
+
     nullify( this%boundary_cond )
     
     call this%TRCVAR3D_manager%Final()
@@ -798,10 +1039,108 @@ contains
   end subroutine AtmDynDGMDriver_trcadv3d_Final
 
 !-- private
+!> Accumulate the split of the advection tendency of rho*QV at one RK stage (see diag_qv_split_flag)
+!!
+!! This must be called after the numerical flux of the stage is calculated and before the tracer is advanced.
+!OCL SERIAL
+  subroutine diag_qv_split_stage( this, n, iqa, &
+    tend, b_rk, RHOQ_tp, element_operation, lcmesh3D )
+    implicit none
+    class(AtmDynDGMDriver_trcadv3d), intent(inout) :: this
+    integer, intent(in) :: n
+    integer, intent(in) :: iqa !< Index of QV in the advected tracers
+    class(LocalMesh3D), intent(in) :: lcmesh3D
+    real(RP), intent(in) :: tend(lcmesh3D%refElem3D%Np,lcmesh3D%NeA)    !< tendency of the stage (with fct_coef)
+    real(RP), intent(in) :: b_rk                                        !< Butcher weight b of the stage
+    real(RP), intent(in) :: RHOQ_tp(lcmesh3D%refElem3D%Np,lcmesh3D%NeA)
+    class(ElementOperationBase3D), intent(in) :: element_operation
+
+    real(RP), allocatable :: fct_one(:,:), t1(:,:), t2(:,:), alphM(:,:), alphP(:,:)
+    real(RP), allocatable :: fct_dummy(:,:), numflux(:,:), upw_sign(:,:)
+    integer :: Np, NfpTot, nfh, ke
+    !-----------------------------------------------------------------------------
+
+    Np = lcmesh3D%refElem3D%Np
+    NfpTot = lcmesh3D%refElem3D%NfpTot
+    nfh = lcmesh3D%refElem3D%Nfaces_h * lcmesh3D%refElem3D%Nfp_h
+
+    allocate( fct_one(Np,lcmesh3D%NeA), t1(Np,lcmesh3D%NeA), t2(Np,lcmesh3D%NeA) )
+    allocate( alphM(NfpTot,lcmesh3D%Ne), alphP(NfpTot,lcmesh3D%Ne) )
+    allocate( fct_dummy(Np,lcmesh3D%NeA), numflux(NfpTot,lcmesh3D%Ne), upw_sign(NfpTot,lcmesh3D%Ne) )
+    fct_one(:,:) = 1.0_RP
+    t1(:,:) = 0.0_RP; t2(:,:) = 0.0_RP
+
+    associate( aM => this%alphaDensM%local(n)%face_val, aP => this%alphaDensP%local(n)%face_val, &
+               QTRC_ => this%QTRC_ADV(iqa)%local(n)%val, momM => this%bnd_momflx_M%local(n)%face_val,     &
+               CFLX_x => this%CFLX_x%local(n)%val, CFLX_y => this%CFLX_y%local(n)%val,                    &
+               CFLX_z => this%CFLX_z%local(n)%val, lm2D => lcmesh3D%lcmesh2D )
+
+    ! without the FCT limiter
+    call atm_dyn_dgm_trcadvect3d_heve_cal_tend( t1, &
+      QTRC_, CFLX_x, CFLX_y, CFLX_z, this%bnd_numflux(iqa)%local(n)%face_val, momM,  &
+      this%bnd_upw_sign(iqa)%local(n)%face_val, fct_one, RHOQ_tp, element_operation, &
+      lcmesh3D, lcmesh3D%refElem3D, lm2D, lm2D%refElem2D )
+    !$omp parallel do
+    do ke=lcmesh3D%NeS, lcmesh3D%NeE
+      this%diag_qv_rkadv%local(n)%val(:,ke) = this%diag_qv_rkadv%local(n)%val(:,ke) &
+                                            + b_rk * ( tend(:,ke) - RHOQ_tp(:,ke) )
+      this%diag_qv_fct  %local(n)%val(:,ke) = this%diag_qv_fct  %local(n)%val(:,ke) &
+                                            + b_rk * ( tend(:,ke) - t1(:,ke) )
+    end do
+
+    ! without the dissipation at the horizontal faces
+    alphM(:,:) = aM(:,1:lcmesh3D%Ne); alphP(:,:) = aP(:,1:lcmesh3D%Ne)
+    alphM(1:nfh,:) = 0.0_RP; alphP(1:nfh,:) = 0.0_RP
+    call cal_tend_nofct( t2 )
+    !$omp parallel do
+    do ke=lcmesh3D%NeS, lcmesh3D%NeE
+      this%diag_qv_dissh%local(n)%val(:,ke) = this%diag_qv_dissh%local(n)%val(:,ke) &
+                                            + b_rk * ( t1(:,ke) - t2(:,ke) )
+    end do
+
+    ! without the dissipation at the vertical faces
+    alphM(:,:) = aM(:,1:lcmesh3D%Ne); alphP(:,:) = aP(:,1:lcmesh3D%Ne)
+    alphM(nfh+1:NfpTot,:) = 0.0_RP; alphP(nfh+1:NfpTot,:) = 0.0_RP
+    call cal_tend_nofct( t2 )
+    !$omp parallel do
+    do ke=lcmesh3D%NeS, lcmesh3D%NeE
+      this%diag_qv_dissv%local(n)%val(:,ke) = this%diag_qv_dissv%local(n)%val(:,ke) &
+                                            + b_rk * ( t1(:,ke) - t2(:,ke) )
+    end do
+
+    end associate
+    deallocate( fct_one, t1, t2, alphM, alphP )
+    deallocate( fct_dummy, numflux, upw_sign )
+
+    return
+  contains
+    !> Tendency without the FCT limiter for the coefficients of the dissipation alphM and alphP
+    subroutine cal_tend_nofct( tend_ )
+      real(RP), intent(inout) :: tend_(Np,lcmesh3D%NeA)
+      !------------------
+      ! Only the numerical flux is needed: the density and time step are not referred to if the limiter is disabled.
+      call atm_dyn_dgm_trcadvect3d_heve_calc_fct_coef( &
+        fct_dummy, numflux, upw_sign,                                                      & ! (out)
+        this%QTRC_ADV(iqa)%local(n)%val, this%bnd_momflx_M%local(n)%face_val,              & ! (in)
+        this%bnd_momflx_P%local(n)%face_val, this%bnd_JFscale%local(n)%face_val,           & ! (in)
+        RHOQ_tp, alphM, alphP, fct_one, fct_one, fct_one, 0.0_RP, 1.0_RP, this%FaceIntMat, & ! (in)
+        lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D,      & ! (in)
+        disable_limiter=.true.                                                             ) ! (in)
+      call atm_dyn_dgm_trcadvect3d_heve_cal_tend( tend_, &
+        this%QTRC_ADV(iqa)%local(n)%val,                                                 & ! (in)
+        this%CFLX_x%local(n)%val, this%CFLX_y%local(n)%val, this%CFLX_z%local(n)%val,    & ! (in)
+        numflux, this%bnd_momflx_M%local(n)%face_val, upw_sign, fct_one, RHOQ_tp,        & ! (in)
+        element_operation,                                                               & ! (in)
+        lcmesh3D, lcmesh3D%refElem3D, lcmesh3D%lcmesh2D, lcmesh3D%lcmesh2D%refElem2D     ) ! (in)
+      return
+    end subroutine cal_tend_nofct
+  end subroutine diag_qv_split_stage
+
 !OCL SERIAL
   subroutine fix_negative_val( &
     TRC_VARS, DDENS, THERM, PRES, CVtot, CPtot, Rtot, & ! (inout)
-    DENS_hyd, PRES_hyd, dt, mesh3D, IS_THERMVAR_RHOT  ) ! (in)
+    DENS_hyd, PRES_hyd, dt, mesh3D, IS_THERMVAR_RHOT, & ! (in)
+    pe_uniform, add_enthalpy, column_fix              ) ! (in)
     use scale_atmos_hydrometeor, only: &
       QLA, QIA
     use scale_atm_phy_cloud_dgm_common, only: &
@@ -819,6 +1158,9 @@ contains
     real(RP), intent(in) :: dt
     class(MeshBase3D), intent(in), target :: mesh3D
     logical, intent(in) :: IS_THERMVAR_RHOT
+    logical, intent(in) :: pe_uniform
+    logical, intent(in) :: add_enthalpy
+    logical, intent(in) :: column_fix
 
     class(LocalMesh3D), pointer :: lcmesh3D
     integer :: n
@@ -843,13 +1185,16 @@ contains
           CVtot%local(n)%val, CPtot%local(n)%val, Rtot%local(n)%val, & ! (inout)
           DENS_hyd%local(n)%val, PRES_hyd%local(n)%val,              & ! (in)
           dt, lcmesh3D, lcmesh3D%refElem3D, QA, QLA, QIA,            & ! (in)
-          DRHOT=THERM%local(n)%val                                   ) ! (inout)
+          DRHOT=THERM%local(n)%val, pe_uniform=pe_uniform,           & ! (inout)
+          add_enthalpy=add_enthalpy, column_fix=column_fix           ) ! (in)
       else
         call atm_phy_cloud_dgm_common_negative_fixer( &
           lc_qtrc, DDENS%local(n)%val, PRES%local(n)%val,            & ! (inout)
           CVtot%local(n)%val, CPtot%local(n)%val, Rtot%local(n)%val, & ! (inout)
           DENS_hyd%local(n)%val, PRES_hyd%local(n)%val,              & ! (in)
-          dt, lcmesh3D, lcmesh3D%refElem3D, QA, QLA, QIA             ) ! (in)
+          dt, lcmesh3D, lcmesh3D%refElem3D, QA, QLA, QIA,            & ! (in)
+          pe_uniform=pe_uniform, add_enthalpy=add_enthalpy,          & ! (in)
+          column_fix=column_fix                                      ) ! (in)
       end if     
     end do
 

@@ -609,7 +609,7 @@ contains
     CVtot, CPtot, Rtot,                      &
     DENS_hyd, PRES_hyd,                      &
     dt, lmesh, elem, QA, QLA, QIA,           &
-    DRHOT                                    )
+    DRHOT, pe_uniform, add_enthalpy, column_fix )
 
     use scale_const, only: &
       CVdry => CONST_CVdry,  &
@@ -637,6 +637,16 @@ contains
     real(RP), intent(in) :: dt
     integer, intent(in) :: QLA, QIA
     real(RP), intent(inout), optional :: DRHOT(elem%Np,lmesh%NeA)
+    logical, intent(in), optional :: pe_uniform !< If .true., the change in the potential energy of an element due to the redistribution of water is
+                                                !! subtracted from the internal energy so that the temperature change is uniform in the element
+                                                !! (independent of the origin of height). If .false. (default), Delta(rho)*g*z is subtracted at each node.
+    logical, intent(in), optional :: add_enthalpy !< If .true., the water mass added (removed) at a node carries its enthalpy (TRACER_CP * T) instead of
+                                                  !! its internal energy (TRACER_CV * T, default). The redistribution of water in an element acts as a mass flux
+                                                  !! into a fixed volume, and the flow work keeps the potential temperature (approximately) unchanged.
+    logical, intent(in), optional :: column_fix   !< If .true., the water mass added by the truncation of negative values is taken from the nodes of the
+                                                  !! same vertical column of the element (same horizontal node position), so that the horizontal
+                                                  !! distribution of the water mass in the element is not changed. A column without positive mass falls
+                                                  !! back to the rescaling over the whole element (default, .false.: rescaling over the whole element).
 
     integer :: ke
     integer :: iq
@@ -654,6 +664,12 @@ contains
     real(RP) :: CVtot_old(elem%Np), CPtot_old(elem%Np), Rtot_old(elem%Np)
     real(RP) :: InternalEn(elem%Np), InternalEn0(elem%Np), TEMP(elem%Np)
     real(RP) :: RHOT_hyd(elem%Np)
+    real(RP) :: PEn_elem
+    logical :: pe_uniform_
+    real(RP) :: TRC_C(QA)
+    logical :: column_fix_
+    real(RP) :: COLMASS0(elem%Nnode_h1D**2), COLMASS1(elem%Nnode_h1D**2)
+    integer :: p, ic
 
 #ifdef SINGLE
     real(RP), parameter :: TRC_EPS = 1E-32_RP
@@ -662,11 +678,20 @@ contains
 #endif
     !------------------------------------------------
 
+    pe_uniform_ = .false.
+    if ( present(pe_uniform) ) pe_uniform_ = pe_uniform
+    TRC_C(:) = TRACER_CV(1:QA)
+    if ( present(add_enthalpy) ) then
+      if ( add_enthalpy ) TRC_C(:) = TRACER_CP(1:QA)
+    end if
+    column_fix_ = .false.
+    if ( present(column_fix) ) column_fix_ = column_fix
+
     !$omp parallel do private( &
     !$omp ke, iq, DENS, DDENS0, InternalEn, InternalEn0, TEMP, QTRC_tmp,       &
     !$omp TRCMASS0, TRCMASS1, MASS0_elem, MASS1_elem, IntEn0_elem, IntEn_elem, &
     !$omp Qdry, CVtot_old, CPtot_old, Rtot_old,                                &
-    !$omp int_w, RHOT_hyd )
+    !$omp int_w, RHOT_hyd, PEn_elem, COLMASS0, COLMASS1, p, ic )
     do ke = lmesh%NeS, lmesh%NeE
 
       do iq = 1, QA
@@ -695,13 +720,28 @@ contains
         TRCMASS0(:) = DENS(:) * QTRC_tmp(:,iq)
         TRCMASS1(:,iq) = max( TRC_EPS, TRCMASS0(:) )
 
+        if ( column_fix_ ) then
+          ! mass-preserving rescaling in each vertical column of nodes (columns with positive mass only)
+          COLMASS0(:) = 0.0_RP; COLMASS1(:) = 0.0_RP
+          do p = 1, elem%Np
+            ic = elem%IndexH2Dto3D(p)
+            COLMASS0(ic) = COLMASS0(ic) + int_w(p) * TRCMASS0(p)
+            COLMASS1(ic) = COLMASS1(ic) + int_w(p) * TRCMASS1(p,iq)
+          end do
+          do p = 1, elem%Np
+            ic = elem%IndexH2Dto3D(p)
+            if ( COLMASS0(ic) > 0.0_RP ) TRCMASS1(p,iq) = COLMASS0(ic) / COLMASS1(ic) * TRCMASS1(p,iq)
+          end do
+          ! the remaining excess (columns without positive mass) is removed by the rescaling over the element below
+        end if
+
         MASS0_elem = sum( int_w(:) * TRCMASS0(:)    )
         MASS1_elem = sum( int_w(:) * TRCMASS1(:,iq) )
         TRCMASS1(:,iq) = max(MASS0_elem, 0.0E0_RP) / MASS1_elem * TRCMASS1(:,iq)
 !        TRCMASS1(:,iq) = MASS0_elem / MASS1_elem * TRCMASS1(:,iq)
 
         DDENS(:,ke) = DDENS(:,ke) + ( TRCMASS1(:,iq) - TRCMASS0(:) )
-        InternalEn(:) = InternalEn(:) + ( TRCMASS1(:,iq) - TRCMASS0(:) ) * TRACER_CV(iq) * TEMP(:)
+        InternalEn(:) = InternalEn(:) + ( TRCMASS1(:,iq) - TRCMASS0(:) ) * TRC_C(iq) * TEMP(:)
       end do
 
       !--
@@ -721,7 +761,16 @@ contains
         QTRC_tmp, TRACER_MASS(:), TRACER_R(:), TRACER_CV(:), TRACER_CP(:), & ! (in)
         Qdry, Rtot(:,ke), CVtot(:,ke), CPtot(:,ke)                         ) ! (out)
 
-      InternalEn(:) = InternalEn(:) - ( DDENS(:,ke) - DDENS0(:) ) * Grav * lmesh%zlev(:,ke)
+      if ( pe_uniform_ ) then
+        ! Change in the potential energy of the element, which is independent of the origin of height
+        ! because the water mass in the element is conserved. It is removed from the internal energy
+        ! with the weight rho*cv so that the temperature change is uniform in the element.
+        PEn_elem = sum( int_w(:) * ( DDENS(:,ke) - DDENS0(:) ) * Grav * lmesh%zlev(:,ke) )
+        InternalEn(:) = InternalEn(:) &
+          - PEn_elem / sum( int_w(:) * DENS(:) * CVtot(:,ke) ) * DENS(:) * CVtot(:,ke)
+      else
+        InternalEn(:) = InternalEn(:) - ( DDENS(:,ke) - DDENS0(:) ) * Grav * lmesh%zlev(:,ke)
+      end if
       PRES(:,ke) = InternalEn(:) * Rtot(:,ke) / CVtot(:,ke)
 
       if ( present(DRHOT) ) then
