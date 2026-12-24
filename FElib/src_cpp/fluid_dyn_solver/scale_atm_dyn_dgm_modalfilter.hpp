@@ -2,7 +2,7 @@
  * @par Description
  * Modal filter applied to the prognostic variables of the atmospheric dynamical
  * cores (DGM). Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_modalfilter.F90
- * (atm_dyn_dgm_modalfilter_apply).
+ * (atm_dyn_dgm_modalfilter_apply, atm_dyn_dgm_tracer_modalfilter_apply).
  *
  * The filter itself is an element::ModalFilter3DTensorProd or
  * element::ModalFilter3DGeneral built by the caller with its parameters (the
@@ -17,7 +17,6 @@
  *    on the GPU a driver object created at every call) and grows them on demand.
  *  - The variables are filtered one by one (Fortran: ModalFilter_var5, five at
  *    once); the results are the same up to rounding.
- * Not ported yet: atm_dyn_dgm_tracer_modalfilter_apply (tracer advection, after S4).
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -46,10 +45,20 @@ public:
     void Apply(LocalMeshField3D& DDENS, LocalMeshField3D& MOMX, LocalMeshField3D& MOMY, LocalMeshField3D& MOMZ,
                LocalMeshField3D& THERM, const Filter& filter, bool do_weight_gsqrt);
 
+    //! Applies the filter to a tracer (mixing ratio) on one local mesh (Fortran
+    //! atm_dyn_dgm_tracer_modalfilter_apply): Gsqrt * (rho q - rho_ref q_avg) is filtered, where
+    //! rho = DENS_hyd + DDENS0 is the density of q, q_avg the mean of q over the nodes of the element with
+    //! the LGL weights, and rho_ref = DENS_hyd + DDENS - DDENS0.
+    //! @throws std::invalid_argument as Apply.
+    template <typename Filter>
+    void ApplyTracer(LocalMeshField3D& QTRC, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& DDENS0,
+                     const LocalMeshField3D& DDENS, const Filter& filter);
+
 private:
     void Reserve(std::size_t n);
 
     utility::DualArray<Real> in_, out_, work_;
+    utility::DualArray<Real> ref_;  //!< ApplyTracer: the part that is not filtered
 };
 
 extern template void AtmDynModalFilter::Apply<element::ModalFilter3DTensorProd>(
@@ -58,6 +67,12 @@ extern template void AtmDynModalFilter::Apply<element::ModalFilter3DTensorProd>(
 extern template void AtmDynModalFilter::Apply<element::ModalFilter3DGeneral>(
     LocalMeshField3D&, LocalMeshField3D&, LocalMeshField3D&, LocalMeshField3D&, LocalMeshField3D&,
     const element::ModalFilter3DGeneral&, bool);
+extern template void AtmDynModalFilter::ApplyTracer<element::ModalFilter3DTensorProd>(
+    LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const element::ModalFilter3DTensorProd&);
+extern template void AtmDynModalFilter::ApplyTracer<element::ModalFilter3DGeneral>(
+    LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+    const element::ModalFilter3DGeneral&);
 
 }  // namespace fluid_dyn_solver
 }  // namespace FElib
