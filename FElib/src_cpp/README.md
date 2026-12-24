@@ -167,6 +167,7 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
 - Only the domains used by the regional model are ported (1D, rectangular, box).
 - The Fortran 1D history output (which the C++ code calls) supports only one
   process.
-- Of the dynamical cores, only the regional HEVE (`rhot` form) is ported,
-  and it is tested with flat terrain only. HEVI and the global cores are not.
+- Of the dynamical cores, only the regional HEVE (`rhot` form) is ported.
+  HEVI and the global cores are not. With topography, it is compared with the
+  Fortran version only in short runs (up to 960 s) of the mountain wave cases.
 - Only `Linux64-gnu-ompi` and `Aquarius` have C++ settings in their Makedef.
