@@ -17,6 +17,7 @@
  *
  * Differences from the Fortran version:
  *  - The initial state is set by MkInit directly, without Experiment.
+ *  - The tracers are registered in RegisterTracers (Fortran: in setup).
  *  - The history items are registered in RegisterOutput, which only the time
  *    integration calls.
  *  - The user part cannot add tendencies yet: the tendencies of the physics
@@ -43,8 +44,12 @@ public:
     //! USER_do of PARAM_USER: whether the operations of the time integration are done.
     bool UserDo() const noexcept { return user_do_; }
 
+    //! Both programs, before the atmosphere is made: registers the tracers with
+    //! FElib::common::TracerRegist (TRACER_regist in Fortran USER_setup).
+    virtual void RegisterTracers() {}
+
     //! Preprocess: sets the initial state. The specific heats are those of the
-    //! dry air and the other variables are zero. The values must be set on the device.
+    //! dry air and the other variables, including the tracers, are zero. The values must be set on the device.
     //! @throws std::logic_error if it is not overridden.
     virtual void MkInit(const std::string& conf, AtmosComponent& atmos);
 

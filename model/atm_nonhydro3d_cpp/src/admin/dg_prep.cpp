@@ -28,8 +28,9 @@ int DgPrep(const std::string& conf)
         CalendarSetup();
         TimeManagerInit(false);
         FElib::file::FileRestartMeshField restart(conf, proc.myrank);
-        AtmosComponent atmos(proc, conf, restart, AtmosComponent::Mode::Preprocess);
         const auto user = MakeUser(conf);
+        user->RegisterTracers();  // before the variables are made
+        AtmosComponent atmos(proc, conf, restart, AtmosComponent::Mode::Preprocess);
         bool output_topo = false, output = false;
         {
             ProfScope prof("MkTopo", 1);

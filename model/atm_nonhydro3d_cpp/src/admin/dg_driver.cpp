@@ -78,8 +78,8 @@ int DgDriver(const std::string& conf)
     const int ret = RunScaleMain("scale-dg_cpp", [&] {
         ProfScope prof_total("total", 0);
         std::optional<FileRestartMeshField> restart;
-        std::optional<AtmosComponent> atmos;
         std::unique_ptr<UserBase> user;
+        std::optional<AtmosComponent> atmos;
         {
             ProfScope prof("Initialize", 0);
             CalendarSetup();
@@ -87,8 +87,9 @@ int DgDriver(const std::string& conf)
             // the start time from the restart file if TIME_STARTDATE is not given
             TimeManagerInit(true, restart->Info().in_basename);
             FileMonitorMeshField::Setup(TimeManagerState().dtsec);
-            atmos.emplace(proc, conf, *restart, AtmosComponent::Mode::Integration);
             user = MakeUser(conf);
+            user->RegisterTracers();  // before the variables are made
+            atmos.emplace(proc, conf, *restart, AtmosComponent::Mode::Integration);
             user->RegisterOutput(*atmos);
             TimeManagerReportIntervals();
         }

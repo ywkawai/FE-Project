@@ -2,8 +2,8 @@
  * @par Description
  * The variables of the atmosphere (mod_atmos_vars and mod_atmos_vars_container of
  * model/atm_nonhydro3d, for a dry atmosphere and the RHOT dynamical core):
- * the prognostic and auxiliary variables, the tendencies of the physics, the
- * restart data, the diagnostic variables, the history, the monitor and the range
+ * the prognostic and auxiliary variables, the tracers, the tendencies of the
+ * physics, the restart data, the diagnostic variables, the history, the monitor and the range
  * check.
  *
  * The names, descriptions and units of the variables, the order of their
@@ -14,6 +14,8 @@
  *  - The range check (CHECK_RANGE) does not write the statistics of U, V, W to
  *    the log. CHECK_TOTAL and PARAM_ATMOS_VARS_RESTART (a restart file of the
  *    atmosphere of its own) are not supported (std::invalid_argument).
+ *  - Only passive tracers are supported: a tracer with mass, specific heats, a gas
+ *    constant or an internal energy offset throws std::invalid_argument.
  *  - The history items Umet, Vmet, RH, RAIN, SNOW, PREC and PREC_ENGI and the
  *    monitor item QTOT are not supported.
  *
@@ -40,7 +42,8 @@ public:
     //! Tendencies of the physics (PHYTEND_*_ID).
     enum PhyTend { DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, kPhyTendNum };
 
-    //! Reads PARAM_ATMOS_VARS and makes the variables (zero).
+    //! Reads PARAM_ATMOS_VARS and makes the variables (zero). The tracers are those
+    //! registered to the SCALE library (common::TracerRegist) before.
     //! @param mesh mesh; must outlive the variables.
     //! @param restart the main restart file, to which the component ATMOS is added; must outlive the variables.
     AtmosVars(const AtmosMeshRM& mesh, const std::string& conf, FElib::file::FileRestartMeshField& restart);
@@ -50,14 +53,18 @@ public:
     FElib::model_framework::VarSet3D& PrgVars() noexcept { return prg_; }
     FElib::model_framework::VarSet3D& AuxVars() noexcept { return aux_; }
     FElib::model_framework::VarSet3D& PhyTends() noexcept { return tp_; }
+    //! The mixing ratios of the tracers; the index is that of common::TracerInqId.
+    FElib::model_framework::VarSet3D& Tracers() noexcept { return trc_; }
+    //! The tendencies of rho q by the physics, one for each tracer.
+    FElib::model_framework::VarSet3D& TracerTends() noexcept { return trc_tp_; }
 
     //! The variables as the arguments of the dynamical core.
     FElib::fluid_dyn_solver::PrgVars DynPrg();
     FElib::fluid_dyn_solver::AuxVars DynAux();
     FElib::fluid_dyn_solver::PhyTends DynTends() const;
 
-    //! The specific heats of the dry air (Fortran Calc_SpecificHeat with QA = 0;
-    //! MKINIT): Rtot = Rdry, CVtot = CVdry, CPtot = CPdry, Qdry = 1 (interior).
+    //! The specific heats of the dry air (Fortran Calc_SpecificHeat without
+    //! tracers that have mass; MKINIT): Rtot = Rdry, CVtot = CVdry, CPtot = CPdry, Qdry = 1 (interior).
     void SetDryAir();
 
     //! Registers the items of the history and the monitor. Call it once, after
@@ -70,7 +77,7 @@ public:
     void Monitor();
 
     //! Writes the restart data (Fortran Write_restart_file_prep, _file, _post):
-    //! the prognostic variables, PRES_hyd and DENS_hyd, at the current time.
+    //! the prognostic variables, PRES_hyd, DENS_hyd and the tracers, at the current time.
     void WriteRestart(MPI_Comm comm);
     //! Reads the restart data and sets the auxiliary variables (Fortran
     //! Read_restart_file: the specific heats, THERM_hyd, PRES, PRES_hyd_REF = 0).
@@ -82,7 +89,7 @@ public:
     //! @throws std::invalid_argument for another name.
     void CalcDiagVar(const std::string& name, FElib::data::MeshField3D& out) const;
 
-    //! The range check (Fortran Check) if CHECK_RANGE is set.
+    //! The range check (Fortran Check; the tracers are not checked) if CHECK_RANGE is set.
     void Check() const
     {
         if (check_range_) CheckRange();
@@ -93,6 +100,9 @@ private:
     //! @throws std::runtime_error with a value out of range or NaN.
     void CheckRange() const;
 
+    //! rho q, over the interior.
+    void CalcTracerDens(const FElib::data::MeshField3D& q, FElib::data::MeshField3D& out) const;
+
     //! An item computed when it is put (a diagnostic variable), and its ID.
     struct DiagItem {
         std::string name;
@@ -100,7 +110,7 @@ private:
     };
 
     const AtmosMeshRM* mesh_;
-    FElib::model_framework::VarSet3D prg_, aux_, tp_;
+    FElib::model_framework::VarSet3D prg_, aux_, tp_, trc_, trc_tp_;
     FElib::data::MeshField3D work_;
     FElib::file::FileRestartMeshFieldComponent restart_;
     std::vector<DiagItem> hist_diag_, monit_diag_;

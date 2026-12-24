@@ -52,7 +52,8 @@ FElib/sample_cpp/
   tools/                nccompare (netCDF files), numerrcompare (LOG_NUMERROR.peall)
 model/atm_nonhydro3d_cpp/
                         C++ version of the regional model model/atm_nonhydro3d
-                        (scale-dg_cpp_init, scale-dg_cpp; dynamics of the dry atmosphere)
+                        (scale-dg_cpp_init, scale-dg_cpp; dynamics of the dry atmosphere
+                        and passive tracers)
   src/                  the model; user/user_base.hpp: the interface of the user part
   test/case/            test cases, each with its user part (user.cpp)
 ```
@@ -125,10 +126,13 @@ make compare         # compare the init, topography, restart and history files w
 ```
 
 The other test cases are `rising_thermal_bubble/dry` (8 processes), `baroclinic_wave`
-(8 processes; HEVI) and the three of
-`mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case`
+(8 processes; HEVI), `tracer_advection` (4 processes; a passive tracer in a prescribed
+wind) and the three of `mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case`
 and `Schaer_case`: 8 processes; one `user.cpp` for the three). In `mountain_wave`,
 `scale-dg_cpp_init` also makes the topography file (`PARAM_MKTOPO`).
+
+A test case adds tracers by registering them to the SCALE library in
+`UserBase::RegisterTracers` (see `tracer_advection/user.cpp`).
 
 The C++ and Fortran results agree to rounding, not always bit for bit:
 gfortran vectorizes `exp`, `sin` and `pow` with libmvec, which rounds
@@ -173,4 +177,8 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   topography, they are compared with the Fortran version only in short runs of
   the mountain wave cases (HEVE: up to 960 s, HEVI: 12 s). The baroclinic wave
   (HEVI) is compared for the first 2 hours.
+- Only passive tracers are supported. When the tracers are coupled with the
+  dynamical core and the limiter is on, the negative values are removed in a
+  different way from Fortran (which uses the negative fixer of the cloud
+  microphysics), so the results differ; without the limiter they agree.
 - Only `Linux64-gnu-ompi` and `Aquarius` have C++ settings in their Makedef.

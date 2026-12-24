@@ -8,6 +8,7 @@
 
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 namespace ScaleDG {
 
@@ -16,14 +17,26 @@ namespace fd = FElib::fluid_dyn_solver;
 using common::Const;
 using common::ReadNamelist;
 using data::MeshField2D;
+using data::MeshField3D;
 using std::size_t;
 
 namespace {
 
-//! PARAM_ATMOS_DYN, PARAM_ATMOS_DYN_MODALFILTER, PARAM_ATMOS_DYN_BND and, with HEVI,
-//! PARAM_ATMOS_DYN_HEVI_VI_SOLVER, to the parameters of the driver.
-//! Registers the process ATMOS_DYN, whose step is that of the driver.
-fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeManagerComponent& tm, int& process_id)
+//! The group of the parameters of a modal filter (PARAM_ATMOS_DYN_MODALFILTER, PARAM_ATMOS_DYN_TRACER_MODALFILTER).
+void ReadModalFilter(const std::string& conf, const std::string& group, const std::string& who,
+                     element::ModalFilterParams& h, element::ModalFilterParams& v)
+{
+    ReadNamelist(conf, group,
+                 {{"MF_ETAC_h", h.etac}, {"MF_ALPHA_h", h.alpha}, {"MF_ORDER_h", h.order},
+                  {"MF_ETAC_v", v.etac}, {"MF_ALPHA_v", v.alpha}, {"MF_ORDER_v", v.order}},
+                 who);
+}
+
+//! PARAM_ATMOS_DYN, PARAM_ATMOS_DYN_MODALFILTER, PARAM_ATMOS_DYN_TRACER_MODALFILTER, PARAM_ATMOS_DYN_BND
+//! and, with HEVI, PARAM_ATMOS_DYN_HEVI_VI_SOLVER, to the parameters of the drivers (that of the tracers: trc).
+//! Registers the process ATMOS_DYN, whose step is that of the drivers.
+fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeManagerComponent& tm, int& process_id,
+                                         fd::DriverTrcAdv3DParams& trc)
 {
     std::string EQS_TYPE = "NONHYDRO3D_HEVE", TINTEG_TYPE = "ERK_SSP_3s3o", TINTEG_TYPE_TRACER = "ERK_SSP_3s3o";
     double TIME_DT = Const().UNDEF8;
@@ -37,10 +50,9 @@ fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeMa
                   NML(TRACERADV_DISABLE_LIMITER), NML(TRACERADV_MODALFILTER_FLAG), NML(HIDE_MPI_COMM_FLAG)},
                  "AtmosDyn_setup");
 #undef NML
-    if (NUMDIFF_FLAG || SPONGELAYER_FLAG || ONLY_TRACERADV_FLAG || HIDE_MPI_COMM_FLAG) {
+    if (NUMDIFF_FLAG || SPONGELAYER_FLAG || HIDE_MPI_COMM_FLAG) {
         throw std::invalid_argument(
-            "PARAM_ATMOS_DYN: the numerical diffusion, the sponge layer, ONLY_TRACERADV and HIDE_MPI_COMM are not "
-            "supported");
+            "PARAM_ATMOS_DYN: the numerical diffusion, the sponge layer and HIDE_MPI_COMM are not supported");
     }
     fd::DriverNonhydro3DParams p;
     p.eqs_type = EQS_TYPE;
@@ -52,10 +64,17 @@ fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeMa
 
     p.modal_filter_flag = MODALFILTER_FLAG;
     if (MODALFILTER_FLAG) {
-        ReadNamelist(conf, "PARAM_ATMOS_DYN_MODALFILTER",
-                     {{"MF_ETAC_h", p.mf_h.etac}, {"MF_ALPHA_h", p.mf_h.alpha}, {"MF_ORDER_h", p.mf_h.order},
-                      {"MF_ETAC_v", p.mf_v.etac}, {"MF_ALPHA_v", p.mf_v.alpha}, {"MF_ORDER_v", p.mf_v.order}},
-                     "ATMOS_DYN_setup_modalfilter");
+        ReadModalFilter(conf, "PARAM_ATMOS_DYN_MODALFILTER", "ATMOS_DYN_setup_modalfilter", p.mf_h, p.mf_v);
+    }
+
+    trc.tint_type = TINTEG_TYPE_TRACER;
+    trc.dt = p.dt;
+    trc.only_traceradv = ONLY_TRACERADV_FLAG;
+    trc.disable_limiter = TRACERADV_DISABLE_LIMITER;
+    trc.modal_filter_flag = TRACERADV_MODALFILTER_FLAG;
+    if (TRACERADV_MODALFILTER_FLAG) {
+        ReadModalFilter(conf, "PARAM_ATMOS_DYN_TRACER_MODALFILTER", "ATMOS_DYN_TRCADV3D_setup_modalfilter", trc.mf_h,
+                        trc.mf_v);
     }
 
     auto& b = p.bnd;
@@ -109,9 +128,20 @@ AtmosDyn::AtmosDyn(const common::ProcContext& proc, const AtmosMeshRM& mesh, con
                    common::TimeManagerComponent& tm)
     : tm_process_id_(-1),
       coriolis_("CORIOLIS", "s-1", mesh.Mesh().MeshRect2D()),
-      driver_(proc, mesh.Mesh(), mesh.Op(), ReadDynParams(conf, tm, tm_process_id_))
+      driver_(proc, mesh.Mesh(), mesh.Op(), ReadDynParams(conf, tm, tm_process_id_, trc_params_))
 {
     SetCoriolis(conf, mesh, coriolis_);
+
+    std::vector<fd::TracerSpec> tracers;
+    for (int iq = 0; iq < common::TracerNum(); ++iq) {
+        const auto t = common::TracerGet(iq);
+        tracers.push_back({t.name, t.attr.advc != 0, t.attr.mass != 0});
+    }
+    if (!tracers.empty()) {
+        trc_driver_.emplace(proc, mesh.Mesh(), mesh.Op(), driver_.BoundaryCond(), trc_params_, tracers);
+    } else if (trc_params_.only_traceradv) {
+        throw std::invalid_argument("PARAM_ATMOS_DYN: ONLY_TRACERADV_FLAG, but no tracer is registered");
+    }
 }
 
 void AtmosDyn::SetHydrostaticState(AtmosVars& vars)
@@ -125,7 +155,20 @@ void AtmosDyn::Update(AtmosVars& vars)
     common::ProfScope prof("ATM_DYN_update", 1);
     auto prg = vars.DynPrg();
     auto aux = vars.DynAux();
-    driver_.Update(prg, aux, vars.DynTends(), coriolis_);
+    if (!trc_params_.only_traceradv) {
+        common::ProfScope prof_core("ATM_DYN_core", 2);
+        std::optional<fd::TracerMassFlux> mflx;
+        if (trc_driver_) mflx.emplace(trc_driver_->MassFlux());
+        driver_.Update(prg, aux, vars.DynTends(), coriolis_, mflx ? &*mflx : nullptr);
+    }
+    if (trc_driver_) {
+        common::ProfScope prof_trc("ATM_DYN_qtracer", 2);
+        std::vector<MeshField3D*> qtrc;
+        std::vector<const MeshField3D*> rhoq_tp;
+        for (auto& q : vars.Tracers()) qtrc.push_back(&q);
+        for (const auto& t : vars.TracerTends()) rhoq_tp.push_back(&t);
+        trc_driver_->Update(qtrc, rhoq_tp, prg, aux);
+    }
 }
 
 }  // namespace ScaleDG

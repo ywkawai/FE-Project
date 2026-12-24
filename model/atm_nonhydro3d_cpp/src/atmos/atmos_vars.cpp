@@ -61,6 +61,33 @@ std::vector<VariableInfo> PhyTendInfo()
             {V::RHOH_p, "RHOH_p", "RHOH_p", "kg/m3.J/s", 3, "XYZ", "heating of physical process for THERM"}};
 }
 
+//! The tracers registered to the SCALE library.
+//! @throws std::invalid_argument for a tracer that is not passive.
+std::vector<VariableInfo> TracerVarInfo()
+{
+    std::vector<VariableInfo> l;
+    for (int iq = 0; iq < common::TracerNum(); ++iq) {
+        const auto t = common::TracerGet(iq);
+        const auto& a = t.attr;
+        if (a.mass != 0 || a.CV != 0.0 || a.CP != 0.0 || a.R != 0.0 || a.ENGI0 != 0.0) {
+            throw std::invalid_argument("AtmosVars: only passive tracers are supported, not " + t.name);
+        }
+        l.push_back({iq, t.name, t.desc, t.unit, 3, "XYZ", ""});
+    }
+    return l;
+}
+//! Their tendencies by the physics (atm_dyn_dgm_nonhydro3d_common_setup_variables).
+std::vector<VariableInfo> TracerTendInfo()
+{
+    auto l = TracerVarInfo();
+    for (auto& v : l) {
+        v.NAME += "_tp";
+        v.DESC = "tendency of physical process for " + v.DESC;
+        v.UNIT += "/s";
+    }
+    return l;
+}
+
 //! A diagnostic variable for the output: name, description and unit.
 struct DiagInfo {
     const char* name;
@@ -89,8 +116,10 @@ AtmosVars::AtmosVars(const AtmosMeshRM& mesh, const std::string& conf, file::Fil
       prg_(mesh.Mesh(), PrgInfo()),
       aux_(mesh.Mesh(), AuxInfo()),
       tp_(mesh.Mesh(), PhyTendInfo()),
+      trc_(mesh.Mesh(), TracerVarInfo()),
+      trc_tp_(mesh.Mesh(), TracerTendInfo()),
       work_("tmp_field", "", mesh.Mesh()),
-      restart_(restart, "ATMOS", kPrgNum + kAuxNum, mesh.Mesh())
+      restart_(restart, "ATMOS", kPrgNum + kAuxNum + trc_.Num(), mesh.Mesh())
 {
     bool CHECK_RANGE = false, CHECK_TOTAL = false;
     std::string PHY_PREPROC_FILE_BASENAME = "phy_preoperation";  // used only by the physics
@@ -123,8 +152,13 @@ void AtmosVars::RegisterOutput()
         prg_.RegisterHistory(i);
         prg_.RegisterMonitor(i, "ATM3D");
     }
+    for (int iq = 0; iq < trc_.Num(); ++iq) {
+        trc_.RegisterHistory(iq);
+        trc_.RegisterMonitor(iq, "ATM3D");
+    }
     for (int i = 0; i < kAuxNum; ++i) aux_.RegisterHistory(i);
     for (int i = 0; i < kPhyTendNum; ++i) tp_.RegisterHistory(i);
+    for (int iq = 0; iq < trc_tp_.Num(); ++iq) trc_tp_.RegisterHistory(iq);
     // only the items requested in the configuration file have an ID > 0
     for (const auto& d : kHistDiag) {
         const int id = FileHistoryMeshField::Reg(d.name, d.desc, d.unit, "XYZ");
@@ -142,8 +176,10 @@ void AtmosVars::History(const FileHistoryMeshField& hist)
     const int id_pt = aux_[PT].HistID();
     if (id_pt > 0 && FileHistoryMeshField::Query(id_pt)) CalcDiagVar("PT", aux_[PT]);
     prg_.PutHistory(hist);
+    trc_.PutHistory(hist);
     aux_.PutHistory(hist);
     tp_.PutHistory(hist);
+    trc_tp_.PutHistory(hist);
     for (const auto& d : hist_diag_) {
         if (!FileHistoryMeshField::Query(d.id)) continue;
         CalcDiagVar(d.name, work_);
@@ -154,10 +190,29 @@ void AtmosVars::History(const FileHistoryMeshField& hist)
 void AtmosVars::Monitor()
 {
     prg_.PutMonitor();
+    for (const auto& q : trc_) {
+        if (q.MonitorID() <= 0) continue;
+        CalcTracerDens(q, work_);  // the monitor of a tracer is its mass
+        FileMonitorMeshField::Put(q.MonitorID(), work_);
+    }
     for (const auto& d : monit_diag_) {
         CalcDiagVar(d.name, work_);
         FileMonitorMeshField::Put(d.id, work_);
     }
+}
+
+void AtmosVars::CalcTracerDens(const MeshField3D& q, MeshField3D& out) const
+{
+    for (int n = 0; n < mesh_->Mesh().LocalMeshNum(); ++n) {
+        const auto ddens = prg_[DDENS].Local(n).DeviceData().val;
+        const auto densh = aux_[DENS_hyd].Local(n).DeviceData().val;
+        const auto qv = q.Local(n).DeviceData().val;
+        const auto v = out.Local(n).DeviceData().val;
+        utility::ParallelFor(v.extent(0), Sz(mesh_->Mesh().LocalMesh(n).Ne()), [=](size_t p, size_t ke) {
+            v(p, ke) = (densh(p, ke) + ddens(p, ke)) * qv(p, ke);
+        });
+    }
+    utility::Fence();
 }
 
 void AtmosVars::SetDryAir()
@@ -188,10 +243,12 @@ void AtmosVars::WriteRestart(MPI_Comm comm)
     int vid = 0;
     for (int i = 0; i < kPrgNum; ++i) restart_.DefVar(prg_[i], prg_.Info(i).DESC, vid++, kDimXYZ);
     for (int i = PRES_hyd; i <= DENS_hyd; ++i) restart_.DefVar(aux_[i], aux_.Info(i).DESC, vid++, kDimXYZ);
+    for (int iq = 0; iq < trc_.Num(); ++iq) restart_.DefVar(trc_[iq], trc_.Info(iq).DESC, vid++, kDimXYZ);
     restart_.EndDef();
     vid = 0;
     for (int i = 0; i < kPrgNum; ++i) restart_.WriteVar(vid++, prg_[i]);
     for (int i = PRES_hyd; i <= DENS_hyd; ++i) restart_.WriteVar(vid++, aux_[i]);
+    for (const auto& q : trc_) restart_.WriteVar(vid++, q);
     restart_.Close();
 }
 
@@ -201,6 +258,7 @@ void AtmosVars::ReadRestart()
     restart_.Open();
     for (int i = 0; i < kPrgNum; ++i) restart_.ReadVar(kDimXYZ, prg_.Info(i).NAME, prg_[i]);
     for (int i = PRES_hyd; i <= DENS_hyd; ++i) restart_.ReadVar(kDimXYZ, aux_.Info(i).NAME, aux_[i]);
+    for (int iq = 0; iq < trc_.Num(); ++iq) restart_.ReadVar(kDimXYZ, trc_.Info(iq).NAME, trc_[iq]);
     restart_.Close();
 
     SetDryAir();
