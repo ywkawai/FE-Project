@@ -8,6 +8,11 @@
 #
 #   make / make build   build the library libScaleDGCpp and the programs (in BINDIR)
 #
+# The programs are linked with the user part USER_SRC (absolute path; see
+# user/user_base.hpp). The default, user/user.cpp, has no initial state: the test
+# cases (../test/case) call this Makefile with their user.cpp, and with BINDIR and
+# USER_BUILD_DIR in their directory.
+#
 ################################################################################
 
 TOPDIR          = $(abspath ../../..)
@@ -16,6 +21,10 @@ BUILD_DIR       = ./.libs$(POSTFIX)
 
 include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
 include $(TOPDIR)/Mkinclude
+
+USER_SRC       = $(abspath user/user.cpp)
+USER_BUILD_DIR = $(BUILD_DIR)/user_default
+USER_OBJ       = $(USER_BUILD_DIR)/user.o
 
 BINNAME  = scale-dg_cpp
 INITNAME = scale-dg_cpp_init
@@ -41,7 +50,7 @@ SUB_SRCS = \
 	atmos/atmos_mesh_rm.cpp   \
 	atmos/atmos_vars.cpp      \
 	preprocess/mkinit.cpp     \
-	user/user.cpp
+	user/user_base.cpp
 MAIN_SRCS = scale-dg.cpp scale-dg_init.cpp
 
 SUB_OBJS  = $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(SUB_SRCS))
@@ -54,7 +63,7 @@ build: $(BINS)
 
 $(BINDIR)/$(BINNAME)$(POSTFIX):  $(BUILD_DIR)/scale-dg.o
 $(BINDIR)/$(INITNAME)$(POSTFIX): $(BUILD_DIR)/scale-dg_init.o
-$(BINS): $(LIBDG) $(LIBCPP) $(LIBFE)
+$(BINS): $(USER_OBJ) $(LIBDG) $(LIBCPP) $(LIBFE)
 	@mkdir -p $(BINDIR)
 	$(LD) $(LDFLAGS) $(LDFLAGS_CXXMAIN) -o $@ $(filter %.o,$^) $(LINK_LIBS)
 
@@ -65,7 +74,11 @@ $(LIBDG): $(SUB_OBJS)
 	$(RANLIB) $@
 
 # no errno from the math functions, so that GCC can call their vector variants (utility/simd_math.hpp)
-$(BUILD_DIR)/preprocess/mkinit.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(USER_OBJ): CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+
+$(USER_OBJ): $(USER_SRC)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(CXXINC) -MMD -MP -MT $@ -o $@ -c $<
 
 $(BUILD_DIR)/%.o: %.cpp
 	@mkdir -p $(@D)
@@ -92,4 +105,4 @@ distclean: clean
 
 .PHONY : all build clean distclean
 
--include $(patsubst %.o,%.d,$(SUB_OBJS) $(MAIN_OBJS))
+-include $(patsubst %.o,%.d,$(SUB_OBJS) $(MAIN_OBJS) $(USER_OBJ))

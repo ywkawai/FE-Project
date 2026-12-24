@@ -6,13 +6,14 @@
  */
 #include "admin/dg_driver.hpp"
 
+#include <memory>
 #include <optional>
 
 #include "admin/dg_version.hpp"
 #include "atmos/atmos_component.hpp"
 #include "felib/common.hpp"
 #include "felib/file.hpp"
-#include "user/user.hpp"
+#include "user/user_base.hpp"
 
 namespace ScaleDG {
 
@@ -24,7 +25,7 @@ using FElib::file::FileRestartMeshField;
 namespace {
 
 //! Reads the initial state, and puts the history and the monitor of it (Fortran restart_read).
-void RestartRead(AtmosComponent& atmos, User& user)
+void RestartRead(AtmosComponent& atmos, UserBase& user)
 {
     atmos.ReadRestart();
     user.CalcTendency(atmos);
@@ -32,7 +33,7 @@ void RestartRead(AtmosComponent& atmos, User& user)
     atmos.Monitor();
 }
 
-void MainLoop(const FileRestartMeshField& restart, AtmosComponent& atmos, User& user)
+void MainLoop(const FileRestartMeshField& restart, AtmosComponent& atmos, UserBase& user)
 {
     auto& tm = atmos.TimeManager();
     while (true) {
@@ -49,7 +50,9 @@ void MainLoop(const FileRestartMeshField& restart, AtmosComponent& atmos, User& 
         FileHistoryMeshField::SetNowDate();
 
         // the next state
+        user.UpdatePre(atmos);
         if (tm.DoStep()) atmos.Update();
+        user.Update(atmos);
 
         // the monitor and the restart data
         atmos.Monitor();
@@ -76,7 +79,7 @@ int DgDriver(const std::string& conf)
         ProfScope prof_total("total", 0);
         std::optional<FileRestartMeshField> restart;
         std::optional<AtmosComponent> atmos;
-        std::optional<User> user;
+        std::unique_ptr<UserBase> user;
         {
             ProfScope prof("Initialize", 0);
             CalendarSetup();
@@ -85,7 +88,8 @@ int DgDriver(const std::string& conf)
             TimeManagerInit(true, restart->Info().in_basename);
             FileMonitorMeshField::Setup(TimeManagerState().dtsec);
             atmos.emplace(proc, conf, *restart, AtmosComponent::Mode::Integration);
-            user.emplace(conf);
+            user = MakeUser(conf);
+            user->RegisterOutput(*atmos);
             TimeManagerReportIntervals();
         }
         {

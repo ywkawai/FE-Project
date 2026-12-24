@@ -1,29 +1,23 @@
 /*
  * @par Description
- * See user.hpp.
+ * The user part used without that of a test case (mod_user of
+ * model/atm_nonhydro3d/src/user): it does nothing, and has no initial state.
  *
  * @author Yuta Kawai, Team SCALE
  */
-#include "user/user.hpp"
+#include "user/user_base.hpp"
 
 namespace ScaleDG {
 
-using FElib::data::MeshField3D;
-using FElib::file::FileHistoryMeshField;
+namespace {
 
-User::User(const std::string& conf)
-{
-    bool USER_do = false;
-    FElib::common::ReadNamelist(conf, "PARAM_USER", {{"USER_do", USER_do}}, "USER_setup");
-    if (USER_do) hist_id_pres_diff_ = FileHistoryMeshField::Reg("PRES_diff", "perturbation of PRES", "Pa", "XYZ");
-}
+class User : public UserBase {
+public:
+    explicit User(const std::string& conf) : UserBase(ReadUserDo(conf)) {}
+};
 
-void User::CalcTendency(AtmosComponent& atmos)
-{
-    if (hist_id_pres_diff_ <= 0 || !FileHistoryMeshField::Query(hist_id_pres_diff_)) return;
-    MeshField3D pres_diff("PRES_diff", "Pa", atmos.Mesh().Mesh());
-    atmos.Vars().CalcDiagVar("PRES_diff", pres_diff);
-    atmos.Hist().Put(hist_id_pres_diff_, pres_diff);
-}
+}  // namespace
+
+std::unique_ptr<UserBase> MakeUser(const std::string& conf) { return std::make_unique<User>(conf); }
 
 }  // namespace ScaleDG

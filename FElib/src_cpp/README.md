@@ -47,10 +47,13 @@ FElib/test_cpp/
 FElib/sample_cpp/
   advect1d/ advect2d/ advect3d/
                         C++ versions of sample/advect1d, 2d, 3d (history output, numerical errors)
-  atm_nonhydro3d/       a thin C++ version of model/atm_nonhydro3d (scale-dg_init and
-                        scale-dg, dynamical core only) for the inertia gravity wave
   auxiliary/            helpers shared by the samples
   tools/                nccompare (netCDF files), numerrcompare (LOG_NUMERROR.peall)
+model/atm_nonhydro3d_cpp/
+                        C++ version of the regional model model/atm_nonhydro3d
+                        (scale-dg_cpp_init, scale-dg_cpp; dynamics of the dry atmosphere)
+  src/                  the model; user/user_base.hpp: the interface of the user part
+  test/case/            test cases, each with its user part (user.cpp)
 ```
 
 ## Requirements and supported systems
@@ -104,17 +107,25 @@ cd FElib/sample_cpp/advect1d     # also advect2d, advect3d
 make && make run     # test.conf is the same as that of sample/advect1d
 make compare         # compare history.pe000000.nc and LOG_NUMERROR.peall with
                      # those of ../../../sample/advect1d (run with the same test.conf)
+```
 
-cd FElib/sample_cpp/atm_nonhydro3d
-make && make run     # dg_init and dg_run with init.conf and run.conf (4 processes),
-                     # the files of model/atm_nonhydro3d/test/case/inertia_gravity_wave
+## Model
+
+```sh
+make build-model-atm3d-cpp       # in the top directory: FElib, the C++ library and the model
+                                 # (not included in `make all`)
+
+cd model/atm_nonhydro3d_cpp/test/case/inertia_gravity_wave
+make && make run     # build with user.cpp, then run scale-dg_cpp_init and scale-dg_cpp
+                     # with init.conf and run.conf (4 processes), the files of
+                     # model/atm_nonhydro3d/test/case/inertia_gravity_wave
 make compare         # compare the init, restart and history files with those of
                      # scale-dg in that directory (run with the same files)
 ```
 
 The C++ and Fortran results agree to rounding, not always bit for bit:
 gfortran vectorizes `exp`, `sin` and `pow` with libmvec, which rounds
-differently (in atm_nonhydro3d, relative differences of 1e-7 after 700 s).
+differently (in the inertia gravity wave, relative differences of 1e-7 after 700 s).
 
 ## Conventions
 
