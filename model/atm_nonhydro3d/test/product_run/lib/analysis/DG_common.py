@@ -238,7 +238,7 @@ def apply_along(da: xr.DataArray, M: np.ndarray, d: str,
 
     tmp = "__out_" + pdim
     Mda = xr.DataArray(M, dims=(tmp, pdim))
-    out = xr.dot(base, Mda, dims=pdim).rename({tmp: out_pdim})
+    out = xr.dot(base, Mda, dim=pdim).rename({tmp: out_pdim})
     out = out.transpose(*[out_pdim if dd == pdim else dd for dd in da.dims])
     if phys is not None:
         out = out.assign_coords({d: ((kdim, out_pdim), phys @ M.T)})
@@ -434,7 +434,7 @@ def integrate_range(obj: XrObj, d: str = "z", lo: Optional[float] = None,
         attrs = _integral_attrs(da, (d,))
         W = range_weights(da, d, lo, hi)
         base = da.drop_vars([c for c in da.coords if (set(da[c].dims) & {kdim, pdim})])
-        out = xr.dot(base, W.drop_vars([c for c in W.coords]), dims=(kdim, pdim))
+        out = xr.dot(base, W.drop_vars([c for c in W.coords]), dim=(kdim, pdim))
         out.attrs = attrs
         out.name = da.name
         return out

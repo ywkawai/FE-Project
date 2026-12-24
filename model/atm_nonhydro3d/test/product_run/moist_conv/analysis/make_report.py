@@ -30,14 +30,19 @@ Usage (in moist_conv/<EXP>/analysis/, e.g. Eh8Ez4P7/analysis/)::
     python3 ../../analysis/make_report.py ../asis --layer BL=0,1000 --layer UL=11000,14000   # height ranges [m]
 
 Progress is printed while running, and the time spent in each part is summarised at the
-end of each case (``--quiet`` prints only the summary line).  The data are read lazily,
-so the reading of the files is included in the "compute" steps.
+end of each case (``--quiet`` prints only the summary line).  The history is read once
+("read" step), by ``--nproc`` processes (default 4, at most 6; 2026-12-13).
 
 The plotting ranges are fixed by default (``RANGES`` below, the values used in the
 notebook) so that reports of different cases can be compared directly; use
 ``--auto-range`` (or ``--range NAME=auto``) for the data range.
 """
 from __future__ import annotations
+
+import os
+if __name__ == "__main__":                  # login node: BLAS on one thread (only before numpy is imported;
+    for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):   # not changed when imported)
+        os.environ.setdefault(_k, "1")
 
 import argparse
 import contextlib
@@ -74,6 +79,7 @@ VARIABLES = ["W", "MP_RHOH", "RAIN", "DDENS", "QV", "T", "PRES"]
 
 #: plotting ranges (vmin, vmax); None = data range.  Override with --range NAME=vmin,vmax
 RANGES = {
+    "PREC_DM": (0.04, 0.25),          # p.1  time series of the domain-mean precipitation (y axis)
     "MP_RHOH": (-0.01, 0.01),         # p.2  time & y mean
     "W": (-0.005, 0.005),             # p.3  time & y mean
     "PREC_MAP": (0.0, 1.0),           # p.4  time-mean precipitation (contourf)
@@ -86,6 +92,7 @@ RANGES = {
 }
 ZLIM = (0.0, 20.0)                    # height range of the x-z plots [km]
 CMAP_XZ = "jet"
+CMAP_ROWS = "viridis"                 # p.6  colours of the composites per element row ky
 #: 2-D variables whose element locking (a_mn, R) is evaluated on p.1
 LOCK_VARS = ["PREC"]
 
@@ -181,76 +188,200 @@ def parse_tslice(text: str) -> slice:
     return slice(*vals)
 
 
-def load_case(case_dir: str, runs, tslice: slice) -> dict:
-    """Read the runs of a case and compute the fields used in the report."""
-    with PROG.step("open: history files of the runs"), warnings.catch_warnings(record=True) as wlist:
+#: number of processes reading the history (--nproc); at most MAX_NPROC on the login node (2026-12-13)
+NPROC = 4
+MAX_NPROC = 6
+#: time steps read at once by each process
+READ_CHUNK = 10
+#: 3-D variables whose time mean is needed (p.2, p.3, p.7, p.8)
+TIME_MEAN_VARS = ["MP_RHOH", "W", "DDENS", "PT", "QV"]
+_THREAD_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+
+
+def _open_case(case_dir: str, runs):
+    with warnings.catch_warnings(record=True) as wlist:
         warnings.simplefilter("always")
         ds = io.open_dg_runs(case_dir, runs, variables=VARIABLES)
     notes = sorted({str(w.message) for w in wlist if issubclass(w.category, UserWarning)})
-    ds_t = ds.isel(time=tslice)
-    if ds_t.sizes["time"] == 0:
+    return ds, notes
+
+
+def _fields3d(ds: xr.Dataset) -> dict:
+    """The 3-D variables of the report; PT (dry potential temperature) from T and PRES at the nodes."""
+    pt = (ds["T"] * (PRE00 / ds["PRES"]) ** (RDRY / CPDRY)).rename("PT")
+    pt.attrs = {"long_name": "potential temperature", "units": "K"}
+    return {"DDENS": ds["DDENS"], "W": ds["W"], "PT": pt, "QV": ds["QV"], "MP_RHOH": ds["MP_RHOH"]}
+
+
+def _reduce_block(case_dir: str, runs, idx3d: list, idxrain: list, times: list, layers: dict,
+                  chunk: int, wid: int, t0: float) -> dict:
+    """Read the given time steps of the case once and reduce them (run in a worker process).
+
+    idx3d : time indices (of the whole series) that are analysed: all variables are read.
+    idxrain : other time indices: only RAIN is read (for the series of the domain-mean precipitation).
+    times : time stamps (str) of idx3d[0] and idx3d[-1], to check that the worker sees the same series.
+    Returns RAIN (idx3d + idxrain, with the coordinate ``tidx``), the sums over idx3d of the 3-D
+    variables of TIME_MEAN_VARS, and the layer means (layer, time, ky, py, kx, px) of LOCK3D_VARS.
+    dask runs synchronously: the default threaded scheduler starts as many threads as cores, and the
+    netCDF/HDF5 reads are serialised anyway.
+    """
+    import dask
+    dask.config.set(scheduler="synchronous")
+    ds, _ = _open_case(case_dir, runs)
+    if idx3d:
+        got = [str(ds["time"].values[idx3d[0]]), str(ds["time"].values[idx3d[-1]])]
+        if got != times:
+            raise RuntimeError(f"time axis changed while reading (run still being written?): {got} != {times}")
+    lnames = list(layers)
+    rain, sums, lms = [], {}, {v: [] for v in LOCK3D_VARS}
+    ntot = len(idx3d) + len(idxrain)
+    done = 0
+    for k in range(0, len(idx3d), chunk):
+        idx = idx3d[k:k + chunk]
+        sub = ds.isel(time=idx).load()
+        rain.append(sub["RAIN"].assign_coords(tidx=("time", idx)))
+        f = _fields3d(sub)
+        for v in TIME_MEAN_VARS:
+            s_ = f[v].sum("time")
+            sums[v] = s_ if v not in sums else sums[v] + s_
+        for v in LOCK3D_VARS:
+            lms[v].append(xr.concat([dgc.mean_range(f[v], "z", *layers[ln]) for ln in lnames],
+                                    dim=xr.DataArray(lnames, dims="layer", name="layer")))
+        done += len(idx)
+        if PROG.verbose:
+            print(f"[{PROG.label}]     (process {wid}) {done}/{ntot} steps [{time.perf_counter() - t0:.0f} s]",
+                  flush=True)
+    for k in range(0, len(idxrain), 10 * chunk):
+        idx = idxrain[k:k + 10 * chunk]
+        rain.append(ds["RAIN"].isel(time=idx).load().assign_coords(tidx=("time", idx)))
+        done += len(idx)
+    return {"rain": xr.concat(rain, dim="time") if rain else None, "sums": sums, "nused": len(idx3d),
+            "lms": {v: xr.concat(a, dim="time") for v, a in lms.items() if a}}
+
+
+def load_case(case_dir: str, runs, tslice: slice, nproc: int | None = None) -> dict:
+    """Read the runs of a case and compute the fields used in the report.
+
+    The history is read once (2026-12-13; before, each statistic re-read the files lazily, so the
+    3-D variables were read twice and the reads went through dask with one thread per core):
+    the time steps are split into ``nproc`` contiguous blocks read by separate processes
+    (at most MAX_NPROC), which return the time sums, the layer means and RAIN; the rest is computed
+    from these in memory.
+    """
+    nproc = max(1, min(int(NPROC if nproc is None else nproc), MAX_NPROC))
+    with PROG.step("open: history files of the runs"):
+        ds, notes = _open_case(case_dir, runs)
+    nt_all = ds.sizes["time"]
+    used = list(range(nt_all))[tslice]
+    if not used:
         raise ValueError(f"{case_dir}: no time step left after the time slice {tslice}")
+    ds_t = ds.isel(time=tslice)
 
-    # precipitation rate: RAIN is negative downward; kg m-2 s-1 x 3600 s = mm/h
-    prec = (-ds_t["RAIN"] * 3600.0).rename("PREC")
-    prec.attrs.update(long_name="precipitation", units="mm/h")
+    # ---- one pass over the files ----------------------------------------------------------
+    # the analysed steps are split into nproc contiguous blocks (all variables); the other steps
+    # (only RAIN, for the series of the domain-mean precipitation) are shared out as well
+    nproc = min(nproc, len(used))
+    unused = sorted(set(range(nt_all)) - set(used))
+    e3 = np.linspace(0, len(used), nproc + 1).round().astype(int)
+    er = np.linspace(0, len(unused), nproc + 1).round().astype(int)
+    layers = dict(LAYERS)
+    with PROG.step(f"read: history, one pass ({nproc} process{'es' if nproc > 1 else ''})"):
+        t0 = time.perf_counter()
+        args = []
+        for k in range(nproc):
+            i3 = used[e3[k]:e3[k + 1]]
+            ir = unused[er[k]:er[k + 1]]
+            args.append((case_dir, runs, i3, ir, [str(ds["time"].values[i3[0]]), str(ds["time"].values[i3[-1]])],
+                         layers, READ_CHUNK, k, t0))
+        if nproc == 1:
+            parts = [_reduce_block(*a) for a in args]
+        else:
+            import concurrent.futures as cf
+            import multiprocessing as mp
+            saved = {k: os.environ.get(k) for k in _THREAD_ENV}
+            os.environ.update({k: "1" for k in _THREAD_ENV})          # inherited by the spawned workers
+            try:
+                with cf.ProcessPoolExecutor(max_workers=nproc, mp_context=mp.get_context("spawn"),
+                                            initializer=_init_worker, initargs=(PROG.label, PROG.verbose)) as ex:
+                    parts = list(ex.map(_reduce_block_star, args))
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
-    d = {"ds": ds, "ds_t": ds_t, "prec": prec, "notes": notes}
-    with PROG.step("compute: MP_RHOH time & y mean"):
-        d["rhoh_ty"] = dgc.mean(ds_t["MP_RHOH"].mean("time"), "y").compute()     # (kz, pz, kx, px)
-    with PROG.step("compute: W time & y mean"):
-        d["w_ty"] = dgc.mean(ds_t["W"].mean("time"), "y").compute()
-    with PROG.step("compute: precipitation time mean & composites"):
-        d["prec_tm"] = prec.mean("time").compute()                               # (ky, py, kx, px)
+    with PROG.step("compute: time means, composites and series"):
+        rain_all = xr.concat([pt_["rain"] for pt_ in parts if pt_["rain"] is not None], dim="time")
+        rain_all = rain_all.isel(time=np.argsort(rain_all["tidx"].values)).drop_vars("tidx")
+        if rain_all.sizes["time"] != nt_all:
+            raise RuntimeError(f"RAIN: {rain_all.sizes['time']} steps read, {nt_all} expected")
+        n = sum(pt_["nused"] for pt_ in parts)
+        attrs = {v: dict(a.attrs) for v, a in _fields3d(ds_t).items()}
+        tm = {}
+        for v in TIME_MEAN_VARS:
+            s_ = sum(pt_["sums"][v] for pt_ in parts if v in pt_["sums"])
+            tm[v] = s_ / n
+            tm[v].attrs = attrs[v]
+        lms_all = {v: xr.concat([pt_["lms"][v] for pt_ in parts if v in pt_["lms"]], dim="time")
+                   for v in LOCK3D_VARS}
+
+        # precipitation rate: RAIN is negative downward; kg m-2 s-1 x 3600 s = mm/h
+        prec = (-rain_all.isel(time=tslice) * 3600.0).rename("PREC")
+        prec.attrs.update(long_name="precipitation", units="mm/h")
+
+        d = {"ds": ds, "ds_t": ds_t, "prec": prec, "notes": notes}
+        d["rhoh_ty"] = dgc.mean(tm["MP_RHOH"], "y")                              # (kz, pz, kx, px)
+        d["w_ty"] = dgc.mean(tm["W"], "y")
+        d["prec_tm"] = prec.mean("time")                                         # (ky, py, kx, px)
         d["prec_comp"] = dgc.composite_xy(d["prec_tm"])                          # (py, px)
         d["prec_by_row"] = dgc.composite_x(d["prec_tm"])                         # (ky, py, px)
         d["rhoh_comp_xz"] = dgc.composite_x(d["rhoh_ty"])                        # (kz, pz, px)
         d["w_comp_xz"] = dgc.composite_x(d["w_ty"])
-    with PROG.step("compute: domain-mean precipitation series"):
-        d["prec_dm_all"] = dgc.mean(-ds["RAIN"] * 3600.0, "xy").compute()        # (time,) incl. excluded steps
+        d["prec_dm_all"] = dgc.mean(-rain_all * 3600.0, "xy")                    # (time,) incl. excluded steps
 
-    # potential temperature (dry) from T and PRES at the nodes
-    pt = (ds_t["T"] * (PRE00 / ds_t["PRES"]) ** (RDRY / CPDRY)).rename("PT")
-    pt.attrs = {"long_name": "potential temperature", "units": "K"}
-    fields3d = {"DDENS": ds_t["DDENS"], "W": ds_t["W"], "PT": pt, "QV": ds_t["QV"],
-                "MP_RHOH": ds_t["MP_RHOH"]}
-
-    # x-composites of the time & y mean, as deviations from the horizontal mean at each height
-    d["dev_comp_xz"] = {}
-    for v in DEV_COMP_VARS:
-        with PROG.step(f"compute: {v} time & y mean and x-composite"):
-            ty = dgc.mean(fields3d[v].mean("time"), "y").compute()       # (kz, pz, kx, px)
+        # x-composites of the time & y mean, as deviations from the horizontal mean at each height
+        d["dev_comp_xz"] = {}
+        for v in DEV_COMP_VARS:
+            ty = dgc.mean(tm[v], "y")                                      # (kz, pz, kx, px)
             comp = dgc.composite_x(ty)                                     # (kz, pz, px)
             dev = comp - dgc.element_mean(comp, "x")                       # minus the mean over xi
-            dev.attrs = dict(fields3d[v].attrs)
+            dev.attrs = dict(attrs[v])
             dev.attrs["long_name"] = f"{v} - horizontal mean"
             d["dev_comp_xz"][v] = dev
 
-    # element locking of 3-D variables: R_e of the layer means (time, ky, py, kx, px).
-    # All layer means of a variable are computed in one pass over the files.
+    # element locking of 3-D variables: R_e of the layer means (time, ky, py, kx, px)
     lock3d = {}
-    lnames = list(LAYERS)
-    for v in LOCK3D_VARS:
-        with PROG.step(f"compute: R_e of {v} layer means"):
-            lms = xr.concat([dgc.mean_range(fields3d[v], "z", *LAYERS[ln]) for ln in lnames],
-                            dim=xr.DataArray(lnames, dims="layer", name="layer")).compute()
-            lms.attrs = dict(fields3d[v].attrs)       # units for sigma(a)
+    lnames = list(layers)
+    with PROG.step("compute: R_e of the layer means"):
+        for v in LOCK3D_VARS:
+            lms = lms_all[v]
+            lms.attrs = dict(attrs[v])       # units for sigma(a)
             st = dgc.lock_stats_of(lms, "xy", sample_dims=("kx", "ky", "time"), modes=RE_MODES)
             lock3d[v] = {ln: st.sel(layer=ln) for ln in lnames}
     d["lock3d"] = lock3d
 
     # element locking of 2-D variables
     lock = {}
-    for v in LOCK_VARS:
-        with PROG.step(f"compute: a_mn and R_e of {v}"):
+    with PROG.step("compute: a_mn and R_e of " + ", ".join(LOCK_VARS)):
+        for v in LOCK_VARS:
             var = {"PREC": prec}[v]
             comp = dgc.composite_xy(var.mean("time"))
-            a = dgc.composite_legendre(comp, normalize=True).compute()
-            R = dgc.lock_ratio(dgc.modal_coeffs(var), sample_dims=("kx", "ky", "time")).compute()
-            st = dgc.lock_stats_of(var, "xy", sample_dims=("kx", "ky", "time"), modes=RE_MODES).compute()
+            a = dgc.composite_legendre(comp, normalize=True)
+            R = dgc.lock_ratio(dgc.modal_coeffs(var), sample_dims=("kx", "ky", "time"))
+            st = dgc.lock_stats_of(var, "xy", sample_dims=("kx", "ky", "time"), modes=RE_MODES)
             lock[v] = {"a": a, "R": R, "stats": st}
     d["lock"] = lock
     return d
+
+
+def _init_worker(label: str, verbose: bool) -> None:
+    global PROG
+    PROG = Progress(label, verbose)
+
+
+def _reduce_block_star(args):
+    return _reduce_block(*args)
 
 
 def summary_numbers(d: dict, case_dir: str, tslice: slice) -> dict:
@@ -329,6 +460,8 @@ def page_summary(d: dict, info: dict):
                color="0.9", zorder=0, label="analysed")
     ax.set_xlabel(f"days since {t0}")
     ax.set_ylabel("domain-mean precip. [mm/h]")
+    ylo, yhi = _rng("PREC_DM")
+    ax.set_ylim(ylo, yhi)
     ax.legend(fontsize=7, ncol=6)
     ax.set_title("domain-mean precipitation", fontsize=10)
 
@@ -405,8 +538,23 @@ def page_comp_rows(d):
     fig, axs = plt.subplots(1, 2, figsize=(11, 4.4), constrained_layout=True)
     mkg.plot_composite2d(d["prec_comp"], ax=axs[0], refine=81, title="element polynomial",
                          vmin=vmin, vmax=vmax)
-    mkg.plot_composite1d(d["prec_by_row"], "x", ax=axs[1], hue="ky", lw=0.8, nodes=False, ylim=ylim)
+    # Composite per element row ky, coloured by ky with a sequential colormap (one discrete colour
+    # per row; colorbar instead of a legend, which would not fit for many rows, Eh = 16, 32).
+    by_row = d["prec_by_row"]
+    kys = by_row["ky"].values
+    cmap = plt.get_cmap(CMAP_ROWS)
+    norm = matplotlib.colors.BoundaryNorm(np.arange(len(kys) + 1) - 0.5, cmap.N)
+    for i, ky in enumerate(kys):
+        mkg.plot_composite1d(by_row.sel(ky=ky), "x", ax=axs[1], color=cmap(norm(i)), lw=0.8,
+                             nodes=False, ylim=ylim)
     mkg.plot_composite1d(d["prec_comp"], "x", ax=axs[1], color="k", lw=2, label="all elements", ylim=ylim)
+    axs[1].legend(loc="upper center", fontsize=7)
+    sm = matplotlib.cm.ScalarMappable(norm=norm, cmap=cmap)
+    cb = fig.colorbar(sm, ax=axs[1], pad=0.02)
+    cb.set_label("element row ky")
+    step = max(1, len(kys) // 8)
+    cb.set_ticks(np.arange(0, len(kys), step))
+    cb.set_ticklabels([str(kys[i]) for i in range(0, len(kys), step)])
     axs[1].set_title("mean over η (thin: composite per element row ky)")
     return fig
 
@@ -435,11 +583,11 @@ def page_dev_comp_xz(d):
 
 
 def make_report(case_dir: str, runs, tslice: slice, output: str, write_json: bool = True,
-                verbose: bool = True) -> dict:
+                verbose: bool = True, nproc: int | None = None) -> dict:
     global PROG
     name = os.path.basename(os.path.normpath(case_dir))
     PROG = Progress(name, verbose)
-    d = load_case(case_dir, runs, tslice)
+    d = load_case(case_dir, runs, tslice, nproc=nproc)
     info = summary_numbers(d, case_dir, tslice)
     pages = [
         ("summary", lambda: page_summary(d, info)),
@@ -504,6 +652,8 @@ def main(argv=None) -> int:
                    help=f"height range [m] of a layer for the R_e of 3-D variables (default {LAYERS}); "
                         "a new NAME adds a layer")
     p.add_argument("--no-json", action="store_true", help="do not write the summary JSON")
+    p.add_argument("--nproc", type=int, default=NPROC,
+                   help=f"processes reading the history (1..{MAX_NPROC}; login node: keep it small)")
     p.add_argument("-q", "--quiet", action="store_true",
                    help="do not print the progress (the timing summary is still printed)")
     args = p.parse_args(argv)
@@ -550,7 +700,7 @@ def main(argv=None) -> int:
         out = args.output or str(MCP.out("report") / f"report_{name}.pdf")
         try:
             info = make_report(case, runs, tslice, out, write_json=not args.no_json,
-                               verbose=not args.quiet)
+                               verbose=not args.quiet, nproc=args.nproc)
         except Exception as e:  # keep going with the other cases
             print(f"[{name}] FAILED: {e}", file=sys.stderr)
             if PROG.label == name and PROG.times:

@@ -94,8 +94,8 @@ def _apply_1d(da: xr.DataArray, d: str, Nr: int, boundary: str, node_type: str) 
 
     def _mat(M):  # new[i] = sum_j M[j, i] q[j]
         return xr.DataArray(M, dims=(pdim, tmp))
-    out = (xr.dot(qL, _mat(Ml), dims=pdim) + xr.dot(base, _mat(Mc), dims=pdim)
-           + xr.dot(qR, _mat(Mr), dims=pdim))
+    out = (xr.dot(qL, _mat(Ml), dim=pdim) + xr.dot(base, _mat(Mc), dim=pdim)
+           + xr.dot(qR, _mat(Mr), dim=pdim))
     out = out.rename({tmp: pdim}).transpose(*da.dims)
     if boundary == "nan":
         mask = xr.DataArray(np.r_[False, np.ones(da.sizes[kdim] - 2, bool), False], dims=(kdim,))

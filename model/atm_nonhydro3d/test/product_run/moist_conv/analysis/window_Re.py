@@ -62,9 +62,9 @@ def _mode_coeffs(da: xr.DataArray) -> xr.DataArray:
                      dim=xr.DataArray([f"{m}{n}" for m, n in MODES], dims="mode", name="mode"))
 
 
-def extract_coeffs(case_dir: str, tslice: slice, out: pathlib.Path) -> xr.Dataset:
+def extract_coeffs(case_dir: str, tslice: slice, out: pathlib.Path, runs=None) -> xr.Dataset:
     t0 = time.time()
-    ds = io.open_dg_runs(case_dir, None, variables=mr.VARIABLES).isel(time=tslice)
+    ds = io.open_dg_runs(case_dir, runs, variables=mr.VARIABLES).isel(time=tslice)
     prec = (-ds["RAIN"] * 3600.0)
     pt = ds["T"] * (mr.PRE00 / ds["PRES"]) ** (mr.RDRY / mr.CPDRY)
     fields3d = {"DDENS": ds["DDENS"], "W": ds["W"], "PT": pt, "QV": ds["QV"], "MP_RHOH": ds["MP_RHOH"]}
@@ -180,6 +180,8 @@ def main(argv=None):
     p.add_argument("--window", type=float, nargs="+", default=[30.0], help="window lengths [day]")
     p.add_argument("--tslice", type=mr.parse_tslice, default=slice(1, None))
     p.add_argument("--recompute", action="store_true", help="re-read the history even if coeffs_<case>.nc exists")
+    p.add_argument("--runs", type=int, nargs="*", default=None,
+                   help="runs to read in step 1 (default: all; e.g. to skip a run still being written)")
     p.add_argument("--tsub", type=mr.parse_tslice, default=None,
                    help="time index slice of the coefficient series (after --tslice / the cached coeffs_<case>.nc), "
                         "e.g. :133 to compare with a shorter case over the same period")
@@ -196,7 +198,7 @@ def main(argv=None):
             ds = xr.open_dataset(nc).load()
         else:
             print(f"{case}: extracting coefficients from the history", flush=True)
-            ds = extract_coeffs(cdir, args.tslice, nc)
+            ds = extract_coeffs(cdir, args.tslice, nc, args.runs)
         if args.tsub is not None:
             ds = ds.isel(time=args.tsub)
         days = _days(ds["time"])
