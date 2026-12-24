@@ -143,41 +143,66 @@ void MeshFieldAnalysisNumerrorBase::EvaluateBase(
 }
 
 // ---------------------------------------------------------------------------
-// MeshFieldAnalysisNumerror1D
+// MeshFieldAnalysisNumerror<NDim>
 // ---------------------------------------------------------------------------
 
+namespace {
+
+//! The coordinates of the Gauss-Legendre points of an element, (IntrpNp, NDim).
+std::vector<Real> IntrpPoints(const element::LineElement::IntrpResult& r) { return r.points; }
+std::vector<Real> IntrpPoints(const element::QuadrilateralElement::IntrpResult& r)
+{
+    std::vector<Real> e(r.x);
+    e.insert(e.end(), r.y.begin(), r.y.end());
+    return e;
+}
+std::vector<Real> IntrpPoints(const element::HexahedralElement::IntrpResult& r)
+{
+    std::vector<Real> e(r.x);
+    e.insert(e.end(), r.y.begin(), r.y.end());
+    e.insert(e.end(), r.z.begin(), r.z.end());
+    return e;
+}
+
+}  // namespace
+
 //! Buffers of one local mesh: the data of the callback and the partial sums per element.
-struct MeshFieldAnalysisNumerror1D::LocalBuffers {
+template <int NDim>
+struct MeshFieldAnalysisNumerror<NDim>::LocalBuffers {
     utility::DualArray<Real> q, qexact, qexact_intrp;
     utility::DualArray<Real> err;  //< (Ne, kNumErrSums, VarNum)
     utility::DualArray<Real> cov;  //< (Ne, kNumCovSums, VarNum)
 };
 
-MeshFieldAnalysisNumerror1D::MeshFieldAnalysisNumerror1D(MPI_Comm comm, const mesh::MeshBase1D& mesh,
-                                                         const element::LineElement& refElem,
-                                                         int porder_error_check, const std::string& log_basename,
-                                                         int log_step_interval, int nstep, SetData set_data)
-    : MeshFieldAnalysisNumerrorBase(comm, porder_error_check, porder_error_check, log_basename, log_step_interval,
-                                    nstep),
+template <int NDim>
+MeshFieldAnalysisNumerror<NDim>::MeshFieldAnalysisNumerror(MPI_Comm comm, const Mesh& mesh, const Elem& refElem,
+                                                           int porder_error_check, const std::string& log_basename,
+                                                           int log_step_interval, int nstep, SetData set_data)
+    : MeshFieldAnalysisNumerrorBase(comm, porder_error_check,
+                                    static_cast<int>(std::pow(porder_error_check, NDim) + 0.5), log_basename,
+                                    log_step_interval, nstep),
       mesh_(&mesh),
       refElem_(&refElem),
       set_data_(std::move(set_data))
 {
     const auto r = refElem.GenIntGaussLegendreIntrpMat(porder_error_check);
+    const std::vector<Real> epos = IntrpPoints(r);
     intrp_mat_ = utility::DualArray<Real>(r.matrix.size());
     intw_intrp_ = utility::DualArray<Real>(r.weights.size());
-    epos_intrp_ = utility::DualArray<Real>(r.points.size());
+    epos_intrp_ = utility::DualArray<Real>(epos.size());
     std::copy(r.matrix.begin(), r.matrix.end(), intrp_mat_.HostData());
     std::copy(r.weights.begin(), r.weights.end(), intw_intrp_.HostData());
-    std::copy(r.points.begin(), r.points.end(), epos_intrp_.HostData());
+    std::copy(epos.begin(), epos.end(), epos_intrp_.HostData());
     intrp_mat_.UpdateDevice();
     intw_intrp_.UpdateDevice();
     epos_intrp_.UpdateDevice();
 }
 
-MeshFieldAnalysisNumerror1D::~MeshFieldAnalysisNumerror1D() = default;
+template <int NDim>
+MeshFieldAnalysisNumerror<NDim>::~MeshFieldAnalysisNumerror() = default;
 
-void MeshFieldAnalysisNumerror1D::PrepareBuffers()
+template <int NDim>
+void MeshFieldAnalysisNumerror<NDim>::PrepareBuffers()
 {
     if (!buf_.empty()) return;
     const std::size_t np = static_cast<std::size_t>(refElem_->Np());
@@ -194,7 +219,8 @@ void MeshFieldAnalysisNumerror1D::PrepareBuffers()
     }
 }
 
-void MeshFieldAnalysisNumerror1D::FillData(Real tsec)
+template <int NDim>
+void MeshFieldAnalysisNumerror<NDim>::FillData(Real tsec)
 {
     const std::size_t np = static_cast<std::size_t>(refElem_->Np());
     const std::size_t ni = static_cast<std::size_t>(intrp_np_), nv = static_cast<std::size_t>(var_num_);
@@ -202,13 +228,15 @@ void MeshFieldAnalysisNumerror1D::FillData(Real tsec)
         const auto& lc = mesh_->LocalMesh(n);
         const std::size_t ne = lc.Ne();
         LocalBuffers& b = *buf_[static_cast<std::size_t>(n)];
-        const NumerrorData1D d{b.q.DeviceView<3>(np, ne, nv), b.qexact.DeviceView<3>(np, ne, nv),
-                               b.qexact_intrp.DeviceView<3>(ni, ne, nv), epos_intrp_.DeviceView<1>(ni)};
+        const NumerrorData d{b.q.template DeviceView<3>(np, ne, nv), b.qexact.template DeviceView<3>(np, ne, nv),
+                             b.qexact_intrp.template DeviceView<3>(ni, ne, nv),
+                             epos_intrp_.DeviceView<2>(ni, static_cast<std::size_t>(NDim))};
         set_data_(n, lc, tsec, d);
     }
 }
 
-void MeshFieldAnalysisNumerror1D::Evaluate(int tstep, Real tsec)
+template <int NDim>
+void MeshFieldAnalysisNumerror<NDim>::Evaluate(int tstep, Real tsec)
 {
     PrepareBuffers();
     const std::size_t np = static_cast<std::size_t>(refElem_->Np());
@@ -223,12 +251,12 @@ void MeshFieldAnalysisNumerror1D::Evaluate(int tstep, Real tsec)
             const auto m = mesh_->LocalMesh(n).DeviceData();
             const std::size_t ne = m.Ne;
             LocalBuffers& b = *buf_[static_cast<std::size_t>(n)];
-            const utility::View<const Real, 3, utility::DeviceSpace> q = b.q.DeviceView<3>(np, ne, nv);
-            const utility::View<const Real, 3, utility::DeviceSpace> qe = b.qexact.DeviceView<3>(np, ne, nv);
-            const utility::View<const Real, 3, utility::DeviceSpace> qei = b.qexact_intrp.DeviceView<3>(ni, ne, nv);
+            const utility::View<const Real, 3, utility::DeviceSpace> q = b.q.template DeviceView<3>(np, ne, nv);
+            const utility::View<const Real, 3, utility::DeviceSpace> qe = b.qexact.template DeviceView<3>(np, ne, nv);
+            const utility::View<const Real, 3, utility::DeviceSpace> qei = b.qexact_intrp.template DeviceView<3>(ni, ne, nv);
             const utility::View<const Real, 2, utility::DeviceSpace> M = intrp_mat_.DeviceView<2>(ni, np);
             const utility::View<const Real, 1, utility::DeviceSpace> w = intw_intrp_.DeviceView<1>(ni);
-            const auto err = b.err.DeviceView<3>(ne, std::size_t(kNumErrSums), nv);
+            const auto err = b.err.template DeviceView<3>(ne, std::size_t(kNumErrSums), nv);
             utility::ParallelFor(ne, [=](std::size_t ke) {
                 for (std::size_t v = 0; v < nv; ++v) {
                     Real l1 = 0.0, l2 = 0.0, linf = 0.0, mn = 0.0, me = 0.0;
@@ -255,7 +283,7 @@ void MeshFieldAnalysisNumerror1D::Evaluate(int tstep, Real tsec)
             });
             utility::Fence();
             b.err.UpdateHost();
-            const auto eh = b.err.HostView<3>(ne, std::size_t(kNumErrSums), nv);
+            const auto eh = b.err.template HostView<3>(ne, std::size_t(kNumErrSums), nv);
             for (std::size_t v = 0; v < nv; ++v) {
                 for (std::size_t ke = 0; ke < ne; ++ke) {
                     s.l1[v] += eh(ke, 0, v);
@@ -275,14 +303,14 @@ void MeshFieldAnalysisNumerror1D::Evaluate(int tstep, Real tsec)
             const auto m = mesh_->LocalMesh(n).DeviceData();
             const std::size_t ne = m.Ne;
             LocalBuffers& b = *buf_[static_cast<std::size_t>(n)];
-            const utility::View<const Real, 3, utility::DeviceSpace> q = b.q.DeviceView<3>(np, ne, nv);
-            const utility::View<const Real, 3, utility::DeviceSpace> qei = b.qexact_intrp.DeviceView<3>(ni, ne, nv);
+            const utility::View<const Real, 3, utility::DeviceSpace> q = b.q.template DeviceView<3>(np, ne, nv);
+            const utility::View<const Real, 3, utility::DeviceSpace> qei = b.qexact_intrp.template DeviceView<3>(ni, ne, nv);
             const utility::View<const Real, 2, utility::DeviceSpace> M = intrp_mat_.DeviceView<2>(ni, np);
             const utility::View<const Real, 1, utility::DeviceSpace> w = intw_intrp_.DeviceView<1>(ni);
-            const auto cov = b.cov.DeviceView<3>(ne, std::size_t(kNumCovSums), nv);
+            const auto cov = b.cov.template DeviceView<3>(ne, std::size_t(kNumCovSums), nv);
             // At most a few variables: the means are passed in a fixed-size array.
             constexpr std::size_t kMaxVars = 16;
-            if (nv > kMaxVars) throw std::logic_error("MeshFieldAnalysisNumerror1D: too many variables");
+            if (nv > kMaxVars) throw std::logic_error("MeshFieldAnalysisNumerror: too many variables");
             struct Means {
                 Real num[kMaxVars], exact[kMaxVars];
             } mean{};
@@ -313,7 +341,7 @@ void MeshFieldAnalysisNumerror1D::Evaluate(int tstep, Real tsec)
             });
             utility::Fence();
             b.cov.UpdateHost();
-            const auto ch = b.cov.HostView<3>(ne, std::size_t(kNumCovSums), nv);
+            const auto ch = b.cov.template HostView<3>(ne, std::size_t(kNumCovSums), nv);
             for (std::size_t v = 0; v < nv; ++v) {
                 for (std::size_t ke = 0; ke < ne; ++ke) {
                     c.num_num[v] += ch(ke, 0, v);
@@ -327,6 +355,10 @@ void MeshFieldAnalysisNumerror1D::Evaluate(int tstep, Real tsec)
 
     EvaluateBase(tstep, tsec, mesh_->DomVol(), error, covariance);
 }
+
+template class MeshFieldAnalysisNumerror<1>;
+template class MeshFieldAnalysisNumerror<2>;
+template class MeshFieldAnalysisNumerror<3>;
 
 }  // namespace data
 }  // namespace FElib

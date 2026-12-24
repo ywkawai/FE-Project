@@ -81,11 +81,15 @@ void GenJacobiGaussQuadraturePts(int alpha, int beta, int N, HostView<double, 1>
 
     if (alpha + beta == 0) d[0] = 0.0;
 
+    // With the eigenvectors, as in Fortran: dstev then uses the implicit QL/QR
+    // method (dsteqr), whose eigenvalues differ in the last bits from those
+    // computed without the eigenvectors (dsterf).
     const int n = N + 1;
-    int ldz = 1;
+    int ldz = n;
     int info = 0;
-    std::vector<double> work(static_cast<std::size_t>(std::max(1, 2 * n - 2)));    
-    dstev_("N", &n, d.data(), e.data(), /*z=*/nullptr, &ldz, work.data(), &info);
+    std::vector<double> z(npts * npts);
+    std::vector<double> work(static_cast<std::size_t>(std::max(1, 2 * n - 2)));
+    dstev_("V", &n, d.data(), e.data(), z.data(), &ldz, work.data(), &info);
     if (info != 0) {
         throw std::runtime_error("GenJacobiGaussQuadraturePts: dstev failed with info=" + std::to_string(info));
     }

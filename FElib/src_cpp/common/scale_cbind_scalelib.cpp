@@ -18,12 +18,13 @@ void felib_cbind_prof_rapreport();
 void felib_cbind_prof_get_rap_level(int* level);
 void felib_cbind_prc_abort();
 void felib_cbind_calendar_setup();
-void felib_cbind_time_manager_init();
+void felib_cbind_time_manager_init(int setup_tinteg, const char* restart_in_basename);
 void felib_cbind_time_manager_final();
 void felib_cbind_time_manager_checkstate();
 void felib_cbind_time_manager_advance();
 void felib_cbind_time_manager_report_timeintervals();
 void felib_cbind_time_get_state(FElib::common::TimeState* st);
+void felib_cbind_time_gettimelabel(char* label, int len);
 }
 
 namespace FElib {
@@ -78,7 +79,10 @@ void ScaleAbort(const std::string& where, const std::string& msg)
 }
 
 void CalendarSetup() { felib_cbind_calendar_setup(); }
-void TimeManagerInit() { felib_cbind_time_manager_init(); }
+void TimeManagerInit(bool setup_time_integration, const std::string& restart_in_basename)
+{
+    felib_cbind_time_manager_init(setup_time_integration ? 1 : 0, restart_in_basename.c_str());
+}
 void TimeManagerFinal() { felib_cbind_time_manager_final(); }
 void TimeManagerCheckState() { felib_cbind_time_manager_checkstate(); }
 void TimeManagerAdvance() { felib_cbind_time_manager_advance(); }
@@ -88,6 +92,13 @@ TimeState TimeManagerState()
     TimeState st;
     felib_cbind_time_get_state(&st);
     return st;
+}
+
+std::string TimeLabel()
+{
+    char label[32];
+    felib_cbind_time_gettimelabel(label, static_cast<int>(sizeof(label)));
+    return label;
 }
 
 }  // namespace common

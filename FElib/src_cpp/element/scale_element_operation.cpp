@@ -68,7 +68,8 @@ ElementOperationTensorProd3D::ElementOperationTensorProd3D(const ElementBase3D& 
       Dv_(nv_ * nv_),
       LiftH_(nh_ * 2),
       LiftV_(nv_ * 2),
-      VFilter_(nv_ * nv_)
+      VFilter_(nv_ * nv_),
+      LiftM_(nh_ * nh_ * nv_ * 6)
 {
     const std::size_t nh = nh_, nv = nv_, nh2 = nh * nh;
     const std::size_t nfph = nh * nv;
@@ -100,6 +101,25 @@ ElementOperationTensorProd3D::ElementOperationTensorProd3D(const ElementBase3D& 
         LiftV(k, 1) = Lift(k * nh2, 4 * nfph + nh2);
     }
 
+    // The lifting coefficient of each node for the face node on its normal line through each
+    // face, as Lift_mat(i,j,k,f) of Fortran setup_elem_operator (used by the GPU kernels).
+    // The entries of Lift differ from the 1D factors above by 1 ULP at some nodes.
+    {
+        auto LiftM = LiftM_.HostView<2>(nh2 * nv, 6);
+        const std::size_t is = 4 * nfph;
+        for (std::size_t k = 0; k < nv; ++k)
+            for (std::size_t j = 0; j < nh; ++j)
+                for (std::size_t i = 0; i < nh; ++i) {
+                    const std::size_t n = i + nh * j + nh2 * k;
+                    LiftM(n, 0) = Lift(n, i + k * nh);
+                    LiftM(n, 1) = Lift(n, nfph + j + k * nh);
+                    LiftM(n, 2) = Lift(n, 2 * nfph + i + k * nh);
+                    LiftM(n, 3) = Lift(n, 3 * nfph + j + k * nh);
+                    LiftM(n, 4) = Lift(n, is + i + j * nh);
+                    LiftM(n, 5) = Lift(n, is + nh2 + i + j * nh);
+                }
+    }
+
     // Fortran: IntrpMat_VPOrdM1 = Generate_ModalTruncationMat(PolyOrder_h, PolyOrder_v - 1)
     const std::size_t np = static_cast<std::size_t>(elem.Np());
     utility::DualArray<Real> full(np * np);
@@ -114,6 +134,7 @@ ElementOperationTensorProd3D::ElementOperationTensorProd3D(const ElementBase3D& 
     LiftH_.UpdateDevice();
     LiftV_.UpdateDevice();
     VFilter_.UpdateDevice();
+    LiftM_.UpdateDevice();
 }
 
 TensorProd3DOp<std::size_t, std::size_t, utility::DeviceSpace> ElementOperationTensorProd3D::DeviceOp() const
@@ -124,7 +145,8 @@ TensorProd3DOp<std::size_t, std::size_t, utility::DeviceSpace> ElementOperationT
             Dv_.DeviceView<2>(nv_, nv_),
             LiftH_.DeviceView<2>(nh_, 2),
             LiftV_.DeviceView<2>(nv_, 2),
-            VFilter_.DeviceView<2>(nv_, nv_)};
+            VFilter_.DeviceView<2>(nv_, nv_),
+            LiftM_.DeviceView<2>(nh_ * nh_ * nv_, 6)};
 }
 
 TensorProd3DOp<std::size_t, std::size_t, utility::HostSpace> ElementOperationTensorProd3D::HostOp() const
@@ -135,7 +157,8 @@ TensorProd3DOp<std::size_t, std::size_t, utility::HostSpace> ElementOperationTen
             Dv_.HostView<2>(nv_, nv_),
             LiftH_.HostView<2>(nh_, 2),
             LiftV_.HostView<2>(nv_, 2),
-            VFilter_.HostView<2>(nv_, nv_)};
+            VFilter_.HostView<2>(nv_, nv_),
+            LiftM_.HostView<2>(nh_ * nh_ * nv_, 6)};
 }
 
 // ---------------------------------------------------------------------------

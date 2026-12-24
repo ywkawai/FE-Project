@@ -2,7 +2,8 @@
  * @par Description
  * Analysis of the numerical errors of mesh fields against exact solutions.
  * Ported from FElib/src/data/scale_meshfield_analysis_numerror_base.F90 and
- * the 1D part of scale_meshfield_analysis_numerror.F90 (2D/3D: not yet).
+ * scale_meshfield_analysis_numerror.F90 (1D, 2D and 3D).
+ * The 1D, 2D and 3D classes are one template, MeshFieldAnalysisNumerror<NDim>.
  *
  * At the steps of the analysis (the first step, every log_step_interval steps,
  * and after the last step), the L1, L2 and Linf errors, and the dissipation and
@@ -26,7 +27,7 @@
  *
  * Usage:
  *   data::MeshFieldAnalysisNumerror1D numerror(comm, mesh, refElem, 6, "LOG_NUMERROR", 10, nstep,
- *       [&](int n, const mesh::LocalMesh1D& lc, Real tsec, const data::NumerrorData1D& d) { ... });
+ *       [&](int n, const mesh::LocalMesh1D& lc, Real tsec, const data::NumerrorData& d) { ... });
  *   const int vid = numerror.Regist("q", "1");
  *   numerror.Evaluate(nowstep, tsec);   // every step; it decides whether to analyze
  *
@@ -42,8 +43,12 @@
 #include <string>
 #include <vector>
 
+#include "element/scale_element_hexahedral.hpp"
 #include "element/scale_element_line.hpp"
+#include "element/scale_element_quadrilateral.hpp"
 #include "mesh/scale_mesh_base1d.hpp"
+#include "mesh/scale_mesh_base2d.hpp"
+#include "mesh/scale_mesh_base3d.hpp"
 #include "utility/dual_array.hpp"
 #include "utility/view.hpp"
 
@@ -111,26 +116,59 @@ private:
 };
 
 //! Device buffers of one local mesh, filled by the callback (Fortran set_data_lc).
-struct NumerrorData1D {
+struct NumerrorData {
     utility::View<Real, 3, utility::DeviceSpace> q;             //< (Np, Ne, VarNum): numerical solution
     utility::View<Real, 3, utility::DeviceSpace> qexact;        //< (Np, Ne, VarNum): exact solution at the nodes
     utility::View<Real, 3, utility::DeviceSpace> qexact_intrp;  //< (IntrpNp, Ne, VarNum): at the Gauss-Legendre points
-    utility::View<const Real, 1, utility::DeviceSpace> intrp_epos;  //< (IntrpNp): the points in [-1, 1]
+    //! (IntrpNp, NDim): the coordinates of the points in [-1, 1] (Fortran epos_intrp).
+    utility::View<const Real, 2, utility::DeviceSpace> intrp_epos;
 };
+using NumerrorData1D = NumerrorData;
+using NumerrorData2D = NumerrorData;
+using NumerrorData3D = NumerrorData;
 
-//! Numerical errors of 1D fields (Fortran MeshFieldAnalysisNumerror1D).
-class MeshFieldAnalysisNumerror1D final : public MeshFieldAnalysisNumerrorBase {
+namespace detail {
+template <int NDim>
+struct NumerrorTypes;
+template <>
+struct NumerrorTypes<1> {
+    using Mesh = mesh::MeshBase1D;
+    using LocalMesh = mesh::LocalMesh1D;
+    using Elem = element::LineElement;
+};
+template <>
+struct NumerrorTypes<2> {
+    using Mesh = mesh::MeshBase2D;
+    using LocalMesh = mesh::LocalMesh2D;
+    using Elem = element::QuadrilateralElement;
+};
+template <>
+struct NumerrorTypes<3> {
+    using Mesh = mesh::MeshBase3D;
+    using LocalMesh = mesh::LocalMesh3D;
+    using Elem = element::HexahedralElement;
+};
+}  // namespace detail
+
+//! Numerical errors of NDim-dimensional fields (Fortran MeshFieldAnalysisNumerror1D/2D/3D).
+template <int NDim>
+class MeshFieldAnalysisNumerror final : public MeshFieldAnalysisNumerrorBase {
 public:
+    using Mesh = typename detail::NumerrorTypes<NDim>::Mesh;
+    using LocalMesh = typename detail::NumerrorTypes<NDim>::LocalMesh;
+    using Elem = typename detail::NumerrorTypes<NDim>::Elem;
+
     //! Called on the host for each local mesh n at the steps of the analysis; fills d on the device.
-    using SetData = std::function<void(int n, const mesh::LocalMesh1D& lcmesh, Real tsec, const NumerrorData1D& d)>;
+    using SetData = std::function<void(int n, const LocalMesh& lcmesh, Real tsec, const NumerrorData& d)>;
 
     //! @param mesh, refElem must outlive this object.
-    //! @param porder_error_check number of Gauss-Legendre points of the integration in an element.
+    //! @param porder_error_check number of Gauss-Legendre points of the integration in each
+    //!        direction of an element (IntrpNp = porder_error_check^NDim).
     //! See MeshFieldAnalysisNumerrorBase for the other parameters and the exceptions.
-    MeshFieldAnalysisNumerror1D(MPI_Comm comm, const mesh::MeshBase1D& mesh, const element::LineElement& refElem,
-                                int porder_error_check, const std::string& log_basename, int log_step_interval,
-                                int nstep, SetData set_data);
-    ~MeshFieldAnalysisNumerror1D() override;
+    MeshFieldAnalysisNumerror(MPI_Comm comm, const Mesh& mesh, const Elem& refElem, int porder_error_check,
+                              const std::string& log_basename, int log_step_interval, int nstep,
+                              SetData set_data);
+    ~MeshFieldAnalysisNumerror() override;
 
     //! Analyzes the errors if tstep is a step of the analysis (call it every step).
     void Evaluate(int tstep, Real tsec);
@@ -140,14 +178,21 @@ private:
     void PrepareBuffers();
     void FillData(Real tsec);
 
-    const mesh::MeshBase1D* mesh_;
-    const element::LineElement* refElem_;
+    const Mesh* mesh_;
+    const Elem* refElem_;
     SetData set_data_;
     utility::DualArray<Real> intrp_mat_;   //< (IntrpNp, Np)
     utility::DualArray<Real> intw_intrp_;  //< (IntrpNp)
-    utility::DualArray<Real> epos_intrp_;  //< (IntrpNp)
+    utility::DualArray<Real> epos_intrp_;  //< (IntrpNp, NDim)
     std::vector<std::unique_ptr<LocalBuffers>> buf_;
 };
+
+using MeshFieldAnalysisNumerror1D = MeshFieldAnalysisNumerror<1>;
+using MeshFieldAnalysisNumerror2D = MeshFieldAnalysisNumerror<2>;
+using MeshFieldAnalysisNumerror3D = MeshFieldAnalysisNumerror<3>;
+extern template class MeshFieldAnalysisNumerror<1>;
+extern template class MeshFieldAnalysisNumerror<2>;
+extern template class MeshFieldAnalysisNumerror<3>;
 
 }  // namespace data
 }  // namespace FElib

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "scale_meshutil_common.hpp"
+#include "utility/omp_pragma.hpp"
 
 namespace FElib {
 namespace mesh {
@@ -128,9 +129,7 @@ void BuildInteriorMap(HostView<int, 2> VMapM, HostView<int, 2> VMapP, HostView<i
         const std::size_t n = static_cast<std::size_t>(node);
         return pos_en(n % np, n / np, d);
     };
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
+    FELIB_OMP(omp parallel for)
     for (std::size_t ke1 = 0; ke1 < ne; ++ke1) {
         for (std::size_t f1 = 0; f1 < kNfaces; ++f1) {
             const std::size_t ke2 = static_cast<std::size_t>(EToE(ke1, f1));

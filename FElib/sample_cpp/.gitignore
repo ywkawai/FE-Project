@@ -1,6 +1,13 @@
 # Build and run outputs of the C++ samples
 advect1d/test_advect1d
+advect2d/test_advect2d
+advect3d/test_advect3d
 tools/nccompare
 LOG*
 history*.nc
 tools/numerrcompare
+atm_nonhydro3d/dg_init
+atm_nonhydro3d/dg_run
+atm_nonhydro3d/*.nc
+atm_nonhydro3d/*LOG.pe*
+atm_nonhydro3d/monitor.peall

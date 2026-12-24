@@ -36,6 +36,10 @@
  *    and field over the boundary nodes of all the faces. The send and receive
  *    buffers are one contiguous array each: face (f, n) at offset off(f, n),
  *    shape (Nnode(f, n), FieldNumTot).
+ *  - Without OpenACC, Put and Get copy face by face and field by field (the
+ *    contiguous loops of the CPU version of Fortran), and Get reads a face
+ *    whose neighbor is on the same process from the send buffer of the
+ *    neighbor face, without the copy into the receive buffer.
  *  - MPI: with OpenACC, the buffers are copied to the host before the sends
  *    and to the device after the receives, or, with GPU-aware MPI
  *    (SetGPUAwareMPI(true); default true if built with -DGPU_AWARE_MPI), the
@@ -172,6 +176,8 @@ private:
     std::vector<std::size_t> node_ofs_;     //< (LocalMeshNum + 1)
     utility::DualArray<int> node_base_, node_stride_;
     //! Faces on the same process: recv_buf_[local_dst_[k]] = send_buf_[local_src_[k]].
+    //! node_base_, node_stride_, local_dst_ and local_src_ are used by the kernels
+    //! with OpenACC only (the host loops use is_f_ and off_).
     utility::DualArray<int> local_dst_, local_src_;
     bool has_remote_ = false;               //< some face is on another process
     std::vector<MPI_Request> requests_;     //< pending (or persistent) requests

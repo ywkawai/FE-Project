@@ -64,6 +64,7 @@ module scale_cbind_scalelib
   public :: FElib_cbind_TIME_manager_advance
   public :: FElib_cbind_TIME_manager_report_timeintervals
   public :: FElib_cbind_TIME_get_state
+  public :: FElib_cbind_TIME_gettimelabel
   public :: FElib_cbind_cstr_to_fstr
 
   !> State of the time manager passed to C++. The layout must match
@@ -74,6 +75,7 @@ module scale_cbind_scalelib
     real(c_double) :: nowsubsec    !< sub-second part of the current date (TIME_NOWSUBSEC)
     real(c_double) :: startsec     !< start time [s] (TIME_STARTSEC)
     real(c_double) :: durationsec  !< duration [s] (TIME_DURATIONSEC)
+    real(c_double) :: nowdaysec    !< current day and second combined [s] (TIME_NOWDAYSEC)
     integer(c_int) :: nowdate(6)   !< current date (TIME_NOWDATE)
     integer(c_int) :: nowstep      !< current step, from 1 (TIME_NOWSTEP)
     integer(c_int) :: nstep        !< number of steps (TIME_NSTEP)
@@ -379,12 +381,23 @@ contains
   end subroutine FElib_cbind_CALENDAR_setup
 
   !> TIME_manager_Init (reads PARAM_TIME). CALENDAR_setup must have been called.
-  subroutine FElib_cbind_TIME_manager_init() &
+  !! setup_tinteg: setup_TimeIntegration (0: no time integration, as in the
+  !! preprocess); restart_in_basename: the restart file from which the start
+  !! time is read if TIME_STARTDATE is not given (not passed if empty).
+  subroutine FElib_cbind_TIME_manager_init( setup_tinteg, restart_in_basename ) &
       bind(C, name="felib_cbind_time_manager_init")
     use scale_time_manager, only: TIME_manager_Init
     implicit none
+    integer(c_int), value, intent(in) :: setup_tinteg
+    character(kind=c_char), intent(in) :: restart_in_basename(*)
+    character(len=H_LONG) :: basename
     !--------------------------------------------------
-    call TIME_manager_Init
+    call FElib_cbind_cstr_to_fstr( restart_in_basename, basename )
+    if ( basename /= '' ) then
+      call TIME_manager_Init( setup_tinteg /= 0, basename )
+    else
+      call TIME_manager_Init( setup_tinteg /= 0 )
+    end if
     return
   end subroutine FElib_cbind_TIME_manager_init
 
@@ -433,7 +446,8 @@ contains
       bind(C, name="felib_cbind_time_get_state")
     use scale_time_manager, only: &
       TIME_NOWDATE, TIME_NOWSEC, TIME_NOWSUBSEC, TIME_NOWSTEP, TIME_NSTEP, &
-      TIME_DTSEC, TIME_STARTSEC, TIME_DURATIONSEC, TIME_DOresume, TIME_DOend
+      TIME_DTSEC, TIME_STARTSEC, TIME_DURATIONSEC, TIME_DOresume, TIME_DOend, &
+      TIME_NOWDAYSEC
     implicit none
     type(FElib_TimeState), intent(out) :: st
     !--------------------------------------------------
@@ -442,6 +456,7 @@ contains
     st%nowsubsec   = real( TIME_NOWSUBSEC, c_double )
     st%startsec    = real( TIME_STARTSEC, c_double )
     st%durationsec = real( TIME_DURATIONSEC, c_double )
+    st%nowdaysec   = real( TIME_NOWDAYSEC, c_double )
     st%nowdate(:)  = int( TIME_NOWDATE(1:6), c_int )
     st%nowstep     = int( TIME_NOWSTEP, c_int )
     st%nstep       = int( TIME_NSTEP, c_int )
@@ -449,6 +464,26 @@ contains
     st%doend       = merge( 1_c_int, 0_c_int, TIME_DOend )
     return
   end subroutine FElib_cbind_TIME_get_state
+
+  !> The label of the current time, YYYYMMDD-hhmmss.sss (TIME_gettimelabel),
+  !! as a NUL-terminated string in label(len) (len >= 20).
+  subroutine FElib_cbind_TIME_gettimelabel( label, len ) &
+      bind(C, name="felib_cbind_time_gettimelabel")
+    use scale_time, only: TIME_gettimelabel
+    implicit none
+    integer(c_int), value :: len
+    character(kind=c_char), intent(out) :: label(len)
+    character(len=19) :: timelabel
+    integer :: i, n
+    !--------------------------------------------------
+    call TIME_gettimelabel( timelabel )
+    n = min( len_trim(timelabel), int(len) - 1 )
+    do i = 1, n
+      label(i) = timelabel(i:i)
+    end do
+    label(n+1) = c_null_char
+    return
+  end subroutine FElib_cbind_TIME_gettimelabel
 
 !- strings ---------------------------------------------------
 

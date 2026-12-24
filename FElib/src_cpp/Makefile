@@ -73,7 +73,11 @@ OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_hydrostatic.o
 
 OBJS_NAME_FILE = \
-	scale_file_history_meshfield.o
+	scale_file_common_meshfield.o \
+	scale_file_base_meshfield.o \
+	scale_file_history_meshfield.o \
+	scale_file_monitor_meshfield.o \
+	scale_file_restart_meshfield.o
 
 OBJS_NAME = \
 	$(OBJS_NAME_COMMON) \
@@ -202,8 +206,11 @@ allclean: distclean
 .SUFFIXES:
 .SUFFIXES: .o .cpp .d
 
-# The files that include utility/simd_math.hpp (CXXFLAGS_NOMATHERRNO: set in Makedef for GCC)
+# The files that include utility/simd_math.hpp, or whose vectorized loops call sqrt
+# (CXXFLAGS_NOMATHERRNO: set in Makedef for GCC; no errno, as in gfortran)
 $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_common.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_dyn_dgm_hydrostatic.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -MT $@ -o $@ -c $<

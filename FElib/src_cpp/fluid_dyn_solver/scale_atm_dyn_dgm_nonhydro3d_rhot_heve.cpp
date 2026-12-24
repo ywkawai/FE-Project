@@ -115,7 +115,9 @@ void GetEbndFlux(utility::DeviceView<Real, 3> del_flux, const LocalMeshField3D& 
     // Fortran calc_del_flux_elem_generalvc: the lateral faces (fp < nfp_hface; nz = 0) and
     // the top/bottom faces (nx = ny = 0) are handled separately, which removes the terms
     // multiplied by a zero normal component (CheckFaceNormal). sqrt(G_V) = sqrt(G) (regional).
-    utility::ParallelFor(nfptot, ne, [=](std::size_t fp, std::size_t ke) {
+    // They are two loops, as in Fortran, so that the host loops have no branch and are
+    // vectorized (Lateral: std::true_type or std::false_type).
+    const auto kernel = [=](std::size_t fp, std::size_t ke, auto lateral) {
         const std::size_t im = static_cast<std::size_t>(m.VMapM(fp, ke));
         const std::size_t ip = static_cast<std::size_t>(m.VMapP(fp, ke));
         const Real gsM = gsqrt[im], gsP = gsqrt[ip];
@@ -129,7 +131,7 @@ void GetEbndFlux(utility::DeviceView<Real, 3> del_flux, const LocalMeshField3D& 
 
         Real mnM, mnP, alpha, presM, presP;  // presX: the pressure terms of MOMZ, MOMX, MOMY below
         Real pzM = 0.0, pzP = 0.0, pxM = 0.0, pxP = 0.0, pyM = 0.0, pyP = 0.0;
-        if (fp < nfp_hface) {
+        if constexpr (decltype(lateral)::value) {
             const Real nx = m.normal_fn(fp, ke, 0), ny = m.normal_fn(fp, ke, 1);
             mnM = momxM * nx + momyM * ny;
             mnP = momxP * nx + momyP * ny;
@@ -171,7 +173,10 @@ void GetEbndFlux(utility::DeviceView<Real, 3> del_flux, const LocalMeshField3D& 
             hf * (gsP * momxP * velP - gsM * momxM * velM + (pxP - pxM) - alpha * (gsP * momxP - gsM * momxM));
         del_flux(fp, kPrgVarMOMY, ke) =
             hf * (gsP * momyP * velP - gsM * momyM * velM + (pyP - pyM) - alpha * (gsP * momyP - gsM * momyM));
-    });
+    };
+    utility::ParallelFor(nfp_hface, ne, [=](std::size_t fp, std::size_t ke) { kernel(fp, ke, std::true_type{}); });
+    utility::ParallelFor(nfptot - nfp_hface, ne,
+                         [=](std::size_t f, std::size_t ke) { kernel(nfp_hface + f, ke, std::false_type{}); });
 }
 
 // ---------------------------------------------------------------------------
