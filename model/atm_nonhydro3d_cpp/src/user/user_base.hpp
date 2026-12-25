@@ -20,8 +20,6 @@
  *  - The tracers are registered in RegisterTracers (Fortran: in setup).
  *  - The history items are registered in RegisterOutput, which only the time
  *    integration calls.
- *  - The user part cannot add tendencies yet: the tendencies of the physics
- *    (AtmosVars::PhyTends) are not cleared at each step.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -59,7 +57,9 @@ public:
     virtual void UpdatePre(AtmosComponent&) {}
     //! Each step, after the update of the atmosphere.
     virtual void Update(AtmosComponent&) {}
-    //! Each step (and after the restart data are read), before the history of the atmosphere.
+    //! Each step (and after the restart data are read), before the history of the atmosphere. The
+    //! tendencies of the physics (AtmosVars::PhyTends, TracerTends) are zero; those added here are
+    //! used in the next step.
     virtual void CalcTendency(AtmosComponent&) {}
 
 protected:

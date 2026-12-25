@@ -6,6 +6,8 @@
 #include <type_traits>
 
 #include "common/scale_prof.hpp"
+#include "data/scale_meshfieldcomm_cubedom3d.hpp"
+#include "data/scale_meshfieldcomm_cubedspheredom3d.hpp"
 #include "utility/device.hpp"
 #include "utility/parallel_for.hpp"
 
@@ -41,7 +43,7 @@ void Copy(MeshField3D& dst, const MeshField3D& src, int n)
     utility::ParallelFor(InteriorSize(src.Mesh().LocalMesh(n)), [=](std::size_t i) { d[i] = s[i]; });
 }
 
-void Exchange(data::MeshFieldCommCubeDom3D& comm, std::vector<MeshField3D>& f)
+void Exchange(data::MeshFieldCommBase& comm, std::vector<MeshField3D>& f)
 {
     std::vector<const data::MeshFieldBase*> in;
     std::vector<data::MeshFieldBase*> out;
@@ -62,6 +64,26 @@ AtmDynDGMDriverTrcAdv3D::AtmDynDGMDriverTrcAdv3D(const common::ProcContext& proc
                                                  ElemOpRef op, const AtmDynBnd& bnd,
                                                  const DriverTrcAdv3DParams& params,
                                                  const std::vector<TracerSpec>& tracers)
+    : AtmDynDGMDriverTrcAdv3D(proc, mesh, op, bnd, params, tracers, [&](int ns, int nhv) {
+          return std::make_unique<data::MeshFieldCommCubeDom3D>(proc.comm, ns, nhv, 0, mesh);
+      })
+{
+}
+
+AtmDynDGMDriverTrcAdv3D::AtmDynDGMDriverTrcAdv3D(const common::ProcContext& proc,
+                                                 const mesh::MeshCubedSphereDom3D& mesh, ElemOpRef op,
+                                                 const AtmDynBnd& bnd, const DriverTrcAdv3DParams& params,
+                                                 const std::vector<TracerSpec>& tracers)
+    : AtmDynDGMDriverTrcAdv3D(proc, mesh, op, bnd, params, tracers, [&](int ns, int nhv) {
+          return std::make_unique<data::MeshFieldCommCubedSphereDom3D>(proc.comm, ns, nhv, 0, mesh);
+      })
+{
+}
+
+AtmDynDGMDriverTrcAdv3D::AtmDynDGMDriverTrcAdv3D(const common::ProcContext& proc, const mesh::MeshBase3D& mesh,
+                                                 ElemOpRef op, const AtmDynBnd& bnd,
+                                                 const DriverTrcAdv3DParams& params,
+                                                 const std::vector<TracerSpec>& tracers, const CommFactory& make_comm)
     : proc_(proc),
       mesh_(&mesh),
       op_(op),
@@ -134,11 +156,10 @@ AtmDynDGMDriverTrcAdv3D::AtmDynDGMDriverTrcAdv3D(const common::ProcContext& proc
     }
 
     // Halo exchange (collective; the same order on every process).
-    comm_mflx_ = std::make_unique<data::MeshFieldCommCubeDom3D>(proc_.comm, params_.only_traceradv ? 2 : 1, 1, 0,
-                                                                mesh);
+    comm_mflx_ = make_comm(params_.only_traceradv ? 2 : 1, 1);
     if (qadv > 0) {
-        comm_qtrc_ = std::make_unique<data::MeshFieldCommCubeDom3D>(proc_.comm, qadv, 0, 0, mesh);
-        comm_fct_ = std::make_unique<data::MeshFieldCommCubeDom3D>(proc_.comm, qadv, 0, 0, mesh);
+        comm_qtrc_ = make_comm(qadv, 0);
+        comm_fct_ = make_comm(qadv, 0);
     }
 }
 

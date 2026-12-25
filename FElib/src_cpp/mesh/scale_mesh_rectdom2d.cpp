@@ -35,13 +35,7 @@ MeshRectDom2D::MeshRectDom2D(int NeGX, int NeGY, Real dom_xmin, Real dom_xmax, R
                                HostView<int, 1>(pj_table.data(), ntile), TileMapMutable(tileID_globalMap_),
                                TileMapMutable(tileFaceID_globalMap_), TileMapMutable(tilePanelID_globalMap_),
                                isPeriodicX_, isPeriodicY_, NprcX_, NprcY_);
-    for (int p = 0; p < prc_num_; ++p) {
-        for (int n = 0; n < local_mesh_num_; ++n) {
-            const std::size_t t = static_cast<std::size_t>(n + p * local_mesh_num_);
-            tileID_global2localMap_[t] = n;
-            PRCrank_globalMap_[t] = p;
-        }
-    }
+    SetRankMaps();
 
     // Local meshes of this process (Fortran MeshRectDom2D_generate / setupLocalDom).
     const Real delx = (dom_xmax - dom_xmin) / static_cast<Real>(NprcX);

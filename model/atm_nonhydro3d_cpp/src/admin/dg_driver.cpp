@@ -28,6 +28,7 @@ namespace {
 void RestartRead(AtmosComponent& atmos, UserBase& user)
 {
     atmos.ReadRestart();
+    atmos.CalcTendency();
     user.CalcTendency(atmos);
     atmos.History();
     atmos.Monitor();
@@ -59,7 +60,9 @@ void MainLoop(const FileRestartMeshField& restart, AtmosComponent& atmos, UserBa
         if (restart.FlagOutput() && tm.DoRestart()) atmos.WriteRestart();
         FileMonitorMeshField::Write("MAIN", TimeManagerState().nowstep);
 
-        // the tendencies and the history
+        // The tendencies and the history. The tendencies are reset in every step, not only if tm.DoStep():
+        // the user part adds its own in every step.
+        atmos.CalcTendency();
         user.CalcTendency(atmos);
         atmos.History();
         FileHistoryMeshField::Write();

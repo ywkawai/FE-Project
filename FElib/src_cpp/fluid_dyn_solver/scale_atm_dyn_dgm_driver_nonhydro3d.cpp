@@ -3,8 +3,11 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #include "common/scale_prof.hpp"
+#include "data/scale_meshfieldcomm_cubedom3d.hpp"
+#include "data/scale_meshfieldcomm_cubedspheredom3d.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_trcadvect3d_heve.hpp"
 #include "utility/device.hpp"
@@ -40,20 +43,14 @@ struct FilterOf<element::ElementOperationGeneral> {
 
 [[noreturn]] void Invalid(const std::string& msg) { throw std::invalid_argument(std::string(kWho) + ": " + msg); }
 
-//! The scheme of EQS_TYPE.
-std::variant<nonhydro3d::RhotHeve, nonhydro3d::RhotHevi> MakeScheme(const DriverNonhydro3DParams& p,
-                                                                    const mesh::MeshCubeDom3D& mesh)
+//! Whether EQS_TYPE is prefix + (the RHOT HEVI scheme: true, or the RHOT HEVE one: false).
+bool IsHevi(const std::string& eqs_type, const std::string& prefix)
 {
-    using Scheme = std::variant<nonhydro3d::RhotHeve, nonhydro3d::RhotHevi>;
-    if (p.eqs_type == "NONHYDRO3D_HEVE" || p.eqs_type == "NONHYDRO3D_RHOT_HEVE") {
-        return Scheme(std::in_place_type<nonhydro3d::RhotHeve>, mesh);
-    }
-    if (p.eqs_type == "NONHYDRO3D_HEVI" || p.eqs_type == "NONHYDRO3D_RHOT_HEVI") {
-        return Scheme(std::in_place_type<nonhydro3d::RhotHevi>, mesh, p.vi_reuse_lu);
-    }
-    Invalid("EQS_TYPE " + p.eqs_type +
-            " is not supported (only NONHYDRO3D_HEVE, NONHYDRO3D_RHOT_HEVE, NONHYDRO3D_HEVI and "
-            "NONHYDRO3D_RHOT_HEVI)");
+    if (eqs_type == prefix + "NONHYDRO3D_HEVE" || eqs_type == prefix + "NONHYDRO3D_RHOT_HEVE") return false;
+    if (eqs_type == prefix + "NONHYDRO3D_HEVI" || eqs_type == prefix + "NONHYDRO3D_RHOT_HEVI") return true;
+    Invalid("EQS_TYPE " + eqs_type + " is not supported on the " + (prefix.empty() ? "regional" : "global") +
+            " domain (only " + prefix + "NONHYDRO3D_HEVE, " + prefix + "NONHYDRO3D_RHOT_HEVE, " + prefix +
+            "NONHYDRO3D_HEVI and " + prefix + "NONHYDRO3D_RHOT_HEVI)");
 }
 
 //! dst = src in the interior of local mesh n.
@@ -68,8 +65,49 @@ void CopyInterior(MeshField3D& dst, const MeshField3D& src, int n)
 
 }  // namespace
 
+AtmDynDGMDriverNonhydro3D::Scheme AtmDynDGMDriverNonhydro3D::MakeScheme(const DriverNonhydro3DParams& p,
+                                                                        const mesh::MeshCubeDom3D& mesh)
+{
+    if (IsHevi(p.eqs_type, "")) return Scheme(std::in_place_type<nonhydro3d::RhotHevi>, mesh, p.vi_reuse_lu);
+    return Scheme(std::in_place_type<nonhydro3d::RhotHeve>, mesh);
+}
+
+AtmDynDGMDriverNonhydro3D::Scheme AtmDynDGMDriverNonhydro3D::MakeScheme(const DriverNonhydro3DParams& p,
+                                                                        const mesh::MeshCubedSphereDom3D& mesh)
+{
+    if (IsHevi(p.eqs_type, "GLOBAL")) {
+        return Scheme(std::in_place_type<nonhydro3d::GlobalRhotHevi>, mesh, p.vi_reuse_lu);
+    }
+    return Scheme(std::in_place_type<nonhydro3d::GlobalRhotHeve>, mesh);
+}
+
+nonhydro3d::RhotHevi* AtmDynDGMDriverNonhydro3D::ImplicitScheme() noexcept
+{
+    if (auto* const p = std::get_if<nonhydro3d::RhotHevi>(&scheme_)) return p;
+    if (auto* const p = std::get_if<nonhydro3d::GlobalRhotHevi>(&scheme_)) return &p->Implicit();
+    return nullptr;
+}
+
 AtmDynDGMDriverNonhydro3D::AtmDynDGMDriverNonhydro3D(const common::ProcContext& proc, const mesh::MeshCubeDom3D& mesh,
                                                      ElemOpRef op, const DriverNonhydro3DParams& params)
+    : AtmDynDGMDriverNonhydro3D(proc, mesh, op, params, MakeScheme(params, mesh), [&](int ns, int nhv) {
+          return std::make_unique<data::MeshFieldCommCubeDom3D>(proc.comm, ns, nhv, 0, mesh);
+      })
+{
+}
+
+AtmDynDGMDriverNonhydro3D::AtmDynDGMDriverNonhydro3D(const common::ProcContext& proc,
+                                                     const mesh::MeshCubedSphereDom3D& mesh, ElemOpRef op,
+                                                     const DriverNonhydro3DParams& params)
+    : AtmDynDGMDriverNonhydro3D(proc, mesh, op, params, MakeScheme(params, mesh), [&](int ns, int nhv) {
+          return std::make_unique<data::MeshFieldCommCubedSphereDom3D>(proc.comm, ns, nhv, 0, mesh);
+      })
+{
+}
+
+AtmDynDGMDriverNonhydro3D::AtmDynDGMDriverNonhydro3D(const common::ProcContext& proc, const mesh::MeshBase3D& mesh,
+                                                     ElemOpRef op, const DriverNonhydro3DParams& params,
+                                                     Scheme&& scheme, const CommFactory& make_comm)
     : proc_(proc),
       mesh_(&mesh),
       op_(op),
@@ -77,7 +115,7 @@ AtmDynDGMDriverNonhydro3D::AtmDynDGMDriverNonhydro3D(const common::ProcContext& 
       DPRES_("DPRES", "Pa", mesh),
       DPhydDx_("DPhydDx", "Pa/m", mesh),
       DPhydDy_("DPhydDy", "Pa/m", mesh),
-      scheme_(MakeScheme(params, mesh)),
+      scheme_(std::move(scheme)),
       bnd_(params.bnd, mesh)
 {
     if (!(params_.dt > 0.0)) Invalid("dt must be positive");
@@ -100,7 +138,7 @@ AtmDynDGMDriverNonhydro3D::AtmDynDGMDriverNonhydro3D(const common::ProcContext& 
         tint_.emplace_back(params_.tint_type, params_.dt, kPrgVarNum,
                            std::array<std::size_t, 2>{np, static_cast<std::size_t>(mesh.LocalMesh(n).NeA())});
     }
-    const bool hevi = std::holds_alternative<nonhydro3d::RhotHevi>(scheme_);
+    const bool hevi = ImplicitScheme() != nullptr;
     if (!tint_.empty() && tint_.front().ImexFlag() != hevi) {
         Invalid("TINTEG_TYPE " + params_.tint_type + " cannot be used with EQS_TYPE " + params_.eqs_type +
                 (hevi ? " (HEVI needs an IMEX scheme)" : " (HEVE needs an explicit scheme)"));
@@ -116,9 +154,9 @@ AtmDynDGMDriverNonhydro3D::AtmDynDGMDriverNonhydro3D(const common::ProcContext& 
     }
 
     // Halo exchange (collective; the same order on every process).
-    comm_prg_ = std::make_unique<data::MeshFieldCommCubeDom3D>(proc_.comm, kPrgVarScalarNum, kPrgVarHVecNum, 0, mesh);
-    comm_dpres_ = std::make_unique<data::MeshFieldCommCubeDom3D>(proc_.comm, 1, 0, 0, mesh);
-    comm_hyd_ = std::make_unique<data::MeshFieldCommCubeDom3D>(proc_.comm, 4, 0, 0, mesh);
+    comm_prg_ = make_comm(kPrgVarScalarNum, kPrgVarHVecNum);
+    comm_dpres_ = make_comm(1, 0);
+    comm_hyd_ = make_comm(4, 0);
 }
 
 AtmDynDGMDriverNonhydro3D::~AtmDynDGMDriverNonhydro3D() = default;
@@ -206,7 +244,7 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
         return common::BoxRange<2>{{0, 0}, {np, static_cast<std::size_t>(mesh_->LocalMesh(n).Ne())}};
     };
 
-    auto* const hevi = std::get_if<nonhydro3d::RhotHevi>(&scheme_);
+    nonhydro3d::RhotHevi* const hevi = ImplicitScheme();
     if (hevi != nullptr) {
         ProfScope prof("ATM_DYN_update_pre");
         for (int n = 0; n < nlocal; ++n) {

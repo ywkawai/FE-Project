@@ -27,9 +27,10 @@
  * return after the kernels complete.
  *
  * Differences from the Fortran version:
- *  - Regional domains only: G_ij = delta_ij and gam = 1 in the vertical wave speed, and the
- *    normal vector of the vertical faces is (0, 0, -1) or (0, 0, 1) (checked in the
+ *  - The normal vector of the vertical faces is (0, 0, -1) or (0, 0, 1) (checked in the
  *    constructor), so that the explicit numerical flux has no penalty term there.
+ *  - CalTend is for regional domains only; CalVi, with G^ij in the vertical wave speed, is
+ *    used also by the global scheme (GlobalRhotHevi). gam = 1 (no deep atmosphere).
  *  - The 1D matrices of the vertical operations are taken from the element
  *    (ElementOperationTensorProd3D) for all element operators, as in the GPU version.
  *  - The wave speed alpha is kept once per interface of the element layers, and the

@@ -69,6 +69,10 @@ public:
     HostView<const int, 2> TileFaceID_globalMap() const { return TileMap(tileFaceID_globalMap_); }
     //! Panel of the neighbor tile across each face of each tile (NsideTile, LocalMeshNumGlobal).
     HostView<const int, 2> TilePanelID_globalMap() const { return TileMap(tilePanelID_globalMap_); }
+    //! 1 if the coordinates along each face of each tile run in opposite directions on the
+    //! two tiles (only on some panel edges of a cubed sphere; a negative face ID in
+    //! Fortran), else 0 (NsideTile, LocalMeshNumGlobal).
+    HostView<const int, 2> TileFaceReversed_globalMap() const { return TileMap(tileFaceReversed_globalMap_); }
     //! Local mesh index of each tile in its process (LocalMeshNumGlobal).
     HostView<const int, 1> TileID_global2localMap() const { return TileList(tileID_global2localMap_); }
     //! Process rank of each tile (LocalMeshNumGlobal).
@@ -93,6 +97,10 @@ protected:
     void SetDimInfo(int dimID, const std::string& name, const std::string& unit, const std::string& desc,
                     bool positive_down = false);
 
+    //! Sets the maps of the local mesh index and the rank: tile t is local mesh
+    //! t % LocalMeshNum() of process t / LocalMeshNum().
+    void SetRankMaps();
+
     HostView<int, 2> TileMapMutable(std::vector<int>& m)
     {
         return HostView<int, 2>(m.data(), nside_tile_, LocalMeshNumGlobal());
@@ -108,6 +116,7 @@ protected:
     std::vector<int> tileID_globalMap_;
     std::vector<int> tileFaceID_globalMap_;
     std::vector<int> tilePanelID_globalMap_;
+    std::vector<int> tileFaceReversed_globalMap_;
     std::vector<int> tileID_global2localMap_;
     std::vector<int> PRCrank_globalMap_;
     std::vector<MeshDimInfo> dimInfo_;

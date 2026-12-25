@@ -1,11 +1,13 @@
 #include "scale_localmesh_2d.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
 #include <vector>
 
 #include "scale_meshutil_2d.hpp"
+#include "utility/omp_pragma.hpp"
 
 namespace FElib {
 namespace mesh {
@@ -114,39 +116,43 @@ void LocalMesh2D::SetGeometricInfo(CoordConv&& coord_conv, CalcNormal&& calc_nor
         for (std::size_t i = 0; i < nfp; ++i) fmask[i + f * nfp] = static_cast<std::size_t>(fm(i, f));
     }
 
-    std::vector<Real> vx(nvElem), vy(nvElem), xr(np), xs(np), yr(np), ys(np);
-    std::vector<Real> Escale_f_buf(nfpTot * 4), normal_buf(nfpTot * 2);
-    const HostView<Real, 3> Escale_f(Escale_f_buf.data(), nfpTot, 2, 2);
-    const HostView<Real, 2> normal(normal_buf.data(), nfpTot, 2);
-    for (std::size_t ke = 0; ke < ne; ++ke) {
-        for (std::size_t v = 0; v < nvElem; ++v) {
-            const std::size_t n = static_cast<std::size_t>(EToV(ke, v));
-            vx[v] = pos_ev(n, 0);
-            vy[v] = pos_ev(n, 1);
-        }
-        coord_conv(vx.data(), vy.data(), ke, xr.data(), xs.data(), yr.data(), ys.data());
-
-        for (std::size_t p = 0; p < np; ++p) {
-            J(p, ke) = -xs[p] * yr[p] + xr[p] * ys[p];
-            Escale(p, ke, 0, 0) = ys[p] / J(p, ke);
-            Escale(p, ke, 0, 1) = -xs[p] / J(p, ke);
-            Escale(p, ke, 1, 0) = -yr[p] / J(p, ke);
-            Escale(p, ke, 1, 1) = xr[p] / J(p, ke);
-        }
-
-        for (std::size_t j = 0; j < 2; ++j) {
-            for (std::size_t i = 0; i < 2; ++i) {
-                for (std::size_t fp = 0; fp < nfpTot; ++fp) Escale_f(fp, i, j) = Escale(fmask[fp], ke, i, j);
+    FELIB_OMP(omp parallel)
+    {
+        std::vector<Real> vx(nvElem), vy(nvElem), xr(np), xs(np), yr(np), ys(np);
+        std::vector<Real> Escale_f_buf(nfpTot * 4), normal_buf(nfpTot * 2);
+        const HostView<Real, 3> Escale_f(Escale_f_buf.data(), nfpTot, 2, 2);
+        const HostView<Real, 2> normal(normal_buf.data(), nfpTot, 2);
+        FELIB_OMP(omp for)
+        for (std::size_t ke = 0; ke < ne; ++ke) {
+            for (std::size_t v = 0; v < nvElem; ++v) {
+                const std::size_t n = static_cast<std::size_t>(EToV(ke, v));
+                vx[v] = pos_ev(n, 0);
+                vy[v] = pos_ev(n, 1);
             }
-        }
-        calc_normal(HostView<const Real, 3>(Escale_f), normal);
+            coord_conv(vx.data(), vy.data(), ke, xr.data(), xs.data(), yr.data(), ys.data());
 
-        for (std::size_t fp = 0; fp < nfpTot; ++fp) {
-            const Real s = std::sqrt(normal(fp, 0) * normal(fp, 0) + normal(fp, 1) * normal(fp, 1));
-            normal_fn(fp, ke, 0) = normal(fp, 0) / s;
-            normal_fn(fp, ke, 1) = normal(fp, 1) / s;
-            sJ(fp, ke) = s * J(fmask[fp], ke);
-            Fscale(fp, ke) = sJ(fp, ke) / J(fmask[fp], ke);
+            for (std::size_t p = 0; p < np; ++p) {
+                J(p, ke) = -xs[p] * yr[p] + xr[p] * ys[p];
+                Escale(p, ke, 0, 0) = ys[p] / J(p, ke);
+                Escale(p, ke, 0, 1) = -xs[p] / J(p, ke);
+                Escale(p, ke, 1, 0) = -yr[p] / J(p, ke);
+                Escale(p, ke, 1, 1) = xr[p] / J(p, ke);
+            }
+
+            for (std::size_t j = 0; j < 2; ++j) {
+                for (std::size_t i = 0; i < 2; ++i) {
+                    for (std::size_t fp = 0; fp < nfpTot; ++fp) Escale_f(fp, i, j) = Escale(fmask[fp], ke, i, j);
+                }
+            }
+            calc_normal(HostView<const Real, 3>(Escale_f), normal);
+
+            for (std::size_t fp = 0; fp < nfpTot; ++fp) {
+                const Real s = std::sqrt(normal(fp, 0) * normal(fp, 0) + normal(fp, 1) * normal(fp, 1));
+                normal_fn(fp, ke, 0) = normal(fp, 0) / s;
+                normal_fn(fp, ke, 1) = normal(fp, 1) / s;
+                sJ(fp, ke) = s * J(fmask[fp], ke);
+                Fscale(fp, ke) = sJ(fp, ke) / J(fmask[fp], ke);
+            }
         }
     }
 
@@ -161,6 +167,34 @@ void LocalMesh2D::SetGeometricInfo(CoordConv&& coord_conv, CalcNormal&& calc_nor
             }
         }
     }
+}
+
+void LocalMesh2D::SetHorizontalMetrics(HostView<const Real, 2> Gsqrt, HostView<const Real, 4> G_ij,
+                                       HostView<const Real, 4> GIJ, HostView<const Real, 2> lon,
+                                       HostView<const Real, 2> lat)
+{
+    const std::size_t np = this->np(), ne = this->ne(), len = np * ne;
+    for (const auto& v : {Gsqrt, lon, lat}) {
+        if (v.extent(0) != np || v.extent(1) != ne) {
+            throw std::invalid_argument("LocalMesh2D::SetHorizontalMetrics: Gsqrt, lon and lat must be (Np, Ne)");
+        }
+    }
+    for (const auto& v : {G_ij, GIJ}) {
+        if (v.extent(0) != np || v.extent(1) != ne || v.extent(2) != 2 || v.extent(3) != 2) {
+            throw std::invalid_argument("LocalMesh2D::SetHorizontalMetrics: G_ij and GIJ must be (Np, Ne, 2, 2)");
+        }
+    }
+    std::copy_n(Gsqrt.data(), len, Gsqrt_.HostData());
+    std::copy_n(G_ij.data(), 4 * len, G_ij_.HostData());
+    std::copy_n(GIJ.data(), 4 * len, GIJ_.HostData());
+    std::copy_n(lon.data(), len, lon_.HostData());
+    std::copy_n(lat.data(), len, lat_.HostData());
+
+    const auto VMapB = this->VMapB();
+    Real* const g = Gsqrt_.HostData();
+    for (std::size_t b = 0; b < VMapB.extent(0); ++b) g[len + b] = g[VMapB(b)];
+
+    for (utility::DualArray<Real>* a : {&Gsqrt_, &G_ij_, &GIJ_, &lon_, &lat_}) a->UpdateDevice();
 }
 
 LocalMesh2DData<utility::DeviceSpace> LocalMesh2D::DeviceData() const

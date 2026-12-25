@@ -227,6 +227,35 @@ void TestVMapBOrder()
                 "GenPatchBoundaryMapWide: VMapB of a wrong size");
 }
 
+//! The matching of the face nodes when those of the neighboring faces are in another order.
+void TestNodeOrder()
+{
+    std::cout << "TestNodeOrder\n";
+    const QuadrilateralElement elem(5, true);
+    const MeshRectDom2D mesh(3, 2, 0.0, 1.0e-3, 0.0, 1.0e3, false, false, elem, 1, 1, 1, 1, 0);
+    const auto& lc = mesh.LocalMesh(0);
+    const size_t np = elem.Np(), ne = lc.Ne(), nf = elem.NfpTot(), nfp = elem.Nfp();
+    std::vector<int> fm(nf), M(nf * ne), P(nf * ne), mM(nf * ne), mP(nf * ne);
+    for (size_t f = 0; f < 4; ++f) {  // reversed on the north and west faces
+        for (size_t i = 0; i < nfp; ++i) fm[i + f * nfp] = elem.Fmask()(f < 2 ? i : nfp - 1 - i, f);
+    }
+    const auto v = [&](std::vector<int>& a) { return FElib::utility::HostView<int, 2>(a.data(), nf, ne); };
+    FElib::mesh::meshutil2d::BuildInteriorMap(v(M), v(P), v(mM), v(mP), lc.pos_en(), lc.EToE(), lc.EToF(),
+                                              FElib::utility::HostView<const int, 2>(fm.data(), nfp, size_t(4)));
+    bool ok = true;
+    size_t ninterior = 0;
+    const auto pos = lc.pos_en();
+    for (size_t i = 0; i < nf * ne; ++i) {
+        const size_t m = M[i], q = P[i], ke = i / nf, f = i % nf / nfp;
+        ok = ok && M[mP[i]] == P[i] && q / np == static_cast<size_t>(lc.EToE()(ke, f)) &&
+             std::abs(pos(m % np, m / np, 0) - pos(q % np, q / np, 0)) < 1e-15 &&
+             std::abs(pos(m % np, m / np, 1) - pos(q % np, q / np, 1)) < 1e-9;
+        ninterior += (q / np != ke);
+    }
+    Check(ok, "BuildInteriorMap: neighboring faces with another order of the nodes");
+    Check(ninterior == 2 * (2 * 2 + 3) * nfp, "BuildInteriorMap: number of the interior face nodes");
+}
+
 void TestMultiRank()
 {
     std::cout << "TestMultiRank\n";
@@ -335,6 +364,7 @@ int main()
         TestFortranCase();
         TestGeometry();
         TestVMapBOrder();
+        TestNodeOrder();
         TestMultiRank();
         TestMultiLocalMesh();
         TestDeviceData();

@@ -1,5 +1,6 @@
 #include "scale_localmesh_3d.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -142,52 +143,56 @@ void LocalMesh3D::SetGeometricInfo(CoordConv&& coord_conv, CalcNormal&& calc_nor
         for (std::size_t i = 0; i < nfp_v; ++i) fmask[4 * nfp_h + i + f * nfp_v] = static_cast<std::size_t>(fm_v(i, f));
     }
 
-    std::vector<Real> vx(nvElem), vy(nvElem), vz(nvElem), dxdr_buf(np * 9);
-    std::vector<Real> Escale_f_buf(nfpTot * 9), normal_buf(nfpTot * 3);
-    const HostView<Real, 3> dxdr(dxdr_buf.data(), np, 3, 3);
-    const HostView<Real, 3> Escale_f(Escale_f_buf.data(), nfpTot, 3, 3);
-    const HostView<Real, 2> normal(normal_buf.data(), nfpTot, 3);
-    for (std::size_t ke = 0; ke < ne; ++ke) {
-        for (std::size_t v = 0; v < nvElem; ++v) {
-            const std::size_t n = static_cast<std::size_t>(EToV(ke, v));
-            vx[v] = pos_ev(n, 0);
-            vy[v] = pos_ev(n, 1);
-            vz[v] = pos_ev(n, 2);
-        }
-        coord_conv(vx.data(), vy.data(), vz.data(), ke, dxdr);
-
-        for (std::size_t p = 0; p < np; ++p) {
-            // xY = d x / d xi_2 etc., as in Fortran.
-            const Real xX = dxdr(p, 0, 0), xY = dxdr(p, 0, 1), xZ = dxdr(p, 0, 2);
-            const Real yX = dxdr(p, 1, 0), yY = dxdr(p, 1, 1), yZ = dxdr(p, 1, 2);
-            const Real zX = dxdr(p, 2, 0), zY = dxdr(p, 2, 1), zZ = dxdr(p, 2, 2);
-            const Real j = xX * (yY * zZ - zY * yZ) - yX * (xY * zZ - zY * xZ) + zX * (xY * yZ - yY * xZ);
-            J(p, ke) = j;
-            Escale(p, ke, 0, 0) = (yY * zZ - zY * yZ) / j;
-            Escale(p, ke, 0, 1) = -(xY * zZ - zY * xZ) / j;
-            Escale(p, ke, 0, 2) = (xY * yZ - yY * xZ) / j;
-            Escale(p, ke, 1, 0) = -(yX * zZ - zX * yZ) / j;
-            Escale(p, ke, 1, 1) = (xX * zZ - zX * xZ) / j;
-            Escale(p, ke, 1, 2) = -(xX * yZ - yX * xZ) / j;
-            Escale(p, ke, 2, 0) = (yX * zY - zX * yY) / j;
-            Escale(p, ke, 2, 1) = -(xX * zY - zX * xY) / j;
-            Escale(p, ke, 2, 2) = (xX * yY - yX * xY) / j;
-            zlev(p, ke) = pos_en(p, ke, 2);
-        }
-
-        for (std::size_t j = 0; j < 3; ++j) {
-            for (std::size_t i = 0; i < 3; ++i) {
-                for (std::size_t fp = 0; fp < nfpTot; ++fp) Escale_f(fp, i, j) = Escale(fmask[fp], ke, i, j);
+    FELIB_OMP(omp parallel)
+    {
+        std::vector<Real> vx(nvElem), vy(nvElem), vz(nvElem), dxdr_buf(np * 9);
+        std::vector<Real> Escale_f_buf(nfpTot * 9), normal_buf(nfpTot * 3);
+        const HostView<Real, 3> dxdr(dxdr_buf.data(), np, 3, 3);
+        const HostView<Real, 3> Escale_f(Escale_f_buf.data(), nfpTot, 3, 3);
+        const HostView<Real, 2> normal(normal_buf.data(), nfpTot, 3);
+        FELIB_OMP(omp for)
+        for (std::size_t ke = 0; ke < ne; ++ke) {
+            for (std::size_t v = 0; v < nvElem; ++v) {
+                const std::size_t n = static_cast<std::size_t>(EToV(ke, v));
+                vx[v] = pos_ev(n, 0);
+                vy[v] = pos_ev(n, 1);
+                vz[v] = pos_ev(n, 2);
             }
-        }
-        calc_normal(HostView<const Real, 3>(Escale_f), normal);
+            coord_conv(vx.data(), vy.data(), vz.data(), ke, dxdr);
 
-        for (std::size_t fp = 0; fp < nfpTot; ++fp) {
-            const Real s = std::sqrt(normal(fp, 0) * normal(fp, 0) + normal(fp, 1) * normal(fp, 1) +
-                                     normal(fp, 2) * normal(fp, 2));
-            for (std::size_t d = 0; d < 3; ++d) normal_fn(fp, ke, d) = normal(fp, d) / s;
-            sJ(fp, ke) = s * J(fmask[fp], ke);
-            Fscale(fp, ke) = sJ(fp, ke) / J(fmask[fp], ke);
+            for (std::size_t p = 0; p < np; ++p) {
+                // xY = d x / d xi_2 etc., as in Fortran.
+                const Real xX = dxdr(p, 0, 0), xY = dxdr(p, 0, 1), xZ = dxdr(p, 0, 2);
+                const Real yX = dxdr(p, 1, 0), yY = dxdr(p, 1, 1), yZ = dxdr(p, 1, 2);
+                const Real zX = dxdr(p, 2, 0), zY = dxdr(p, 2, 1), zZ = dxdr(p, 2, 2);
+                const Real j = xX * (yY * zZ - zY * yZ) - yX * (xY * zZ - zY * xZ) + zX * (xY * yZ - yY * xZ);
+                J(p, ke) = j;
+                Escale(p, ke, 0, 0) = (yY * zZ - zY * yZ) / j;
+                Escale(p, ke, 0, 1) = -(xY * zZ - zY * xZ) / j;
+                Escale(p, ke, 0, 2) = (xY * yZ - yY * xZ) / j;
+                Escale(p, ke, 1, 0) = -(yX * zZ - zX * yZ) / j;
+                Escale(p, ke, 1, 1) = (xX * zZ - zX * xZ) / j;
+                Escale(p, ke, 1, 2) = -(xX * yZ - yX * xZ) / j;
+                Escale(p, ke, 2, 0) = (yX * zY - zX * yY) / j;
+                Escale(p, ke, 2, 1) = -(xX * zY - zX * xY) / j;
+                Escale(p, ke, 2, 2) = (xX * yY - yX * xY) / j;
+                zlev(p, ke) = pos_en(p, ke, 2);
+            }
+
+            for (std::size_t j = 0; j < 3; ++j) {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    for (std::size_t fp = 0; fp < nfpTot; ++fp) Escale_f(fp, i, j) = Escale(fmask[fp], ke, i, j);
+                }
+            }
+            calc_normal(HostView<const Real, 3>(Escale_f), normal);
+
+            for (std::size_t fp = 0; fp < nfpTot; ++fp) {
+                const Real s = std::sqrt(normal(fp, 0) * normal(fp, 0) + normal(fp, 1) * normal(fp, 1) +
+                                         normal(fp, 2) * normal(fp, 2));
+                for (std::size_t d = 0; d < 3; ++d) normal_fn(fp, ke, d) = normal(fp, d) / s;
+                sJ(fp, ke) = s * J(fmask[fp], ke);
+                Fscale(fp, ke) = sJ(fp, ke) / J(fmask[fp], ke);
+            }
         }
     }
 
@@ -201,6 +206,7 @@ void LocalMesh3D::SetGeometricInfo(CoordConv&& coord_conv, CalcNormal&& calc_nor
     for (std::size_t ke = 0; ke < ne2D; ++ke) {
         for (std::size_t p = 0; p < nfp_v; ++p) GsqrtH(p, ke) = 1.0;
     }
+    FELIB_OMP(omp parallel for)
     for (std::size_t ke = 0; ke < neA; ++ke) {
         for (std::size_t p = 0; p < np; ++p) gam(p, ke) = 1.0;
     }
@@ -278,6 +284,51 @@ void LocalMesh3D::GetVmapZ3D(HostView<int, 2> VMapM, HostView<int, 2> VMapP) con
     }
 }
 
+template <typename F>
+void LocalMesh3D::SetGsqrt(F&& f)
+{
+    const std::size_t np = this->np(), ne = this->ne(), neA = this->neA();
+    const auto h2d = refElem3D_->IndexH2Dto3D();
+    const auto emap = EMap3Dto2D();
+    const auto GsqrtH = this->GsqrtH(), gam = this->gam();
+    const auto VMapB = this->VMapB();
+    const auto Gsqrt = Gsqrt_.HostView<2>(np, neA);
+    const auto gh = [&](std::size_t p, std::size_t ke) {
+        return GsqrtH(static_cast<std::size_t>(h2d(p)), static_cast<std::size_t>(emap(ke)));
+    };
+    FELIB_OMP(omp parallel for)
+    for (std::size_t ke = 0; ke < neA; ++ke) {
+        for (std::size_t p = 0; p < np; ++p) {
+            Real h = 1.0;
+            if (ke < ne) {
+                h = gh(p, ke);
+            } else if (const std::size_t b = p + (ke - ne) * np; b < VMapB.extent(0)) {
+                const std::size_t iM = static_cast<std::size_t>(VMapB(b));
+                h = gh(iM % np, iM / np);
+            }
+            Gsqrt(p, ke) = f(p, ke) * (gam(p, ke) * gam(p, ke)) * h;
+        }
+    }
+}
+
+void LocalMesh3D::SetHorizontalMetrics()
+{
+    if (lcmesh2D_ == nullptr) throw std::logic_error("LocalMesh3D::SetHorizontalMetrics: there is no 2D local mesh");
+    const std::size_t n2 = nfp_v(), ne2 = ne2D();
+    // The interior elements of the 2D arrays, of the same shapes
+    const auto copy = [](const Real* from, std::size_t n, utility::DualArray<Real>& to) {
+        std::copy(from, from + n, to.HostData());
+        to.UpdateDevice();
+    };
+    copy(lcmesh2D_->Gsqrt().data(), n2 * ne2, GsqrtH_);
+    copy(lcmesh2D_->G_ij().data(), n2 * ne2 * 4, G_ij_);
+    copy(lcmesh2D_->GIJ().data(), n2 * ne2 * 4, GIJ_);
+    copy(lcmesh2D_->lon().data(), n2 * ne2, lon2D_);
+    copy(lcmesh2D_->lat().data(), n2 * ne2, lat2D_);
+    SetGsqrt([](std::size_t, std::size_t) { return 1.0; });
+    Gsqrt_.UpdateDevice();
+}
+
 void LocalMesh3D::SetVCoordMetrics(HostView<const Real, 2> GsqrtV, HostView<const Real, 2> zlev_in,
                                    HostView<const Real, 2> G13, HostView<const Real, 2> G23)
 {
@@ -288,18 +339,19 @@ void LocalMesh3D::SetVCoordMetrics(HostView<const Real, 2> GsqrtV, HostView<cons
         }
     }
     const auto zlev = zlev_.HostView<2>(np, ne);
-    const auto Gsqrt = Gsqrt_.HostView<2>(np, neA);
     const auto GI3 = GI3_.HostView<3>(np, neA, std::size_t(2));
+    FELIB_OMP(omp parallel for)
     for (std::size_t ke = 0; ke < ne; ++ke) {
         for (std::size_t p = 0; p < np; ++p) zlev(p, ke) = zlev_in(p, ke);
     }
+    FELIB_OMP(omp parallel for)
     for (std::size_t ke = 0; ke < neA; ++ke) {
         for (std::size_t p = 0; p < np; ++p) {
-            Gsqrt(p, ke) = GsqrtV(p, ke);
             GI3(p, ke, 0) = G13(p, ke);
             GI3(p, ke, 1) = G23(p, ke);
         }
     }
+    SetGsqrt([&](std::size_t p, std::size_t ke) { return GsqrtV(p, ke); });
     zlev_.UpdateDevice();
     Gsqrt_.UpdateDevice();
     GI3_.UpdateDevice();

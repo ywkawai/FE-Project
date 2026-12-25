@@ -4,6 +4,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "utility/omp_pragma.hpp"
+
 namespace FElib {
 namespace mesh {
 namespace meshutil_vcoord {
@@ -48,31 +50,36 @@ void GetMetric(HostView<Real, 2> G13, HostView<Real, 2> G23, HostView<Real, 2> z
     const auto Dx = elem2D.Dx1(), Dy = elem2D.Dx2(), Lift = elem2D.Lift();
     const Real* const topo_flat = topo.data();
     std::vector<Real> grad(np2 * ne2 * 2);  // (Np2D, Ne2D, 2)
-    std::vector<Real> fx(nfp2), fy(nfp2);
-    for (std::size_t ke = 0; ke < ne2; ++ke) {
-        for (std::size_t fp = 0; fp < nfp2; ++fp) {
-            const Real dtopo = 0.5 * (topo_flat[vmapP(fp, ke)] - topo_flat[vmapM(fp, ke)]);
-            fx[fp] = Fscale(fp, ke) * dtopo * normal(fp, ke, 0);
-            fy[fp] = Fscale(fp, ke) * dtopo * normal(fp, ke, 1);
-        }
-        for (std::size_t p = 0; p < np2; ++p) {
-            Real dx = 0.0, dy = 0.0, lx = 0.0, ly = 0.0;
-            for (std::size_t q = 0; q < np2; ++q) {
-                dx += Dx(p, q) * topo(q, ke);
-                dy += Dy(p, q) * topo(q, ke);
-            }
+    FELIB_OMP(omp parallel)
+    {
+        std::vector<Real> fx(nfp2), fy(nfp2);
+        FELIB_OMP(omp for)
+        for (std::size_t ke = 0; ke < ne2; ++ke) {
             for (std::size_t fp = 0; fp < nfp2; ++fp) {
-                lx += Lift(p, fp) * fx[fp];
-                ly += Lift(p, fp) * fy[fp];
+                const Real dtopo = 0.5 * (topo_flat[vmapP(fp, ke)] - topo_flat[vmapM(fp, ke)]);
+                fx[fp] = Fscale(fp, ke) * dtopo * normal(fp, ke, 0);
+                fy[fp] = Fscale(fp, ke) * dtopo * normal(fp, ke, 1);
             }
-            grad[p + np2 * (ke + ne2 * 0)] = Escale(p, ke, 0, 0) * dx + lx;
-            grad[p + np2 * (ke + ne2 * 1)] = Escale(p, ke, 1, 1) * dy + ly;
+            for (std::size_t p = 0; p < np2; ++p) {
+                Real dx = 0.0, dy = 0.0, lx = 0.0, ly = 0.0;
+                for (std::size_t q = 0; q < np2; ++q) {
+                    dx += Dx(p, q) * topo(q, ke);
+                    dy += Dy(p, q) * topo(q, ke);
+                }
+                for (std::size_t fp = 0; fp < nfp2; ++fp) {
+                    lx += Lift(p, fp) * fx[fp];
+                    ly += Lift(p, fp) * fy[fp];
+                }
+                grad[p + np2 * (ke + ne2 * 0)] = Escale(p, ke, 0, 0) * dx + lx;
+                grad[p + np2 * (ke + ne2 * 1)] = Escale(p, ke, 1, 1) * dy + ly;
+            }
         }
     }
 
     const auto pos = lcmesh.pos_en();
     const auto emap = lcmesh.EMap3Dto2D();
     const auto h2d = elem.IndexH2Dto3D();
+    FELIB_OMP(omp parallel for)
     for (std::size_t ke = 0; ke < ne; ++ke) {
         const std::size_t ke2 = static_cast<std::size_t>(emap(ke));
         for (std::size_t p = 0; p < np; ++p) {

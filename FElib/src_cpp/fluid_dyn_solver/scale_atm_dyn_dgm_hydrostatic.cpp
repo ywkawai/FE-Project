@@ -43,6 +43,32 @@ auto ZView(const mesh::LocalMesh3D& lcmesh, ZCoord zcoord)
 
 }  // namespace
 
+void CalcBasicStateConstT(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real temp0, Real pres_sfc,
+                          ZCoord zcoord)
+{
+    CheckFields("CalcBasicStateConstT", DENS_hyd, PRES_hyd);
+    const auto m = DENS_hyd.Mesh().DeviceData();
+    const auto z = ZView(DENS_hyd.Mesh(), zcoord);
+    const std::size_t np = static_cast<std::size_t>(DENS_hyd.Mesh().RefElem3D().Np());
+    const Real rdry_temp0 = common::Const().Rdry * temp0;
+    const Real h0 = rdry_temp0 / common::Const().GRAV;
+    const auto dens = DENS_hyd.DeviceData().val;
+    const auto pres = PRES_hyd.DeviceData().val;
+    utility::ParallelFor(np, m.Ne, [=](std::size_t p, std::size_t ke) {
+        pres(p, ke) = pres_sfc * std::exp(-z(p, ke) / h0);
+        dens(p, ke) = pres(p, ke) / rdry_temp0;
+    });
+    utility::Fence();
+}
+
+void CalcBasicStateConstT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real temp0, Real pres_sfc, ZCoord zcoord)
+{
+    CheckFields("CalcBasicStateConstT", DENS_hyd, PRES_hyd);
+    for (int n = 0; n < DENS_hyd.LocalMeshNum(); ++n) {
+        CalcBasicStateConstT(DENS_hyd.Local(n), PRES_hyd.Local(n), temp0, pres_sfc, zcoord);
+    }
+}
+
 void CalcBasicStateConstPT(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real pt0, Real pres_sfc,
                            ZCoord zcoord)
 {

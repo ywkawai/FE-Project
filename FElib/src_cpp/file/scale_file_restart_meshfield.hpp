@@ -32,9 +32,8 @@
  * (common/scale_cbind_scalelib.hpp) must have been initialized.
  *
  * A component registered to the main file keeps a pointer to it: the main
- * file must outlive its components. Only 2D (MeshRectDom2D) and 3D
- * (MeshCubeDom3D) meshes are ported (Fortran writes and reads only 2D and 3D
- * fields; the cubed sphere is not ported). The indices of the variables (vid)
+ * file must outlive its components. Only 2D and 3D meshes are supported
+ * (Fortran writes and reads only 2D and 3D fields). The indices of the variables (vid)
  * are 0-based (Fortran: from 1).
  *
  * @author Yuta Kawai, Team SCALE
@@ -47,8 +46,8 @@
 
 #include "data/scale_meshfield_base.hpp"
 #include "file/scale_file_base_meshfield.hpp"
-#include "mesh/scale_mesh_cubedom3d.hpp"
-#include "mesh/scale_mesh_rectdom2d.hpp"
+#include "mesh/scale_mesh_base2d.hpp"
+#include "mesh/scale_mesh_base3d.hpp"
 
 namespace FElib {
 namespace file {
@@ -107,14 +106,14 @@ class FileRestartMeshFieldComponent {
 public:
     //! Init1: registers the component to the main file restart_file.
     FileRestartMeshFieldComponent(FileRestartMeshField& restart_file, const std::string& comp_name, int var_num,
-                                  const mesh::MeshRectDom2D& mesh, const std::string& dim_name_postfix = "");
+                                  const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix = "");
     FileRestartMeshFieldComponent(FileRestartMeshField& restart_file, const std::string& comp_name, int var_num,
-                                  const mesh::MeshCubeDom3D& mesh, const std::string& dim_name_postfix = "");
+                                  const mesh::MeshBase3D& mesh, const std::string& dim_name_postfix = "");
     //! Init2: a file of its own, with the settings info (info.flag_output is not used).
     FileRestartMeshFieldComponent(const std::string& comp_name, const RestartFileInfo& info, int var_num,
-                                  const std::string& dim_name_postfix, const mesh::MeshRectDom2D& mesh, int myrank);
+                                  const std::string& dim_name_postfix, const mesh::MeshBase2D& mesh, int myrank);
     FileRestartMeshFieldComponent(const std::string& comp_name, const RestartFileInfo& info, int var_num,
-                                  const std::string& dim_name_postfix, const mesh::MeshCubeDom3D& mesh, int myrank);
+                                  const std::string& dim_name_postfix, const mesh::MeshBase3D& mesh, int myrank);
 
     FileRestartMeshFieldComponent(const FileRestartMeshFieldComponent&) = delete;
     FileRestartMeshFieldComponent& operator=(const FileRestartMeshFieldComponent&) = delete;

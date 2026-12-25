@@ -22,6 +22,10 @@
  * The sponge layer and HIDE_MPI_COMM are not supported
  * (std::invalid_argument). ONLY_TRACERADV_FLAG without a tracer also throws (Fortran does nothing).
  *
+ * On the global mesh, the numerical diffusion is not supported yet
+ * (std::invalid_argument). As in Fortran, the global dynamical core has the Coriolis force
+ * of the sphere with CONST_OHM, whatever PARAM_ATMOS_DYN_CORIOLIS is.
+ *
  * @author Yuta Kawai, Team SCALE
  */
 #pragma once
@@ -29,7 +33,7 @@
 #include <optional>
 #include <string>
 
-#include "atmos/atmos_mesh_rm.hpp"
+#include "atmos/atmos_mesh.hpp"
 #include "atmos/atmos_vars.hpp"
 #include "felib/common.hpp"
 #include "felib/meshfield.hpp"
@@ -43,7 +47,7 @@ class AtmosDyn {
 public:
     //! @param mesh mesh; must outlive the object.
     //! @param tm the time manager of the atmosphere, to which the process ATMOS_DYN is added.
-    AtmosDyn(const FElib::common::ProcContext& proc, const AtmosMeshRM& mesh, const std::string& conf,
+    AtmosDyn(const FElib::common::ProcContext& proc, const AtmosMesh& mesh, const std::string& conf,
              FElib::common::TimeManagerComponent& tm);
     AtmosDyn(const AtmosDyn&) = delete;
     AtmosDyn& operator=(const AtmosDyn&) = delete;

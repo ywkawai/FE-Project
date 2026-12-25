@@ -94,11 +94,12 @@ struct DiagInfo {
     const char* desc;
     const char* unit;
 };
-// ATMOS_DIAGVARS3D_VINFO of mod_atmos_vars.F90, without Umet, Vmet, RH and QDRY (QDRY is an auxiliary variable)
+// ATMOS_DIAGVARS3D_VINFO of mod_atmos_vars.F90, without RH and QDRY (QDRY is an auxiliary variable)
 const DiagInfo kHistDiag[] = {
     {"DENS", "density", "kg/m3"},          {"U", "velocity u", "m/s"},
     {"V", "velocity v", "m/s"},            {"W", "velocity w", "m/s"},
-    {"T", "temperature", "K"},             {"ENGT", "total energy", "J/m3"},
+    {"T", "temperature", "K"},             {"Umet", "eastward velocity", "m/s"},
+    {"Vmet", "northward velocity", "m/s"}, {"ENGT", "total energy", "J/m3"},
     {"ENGP", "potential energy", "J/m3"},  {"ENGK", "kinetic energy", "J/m3"},
     {"ENGI", "internal energy", "J/m3"},
 };
@@ -111,7 +112,7 @@ const DiagInfo kMonitDiag[] = {
 
 }  // namespace
 
-AtmosVars::AtmosVars(const AtmosMeshRM& mesh, const std::string& conf, file::FileRestartMeshField& restart)
+AtmosVars::AtmosVars(const AtmosMesh& mesh, const std::string& conf, file::FileRestartMeshField& restart)
     : mesh_(&mesh),
       prg_(mesh.Mesh(), PrgInfo()),
       aux_(mesh.Mesh(), AuxInfo()),
@@ -234,6 +235,20 @@ void AtmosVars::SetDryAir()
     utility::Fence();
 }
 
+void AtmosVars::ClearTendencies()
+{
+    for (auto* set : {&tp_, &trc_tp_}) {
+        for (auto& f : *set) {
+            for (int n = 0; n < mesh_->Mesh().LocalMeshNum(); ++n) {
+                const auto v = f.Local(n).DeviceData().val;
+                utility::ParallelFor(v.extent(0), Sz(mesh_->Mesh().LocalMesh(n).Ne()),
+                                     [=](size_t p, size_t ke) { v(p, ke) = 0.0; });
+            }
+        }
+    }
+    utility::Fence();
+}
+
 void AtmosVars::WriteRestart(MPI_Comm comm)
 {
     CheckRange();
@@ -278,6 +293,20 @@ void AtmosVars::ReadRestart()
 
 void AtmosVars::CalcDiagVar(const std::string& name, MeshField3D& out) const
 {
+    if (name == "Umet" || name == "Vmet") {
+        using Comp = AtmosMesh::MetComponent;
+        mesh_->CalcUVmet(prg_[MOMX], prg_[MOMY], name == "Umet" ? Comp::kEastward : Comp::kNorthward, out);
+        for (int n = 0; n < mesh_->Mesh().LocalMeshNum(); ++n) {
+            const auto ddens = prg_[DDENS].Local(n).DeviceData().val;
+            const auto densh = aux_[DENS_hyd].Local(n).DeviceData().val;
+            const auto v = out.Local(n).DeviceData().val;
+            utility::ParallelFor(v.extent(0), Sz(mesh_->Mesh().LocalMesh(n).Ne()), [=](size_t p, size_t ke) {
+                v(p, ke) = v(p, ke) / (ddens(p, ke) + densh(p, ke));
+            });
+        }
+        utility::Fence();
+        return;
+    }
     const auto& c = Const();
     const Real grav = c.GRAV, pre00 = c.PRE00, cvdry = c.CVdry, cpdry = c.CPdry, rdry = c.Rdry;
     enum Kind { kDENS, kU, kV, kW, kT, kPT, kPT_diff, kPRES_diff, kENGK, kENGP, kENGI, kENGT };

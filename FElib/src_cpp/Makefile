@@ -55,7 +55,10 @@ OBJS_NAME_MESH = \
 	scale_mesh_cubedom3d.o \
 	scale_mesh_bndinfo.o \
 	scale_meshutil_vcoord.o \
-	scale_mesh_topography.o
+	scale_mesh_topography.o \
+	scale_meshutil_cubedsphere.o \
+	scale_mesh_cubedspheredom2d.o \
+	scale_mesh_cubedspheredom3d.o
 
 OBJS_NAME_DATA = \
 	scale_localmeshfield_base.o \
@@ -64,6 +67,9 @@ OBJS_NAME_DATA = \
 	scale_meshfieldcomm_1d.o \
 	scale_meshfieldcomm_rectdom2d.o \
 	scale_meshfieldcomm_cubedom3d.o \
+	scale_meshfieldcomm_cubedsphere.o \
+	scale_meshfieldcomm_cubedspheredom2d.o \
+	scale_meshfieldcomm_cubedspheredom3d.o \
 	scale_meshfield_analysis_numerror.o
 
 OBJS_NAME_FLUID_DYN_SOLVER = \
@@ -71,6 +77,7 @@ OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o \
+	scale_atm_dyn_dgm_globalnonhydro3d_rhot.o \
 	scale_atm_dyn_dgm_bnd.o \
 	scale_atm_dyn_dgm_modalfilter.o \
 	scale_atm_dyn_dgm_trcadvect3d_heve.o \
@@ -220,6 +227,7 @@ $(BUILD_DIR)/scale_atm_dyn_dgm_hydrostatic.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO
 $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_dyn_dgm_globalnonhydro3d_rhot.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_trcadvect3d_heve.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)

@@ -1,8 +1,7 @@
 /*
  * @par Description
  * The layout of mesh fields in files (C++ version of the parts of
- * FElib/src/file/scale_file_common_meshfield.F90 for the 1D, rectangular and
- * box meshes), shared by the history output (scale_file_history_meshfield) and
+ * FElib/src/file/scale_file_common_meshfield.F90), shared by the history output (scale_file_history_meshfield) and
  * the netCDF files of mesh fields (scale_file_base_meshfield):
  *  - the dimensions of each dimension type of a mesh (File_common_meshfield_get_dims*),
  *  - the axes (File_common_meshfield_get_axis*),
@@ -14,17 +13,23 @@
  *  - 1D: the X dimension has the size of the global mesh (NeG * Np), and the
  *    nodes of the local meshes of the process are put from its beginning
  *    (the rest is 0): the 1D files are meant for one process.
- *  - 2D (MeshRectDom2D): the dimensions cover the local meshes of the process
+ *  - 2D rectangular mesh: the dimensions cover the local meshes of the process
  *    only (sum of NeX * Nfp over the columns of local meshes, likewise in y).
  *    The local meshes of a process must form a rectangle of tiles (always
  *    the case with one local mesh per process); FElib Fortran
  *    (rcdomIJ2LCMeshID) assumes it without checking it, and its put of the
  *    fields of more than one row of local meshes writes at wrong places.
- *  - 3D (MeshCubeDom3D): likewise in x and y, and the whole column in z.
+ *  - 3D box mesh: likewise in x and y, and the whole column in z.
  *    FElib Fortran (File_common_meshfield_get_axis3D) writes the axes beyond
  *    their ends with more than one local mesh per process.
+ *  - Cubed sphere: likewise on each panel; the panels of the process are stacked
+ *    in y in 2D and in z in 3D, and the axis is shifted by the extent of a
+ *    panel (PI/2; the depth of the domain) times the panel ID. In 3D, the
+ *    dimensions X and Y are those of one panel, so that the 2D fields of the
+ *    horizontal plane can be put and set only if the process has one panel
+ *    (FElib Fortran writes them beyond the buffer).
  * The buffers are column-major (x fastest), in host memory. The uniform grid
- * (force_uniform_grid) and the cubed sphere are not ported.
+ * (force_uniform_grid) is not ported.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -36,8 +41,8 @@
 
 #include "data/scale_meshfield_base.hpp"
 #include "mesh/scale_mesh_base1d.hpp"
-#include "mesh/scale_mesh_cubedom3d.hpp"
-#include "mesh/scale_mesh_rectdom2d.hpp"
+#include "mesh/scale_mesh_base2d.hpp"
+#include "mesh/scale_mesh_base3d.hpp"
 #include "utility/view.hpp"
 
 namespace FElib {
@@ -64,13 +69,13 @@ public:
     //!        the dimension types (for several meshes in the same files).
     MeshFieldFileLayout(const mesh::MeshBase1D& mesh, const std::string& dim_name_postfix);
     //! @throws std::invalid_argument if the local meshes of the process do not
-    //!         form a rectangle of tiles.
-    MeshFieldFileLayout(const mesh::MeshRectDom2D& mesh, const std::string& dim_name_postfix);
-    //! For a 3D mesh, the 2D fields of its horizontal plane (MeshRect2D()) are
+    //!         form a rectangle of tiles (the same one on each of their panels).
+    MeshFieldFileLayout(const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix);
+    //! For a 3D mesh, the 2D fields of its horizontal plane (Mesh2D()) are
     //! also on the X and Y dimensions.
     //! @throws std::invalid_argument if the local meshes of the process do not
-    //!         form a rectangle of tiles.
-    MeshFieldFileLayout(const mesh::MeshCubeDom3D& mesh, const std::string& dim_name_postfix);
+    //!         form a rectangle of tiles (the same one on each of their panels).
+    MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std::string& dim_name_postfix);
 
     //! Number of the dimensions of the mesh (1, 2 or 3).
     int NDim() const noexcept { return ndim_; }
@@ -88,22 +93,23 @@ public:
 
     const mesh::MeshBase1D* Mesh1D() const noexcept { return mesh1D_; }
     //! The 2D mesh, or the horizontal plane of the 3D mesh.
-    const mesh::MeshRectDom2D* Mesh2D() const noexcept { return mesh2D_; }
-    const mesh::MeshCubeDom3D* Mesh3D() const noexcept { return mesh3D_; }
+    const mesh::MeshBase2D* Mesh2D() const noexcept { return mesh2D_; }
+    const mesh::MeshBase3D* Mesh3D() const noexcept { return mesh3D_; }
 
     //! Copy the host values of a field of this mesh into buf
     //! (File_common_meshfield_put_field*_cartesbuf without the uniform grid).
     //! buf has DimsSize()[0] (1D), [0]*[1] (2D, also for the horizontal plane
     //! of a 3D mesh) or BufSize() (3D) elements; the nodes outside the local
     //! meshes of the process (1D) are set to 0.
-    //! @throws std::invalid_argument if the field is not on this mesh.
+    //! @throws std::invalid_argument if the field is not on this mesh, or if it is on the
+    //!         horizontal plane of a 3D mesh and the process has more than one panel.
     void PutField(const data::MeshField1D& field, double* buf) const;
     void PutField(const data::MeshField2D& field, double* buf) const;
     void PutField(const data::MeshField3D& field, double* buf) const;
 
     //! Set the host values of a field of this mesh from buf (the reverse of
     //! PutField; File_common_meshfield_set_cartesbuf_field*). The halo is not set.
-    //! @throws std::invalid_argument if the field is not on this mesh.
+    //! @throws std::invalid_argument as PutField.
     void SetField(const double* buf, data::MeshField1D& field) const;
     void SetField(const double* buf, data::MeshField2D& field) const;
     void SetField(const double* buf, data::MeshField3D& field) const;
@@ -120,19 +126,21 @@ public:
                          std::size_t i0_s, std::size_t j0_s, std::size_t k0_s, utility::HostView<Real, 2> val);
 
 private:
-    //! The local meshes of the process arranged on the rectangle of their
-    //! tiles (Fortran rcdomIJ2LCMeshID): lcid[i + j*ni] is the local mesh at
-    //! column i and row j; xs[i] / ys[j] are the offsets of the column / row
-    //! in the dimensions of the file.
+    //! The local meshes of the process arranged on the grid of the file
+    //! (Fortran rcdomIJ2LCMeshID, rcdomIJP2LCMeshID, ...): lcid[i + (j + k*nj)*ni]
+    //! is the local mesh at column i, row j and level k; xs[i] / ys[j] / zs[k]
+    //! are their offsets in the dimensions of the file. The panels are on
+    //! successive rows in 2D, on successive levels in 3D.
     struct LocalGrid {
-        int ni = 0, nj = 0;
+        int ni = 0, nj = 0, nk = 1;
         std::vector<int> lcid;
-        std::vector<std::size_t> xs, ys;
+        std::vector<std::size_t> xs, ys, zs;
+        int At(int i, int j, int k = 0) const { return lcid[static_cast<std::size_t>(i + (j + k * nj) * ni)]; }
     };
 
     const mesh::MeshBase1D* mesh1D_ = nullptr;
-    const mesh::MeshRectDom2D* mesh2D_ = nullptr;  //< also the horizontal plane of mesh3D_
-    const mesh::MeshCubeDom3D* mesh3D_ = nullptr;
+    const mesh::MeshBase2D* mesh2D_ = nullptr;     //< also the horizontal plane of mesh3D_
+    const mesh::MeshBase3D* mesh3D_ = nullptr;
     std::string postfix_;
     int ndim_ = 0;
     std::array<std::size_t, 3> dims_size_{1, 1, 1};
@@ -142,8 +150,11 @@ private:
 
     //! Arrange the local meshes of the 2D mesh (or of the horizontal plane of
     //! the 3D mesh: local mesh n of the 3D mesh is on the tile of local mesh n
-    //! of the 2D mesh) on their tiles, and set grid_ and dims_size_[0..1].
-    void ArrangeLocalMeshes(const mesh::MeshRectDom2D& mesh);
+    //! of the 2D mesh) on their tiles, and set grid_ (but zs) and dims_size_[0..1].
+    void ArrangeLocalMeshes(const mesh::MeshBase2D& mesh);
+    //! Whether the 2D fields fit in the X and Y dimensions.
+    //! @throws std::invalid_argument if the panels are stacked in z.
+    void CheckField2D(const char* what) const;
     //! Fortran set_dimension: the dimension type of the ID id, of the type
     //! type, along the axes (0: x, 1: y, 2: z), whose MeshDimInfo are xyz.
     void SetDimension(int id, const mesh::MeshDimInfo& di, const std::string& type, const std::vector<int>& axes,

@@ -83,14 +83,14 @@ FileHistoryMeshField::FileHistoryMeshField(const mesh::MeshBase1D& mesh, const s
     SetupIfFirst();
 }
 
-FileHistoryMeshField::FileHistoryMeshField(const mesh::MeshRectDom2D& mesh, const std::string& dim_name_postfix)
+FileHistoryMeshField::FileHistoryMeshField(const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix)
     : layout_(mesh, dim_name_postfix)
 {
     SetDimsAxes();
     SetupIfFirst();
 }
 
-FileHistoryMeshField::FileHistoryMeshField(const mesh::MeshCubeDom3D& mesh, const std::string& dim_name_postfix)
+FileHistoryMeshField::FileHistoryMeshField(const mesh::MeshBase3D& mesh, const std::string& dim_name_postfix)
     : layout_(mesh, dim_name_postfix)
 {
     SetDimsAxes();

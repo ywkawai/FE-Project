@@ -45,7 +45,7 @@ struct ExpParams {
     int IntrpPolyOrder_h = 0, IntrpPolyOrder_v = 0;  //!< PolyOrder_h, PolyOrder_v of the mesh by default
 };
 
-ExpParams ReadExpParams(const std::string& conf, const MeshParams& mprm)
+ExpParams ReadExpParams(const std::string& conf, const MeshParamsRM& mprm)
 {
     ExpParams p;
     p.IntrpPolyOrder_h = mprm.PolyOrder_h;
@@ -85,7 +85,7 @@ private:
 void User::MkInit(const std::string& conf, AtmosComponent& atmos)
 {
     const auto& c = common::Const();
-    const ExpParams e = ReadExpParams(conf, atmos.Mesh().Params());
+    const ExpParams e = ReadExpParams(conf, atmos.MeshRM().Params());
     auto& DDENS = atmos.Vars().PrgVars()[AtmosVars::DDENS];
     auto& DRHOT = atmos.Vars().PrgVars()[AtmosVars::THERM];
     auto& DENS_hyd = atmos.Vars().AuxVars()[AtmosVars::DENS_hyd];

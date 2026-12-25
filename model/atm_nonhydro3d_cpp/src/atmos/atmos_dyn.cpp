@@ -10,11 +10,16 @@
 #include <stdexcept>
 #include <vector>
 
+#include "atmos/atmos_mesh_gm.hpp"
+#include "atmos/atmos_mesh_rm.hpp"
+
 namespace ScaleDG {
 
 using namespace FElib;
 namespace fd = FElib::fluid_dyn_solver;
 using common::Const;
+using common::CoriolisParam;
+using common::CoriolisType;
 using common::ReadNamelist;
 using data::MeshField2D;
 using data::MeshField3D;
@@ -107,42 +112,55 @@ fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeMa
     return p;
 }
 
-//! The Coriolis parameter (PARAM_ATMOS_DYN_CORIOLIS; CORIOLIS_type NONE or PLANE).
-void SetCoriolis(const std::string& conf, const AtmosMeshRM& am, MeshField2D& coriolis)
+//! The Coriolis parameter (PARAM_ATMOS_DYN_CORIOLIS).
+void SetCoriolis(const std::string& conf, const AtmosMesh& am, MeshField2D& coriolis)
 {
-    const auto& mesh2D = am.Mesh().MeshRect2D();
+    const auto* rm = dynamic_cast<const AtmosMeshRM*>(&am);
     std::string CORIOLIS_type = "NONE";
     double CORIOLIS_f0 = 0.0, CORIOLIS_beta = 0.0;
-    double CORIOLIS_y0 = 0.5 * (am.Params().dom_ymax + am.Params().dom_ymin);
+    double CORIOLIS_y0 = rm ? 0.5 * (rm->Params().dom_ymax + rm->Params().dom_ymin) : 0.0;
 #define NML(v) {#v, v}
     ReadNamelist(conf, "PARAM_ATMOS_DYN_CORIOLIS",
                  {NML(CORIOLIS_type), NML(CORIOLIS_f0), NML(CORIOLIS_beta), NML(CORIOLIS_y0)},
                  "AtmosDyn_setup_coriolis");
 #undef NML
-    if (CORIOLIS_type != "NONE" && CORIOLIS_type != "PLANE") {
-        throw std::invalid_argument("PARAM_ATMOS_DYN_CORIOLIS: CORIOLIS_type must be NONE or PLANE");
+    auto cor = CoriolisParam::None();
+    switch (common::CoriolisTypeFromName(CORIOLIS_type)) {
+        case CoriolisType::kNone: break;
+        case CoriolisType::kPlane: cor = CoriolisParam::Plane(CORIOLIS_f0, CORIOLIS_beta, CORIOLIS_y0); break;
+        case CoriolisType::kSphere:
+            if (rm) throw std::invalid_argument("PARAM_ATMOS_DYN_CORIOLIS: SPHERE is only for the global mesh");
+            cor = CoriolisParam::Sphere();
+            break;
     }
-    const bool plane = (CORIOLIS_type == "PLANE");
-    for (int n = 0; n < mesh2D.LocalMeshNum(); ++n) {
-        const auto& lc2 = mesh2D.LocalMesh(n);
-        const auto pos = lc2.pos_en();
-        auto f = coriolis.Local(n).val();
-        for (size_t ke = 0; ke < static_cast<size_t>(lc2.Ne()); ++ke) {
-            for (size_t p = 0; p < pos.extent(0); ++p) {
-                f(p, ke) = plane ? CORIOLIS_f0 + CORIOLIS_beta * (pos(p, ke, 1) - CORIOLIS_y0) : 0.0;
-            }
+    for (int n = 0; n < am.Mesh().LocalMeshNum(); ++n) {
+        const auto pos = am.Mesh().Mesh2D().LocalMesh(n).pos_en();
+        const auto lat = am.Mesh().LocalMesh(n).lat2D();
+        const auto f = coriolis.Local(n).val();
+        for (size_t ke = 0; ke < pos.extent(1); ++ke) {
+            for (size_t p = 0; p < pos.extent(0); ++p) f(p, ke) = cor(pos(p, ke, 1), lat(p, ke));
         }
     }
     coriolis.UpdateDevice();
 }
 
+//! The dynamical core of the mesh.
+fd::AtmDynDGMDriverNonhydro3D MakeDriver(const common::ProcContext& proc, const AtmosMesh& mesh,
+                                         const fd::DriverNonhydro3DParams& params)
+{
+    if (const auto* gm = dynamic_cast<const AtmosMeshGM*>(&mesh)) {
+        return fd::AtmDynDGMDriverNonhydro3D(proc, gm->Mesh(), mesh.Op(), params);
+    }
+    return fd::AtmDynDGMDriverNonhydro3D(proc, dynamic_cast<const AtmosMeshRM&>(mesh).Mesh(), mesh.Op(), params);
+}
+
 }  // namespace
 
-AtmosDyn::AtmosDyn(const common::ProcContext& proc, const AtmosMeshRM& mesh, const std::string& conf,
+AtmosDyn::AtmosDyn(const common::ProcContext& proc, const AtmosMesh& mesh, const std::string& conf,
                    common::TimeManagerComponent& tm)
     : tm_process_id_(-1),
-      coriolis_("CORIOLIS", "s-1", mesh.Mesh().MeshRect2D()),
-      driver_(proc, mesh.Mesh(), mesh.Op(), ReadDynParams(conf, tm, tm_process_id_, trc_params_, numdiff_params_))
+      coriolis_("CORIOLIS", "s-1", mesh.Mesh().Mesh2D()),
+      driver_(MakeDriver(proc, mesh, ReadDynParams(conf, tm, tm_process_id_, trc_params_, numdiff_params_)))
 {
     SetCoriolis(conf, mesh, coriolis_);
 
@@ -151,13 +169,23 @@ AtmosDyn::AtmosDyn(const common::ProcContext& proc, const AtmosMeshRM& mesh, con
         const auto t = common::TracerGet(iq);
         tracers.push_back({t.name, t.attr.advc != 0, t.attr.mass != 0});
     }
-    if (!tracers.empty()) {
-        trc_driver_.emplace(proc, mesh.Mesh(), mesh.Op(), driver_.BoundaryCond(), trc_params_, tracers);
-    } else if (trc_params_.only_traceradv) {
+    if (tracers.empty() && trc_params_.only_traceradv) {
         throw std::invalid_argument("PARAM_ATMOS_DYN: ONLY_TRACERADV_FLAG, but no tracer is registered");
     }
+    if (tracers.empty() && !numdiff_params_) return;
+
+    const auto* rm = dynamic_cast<const AtmosMeshRM*>(&mesh);
+    if (!tracers.empty()) {
+        if (rm) {
+            trc_driver_.emplace(proc, rm->Mesh(), mesh.Op(), driver_.BoundaryCond(), trc_params_, tracers);
+        } else {
+            trc_driver_.emplace(proc, dynamic_cast<const AtmosMeshGM&>(mesh).Mesh(), mesh.Op(),
+                                driver_.BoundaryCond(), trc_params_, tracers);
+        }
+    }
     if (numdiff_params_) {
-        numdiff_.emplace(proc, mesh.Mesh(), mesh.Op(), driver_.BoundaryCond(), *numdiff_params_, tracers);
+        if (!rm) throw std::invalid_argument("AtmosDyn: NUMDIFF_FLAG is not supported yet on the global mesh");
+        numdiff_.emplace(proc, rm->Mesh(), mesh.Op(), driver_.BoundaryCond(), *numdiff_params_, tracers);
     }
 }
 

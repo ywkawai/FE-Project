@@ -5,7 +5,8 @@
  * The constructor generates the local mesh: the overload taking a
  * RectLocalDomain2D is the Fortran MeshRectDom2D_setupLocalDom (with
  * MeshBase2D_setGeometricInfo and the rectangle's coord_conv/calc_normal).
- * The local meshes of the cubed sphere will get an overload of their own.
+ * The horizontal metrics are those of the Cartesian coordinates; a mesh with other
+ * coordinates computes its own and gives them to SetHorizontalMetrics.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -63,6 +64,13 @@ public:
     //! meshes; zero on a rectangle (left undefined in Fortran).
     HostView<const Real, 2> lon() const { return lon_.HostView<2>(np(), ne()); }
     HostView<const Real, 2> lat() const { return lat_.HostView<2>(np(), ne()); }
+
+    //! Replaces the metrics of the horizontal coordinates, given on the interior elements:
+    //! Gsqrt, lon, lat (Np, Ne), G_ij, GIJ (Np, Ne, 2, 2). The halo nodes of Gsqrt get the
+    //! values of the own side. Copies them to the device.
+    //! @throws std::invalid_argument on a size mismatch.
+    void SetHorizontalMetrics(HostView<const Real, 2> Gsqrt, HostView<const Real, 4> G_ij,
+                              HostView<const Real, 4> GIJ, HostView<const Real, 2> lon, HostView<const Real, 2> lat);
 
     //! Sizes and device views of the arrays.
     LocalMesh2DData<utility::DeviceSpace> DeviceData() const;

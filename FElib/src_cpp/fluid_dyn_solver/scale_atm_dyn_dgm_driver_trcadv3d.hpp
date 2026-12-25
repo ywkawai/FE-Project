@@ -13,6 +13,9 @@
  * With only_traceradv, dyn.Update is not called, and the tracers are advected by the flow
  * (MOMX, MOMY, MOMZ) and the density of prg, which are not changed.
  *
+ * The mesh is MeshCubeDom3D or MeshCubedSphereDom3D. The horizontal mass flux is exchanged as a
+ * vector (on the cubed sphere, its components are converted at the edges of the panels).
+ *
  * One step (Update), as in Fortran update:
  *   exchange the halos of the mass flux, apply its boundary conditions, and compute the
  *   quantities common to all the tracers and stages     (PROF ATM_DYN_trc_update_pre)
@@ -34,6 +37,9 @@
  *  - Only passive tracers: a tracer with mass throws std::invalid_argument, so Rtot, CVtot, CPtot
  *    and PRES do not depend on the tracers and are not updated (Fortran
  *    update_pressure_specific_heat).
+ *  - With only_traceradv, the coefficients of the stabilization term use the halo of the present
+ *    flow. Fortran computes them before the exchange, from the halo of MOMX, MOMY and MOMZ filled by
+ *    the model, which is that of the previous step if the user part of the model updates the flow.
  *  - The list of the tracers is given to the constructor, so the tracers must be registered
  *    before (Fortran reads scale_tracer at the first call of update). The model passes that of the
  *    SCALE library (common::TracerGet); this driver does not depend on it.
@@ -44,6 +50,7 @@
  */
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <variant>
@@ -52,14 +59,16 @@
 #include "common/scale_proc_context.hpp"
 #include "common/scale_timeint_rk.hpp"
 #include "data/scale_meshfield_base.hpp"
-#include "data/scale_meshfieldcomm_cubedom3d.hpp"
+#include "data/scale_meshfieldcomm_base.hpp"
 #include "element/scale_element_modalfilter.hpp"
 #include "element/scale_element_operation.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_bnd.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_nonhydro3d.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_modalfilter.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_trcadvect3d_heve.hpp"
+#include "mesh/scale_mesh_base3d.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
+#include "mesh/scale_mesh_cubedspheredom3d.hpp"
 
 namespace FElib {
 namespace fluid_dyn_solver {
@@ -95,6 +104,10 @@ public:
     AtmDynDGMDriverTrcAdv3D(const common::ProcContext& proc, const mesh::MeshCubeDom3D& mesh, ElemOpRef op,
                             const AtmDynBnd& bnd, const DriverTrcAdv3DParams& params,
                             const std::vector<TracerSpec>& tracers);
+    //! The same on the cubed sphere.
+    AtmDynDGMDriverTrcAdv3D(const common::ProcContext& proc, const mesh::MeshCubedSphereDom3D& mesh, ElemOpRef op,
+                            const AtmDynBnd& bnd, const DriverTrcAdv3DParams& params,
+                            const std::vector<TracerSpec>& tracers);
     ~AtmDynDGMDriverTrcAdv3D();
 
     AtmDynDGMDriverTrcAdv3D(const AtmDynDGMDriverTrcAdv3D&) = delete;
@@ -120,6 +133,12 @@ public:
     int AdvectedTracerNum() const noexcept { return static_cast<int>(adv_list_.size()); }
 
 private:
+    //! Makes the halo exchange of (scalars, horizontal vectors) on the mesh.
+    using CommFactory = std::function<std::unique_ptr<data::MeshFieldCommBase>(int, int)>;
+
+    AtmDynDGMDriverTrcAdv3D(const common::ProcContext& proc, const mesh::MeshBase3D& mesh, ElemOpRef op,
+                            const AtmDynBnd& bnd, const DriverTrcAdv3DParams& params,
+                            const std::vector<TracerSpec>& tracers, const CommFactory& make_comm);
     template <typename ElemOp, typename Filter>
     void UpdateImpl(const ElemOp& op, const Filter* filter, const std::vector<MeshField3D*>& qtrc,
                     const std::vector<const MeshField3D*>& rhoq_tp, PrgVars& prg, AuxVars& aux);
@@ -128,7 +147,7 @@ private:
     void CheckOnMesh(const MeshField3D* f) const;
 
     common::ProcContext proc_;
-    const mesh::MeshCubeDom3D* mesh_ = nullptr;
+    const mesh::MeshBase3D* mesh_ = nullptr;
     ElemOpRef op_;
     const AtmDynBnd* bnd_ = nullptr;
     DriverTrcAdv3DParams params_;
@@ -147,8 +166,8 @@ private:
     std::vector<MeshField3D> qtrc_adv_, fct_coef_;    //< one per advected tracer
     std::vector<MeshField3D> numflux_, upw_sign_;     //< one per advected tracer (kNodesFaceVal)
 
-    std::unique_ptr<data::MeshFieldCommCubeDom3D> comm_mflx_;             //< (DDENS_TRC,) MFLX_z, MFLX_x/y (h-vector)
-    std::unique_ptr<data::MeshFieldCommCubeDom3D> comm_qtrc_, comm_fct_;    //< all the advected tracers
+    std::unique_ptr<data::MeshFieldCommBase> comm_mflx_;             //< (DDENS_TRC,) MFLX_z, MFLX_x/y (h-vector)
+    std::unique_ptr<data::MeshFieldCommBase> comm_qtrc_, comm_fct_;  //< all the advected tracers
     bool dyn_mflx_given_ = false;  //< MassFlux() has been called
 };
 

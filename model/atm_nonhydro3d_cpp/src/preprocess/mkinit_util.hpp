@@ -10,11 +10,13 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <vector>
 
 #include "common/scale_const.hpp"
+#include "common/scale_cubedsphere_coord_cnv.hpp"
 #include "felib/mesh_3d.hpp"
 #include "utility/omp_pragma.hpp"
 #include "utility/simd_math.hpp"
@@ -77,6 +79,44 @@ inline std::vector<double> CosineBell(const FElib::element::HexahedralElement& e
         const double xr = (x - xc) / rx, yr = (y - yc) / ry, zr = (z - zc) / rz;
         const double r = std::sqrt(xr * xr + yr * yr + zr * zr);
         const double bell = qmax * (0.5 * (1.0 + std::cos(pi * r)));
+        return r <= 1.0 ? bell : 0.0;
+    });
+}
+
+//! GalerkinProjection on the cubed sphere (Fortran mkinitutil_GalerkinProjection_global).
+//! @param func double(double lon, double lat, double z).
+template <typename Func>
+std::vector<double> GalerkinProjectionGlobal(const FElib::element::HexahedralElement& elem,
+                                             const FElib::mesh::LocalMesh3D& lcmesh, int order_h, int order_v,
+                                             const Func& func)
+{
+    const FElib::common::CubedSphereCoordCnv cnv(lcmesh.PanelID());
+    return GalerkinProjection(elem, lcmesh, order_h, order_v, [=](double alpha, double beta, double z) {
+        const FElib::common::Vec2 pos = cnv.CS2LonLatPos(alpha, beta, 1.0);
+        return func(pos.v1, pos.v2, z);
+    });
+}
+
+//! The central angle between (lon, lat) and (lonc, latc) [rad]. The cosine is limited to [-1, 1]:
+//! Fortran does not do it, and has NaN if a rounding error makes it larger than 1.
+inline double CentralAngle(double lon, double lat, double lonc, double latc)
+{
+    const double c = std::sin(latc) * std::sin(lat) + std::cos(latc) * std::cos(lat) * std::cos(lon - lonc);
+    return std::acos(std::max(-1.0, std::min(1.0, c)));
+}
+
+//! A cosine bell on the sphere with a sine function in the vertical (Fortran
+//! mkinitutil_calc_cosinebell_global with z_func_type = 'sin' and without cosbell_exponent):
+//! qmax (1 + cos(pi r)) / 2 * sin(nv pi z / zt) for r <= 1 and 0 for r > 1, where r rh is the distance
+//! from (lonc, latc) on the sphere of radius rplanet, projected as GalerkinProjection.
+inline std::vector<double> CosineBellGlobal(const FElib::element::HexahedralElement& elem,
+                                            const FElib::mesh::LocalMesh3D& lcmesh, double qmax, double rh, double lonc,
+                                            double latc, double rplanet, int nv, double zt, int order_h, int order_v)
+{
+    const double pi = FElib::common::Const().PI;
+    return GalerkinProjectionGlobal(elem, lcmesh, order_h, order_v, [=](double lon, double lat, double z) {
+        const double r = rplanet / rh * CentralAngle(lon, lat, lonc, latc);
+        const double bell = qmax * (0.5 * (1.0 + std::cos(pi * r))) * std::sin(nv * pi * z / zt);
         return r <= 1.0 ? bell : 0.0;
     });
 }

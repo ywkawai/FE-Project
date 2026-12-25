@@ -10,7 +10,7 @@ on:
 env:
   SCALE_SYS: Linux64-gnu-ompi
   PACKAGE_NAME: scalelib_ubuntu_latest_ubuntu2404_gnu_ompi
-  # Launcher of the C++ tests: some use 4 MPI processes, more than the cores of the runner
+  # Launcher of the C++ tests: some use up to 24 MPI processes, more than the cores of the runner
   TEST_MPIEXEC: mpiexec --oversubscribe -n
 
 jobs:
@@ -142,6 +142,8 @@ jobs:
 
         make -C FElib/src_cpp bench_build
         make -C FElib/sample_cpp/advect1d
+        make -C FElib/sample_cpp/advect2dGlobal
+        make -C FElib/sample_cpp/advect3dGlobal
         make -C FElib/sample_cpp/tools
 
     - name: samples
@@ -184,6 +186,11 @@ jobs:
       
         echo "Build 3D nonhydrostatic atmospheric model (C++ version)"
         make -j 2 -C atm_nonhydro3d_cpp/src
+
+        echo "Build the global test cases of the C++ version"
+        for case in atm_nonhydro3d_cpp/test/case/*_global; do
+          make -C ${case} || exit 1
+        done
 
         echo "Build 3D nonhydrostatic atmospheric model / util / regrid_tool"
         make -j 2 -C atm_nonhydro3d/util/regrid_tool

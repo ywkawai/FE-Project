@@ -28,8 +28,8 @@
  *   file.Close();
  *
  * The indices of the variables (vid) and of the components are 0-based
- * (Fortran: from 1). The cubed sphere and the uniform grid
- * (force_uniform_grid) are not ported.
+ * (Fortran: from 1). The uniform grid
+ * (force_uniform_grid) is not ported.
  *
  * These functions call Fortran: a program that uses them must also link
  * libScaleFECore (FElib Fortran) and the SCALE library, as for
@@ -48,8 +48,8 @@
 #include "data/scale_meshfield_base.hpp"
 #include "file/scale_file_common_meshfield.hpp"
 #include "mesh/scale_mesh_base1d.hpp"
-#include "mesh/scale_mesh_cubedom3d.hpp"
-#include "mesh/scale_mesh_rectdom2d.hpp"
+#include "mesh/scale_mesh_base2d.hpp"
+#include "mesh/scale_mesh_base3d.hpp"
 #include "utility/view.hpp"
 
 namespace FElib {
@@ -74,9 +74,9 @@ public:
     //!         the process do not form a rectangle of tiles (2D, 3D).
     FileBaseMeshField(int var_num, const mesh::MeshBase1D& mesh, const std::string& comp_name = "main component",
                       const std::string& dim_name_postfix = "");
-    FileBaseMeshField(int var_num, const mesh::MeshRectDom2D& mesh,
+    FileBaseMeshField(int var_num, const mesh::MeshBase2D& mesh,
                       const std::string& comp_name = "main component", const std::string& dim_name_postfix = "");
-    FileBaseMeshField(int var_num, const mesh::MeshCubeDom3D& mesh,
+    FileBaseMeshField(int var_num, const mesh::MeshBase3D& mesh,
                       const std::string& comp_name = "main component", const std::string& dim_name_postfix = "");
     //! Closes the file if it is open.
     ~FileBaseMeshField();
@@ -88,9 +88,9 @@ public:
     //! @return the ID of the component.
     int RegisterComp(const std::string& comp_name, int var_num, const mesh::MeshBase1D& mesh,
                      const std::string& dim_name_postfix);
-    int RegisterComp(const std::string& comp_name, int var_num, const mesh::MeshRectDom2D& mesh,
+    int RegisterComp(const std::string& comp_name, int var_num, const mesh::MeshBase2D& mesh,
                      const std::string& dim_name_postfix);
-    int RegisterComp(const std::string& comp_name, int var_num, const mesh::MeshCubeDom3D& mesh,
+    int RegisterComp(const std::string& comp_name, int var_num, const mesh::MeshBase3D& mesh,
                      const std::string& dim_name_postfix);
 
     //! Open the file of the process for reading (FILE_open).

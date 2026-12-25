@@ -38,7 +38,7 @@ struct ExpParams {
     double x_c = 0.0, y_c = 0.0, z_c = 0.0, r_x = 0.0, r_y = 0.0, r_z = 0.0;  //!< the defaults: of the domain
 };
 
-ExpParams ReadExpParams(const std::string& conf, const MeshParams& m)
+ExpParams ReadExpParams(const std::string& conf, const MeshParamsRM& m)
 {
     ExpParams p;
     p.SFC_PRES = common::Const().Pstd;
@@ -70,7 +70,7 @@ void User::MkInit(const std::string& conf, AtmosComponent& atmos)
 {
     constexpr int kIntrpPolyOrder = 8;
     const auto& c = common::Const();
-    const ExpParams e = ReadExpParams(conf, atmos.Mesh().Params());
+    const ExpParams e = ReadExpParams(conf, atmos.MeshRM().Params());
     auto& vars = atmos.Vars();
     auto& MOMX = vars.PrgVars()[AtmosVars::MOMX];
     auto& MOMY = vars.PrgVars()[AtmosVars::MOMY];

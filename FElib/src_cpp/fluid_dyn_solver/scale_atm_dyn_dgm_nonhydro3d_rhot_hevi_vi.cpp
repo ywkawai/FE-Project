@@ -74,7 +74,7 @@ struct ViFields {
     const Real* qs[kPrgVarNum];  //< the state before the implicit stage
     const Real *dens_hyd, *pres_hyd, *therm_hyd, *rtot, *cvtot, *cptot;
     const Real *gsqrt, *g13, *g23, *e33;
-    const Real* gsqrth;  //< (column)
+    const Real *gsqrth, *g11, *g12, *g22;  //< (column) sqrt(G_H) and G^ij of the horizontal coordinate
     const Real* fscale;  //< Fscale at the vertical faces
     Real* dt[kPrgVarNum];
 };
@@ -119,13 +119,14 @@ struct ViKernel {
     {
         const size_t n = ix.Node(l, k, kz);
         const Real rg = RGsqrtV(l, n), g13 = f.g13[n], g23 = f.g23[n];
+        const Real gxz = f.g11[l] * g13 + f.g12[l] * g23, gyz = f.g12[l] * g13 + f.g22[l] * g23;
         const Real rdens = 1.0 / (f.dens_hyd[n] + q[PosVar(l, k, kz, kPrgVarDDENS)]);
         const Real wt = (q[PosVar(l, k, kz, kPrgVarMOMZ)] * rg + g13 * q[PosVar(l, k, kz, kPrgVarMOMX)] +
                          g23 * q[PosVar(l, k, kz, kPrgVarMOMY)]) *
                         rdens;
         const Real rhot = f.therm_hyd[n] + q[PosVar(l, k, kz, kPrgVarDRHOT)];
         const Real pres = pres00 * pow(f.rtot[n] * rpres00 * rhot, f.cptot[n] / f.cvtot[n]);
-        return std::abs(wt) + std::sqrt((rg * rg + g13 * g13 + g23 * g23) * gamm * pres * rdens);
+        return std::abs(wt) + std::sqrt((rg * rg + g13 * gxz + g23 * gyz) * gamm * pres * rdens);
     }
 
     //! alpha at the interface i (below the layer i): the larger of the two sides. The
@@ -559,7 +560,7 @@ void CalViImpl(const ViArrays& a, const ViFlags& flags)
     constexpr size_t kNumIn = kPrgVarNum + 10;  // q_s, and the hydrostatic, thermodynamic and metric fields
     const size_t nf = VL * Nv * nez;
     const size_t size_lu = a.keep_lu ? 0 : VL * (4 * Nv * nez + kN * kN + 2 * 3 * kN * nez);
-    const size_t size = VL * WorkSize(Nv, nez) + nf * (kNumIn + kPrgVarNum) + VL * (1 + 2 * nez) + size_lu;
+    const size_t size = VL * WorkSize(Nv, nez) + nf * (kNumIn + kPrgVarNum) + VL * (4 + 2 * nez) + size_lu;
     FELIB_OMP(omp parallel for)
     for (size_t ib = 0; ib < a.nblk; ++ib) {
         Real* const buf = ThreadBuffer<Real>(size);
@@ -595,8 +596,8 @@ void CalViImpl(const ViArrays& a, const ViFlags& flags)
                                          a.f.dens_hyd,  a.f.pres_hyd, a.f.therm_hyd, a.f.rtot,  a.f.cvtot,
                                          a.f.cptot,     a.f.gsqrt,    a.f.g13,   a.f.g23,   a.f.e33};
         Real* const out = in + nf * kNumIn;
-        Real* const gsqrth = out + nf * kPrgVarNum;
-        Real* const fscale = gsqrth + VL;
+        Real* const metric2d = out + nf * kPrgVarNum;  // GsqrtH, G11, G12, G22
+        Real* const fscale = metric2d + VL * 4;
         for (size_t kz = 0; kz < nez; ++kz) {
             size_t node[VL];
             for (size_t l = 0; l < VL; ++l) node[l] = a.ix.Node(col[l], 0, kz);
@@ -611,7 +612,10 @@ void CalViImpl(const ViArrays& a, const ViFlags& flags)
                 for (size_t l = 0; l < VL; ++l) fscale[l + VL * (fv + 2 * kz)] = a.f.fscale[a.ix.Face(col[l], fv, kz)];
             }
         }
-        for (size_t l = 0; l < VL; ++l) gsqrth[l] = a.f.gsqrth[col[l]];
+        const Real* const src2d[4] = {a.f.gsqrth, a.f.g11, a.f.g12, a.f.g22};
+        for (size_t v = 0; v < 4; ++v) {
+            for (size_t l = 0; l < VL; ++l) metric2d[l + VL * v] = src2d[v][col[l]];
+        }
         for (size_t v = 0; v < kPrgVarNum; ++v) {
             kn.f.q0[v] = nullptr;
             kn.f.qs[v] = in + nf * v;
@@ -628,7 +632,10 @@ void CalViImpl(const ViArrays& a, const ViFlags& flags)
         kn.f.g13 = g + nf * 7;
         kn.f.g23 = g + nf * 8;
         kn.f.e33 = g + nf * 9;
-        kn.f.gsqrth = gsqrth;
+        kn.f.gsqrth = metric2d;
+        kn.f.g11 = metric2d + VL;
+        kn.f.g12 = metric2d + VL * 2;
+        kn.f.g22 = metric2d + VL * 3;
         kn.f.fscale = fscale;
 
         RunVi(HostExec<VL>{}, kn, flags);
@@ -720,6 +727,9 @@ void RhotHevi::CalVi(const TendViews& dt, const LocalMeshField3D& DDENS, const L
     a.f.g23 = &m.GI3(0, 0, 1);
     a.f.e33 = &m.Escale(0, 0, 2, 2);
     a.f.gsqrth = m.GsqrtH.data();
+    a.f.g11 = &m.GIJ(0, 0, 0, 0);
+    a.f.g12 = &m.GIJ(0, 0, 0, 1);
+    a.f.g22 = &m.GIJ(0, 0, 1, 1);
     a.f.fscale = m.Fscale.data();
     a.ix = FieldIndex{nh2, np, static_cast<size_t>(elem.NfpTot()),
                       static_cast<size_t>(elem.Nfp_h() * elem.Nfaces_h()), m.Ne2D};
