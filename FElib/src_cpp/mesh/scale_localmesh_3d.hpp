@@ -115,9 +115,9 @@ public:
     //! @throws std::invalid_argument on a size mismatch.
     void GetVmapZ3D(HostView<int, 2> VMapM, HostView<int, 2> VMapP) const;
 
-    //! Replaces the horizontal metrics by those of the 2D local mesh LcMesh2D(): GsqrtH, G_ij, GIJ, lon2D and lat2D, and
-    //! Gsqrt = GsqrtH with the values of the own side on the halo nodes; copies them to
-    //! the device. To be called before SetVCoordMetrics.
+    //! Replaces the horizontal metrics by those of the 2D local mesh LcMesh2D(): GsqrtH,
+    //! G_ij, GIJ, lon2D and lat2D, and Gsqrt = GsqrtH with the values of the own side on the
+    //! halo nodes; copies them to the device. To be called before SetVCoordMetrics.
     //! @throws std::logic_error if there is no 2D local mesh.
     void SetHorizontalMetrics();
 

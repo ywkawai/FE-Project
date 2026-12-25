@@ -7,6 +7,7 @@
 #include "common/scale_const.hpp"
 #include "common/scale_cubedsphere_coord_cnv.hpp"
 #include "scale_meshutil_cubedsphere.hpp"
+#include "utility/omp_pragma.hpp"
 
 namespace FElib {
 namespace mesh {
@@ -22,6 +23,7 @@ void SetMetrics(LocalMesh2D& lcmesh, Real RPlanet)
     const std::size_t ne = static_cast<std::size_t>(lcmesh.Ne()), len = np * ne;
     std::vector<Real> Gsqrt(len), G_ij(4 * len), GIJ(4 * len), lon(len), lat(len);
     const auto pos = lcmesh.pos_en();
+    FELIB_OMP(omp parallel for)
     for (std::size_t ke = 0; ke < ne; ++ke) {
         for (std::size_t p = 0; p < np; ++p) {
             const std::size_t n = p + ke * np;

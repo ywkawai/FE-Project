@@ -86,6 +86,7 @@ void BuildInteriorMap(HostView<int, 2> VMapM, HostView<int, 2> VMapP, HostView<i
         Require(v.extent(0) == nfpTot && v.extent(1) == ne, who, "the maps must be (NfpTot, Ne)");
     }
 
+    FELIB_OMP(omp parallel for)
     for (std::size_t ke = 0; ke < ne; ++ke) {
         for (std::size_t f = 0; f < nfaces; ++f) {
             for (std::size_t p = 0; p < nfp; ++p) {
@@ -96,30 +97,24 @@ void BuildInteriorMap(HostView<int, 2> VMapM, HostView<int, 2> VMapP, HostView<i
         }
     }
 
-    const auto pos = [&](int node, std::size_t d) {
-        const std::size_t n = static_cast<std::size_t>(node);
-        return pos_en(n % np, n / np, d);
+    // Squared distance between node p of element ke and node q of element kn
+    const auto dist2 = [&](std::size_t p, std::size_t ke, std::size_t q, std::size_t kn) {
+        const Real dx = pos_en(p, ke, 0) - pos_en(q, kn, 0), dy = pos_en(p, ke, 1) - pos_en(q, kn, 1);
+        return dx * dx + dy * dy;
     };
     FELIB_OMP(omp parallel for)
     for (std::size_t ke1 = 0; ke1 < ne; ++ke1) {
         for (std::size_t f1 = 0; f1 < nfaces; ++f1) {
             const std::size_t ke2 = static_cast<std::size_t>(EToE(ke1, f1));
             const std::size_t f2 = static_cast<std::size_t>(EToF(ke1, f1));
+            const auto node2 = [&](std::size_t i) { return static_cast<std::size_t>(Fmask(i, f2)); };
+            const meshutil::FaceNodeMatcher matcher(nfp,
+                                                    [&](std::size_t i) { return dist2(node2(0), ke2, node2(i), ke2); });
             for (std::size_t idM = 0; idM < nfp; ++idM) {
-                const int m = VMapM(idM + f1 * nfp, ke1);
-                std::size_t idP_min = 0;
-                Real dmin = 0.0;
-                for (std::size_t idP = 0; idP < nfp; ++idP) {
-                    const int q = VMapM(idP + f2 * nfp, ke2);
-                    const Real dx = pos(m, 0) - pos(q, 0), dy = pos(m, 1) - pos(q, 1);
-                    const Real d = dx * dx + dy * dy;
-                    if (idP == 0 || d < dmin) {
-                        dmin = d;
-                        idP_min = idP;
-                    }
-                }
-                VMapP(idM + f1 * nfp, ke1) = VMapM(idP_min + f2 * nfp, ke2);
-                MapP(idM + f1 * nfp, ke1) = static_cast<int>(idP_min + f2 * nfp + ke2 * nfpTot);
+                const std::size_t m = static_cast<std::size_t>(Fmask(idM, f1));
+                const std::size_t idP = matcher.Find(idM, [&](std::size_t i) { return dist2(m, ke1, node2(i), ke2); });
+                VMapP(idM + f1 * nfp, ke1) = VMapM(idP + f2 * nfp, ke2);
+                MapP(idM + f1 * nfp, ke1) = static_cast<int>(idP + f2 * nfp + ke2 * nfpTot);
             }
         }
     }

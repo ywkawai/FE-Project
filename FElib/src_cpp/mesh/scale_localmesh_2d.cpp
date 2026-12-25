@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "scale_meshutil_2d.hpp"
+#include "utility/omp_pragma.hpp"
 
 namespace FElib {
 namespace mesh {
@@ -115,39 +116,43 @@ void LocalMesh2D::SetGeometricInfo(CoordConv&& coord_conv, CalcNormal&& calc_nor
         for (std::size_t i = 0; i < nfp; ++i) fmask[i + f * nfp] = static_cast<std::size_t>(fm(i, f));
     }
 
-    std::vector<Real> vx(nvElem), vy(nvElem), xr(np), xs(np), yr(np), ys(np);
-    std::vector<Real> Escale_f_buf(nfpTot * 4), normal_buf(nfpTot * 2);
-    const HostView<Real, 3> Escale_f(Escale_f_buf.data(), nfpTot, 2, 2);
-    const HostView<Real, 2> normal(normal_buf.data(), nfpTot, 2);
-    for (std::size_t ke = 0; ke < ne; ++ke) {
-        for (std::size_t v = 0; v < nvElem; ++v) {
-            const std::size_t n = static_cast<std::size_t>(EToV(ke, v));
-            vx[v] = pos_ev(n, 0);
-            vy[v] = pos_ev(n, 1);
-        }
-        coord_conv(vx.data(), vy.data(), ke, xr.data(), xs.data(), yr.data(), ys.data());
-
-        for (std::size_t p = 0; p < np; ++p) {
-            J(p, ke) = -xs[p] * yr[p] + xr[p] * ys[p];
-            Escale(p, ke, 0, 0) = ys[p] / J(p, ke);
-            Escale(p, ke, 0, 1) = -xs[p] / J(p, ke);
-            Escale(p, ke, 1, 0) = -yr[p] / J(p, ke);
-            Escale(p, ke, 1, 1) = xr[p] / J(p, ke);
-        }
-
-        for (std::size_t j = 0; j < 2; ++j) {
-            for (std::size_t i = 0; i < 2; ++i) {
-                for (std::size_t fp = 0; fp < nfpTot; ++fp) Escale_f(fp, i, j) = Escale(fmask[fp], ke, i, j);
+    FELIB_OMP(omp parallel)
+    {
+        std::vector<Real> vx(nvElem), vy(nvElem), xr(np), xs(np), yr(np), ys(np);
+        std::vector<Real> Escale_f_buf(nfpTot * 4), normal_buf(nfpTot * 2);
+        const HostView<Real, 3> Escale_f(Escale_f_buf.data(), nfpTot, 2, 2);
+        const HostView<Real, 2> normal(normal_buf.data(), nfpTot, 2);
+        FELIB_OMP(omp for)
+        for (std::size_t ke = 0; ke < ne; ++ke) {
+            for (std::size_t v = 0; v < nvElem; ++v) {
+                const std::size_t n = static_cast<std::size_t>(EToV(ke, v));
+                vx[v] = pos_ev(n, 0);
+                vy[v] = pos_ev(n, 1);
             }
-        }
-        calc_normal(HostView<const Real, 3>(Escale_f), normal);
+            coord_conv(vx.data(), vy.data(), ke, xr.data(), xs.data(), yr.data(), ys.data());
 
-        for (std::size_t fp = 0; fp < nfpTot; ++fp) {
-            const Real s = std::sqrt(normal(fp, 0) * normal(fp, 0) + normal(fp, 1) * normal(fp, 1));
-            normal_fn(fp, ke, 0) = normal(fp, 0) / s;
-            normal_fn(fp, ke, 1) = normal(fp, 1) / s;
-            sJ(fp, ke) = s * J(fmask[fp], ke);
-            Fscale(fp, ke) = sJ(fp, ke) / J(fmask[fp], ke);
+            for (std::size_t p = 0; p < np; ++p) {
+                J(p, ke) = -xs[p] * yr[p] + xr[p] * ys[p];
+                Escale(p, ke, 0, 0) = ys[p] / J(p, ke);
+                Escale(p, ke, 0, 1) = -xs[p] / J(p, ke);
+                Escale(p, ke, 1, 0) = -yr[p] / J(p, ke);
+                Escale(p, ke, 1, 1) = xr[p] / J(p, ke);
+            }
+
+            for (std::size_t j = 0; j < 2; ++j) {
+                for (std::size_t i = 0; i < 2; ++i) {
+                    for (std::size_t fp = 0; fp < nfpTot; ++fp) Escale_f(fp, i, j) = Escale(fmask[fp], ke, i, j);
+                }
+            }
+            calc_normal(HostView<const Real, 3>(Escale_f), normal);
+
+            for (std::size_t fp = 0; fp < nfpTot; ++fp) {
+                const Real s = std::sqrt(normal(fp, 0) * normal(fp, 0) + normal(fp, 1) * normal(fp, 1));
+                normal_fn(fp, ke, 0) = normal(fp, 0) / s;
+                normal_fn(fp, ke, 1) = normal(fp, 1) / s;
+                sJ(fp, ke) = s * J(fmask[fp], ke);
+                Fscale(fp, ke) = sJ(fp, ke) / J(fmask[fp], ke);
+            }
         }
     }
 

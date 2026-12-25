@@ -303,6 +303,45 @@ void TestVMapBOrder()
                 "GenPatchBoundaryMapWide: VMapB of a wrong size");
 }
 
+//! The matching of the face nodes when those of the neighboring faces are in another order.
+void TestNodeOrder()
+{
+    std::cout << "TestNodeOrder\n";
+    const HexahedralElement elem(4, 3, true);
+    // very different extents in x, y and z
+    const MeshCubeDom3D mesh(3, 2, 2, 0.0, 1.0e-3, 0.0, 1.0, 0.0, 3.0e4, false, false, false, elem, 1, 1, 1, 1, 0);
+    const auto& lc = mesh.LocalMesh(0);
+    const size_t np = elem.Np(), ne = lc.Ne(), nf = elem.NfpTot(), nh = elem.Nfp_h(), nv = elem.Nfp_v();
+    // reversed on the north, west and top faces
+    std::vector<int> fh(nh * 4), fv(nv * 2);
+    for (size_t f = 0; f < 4; ++f) {
+        for (size_t i = 0; i < nh; ++i) fh[i + f * nh] = elem.Fmask_h()(f < 2 ? i : nh - 1 - i, f);
+    }
+    for (size_t f = 0; f < 2; ++f) {
+        for (size_t i = 0; i < nv; ++i) fv[i + f * nv] = elem.Fmask_v()(f < 1 ? i : nv - 1 - i, f);
+    }
+    std::vector<int> M(nf * ne), P(nf * ne), mM(nf * ne), mP(nf * ne);
+    const auto v = [&](std::vector<int>& a) { return FElib::utility::HostView<int, 2>(a.data(), nf, ne); };
+    FElib::mesh::meshutil3d::BuildInteriorMap(v(M), v(P), v(mM), v(mP), lc.pos_en(), lc.EToE(), lc.EToF(),
+                                              FElib::utility::HostView<const int, 2>(fh.data(), nh, size_t(4)),
+                                              FElib::utility::HostView<const int, 2>(fv.data(), nv, size_t(2)));
+    bool ok = true;
+    size_t ninterior = 0;
+    const auto pos = lc.pos_en();
+    for (size_t ke = 0; ke < ne; ++ke) {
+        for (size_t fp = 0; fp < nf; ++fp) {
+            const size_t f = fp < 4 * nh ? fp / nh : 4 + (fp - 4 * nh) / nv, i = fp + nf * ke;
+            const size_t m = M[i], q = P[i];
+            ok = ok && M[mP[i]] == P[i] && q / np == static_cast<size_t>(lc.EToE()(ke, f));
+            ninterior += (q / np != ke);
+            const Real eps[3] = {1e-15, 1e-12, 1e-8};
+            for (size_t d = 0; d < 3; ++d) ok = ok && std::abs(pos(m % np, m / np, d) - pos(q % np, q / np, d)) < eps[d];
+        }
+    }
+    Check(ok, "BuildInteriorMap: neighboring faces with another order of the nodes");
+    Check(ninterior == 2 * ((2 * 2 * 2 + 3 * 2) * nh + 3 * 2 * nv), "BuildInteriorMap: number of the interior face nodes");
+}
+
 void TestVmapZ()
 {
     std::cout << "TestVmapZ\n";
@@ -585,6 +624,7 @@ int main()
         TestFortranCase();
         TestGeometry();
         TestVMapBOrder();
+        TestNodeOrder();
         TestVmapZ();
         TestMultiRank();
         TestMultiLocalMesh();

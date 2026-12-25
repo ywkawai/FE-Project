@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "mesh/scale_meshutil_vcoord.hpp"
+#include "utility/omp_pragma.hpp"
 
 namespace FElib {
 namespace mesh {
@@ -54,7 +55,9 @@ void MeshTopography::SetVCoordinate(MeshBase3D& mesh3D, int vcoord_id, Real zTop
         const auto GIJ = lc.GIJ();
         const auto h2d = mesh3D.RefElem3D().IndexH2Dto3D();
         const auto emap = lc.EMap3Dto2D();
-        for (size_t ke = 0; ke < static_cast<size_t>(lc.Ne()); ++ke) {
+        const size_t ne = static_cast<size_t>(lc.Ne());
+        FELIB_OMP(omp parallel for)
+        for (size_t ke = 0; ke < ne; ++ke) {
             const size_t ke2 = static_cast<size_t>(emap(ke));
             for (size_t p = 0; p < g13.extent(0); ++p) {
                 const size_t h = static_cast<size_t>(h2d(p));
