@@ -3,7 +3,8 @@
  * Unit test of fluid_dyn_solver::hydrostatic (scale_atm_dyn_dgm_hydrostatic):
  * the hydrostatic states with a constant Brunt-Vaisala frequency
  * (CalcBasicStateConstBVFreq), a constant potential temperature
- * (CalcBasicStateConstPT) and a constant temperature (CalcBasicStateConstT). For each:
+ * (CalcBasicStateConstPT), a constant temperature (CalcBasicStateConstT) and a constant lapse rate of the
+ * potential temperature (CalcBasicStateConstPTLAPS). For each:
  *  - The values at the nodes of the interior elements are those of the formulas of
  *    the Fortran version evaluated on the host; the halos are left untouched.
  *  - The state is hydrostatic: in each element, the volume integral of DENS_hyd * g
@@ -14,7 +15,8 @@
  * BuildRhoXYZ: from the reference state of a constant potential temperature and PT of a constant
  * Brunt-Vaisala frequency, the density is that of CalcBasicStateConstBVFreq up to the error of the
  * discretization, and in each vertical line of an element the difference of the pressure from the
- * top of the element below equals the integral of DENS g.
+ * top of the element below equals the integral of DENS g. The pressure at the surface is that of
+ * PRES_hyd or an argument.
  * The comparison with the Fortran version is in test_cpp/compare/nh3d_igw.
  *
  * @author Yuta Kawai, Team SCALE
@@ -43,7 +45,7 @@ using std::size_t;
 
 namespace {
 
-constexpr Real kN = 1.0e-2, kPT0 = 300.0, kPsfc = 9.8e4;
+constexpr Real kN = 1.0e-2, kPT0 = 300.0, kPsfc = 9.8e4, kLaps = 4.0e-3;
 constexpr Real kLx = 2000.0, kLy = 1000.0, kZtop = 10000.0;
 
 std::string Str(Real v)
@@ -54,9 +56,10 @@ std::string Str(Real v)
     return os.str();
 }
 
-enum class State { kConstBVFreq, kConstPT, kConstT };
+enum class State { kConstBVFreq, kConstPT, kConstT, kConstPTLAPS };
 const char* Name(State s)
 {
+    if (s == State::kConstPTLAPS) return "const PTLAPS: ";
     return s == State::kConstT ? "const T: " : s == State::kConstPT ? "const PT: " : "const BVFreq: ";
 }
 
@@ -73,6 +76,8 @@ struct Setup {
             hs::CalcBasicStateConstT(dens, pres, kPT0, kPsfc, zcoord);
         } else if (state == State::kConstPT) {
             hs::CalcBasicStateConstPT(dens, pres, kPT0, kPsfc, zcoord);
+        } else if (state == State::kConstPTLAPS) {
+            hs::CalcBasicStateConstPTLAPS(dens, pres, kLaps, kPT0, kPsfc, zcoord);
         } else {
             hs::CalcBasicStateConstBVFreq(dens, pres, kN, kPT0, kPsfc, zcoord);
         }
@@ -112,9 +117,11 @@ void TestValues(State state, hs::ZCoord zcoord = hs::ZCoord::kComputational)
                 const Real z = height ? 500.0 + 0.95 * pos(q, ke, 2) : pos(q, ke, 2);
                 const Real exner_sfc = std::pow(kPsfc / c.PRE00, c.Rdry / c.CPdry);
                 const bool const_pt = (state == State::kConstPT);
-                const Real pt = const_pt ? kPT0 : kPT0 * std::exp(kN * kN / c.GRAV * z);
+                const bool laps = (state == State::kConstPTLAPS);
+                const Real pt = const_pt ? kPT0 : laps ? kPT0 + kLaps * z : kPT0 * std::exp(kN * kN / c.GRAV * z);
                 const Real exner =
                     const_pt ? exner_sfc - c.GRAV / (c.CPdry * kPT0) * z
+                    : laps   ? exner_sfc - c.GRAV / (c.CPdry * kLaps) * std::log(pt / kPT0)
                              : exner_sfc + c.GRAV * c.GRAV / (c.CPdry * kN * kN) * (1.0 / pt - 1.0 / kPT0);
                 const bool const_t = (state == State::kConstT);
                 const Real pref = const_t ? kPsfc * std::exp(-c.GRAV * z / (c.Rdry * kPT0))
@@ -166,9 +173,11 @@ void TestHydrostaticBalance(State state)
 }
 
 //! With height, z = zlev = 500 + 0.95 z (GsqrtV = 0.95).
-void TestBuildRho(bool height)
+//! With sfc_pres, the pressure at the surface is given as the argument, and PRES_hyd is that of ref.
+void TestBuildRho(bool height, bool sfc_pres = false)
 {
-    const std::string name = std::string("BuildRhoXYZ: ") + (height ? "z = zlev: " : "");
+    const std::string name =
+        std::string("BuildRhoXYZ: ") + (height ? "z = zlev: " : "") + (sfc_pres ? "SFC_PRES: " : "");
     const auto zc = height ? hs::ZCoord::kHeight : hs::ZCoord::kComputational;
     Setup ref(State::kConstPT, zc), sol(State::kConstBVFreq, zc);
     const auto& c = Const();
@@ -183,6 +192,7 @@ void TestBuildRho(bool height)
         }
     }
     MeshField3D PT("PT", "K", ref.mesh), DDENS("DDENS", "kg/m3", ref.mesh);
+    FElib::data::MeshField2D SFC_PRES("SFC_PRES", "Pa", ref.mesh.Mesh2D());
     for (int n = 0; n < ref.mesh.LocalMeshNum(); ++n) {
         const auto pt = PT.Local(n).val(), p = sol.pres.Local(n).val(), d = sol.dens.Local(n).val();
         // the pressure at the surface is that of the solution
@@ -190,11 +200,25 @@ void TestBuildRho(bool height)
         for (size_t ke = 0; ke < static_cast<size_t>(ref.mesh.LocalMesh(n).Ne()); ++ke) {
             for (size_t q = 0; q < pt.extent(0); ++q) {
                 pt(q, ke) = p(q, ke) / (c.Rdry * d(q, ke)) * std::pow(c.PRE00 / p(q, ke), c.Rdry / c.CPdry);
-                pref(q, ke) = p(q, ke);
+                if (!sfc_pres) pref(q, ke) = p(q, ke);
             }
         }
     }
-    hs::BuildRhoXYZ(DDENS, ref.dens, ref.pres, PT);
+    if (sfc_pres) {
+        // different from PRES_hyd: ref with a higher pressure at the surface
+        hs::CalcBasicStateConstPT(ref.dens, ref.pres, kPT0, kPsfc + 500.0, zc);
+        ref.dens.UpdateHost();
+        ref.pres.UpdateHost();
+        for (int n = 0; n < ref.mesh.LocalMeshNum(); ++n) {
+            const auto s2 = SFC_PRES.Local(n).val();
+            for (size_t ke = 0; ke < static_cast<size_t>(ref.mesh.LocalMesh(n).Ne2D()); ++ke) {
+                for (size_t h = 0; h < s2.extent(0); ++h) {
+                    s2(h, ke) = sol.pres.Local(n).val()(static_cast<size_t>(ref.elem.Hslice()(h, 0)), ke);
+                }
+            }
+        }
+    }
+    hs::BuildRhoXYZ(DDENS, ref.dens, ref.pres, PT, sfc_pres ? &SFC_PRES : nullptr);
 
     Real err = 0.0, err_b = 0.0;
     const auto col = ref.elem.Colmask();
@@ -221,7 +245,8 @@ void TestBuildRho(bool height)
                     sum += w(node(k));
                 }
                 const Real dz = gv * (pos(node(nv - 1), ke, 2) - pos(node(0), ke, 2));
-                const Real pb = ke < ne2d ? ref.pres.Local(n).val()(node(0), ke) : pres(node(nv - 1), ke - ne2d);
+                const auto& sfc = (sfc_pres ? sol : ref).pres;
+                const Real pb = ke < ne2d ? sfc.Local(n).val()(node(0), ke) : pres(node(nv - 1), ke - ne2d);
                 const Real dp = pb - pres(node(nv - 1), ke);
                 err_b = std::max(err_b, std::abs(dp - c.GRAV * mass / sum * dz) / dp);
             }
@@ -229,6 +254,24 @@ void TestBuildRho(bool height)
     }
     Check(err <= 1e-5, name + "max relative difference from the density of the constant BV frequency " + Str(err));
     Check(err_b <= 1e-10, name + "hydrostatic balance in each vertical line: max relative error " + Str(err_b));
+}
+
+//! PTLAPS = 0 is the state of the constant potential temperature.
+void TestZeroLapse()
+{
+    Setup a(State::kConstPT), b(State::kConstPT);
+    hs::CalcBasicStateConstPTLAPS(b.dens, b.pres, 0.0, kPT0, kPsfc);
+    b.dens.UpdateHost();
+    b.pres.UpdateHost();
+    Real diff = 0.0;
+    for (int n = 0; n < a.mesh.LocalMeshNum(); ++n) {
+        const auto d0 = a.dens.Local(n).val(), d1 = b.dens.Local(n).val();
+        const auto p0 = a.pres.Local(n).val(), p1 = b.pres.Local(n).val();
+        for (size_t i = 0; i < d0.extent(0) * d0.extent(1); ++i) {
+            diff = std::max({diff, std::abs(d0.data()[i] - d1.data()[i]), std::abs(p0.data()[i] - p1.data()[i])});
+        }
+    }
+    Check(diff == 0.0, "const PTLAPS: the same as const PT with PTLAPS = 0");
 }
 
 void TestArgs()
@@ -245,7 +288,12 @@ void TestArgs()
     CheckThrows([&] { hs::CalcBasicStateConstT(a.dens, b.pres, kPT0, kPsfc); }, "const T: fields on different meshes");
     CheckThrows([&] { hs::CalcBasicStateConstT(a.dens.Local(0), a.pres.Local(1), kPT0, kPsfc); },
                 "const T: local fields on different local meshes");
+    CheckThrows([&] { hs::CalcBasicStateConstPTLAPS(a.dens, b.pres, kLaps, kPT0, kPsfc); },
+                "const PTLAPS: fields on different meshes");
     CheckThrows([&] { hs::BuildRhoXYZ(a.dens, a.dens, a.pres, b.pres); }, "BuildRhoXYZ: fields on different meshes");
+    const FElib::data::MeshField2D sfc("SFC_PRES", "Pa", b.mesh.Mesh2D());
+    CheckThrows([&] { hs::BuildRhoXYZ(a.dens, a.dens, a.pres, a.pres, &sfc); },
+                "BuildRhoXYZ: SFC_PRES on a different mesh");
 }
 
 }  // namespace
@@ -253,13 +301,15 @@ void TestArgs()
 int main(int argc, char** argv)
 {
     return RunMPITestMain("test_hydrostatic_cpp", argc, argv, [] {
-        for (const State state : {State::kConstBVFreq, State::kConstPT, State::kConstT}) {
+        for (const State state : {State::kConstBVFreq, State::kConstPT, State::kConstT, State::kConstPTLAPS}) {
             TestValues(state);
             TestValues(state, hs::ZCoord::kHeight);
             TestHydrostaticBalance(state);
         }
         TestBuildRho(false);
         TestBuildRho(true);
+        TestBuildRho(false, true);
+        TestZeroLapse();
         TestArgs();
     });
 }

@@ -2,7 +2,7 @@
  * @par Description
  * The component of the atmosphere (mod_atmos_component of model/atm_nonhydro3d):
  * the settings of PARAM_ATMOS, the mesh, the variables and the processes: the
- * dynamics and the sub-grid scale turbulence. The others are not supported.
+ * dynamics, the surface process and the sub-grid scale turbulence. The others are not supported.
  *
  * There are no base classes of the components and the processes: a process is a
  * member (std::optional, empty if it is not used), and this class calls them in
@@ -19,6 +19,7 @@
 #include "atmos/atmos_dyn.hpp"
 #include "atmos/atmos_mesh_gm.hpp"
 #include "atmos/atmos_mesh_rm.hpp"
+#include "atmos/atmos_phy_sfc.hpp"
 #include "atmos/atmos_phy_tb.hpp"
 #include "atmos/atmos_vars.hpp"
 #include "felib/common.hpp"
@@ -73,13 +74,14 @@ public:
 
 private:
     FElib::common::ProcContext proc_;
-    std::string mesh_type_;  // ATMOS_MESH_TYPE; set, as do_phy_tb_, when the parameters of tm_ are read
-    bool do_phy_tb_ = false;
+    std::string mesh_type_;  // ATMOS_MESH_TYPE; set, as do_phy_*_, when the parameters of tm_ are read
+    bool do_phy_sfc_ = false, do_phy_tb_ = false;
     FElib::common::TimeManagerComponent tm_;
     std::unique_ptr<AtmosMesh> mesh_;
     AtmosVars vars_;
     std::optional<FElib::file::FileHistoryMeshField> hist_;
     std::optional<AtmosDyn> dyn_;
+    std::optional<AtmosPhySfc> phy_sfc_;  // empty without ATMOS_PHY_SF_DO
     std::optional<AtmosPhyTb> phy_tb_;  // empty without ATMOS_PHY_TB_DO; refers to dyn_
 };
 

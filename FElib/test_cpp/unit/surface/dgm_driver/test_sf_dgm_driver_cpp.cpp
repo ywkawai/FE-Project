@@ -1,0 +1,226 @@
+/*
+ * @par Description
+ * Unit test of the surface fluxes (surface::SfConstFlux, SfSimpleFlux and AtmPhySfDGMDriver,
+ * FElib/src_cpp/surface), without the Fortran version:
+ *  - the fluxes at a node are those calculated by hand, with the limits of the wind speed and the bulk
+ *    coefficient, the constant friction velocity (also in the calm) and the diurnal modulation;
+ *  - the driver takes the wind at the second node from the surface, and the density and the temperature
+ *    at the surface;
+ *  - in each vertical line of the elements at the surface, the integral of the tendency is the flux; the
+ *    tendencies are added to the present values, and those of the elements above are not changed;
+ *  - the argument checks.
+ *
+ * @author Yuta Kawai, Team SCALE
+ */
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "common/scale_const.hpp"
+#include "cpp_test_harness_mpi.hpp"
+#include "data/scale_meshfield_base.hpp"
+#include "element/scale_element_hexahedral.hpp"
+#include "mesh/scale_mesh_cubedom3d.hpp"
+#include "surface/scale_atm_phy_sf_dgm_driver.hpp"
+
+using namespace FElib::test;
+using FElib::data::MeshField2D;
+using FElib::data::MeshField3D;
+using FElib::element::HexahedralElement;
+using FElib::mesh::MeshCubeDom3D;
+namespace sf = FElib::surface;
+using Real = double;
+using std::size_t;
+
+namespace {
+
+std::string Str(Real v)
+{
+    std::ostringstream os;
+    os.precision(3);
+    os << std::scientific << v;
+    return os.str();
+}
+
+void CheckFlux(const sf::SfNodeFlux& f, Real MU, Real MV, Real SH, const std::string& name)
+{
+    const auto err = [](Real a, Real b) { return std::abs(a - b) / std::max(std::abs(b), 1e-10); };
+    const Real e = std::max({err(f.MU, MU), err(f.MV, MV), err(f.SH, SH)});
+    Check(e <= 1e-12, name + ": max relative error " + Str(e));  // also false for NaN
+}
+
+void TestFlux()
+{
+    const sf::SfNodeState s{3.0, 4.0, 300.0, 1.2, 302.0};
+    sf::SfConstParams p;
+    p.SH = 200.0;
+    CheckFlux(sf::SfConstFlux(p, 0.0)(s), -0.0198, -0.0264, 200.0, "CONST: constant bulk coefficient");
+    CheckFlux(sf::SfConstFlux(p, 0.0)({200.0, 0.0, 300.0, 1.2, 300.0}), -26.4, 0.0, 200.0,
+              "CONST: upper limit of the wind speed");
+    p.U_min = 10.0;
+    CheckFlux(sf::SfConstFlux(p, 0.0)(s), -0.0396, -0.0528, 200.0, "CONST: lower limit of the wind speed");
+    p.U_min = 0.0;
+    p.flg_sh_diurnal = true;
+    CheckFlux(sf::SfConstFlux(p, 7200.0)(s), -0.0198, -0.0264, 100.0, "CONST: diurnal modulation");
+    p.flg_sh_diurnal = false;
+
+    p.flg_mom_flux = 1;
+    p.ustar = 0.2;
+    CheckFlux(sf::SfConstFlux(p, 0.0)(s), -0.0288, -0.0384, 200.0, "CONST: constant friction velocity");
+    p.ustar = 0.25;
+    CheckFlux(sf::SfConstFlux(p, 0.0)({100.0, 0.0, 300.0, 1.2, 300.0}), -0.12, 0.0, 200.0,
+              "CONST: constant friction velocity: lower limit of the coefficient");
+    CheckFlux(sf::SfConstFlux(p, 0.0)({4.0, 0.0, 300.0, 1.2, 300.0}), -0.048, 0.0, 200.0,
+              "CONST: constant friction velocity: upper limit of the coefficient");
+    CheckFlux(sf::SfConstFlux(p, 0.0)({0.3, 0.0, 300.0, 1.2, 300.0}), -2.7e-4, 0.0, 200.0,
+              "CONST: constant friction velocity: weak wind");
+    CheckFlux(sf::SfConstFlux(p, 0.0)({0.0, 0.0, 300.0, 1.2, 300.0}), 0.0, 0.0, 200.0,
+              "CONST: constant friction velocity: calm");
+
+    CheckFlux(sf::SfSimpleFlux({})(s), -0.0198, -0.0264, 0.0528 * FElib::common::Const().CPdry, "SIMPLE");
+}
+
+struct Case {
+    HexahedralElement elem{4, 3, true};
+    MeshCubeDom3D mesh{4, 2, 2, 0.0, 400.0, 0.0, 200.0, 0.0, 300.0, true, true, false, elem, 2, 2, 1, 1, 0};
+    MeshField3D DDENS{"DDENS", "kg/m3", mesh}, MOMX{"MOMX", "1", mesh}, MOMY{"MOMY", "1", mesh},
+        DENS_hyd{"DENS_hyd", "1", mesh}, PRES{"PRES", "Pa", mesh}, Rtot{"Rtot", "1", mesh};
+    MeshField2D MU{"MU", "1", mesh.Mesh2D()}, MV{"MV", "1", mesh.Mesh2D()}, SH{"SH", "1", mesh.Mesh2D()},
+        SFC_TEMP{"SFC_TEMP", "K", mesh.Mesh2D()};
+    sf::SfFluxes flux{MU, MV, SH};
+    sf::SfInput in{DDENS, MOMX, MOMY, DENS_hyd, PRES, Rtot};
+
+    // the state: they depend on x, y and the level k in the element, but not on the element in z
+    static Real U(Real x, size_t k) { return 3.0 + 0.01 * x + static_cast<Real>(k); }
+    static Real V(Real y, size_t k) { return -2.0 + 0.02 * y - 0.5 * static_cast<Real>(k); }
+    static Real T(Real x, size_t k) { return 300.0 + 0.01 * x - static_cast<Real>(k); }
+    static Real Dens(Real y, size_t k) { return 1.2 + 1e-4 * y - 0.01 * static_cast<Real>(k); }
+    static Real Tsfc(Real y) { return 301.0 + 0.01 * y; }
+
+    //! f(n, h, k, ke, p): horizontal node h and level k of element ke
+    template <typename F>
+    void ForEach(F&& f) const
+    {
+        const auto hs = elem.Hslice();
+        for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+            for (size_t ke = 0; ke < static_cast<size_t>(mesh.LocalMesh(n).Ne()); ++ke) {
+                for (size_t k = 0; k < hs.extent(1); ++k) {
+                    for (size_t h = 0; h < hs.extent(0); ++h) f(n, h, k, ke, static_cast<size_t>(hs(h, k)));
+                }
+            }
+        }
+    }
+
+    Case()
+    {
+        ForEach([&](int n, size_t h, size_t k, size_t ke, size_t p) {
+            const auto pos = mesh.LocalMesh(n).pos_en();
+            const Real x = pos(p, ke, 0), y = pos(p, ke, 1), dens = Dens(y, k);
+            DENS_hyd.Local(n).val()(p, ke) = 1.0;
+            DDENS.Local(n).val()(p, ke) = dens - 1.0;
+            MOMX.Local(n).val()(p, ke) = dens * U(x, k);
+            MOMY.Local(n).val()(p, ke) = dens * V(y, k);
+            Rtot.Local(n).val()(p, ke) = 287.0;
+            PRES.Local(n).val()(p, ke) = dens * 287.0 * T(x, k);
+            if (k == 0 && ke < static_cast<size_t>(mesh.LocalMesh(n).Ne2D())) {
+                SFC_TEMP.Local(n).val()(h, ke) = Tsfc(y);
+            }
+        });
+        for (auto* f : {&DDENS, &MOMX, &MOMY, &DENS_hyd, &PRES, &Rtot}) f->UpdateDevice();
+        SFC_TEMP.UpdateDevice();
+    }
+};
+
+void TestDriver()
+{
+    Case c;
+    sf::DriverSfParams prm;
+    prm.sfcflx_type = "SIMPLE";
+    const sf::AtmPhySfDGMDriver driver(c.mesh, prm);
+    driver.CalcFlux(c.flux, c.SFC_TEMP, c.in, 0.0);
+    for (auto* f : {&c.MU, &c.MV, &c.SH}) f->UpdateHost();
+
+    const auto ne2d = [&](int n) { return static_cast<size_t>(c.mesh.LocalMesh(n).Ne2D()); };
+    const Real cp = FElib::common::Const().CPdry;
+    Real err = 0.0;
+    c.ForEach([&](int n, size_t h, size_t k, size_t ke, size_t p) {
+        if (k != 0 || ke >= ne2d(n)) return;
+        const auto pos = c.mesh.LocalMesh(n).pos_en();
+        const Real x = pos(p, ke, 0), y = pos(p, ke, 1);
+        const Real u = Case::U(x, 1), v = Case::V(y, 1), a = std::sqrt(u * u + v * v) * Case::Dens(y, 0);
+        const Real sh = 0.0044 * a * cp * (Case::Tsfc(y) - Case::T(x, 0));
+        err = std::max({err, std::abs(c.MU.Local(n).val()(h, ke) + 0.0011 * a * u),
+                        std::abs(c.MV.Local(n).val()(h, ke) + 0.0011 * a * v),
+                        std::abs(c.SH.Local(n).val()(h, ke) - sh) / 100.0});
+    });
+    Check(err <= 1e-12, "driver: the fluxes at the nodes: max error " + Str(err));
+
+    // the tendencies, added to init
+    constexpr Real init = 0.5;
+    std::vector<MeshField3D> tp;
+    for (const char* name : {"MOMX_tp", "MOMY_tp", "RHOH_p"}) tp.emplace_back(name, "1", c.mesh);
+    for (auto& t : tp) {
+        c.ForEach([&](int n, size_t, size_t, size_t ke, size_t p) { t.Local(n).val()(p, ke) = init; });
+        t.UpdateDevice();
+    }
+    driver.AddTendency(tp[0], tp[1], tp[2], c.flux);
+    const auto w = c.elem.IntWeightLgl();
+    const auto col = c.elem.Colmask();
+    const MeshField2D* const flx[] = {&c.MU, &c.MV, &c.SH};
+    Real err_int = 0.0, above = 0.0;
+    for (size_t i = 0; i < tp.size(); ++i) {
+        tp[i].UpdateHost();
+        const Real scale = (i == 2) ? 100.0 : 1.0;
+        c.ForEach([&](int n, size_t h, size_t k, size_t ke, size_t p) {
+            const auto t = tp[i].Local(n).val();
+            if (ke >= ne2d(n)) above = std::max(above, std::abs(t(p, ke) - init));
+            if (k != 0 || ke >= ne2d(n)) return;
+            Real sum = 0.0, wsum = 0.0;
+            for (size_t l = 0; l < col.extent(0); ++l) {
+                const size_t q = static_cast<size_t>(col(l, h));
+                sum += w(q) * (t(q, ke) - init);
+                wsum += w(q);
+            }
+            // the depth of the elements is 150 m
+            err_int = std::max(err_int, std::abs(sum / wsum * 150.0 - flx[i]->Local(n).val()(h, ke)) / scale);
+        });
+    }
+    Check(err_int <= 1e-12, "driver: the vertical integrals of the tendencies: max error " + Str(err_int));
+    Check(above == 0.0, "driver: the elements above the surface are not changed");
+
+    prm.sfcflx_type = "CONST";
+    prm.constant.SH = 120.0;
+    sf::AtmPhySfDGMDriver(c.mesh, prm).CalcFlux(c.flux, c.SFC_TEMP, c.in, 0.0);
+    c.SH.UpdateHost();
+    Check(c.SH.Local(1).val()(3, 1) == 120.0, "driver: CONST");
+}
+
+void TestArgs()
+{
+    Case a, b;
+    sf::DriverSfParams p;
+    const sf::AtmPhySfDGMDriver d(a.mesh, p);
+    CheckThrows([&] { d.CalcFlux(b.flux, a.SFC_TEMP, a.in, 0.0); }, "fluxes on a different mesh");
+    CheckThrows([&] { d.CalcFlux(a.flux, b.SFC_TEMP, a.in, 0.0); }, "SFC_TEMP on a different mesh");
+    CheckThrows([&] { d.CalcFlux(a.flux, a.SFC_TEMP, b.in, 0.0); }, "input on a different mesh");
+    CheckThrows([&] { d.AddTendency(a.MOMX, b.MOMY, a.PRES, a.flux); }, "tendency on a different mesh");
+    CheckThrows([&] { d.AddTendency(a.MOMX, a.MOMY, a.PRES, b.flux); }, "AddTendency: fluxes on a different mesh");
+    p.constant.flg_mom_flux = 2;
+    CheckThrows([&] { sf::AtmPhySfDGMDriver x(a.mesh, p); }, "FLG_MOM_FLUX = 2");
+    p.sfcflx_type = "BULK";
+    CheckThrows([&] { sf::AtmPhySfDGMDriver x(a.mesh, p); }, "SFCFLX_TYPE = BULK");
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    return RunMPITestMain("test_sf_dgm_driver_cpp", argc, argv, [] {
+        TestFlux();
+        TestDriver();
+        TestArgs();
+    });
+}

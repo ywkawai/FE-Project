@@ -14,7 +14,7 @@ include $(TOPDIR)/Mkinclude
 LIBNAME = libScaleFECoreCpp$(POSTFIX).a
 
 VPATH = \
-	common:element:mesh:data:fluid_dyn_solver:turbulence:file:
+	common:element:mesh:data:fluid_dyn_solver:turbulence:surface:file:
 
 OBJS_NAME_COMMON = \
 	scale_sparsemat.o   \
@@ -94,6 +94,9 @@ OBJS_NAME_TURBULENCE = \
 	scale_atm_phy_tb_dgm_smg.o \
 	scale_atm_phy_tb_dgm_driver.o
 
+OBJS_NAME_SURFACE = \
+	scale_atm_phy_sf_dgm_driver.o
+
 OBJS_NAME_FILE = \
 	scale_file_common_meshfield.o \
 	scale_file_base_meshfield.o \
@@ -108,6 +111,7 @@ OBJS_NAME = \
 	$(OBJS_NAME_DATA) \
 	$(OBJS_NAME_FLUID_DYN_SOLVER) \
 	$(OBJS_NAME_TURBULENCE) \
+	$(OBJS_NAME_SURFACE) \
 	$(OBJS_NAME_FILE)
 
 # Tests of the C++ library: FElib/test_cpp/{unit,cbind,compare,bench}/<group>/<name>

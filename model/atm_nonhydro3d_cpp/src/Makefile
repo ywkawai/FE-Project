@@ -50,6 +50,7 @@ SUB_SRCS = \
 	atmos/atmos_mesh.cpp      \
 	atmos/atmos_mesh_gm.cpp   \
 	atmos/atmos_mesh_rm.cpp   \
+	atmos/atmos_phy_sfc.cpp   \
 	atmos/atmos_phy_tb.cpp    \
 	atmos/atmos_vars.cpp      \
 	preprocess/mkinit.cpp     \

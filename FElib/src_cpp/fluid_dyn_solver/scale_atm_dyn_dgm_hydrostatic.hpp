@@ -2,8 +2,8 @@
  * @par Description
  * Hydrostatic basic states of the atmospheric dynamical cores (DGM).
  * Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_hydrostatic.F90:
- * so far hydrostatic_calc_basicstate_constT, _constPT and _constBVFreq, and the dry version of
- * hydrostatic_build_rho_XYZ (the others are ported when needed).
+ * so far hydrostatic_calc_basicstate_constT, _constPT, _constPTLAPS and _constBVFreq, and the dry
+ * version of hydrostatic_build_rho_XYZ (the others are ported when needed).
  *
  * Data: as the other functions of fluid_dyn_solver, the fields stay on the
  * device: the values are computed at the nodes of the interior elements
@@ -27,7 +27,9 @@ namespace FElib {
 namespace fluid_dyn_solver {
 namespace hydrostatic {
 
+using data::LocalMeshField2D;
 using data::LocalMeshField3D;
+using data::MeshField2D;
 using data::MeshField3D;
 using Real = double;
 
@@ -58,6 +60,19 @@ void CalcBasicStateConstPT(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hy
 void CalcBasicStateConstPT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real pt0, Real pres_sfc,
                            ZCoord zcoord = ZCoord::kComputational);
 
+//! The hydrostatic state with a constant lapse rate PTLAPS of the potential temperature
+//! (Fortran hydrostatic_calc_basicstate_constPTLAPS):
+//!   PT = PT0 + PTLAPS z,
+//!   exner = (pres_sfc / PRE00)^(Rdry/CPdry) - g / (CPdry PTLAPS) log(1 + PTLAPS/PT0 z),
+//!   PRES_hyd = PRE00 exner^(CPdry/Rdry), DENS_hyd = PRES_hyd / (Rdry exner PT).
+//! It is CalcBasicStateConstPT if ptlaps = 0.
+//! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
+void CalcBasicStateConstPTLAPS(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real ptlaps, Real pt0,
+                               Real pres_sfc, ZCoord zcoord = ZCoord::kComputational);
+//! The same on every local mesh.
+void CalcBasicStateConstPTLAPS(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real ptlaps, Real pt0, Real pres_sfc,
+                               ZCoord zcoord = ZCoord::kComputational);
+
 //! The hydrostatic state with a constant Brunt-Vaisala frequency N
 //! (Fortran hydrostatic_calc_basicstate_constBVFreq):
 //!   PT = PT0 exp(N^2 z / g),
@@ -75,21 +90,22 @@ void CalcBasicStateConstBVFreq(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Rea
 //! PRES = PRE00 (Rdry DENS PT / PRE00)^(CPdry/CVdry),
 //!   (dPRES/dz with the DG derivative) = - g I(DENS),
 //! where I removes the highest vertical mode of the element, the flux at the face between two elements
-//! is PRES of the lower one, and that at the bottom PRES_hyd there.
+//! is PRES of the lower one, and that at the bottom SFC_PRES, or PRES_hyd there if it is nullptr.
 //!
-//! Host to host: DENS_hyd, PRES_hyd and PT are read, and DDENS is set in the interior, in the host
+//! Host to host: DENS_hyd, PRES_hyd, PT and SFC_PRES are read, and DDENS is set in the interior, in the host
 //! memory (call UpdateHost and UpdateDevice as needed).
 //!
 //! Difference from the Fortran version: an element depends only on that below it, and the horizontal
 //! nodes are independent, so Newton's method is applied to each vertical line of an element from the
 //! bottom, with a direct solver instead of GMRES for the whole column.
-//! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
+//! @param SFC_PRES the pressure at the surface (Fortran bnd_SFC_PRES), on the 2D mesh of the mesh.
+//! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh (and its 2D mesh).
 //! @throws std::runtime_error if the iteration does not converge.
 void BuildRhoXYZ(LocalMeshField3D& DDENS, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
-                 const LocalMeshField3D& PT);
+                 const LocalMeshField3D& PT, const LocalMeshField2D* SFC_PRES = nullptr);
 //! The same on every local mesh.
 void BuildRhoXYZ(MeshField3D& DDENS, const MeshField3D& DENS_hyd, const MeshField3D& PRES_hyd,
-                 const MeshField3D& PT);
+                 const MeshField3D& PT, const MeshField2D* SFC_PRES = nullptr);
 
 }  // namespace hydrostatic
 }  // namespace fluid_dyn_solver

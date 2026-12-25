@@ -22,6 +22,7 @@ layout, how to build and test, and the conventions of the C++ code.
 | `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional and global (cubed sphere, shallow atmosphere) nonhydrostatic dynamical cores (HEVE and HEVI, `rhot` form): tendencies, vertically implicit solver, boundary conditions, modal filter, hydrostatic base states, a driver; advection of passive tracers with a limiter; numerical diffusion (regional only) |
 | `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
 | `turbulence/` | `turbulence/` | Regional sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky, with the modal filter of the coefficients. Not ported: the global Smagorinsky scheme and the quasi-global filters |
+| `surface/` | `surface/` | Regional surface fluxes of the momentum and the sensible heat for the dry atmosphere: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran). Not ported: the latent heat and water vapor fluxes |
 | other physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
@@ -204,7 +205,8 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   stabilization terms with the halo of the flow of the previous step. If this halo is updated, they agree
   to rounding.
 - On GPUs, the halo exchange between several GPUs has not been tested.
-- Of the physics, only the regional turbulence (`ATMOS_PHY_TB_DO`) is supported.
+- Of the physics, only the regional turbulence (`ATMOS_PHY_TB_DO`) and surface fluxes
+  (`ATMOS_PHY_SF_DO`) are supported. The latent heat and water vapor fluxes are 0.
 - Only passive tracers are supported. When the tracers are coupled with the
   dynamical core and the limiter is on, the negative values are removed in a
   different way from Fortran (which uses the negative fixer of the cloud
