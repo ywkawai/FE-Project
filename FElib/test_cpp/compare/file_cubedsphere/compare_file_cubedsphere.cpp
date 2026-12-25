@@ -16,8 +16,7 @@
  *       plane if the process has one panel, else (XYZ): the files of a 3D mesh have
  *       no room for the 2D fields of several panels
  * with NLOCAL local meshes per process. The panels are split into n x n tiles with
- * nprocs * NLOCAL = 6 n^2; Fortran does not split them if nprocs <= 6, so that the case
- * of 6 processes with NLOCAL = 4 is compared with NLOCAL = 1 of Fortran (the same files).
+ * nprocs * NLOCAL = 6 n^2.
  *
  * The history and restart files must be the same bit for bit (but the creation time
  * and the rank), the monitor files line by line, and the values read must be the values written.

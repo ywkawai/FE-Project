@@ -58,8 +58,8 @@ TEST_MPIEXEC ?= $(subst ",,$(MPIEXEC))
 MPIRUN = $(TEST_MPIEXEC)
 
 # The cases (see compare_file_cubedsphere.cpp): all the panels on one process,
-# three panels, one panel, and one tile of 2 x 2 on a panel per process; and one
-# panel of 2 x 2 local meshes per process, compared with one local mesh of Fortran.
+# three panels, one panel, one panel of 2 x 2 local meshes, and one tile of 2 x 2 on a
+# panel per process.
 run: $(BINNAME)
 	$(MAKE) run_case CASE=2d NPROCS=1 NLOCAL=6
 	$(MAKE) run_case CASE=3d NPROCS=1 NLOCAL=6
@@ -67,8 +67,8 @@ run: $(BINNAME)
 	$(MAKE) run_case CASE=3d NPROCS=2 NLOCAL=3
 	$(MAKE) run_case CASE=2d NPROCS=6 NLOCAL=1
 	$(MAKE) run_case CASE=3d NPROCS=6 NLOCAL=1
-	$(MAKE) run_case CASE=2d NPROCS=6 NLOCAL=4 FNLOCAL=1
-	$(MAKE) run_case CASE=3d NPROCS=6 NLOCAL=4 FNLOCAL=1
+	$(MAKE) run_case CASE=2d NPROCS=6 NLOCAL=4
+	$(MAKE) run_case CASE=3d NPROCS=6 NLOCAL=4
 	$(MAKE) run_case CASE=2d NPROCS=24 NLOCAL=1
 	$(MAKE) run_case CASE=3d NPROCS=24 NLOCAL=1
 
@@ -77,14 +77,13 @@ run: $(BINNAME)
 CASE    = 2d
 NPROCS  = 1
 NLOCAL  = 6
-FNLOCAL = $(NLOCAL)
 run_case: $(BINNAME)
-	@echo "== case $(CASE), $(NPROCS) process(es), $(NLOCAL) local mesh(es) (Fortran: $(FNLOCAL))"
+	@echo "== case $(CASE), $(NPROCS) process(es), $(NLOCAL) local mesh(es)"
 	rm -f history_*.nc restart_*.nc monitor_cpp* monitor_f* LOG_*
 	$(MPIRUN) $(NPROCS) ./$(BINNAME) cpp test_cpp.conf $(CASE) $(NLOCAL)
-	$(MPIRUN) $(NPROCS) ./$(BINNAME) f test_f.conf $(CASE) $(FNLOCAL)
+	$(MPIRUN) $(NPROCS) ./$(BINNAME) f test_f.conf $(CASE) $(NLOCAL)
 	$(MPIRUN) $(NPROCS) ./$(BINNAME) rcpp test_rc.conf $(CASE) $(NLOCAL)
-	$(MPIRUN) $(NPROCS) ./$(BINNAME) rf test_rf.conf $(CASE) $(FNLOCAL)
+	$(MPIRUN) $(NPROCS) ./$(BINNAME) rf test_rf.conf $(CASE) $(NLOCAL)
 	$(MPIRUN) 1 ./$(BINNAME) cmp $(NPROCS)
 
 check: run

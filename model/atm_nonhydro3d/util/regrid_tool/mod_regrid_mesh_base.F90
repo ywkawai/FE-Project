@@ -557,7 +557,7 @@ contains
    
     call MeshCubedSphereDom2D_check_division_params(  &
       this%NprcX, this%NprcY,                         & ! (out)
-      Nprc, NLocalMeshPerPrc * Nprc                   ) ! (in)
+      Nprc, NLocalMeshPerPrc * Nprc, .true.           ) ! (in)
     
     this%NeX = NeGX / this%NprcX
     this%NeY = NeGY / this%NprcY
@@ -810,7 +810,7 @@ contains
    
     call MeshCubedSphereDom2D_check_division_params(  &
       this%NprcX, this%NprcY,                         & ! (out)
-      Nprc, NLocalMeshPerPrc * Nprc                   ) ! (in)
+      Nprc, NLocalMeshPerPrc * Nprc, .true.           ) ! (in)
     
     this%NeX = NeGX / this%NprcX
     this%NeY = NeGY / this%NprcY

@@ -11,8 +11,8 @@
  *
  * Differences from Fortran (see mesh/PORTING_STATUS.md):
  *  - Any combination with nprocs * NLocalMeshPerPrc = 6 n^2 is accepted, and the
- *    panels are split into n x n tiles (Fortran does not split them if nprocs <= 6,
- *    whatever NLocalMeshPerPrc is, and then covers more than the sphere).
+ *    panels are split into n x n tiles (Fortran accepts only 1, 2, 3, 4 and multiples
+ *    of 6 for nprocs).
  *  - NeGX = NeGY and the divisibility by n are checked.
  *  - rcdomIJP2LCMeshID (used only by the file I/O) is not kept by the mesh.
  *

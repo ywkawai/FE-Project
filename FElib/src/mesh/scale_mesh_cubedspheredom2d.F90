@@ -228,26 +228,17 @@ contains
 
     TILE_NUM_PER_PANEL = LOCAL_MESH_NUM_global / 6
 
-    if ( PRC_NUM <= 6 ) then
-      if ( ( PRC_NUM == 1 ) .or. &
-          ( PRC_NUM <= 6 .and. (mod(PRC_NUM,2)==0 .or. mod(PRC_NUM,3)==0)) ) then
-        NprcX_lc = 1; NprcY_lc = 1
-      else
-        LOG_ERROR("MeshCubedSphereDom2D_division_params",*) "The number of proceses is inappropriate. Check!"
-        if (call_prc_abort_) call PRC_abort
-      end if
-    else
-      if ( mod(PRC_NUM,6) == 0 ) then
-        NprcX_lc = int(sqrt(dble(TILE_NUM_PER_PANEL)))
-        NprcY_lc = TILE_NUM_PER_PANEL / NprcX_lc
-        if ( NprcX_lc /= NprcY_lc ) then
-          LOG_ERROR("MeshCubedSphereDom2D_division_params",*) "The number of proceses is inappropriate. Check!"
-          if (call_prc_abort_) call PRC_abort  
-        end if
-      else
-        LOG_ERROR("MeshCubedSphereDom2D_division_params",*) "The number of proceses is inappropriate. Check!"
-        if (call_prc_abort_) call PRC_abort        
-      end if
+    if ( PRC_NUM == 5 .or. ( PRC_NUM > 6 .and. mod(PRC_NUM,6) /= 0 ) ) then
+      LOG_ERROR("MeshCubedSphereDom2D_division_params",*) "The number of processes is inappropriate. Check!", PRC_NUM
+      if (call_prc_abort_) call PRC_abort
+    end if
+
+    ! Each panel is divided into NprcX_lc x NprcY_lc tiles, regardless of the number of processes
+    NprcX_lc = max( 1, nint(sqrt(dble(TILE_NUM_PER_PANEL))) )
+    NprcY_lc = NprcX_lc
+    if ( NprcX_lc * NprcY_lc /= TILE_NUM_PER_PANEL ) then
+      LOG_ERROR("MeshCubedSphereDom2D_division_params",*) "The number of local meshes per panel must be a square number. Check!", TILE_NUM_PER_PANEL
+      if (call_prc_abort_) call PRC_abort
     end if
 
     return
@@ -411,12 +402,10 @@ contains
     integer :: n
     integer :: prc
     integer :: tileID
-    integer :: is_lc, js_lc, ps_lc
+    integer :: ts_lc, te_lc
     integer :: ilc_count, jlc_count, plc_count
     integer :: ilc, jlc, plc
     integer :: Npanel_lc
-    
-    type(LocalMesh2D), pointer :: lcmesh
     !-----------------------------------------------------------------------------
 
     call MeshUtilCubedSphere2D_buildGlobalMap( &
@@ -430,27 +419,22 @@ contains
     do prc=1, this%PRC_NUM
     do n=1, this%LOCAL_MESH_NUM
       tileID = n + (prc-1)*this%LOCAL_MESH_NUM
-      lcmesh => this%lcmesh_list(n)
-      
-      !-
       tileID_table(n,prc)                 = tileID
       this%tileID_global2localMap(tileID) = n
       this%PRCRank_globalMap(tileID)      = prc - 1
-
-      !-
-      if ( this%PRCRank_globalMap(tileID) == lcmesh%PRC_myrank ) then
-        if (n==1) then
-          is_lc = pi_table(tileID); ilc_count = 1
-          js_lc = pj_table(tileID); jlc_count = 1
-          ps_lc = panelID_table(tileID); plc_count = 1
-        end if
-        if(is_lc < pi_table(tileID)) ilc_count = ilc_count + 1
-        if(js_lc < pj_table(tileID)) jlc_count = jlc_count + 1
-        if(ps_lc < panelID_table(tileID)) plc_count = plc_count + 1
-      end if 
     end do
     end do
     !$acc update device(this%tileID_global2localMap, this%PRCRank_globalMap)
+
+    !- Arrangement of the local meshes of this process
+    ts_lc = this%lcmesh_list(1)%PRC_myrank * this%LOCAL_MESH_NUM + 1
+    te_lc = ts_lc + this%LOCAL_MESH_NUM - 1
+    ilc_count = maxval(pi_table(ts_lc:te_lc)) - minval(pi_table(ts_lc:te_lc)) + 1
+    jlc_count = maxval(pj_table(ts_lc:te_lc)) - minval(pj_table(ts_lc:te_lc)) + 1
+    plc_count = maxval(panelID_table(ts_lc:te_lc)) - minval(panelID_table(ts_lc:te_lc)) + 1
+    if ( ilc_count * jlc_count * plc_count /= this%LOCAL_MESH_NUM ) then
+      LOG_WARN("MeshCubedSphereDom2D_assignDomID",*) "The local meshes of a process are not arranged in a rectangle. File I/O is not supported."
+    end if
 
     allocate( this%rcdomIJP2LCMeshID(ilc_count,jlc_count,plc_count) )
     do plc=1, plc_count

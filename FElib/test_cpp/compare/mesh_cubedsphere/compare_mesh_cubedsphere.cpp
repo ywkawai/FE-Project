@@ -230,6 +230,9 @@ int main()
     const int ret = RunTestMain("compare_mesh_cubedsphere", [] {
         Compare(3, 3, 4, 6, 1, {0});
         Compare(7, 4, 2, 1, 6, {0, 1, 2, 3, 4, 5});
+        Compare(3, 2, 4, 4, 6, {0, 1, 2, 3, 4, 5});  // several tiles per panel with 6 or fewer processes
+        Compare(3, 2, 4, 12, 2, {0, 1});
+        Compare(3, 2, 6, 54, 1, {0});
         Compare(3, 2, 6, 1, 24, {0, 3, 6, 9, 14, 19, 23});
         Compare(2, 2, 6, 1, 54, {0, 4, 13, 22, 31, 40, 45, 53});
     });

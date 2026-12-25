@@ -745,8 +745,8 @@ contains
           i0_s = i0_s + lcmesh%NeX * refElem%Nfp
         end do
         j0_s = j0_s + lcmesh%NeY * refElem%Nfp
+        i0_s = 0
       end do
-      i0_s = 0
     end do
     
     return
