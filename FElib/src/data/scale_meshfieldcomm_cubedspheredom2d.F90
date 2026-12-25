@@ -322,6 +322,8 @@ contains
     real(RP), allocatable :: lcfpos2D(:,:)
     real(RP), allocatable :: unity_fac(:)
     real(RP), allocatable :: tmp_svec2D(:,:)
+    real(RP), allocatable :: tmp1_htensor2D(:,:,:)
+    real(RP), allocatable :: tmp2_htensor2D(:,:,:)
     
     class(ElementBase2D), pointer :: elem
     type(LocalMesh2D), pointer :: lcmesh
@@ -382,7 +384,7 @@ contains
             allocate( tmp_svec2D(commdata%Nnode_LCMeshFace,2) )
             !$acc enter data create(tmp_svec2D) async(1)
 
-            do varid=this%sfield_num+1, this%field_num_tot-1,2
+            do varid=this%sfield_num+1, this%sfield_num+2*this%hvfield_num-1, 2
               !$acc parallel loop present(tmp_svec2D, commdata%send_buf) async(1)
               do i=1, size(tmp_svec2D,1)
                 tmp_svec2D(i,1) = commdata%send_buf(i,varid  )
@@ -398,6 +400,49 @@ contains
             end do
             !$acc exit data delete(tmp_svec2D) async(1)
             deallocate( tmp_svec2D )
+          end if
+
+          if ( this%htensorfield_num > 0 ) then
+            allocate( tmp1_htensor2D(commdata%Nnode_LCMeshFace,2,2) )
+            allocate( tmp2_htensor2D(commdata%Nnode_LCMeshFace,2,2) )
+            !$acc enter data create(tmp1_htensor2D, tmp2_htensor2D) async(1)
+
+            do varid=this%sfield_num+2*this%hvfield_num+1, this%field_num_tot-3, 4
+              !$acc parallel loop present(tmp1_htensor2D, commdata%send_buf) async(1)
+              do i=1, size(tmp1_htensor2D,1)
+                tmp1_htensor2D(i,1,1) = commdata%send_buf(i,varid  )
+                tmp1_htensor2D(i,2,1) = commdata%send_buf(i,varid+1)
+                tmp1_htensor2D(i,1,2) = commdata%send_buf(i,varid+2)
+                tmp1_htensor2D(i,2,2) = commdata%send_buf(i,varid+3)
+              end do
+
+              call CubedSphereCoordCnv_CS2LonLatVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac(:),        & ! (in)
+                commdata%Nnode_LCMeshFace,                                         & ! (in)
+                tmp1_htensor2D(:,1,1), tmp1_htensor2D(:,2,1),                      & ! (in)
+                tmp2_htensor2D(:,1,1), tmp2_htensor2D(:,2,1),                      & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_CS2LonLatVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac(:),        & ! (in)
+                commdata%Nnode_LCMeshFace,                                         & ! (in)
+                tmp1_htensor2D(:,1,2), tmp1_htensor2D(:,2,2),                      & ! (in)
+                tmp2_htensor2D(:,1,2), tmp2_htensor2D(:,2,2),                      & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_CS2LonLatVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac(:),        & ! (in)
+                commdata%Nnode_LCMeshFace,                                         & ! (in)
+                tmp2_htensor2D(:,1,1), tmp2_htensor2D(:,1,2),                      & ! (in)
+                commdata%send_buf(:,varid), commdata%send_buf(:,varid+2),          & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_CS2LonLatVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac(:),        & ! (in)
+                commdata%Nnode_LCMeshFace,                                         & ! (in)
+                tmp2_htensor2D(:,2,1), tmp2_htensor2D(:,2,2),                      & ! (in)
+                commdata%send_buf(:,varid+1), commdata%send_buf(:,varid+3),        & ! (out)
+                gpu_async_id=1 ) ! (in)
+            end do
+            !$acc exit data delete(tmp1_htensor2D, tmp2_htensor2D) async(1)
+            deallocate( tmp1_htensor2D, tmp2_htensor2D )
           end if
         end if
         
@@ -439,6 +484,7 @@ contains
     real(RP), allocatable :: fpos2D(:,:)
     real(RP), allocatable :: lcfpos2D(:,:)
     real(RP), allocatable :: unity_fac(:)
+    real(RP), allocatable :: tmp1_htensor2D(:,:,:)
     
     class(ElementBase2D), pointer :: elem
     type(LocalMesh2D), pointer :: lcmesh
@@ -485,13 +531,48 @@ contains
 
         if ( commdata%s_panelID /= lcmesh%panelID ) then
           if ( this%hvfield_num > 0 ) then
-            do varid=this%sfield_num+1, this%field_num_tot-1, 2
+            do varid=this%sfield_num+1, this%sfield_num+2*this%hvfield_num-1, 2
               call CubedSphereCoordCnv_LonLat2CSVec( &
                 lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac(:),          &
                 commdata%Nnode_LCMeshFace,                                           &
                 commdata%recv_buf(:,varid), commdata%recv_buf(:,varid+1),            &
-                this%recv_buf(irs:ire,varid,n), this%recv_buf(irs:ire,varid+1,n)     )
+                this%recv_buf(irs:ire,varid,n), this%recv_buf(irs:ire,varid+1,n),    &
+                gpu_async_id=1 ) ! (in)
             end do
+          end if
+
+          if ( this%htensorfield_num > 0 ) then
+            allocate( tmp1_htensor2D(commdata%Nnode_LCMeshFace,2,2) )
+            !$acc enter data create(tmp1_htensor2D) async(1)
+
+            do varid=this%sfield_num+2*this%hvfield_num+1, this%field_num_tot-3, 4
+              call CubedSphereCoordCnv_LonLat2CSVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac,            & ! (in)
+                commdata%Nnode_LCMeshFace,                                          & ! (in)
+                commdata%recv_buf(:,varid), commdata%recv_buf(:,varid+1),           & ! (in)
+                tmp1_htensor2D(:,1,1), tmp1_htensor2D(:,2,1),                       & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_LonLat2CSVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac,            & ! (in)
+                commdata%Nnode_LCMeshFace,                                          & ! (in)
+                commdata%recv_buf(:,varid+2), commdata%recv_buf(:,varid+3),         & ! (in)
+                tmp1_htensor2D(:,1,2), tmp1_htensor2D(:,2,2),                       & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_LonLat2CSVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac,            & ! (in)
+                commdata%Nnode_LCMeshFace,                                          & ! (in)
+                tmp1_htensor2D(:,1,1), tmp1_htensor2D(:,1,2),                       & ! (in)
+                this%recv_buf(irs:ire,varid,n), this%recv_buf(irs:ire,varid+2,n),   & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_LonLat2CSVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac,            & ! (in)
+                commdata%Nnode_LCMeshFace,                                          & ! (in)
+                tmp1_htensor2D(:,2,1), tmp1_htensor2D(:,2,2),                       & ! (in)
+                this%recv_buf(irs:ire,varid+1,n), this%recv_buf(irs:ire,varid+3,n), & ! (out)
+                gpu_async_id=1 ) ! (in)
+            end do
+            !$acc exit data delete(tmp1_htensor2D) async(1)
+            deallocate( tmp1_htensor2D )
           end if
         end if
 

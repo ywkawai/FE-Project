@@ -7,8 +7,7 @@
  *
  * The scalars must be bit-identical. The vectors and tensors are converted with one
  * matrix in C++ and in two steps in Fortran: the tolerance is relative to the largest
- * |value|. The tensors are compared in 3D only: the 2D version of Fortran
- * converts only one of the two indices.
+ * |value|. The tensors are compared with and without vector fields.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -124,16 +123,22 @@ void RunAll()
     const element::HexahedralElement e3(3, 2, true);
     const mesh::MeshCubedSphereDom2D m2(4, 4, R, e2, nlocal, nprocs, myrank);
     const mesh::MeshCubedSphereDom3D m3(4, 4, 3, R, 0.0, 1.0, e3, nlocal, nprocs, myrank);
-    for (const int halo : {1, 3}) {
-        const Counts c2 = halo == 1 ? Counts{2, 2, 0} : Counts{3, 0, 0}, c3 = halo == 1 ? Counts{2, 2, 2} : Counts{3, 0, 0};
-        const std::string tag = std::to_string(nprocs) + " processes, halo " + std::to_string(halo);
-        data::MeshFieldCommCubedSphereDom2D comm2(MPI_COMM_WORLD, c2.ns, c2.nv, c2.nt, m2, halo);
-        Compare<data::MeshField2D>("2D, " + tag, m2, comm2, c2, myrank, [&](int len, double* q, double* u, int* ok) {
-            felib_cmp_cscomm_f_2d(3, 4, R, nlocal, c2.ns, c2.nv, c2.nt, halo, len, q, u, ok);
+    struct Case {
+        int halo;
+        Counts c;
+    };
+    for (const Case& cs : {Case{1, {2, 2, 2}}, Case{1, {1, 0, 2}}, Case{3, {3, 0, 0}}}) {
+        const int halo = cs.halo;
+        const Counts c = cs.c;
+        const std::string tag = std::to_string(nprocs) + " processes, halo " + std::to_string(halo) + ", " +
+                                std::to_string(c.nv) + " vectors";
+        data::MeshFieldCommCubedSphereDom2D comm2(MPI_COMM_WORLD, c.ns, c.nv, c.nt, m2, halo);
+        Compare<data::MeshField2D>("2D, " + tag, m2, comm2, c, myrank, [&](int len, double* q, double* u, int* ok) {
+            felib_cmp_cscomm_f_2d(3, 4, R, nlocal, c.ns, c.nv, c.nt, halo, len, q, u, ok);
         });
-        data::MeshFieldCommCubedSphereDom3D comm3(MPI_COMM_WORLD, c3.ns, c3.nv, c3.nt, m3, halo);
-        Compare<data::MeshField3D>("3D, " + tag, m3, comm3, c3, myrank, [&](int len, double* q, double* u, int* ok) {
-            felib_cmp_cscomm_f_3d(3, 2, 4, 3, R, nlocal, c3.ns, c3.nv, c3.nt, halo, len, q, u, ok);
+        data::MeshFieldCommCubedSphereDom3D comm3(MPI_COMM_WORLD, c.ns, c.nv, c.nt, m3, halo);
+        Compare<data::MeshField3D>("3D, " + tag, m3, comm3, c, myrank, [&](int len, double* q, double* u, int* ok) {
+            felib_cmp_cscomm_f_3d(3, 2, 4, 3, R, nlocal, c.ns, c.nv, c.nt, halo, len, q, u, ok);
         });
     }
 }
