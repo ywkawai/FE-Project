@@ -193,7 +193,8 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
 - With topography, the regional cores are compared with the Fortran version only in short runs of
   the mountain wave cases (HEVE: up to 960 s, HEVI: 12 s). The baroclinic wave
   (HEVI) is compared for the first 2 hours. The global cases are compared for up to 1 hour
-  (`baroclinic_wave_global`: 6 hours without topography, `tracer_advection_global`: 12 days).
+  (`baroclinic_wave_global`: 6 hours without topography, `Held_Suarez_1994`: 2 hours,
+  `tracer_advection_global`: 12 days). The climate of `Held_Suarez_1994` has not been checked.
 - On GPUs, the halo exchange between several GPUs has not been tested.
 - Only passive tracers are supported. When the tracers are coupled with the
   dynamical core and the limiter is on, the negative values are removed in a
