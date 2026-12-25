@@ -16,7 +16,7 @@
  *    atmosphere of its own) are not supported (std::invalid_argument).
  *  - Only passive tracers are supported: a tracer with mass, specific heats, a gas
  *    constant or an internal energy offset throws std::invalid_argument.
- *  - The history items Umet, Vmet, RH, RAIN, SNOW, PREC and PREC_ENGI and the
+ *  - The history items RH, RAIN, SNOW, PREC and PREC_ENGI and the
  *    monitor item QTOT are not supported.
  *
  * @author Yuta Kawai, Team SCALE
@@ -26,7 +26,7 @@
 #include <string>
 #include <vector>
 
-#include "atmos/atmos_mesh_rm.hpp"
+#include "atmos/atmos_mesh.hpp"
 #include "felib/file.hpp"
 #include "felib/meshfield.hpp"
 #include "felib/model_framework.hpp"
@@ -46,7 +46,7 @@ public:
     //! registered to the SCALE library (common::TracerRegist) before.
     //! @param mesh mesh; must outlive the variables.
     //! @param restart the main restart file, to which the component ATMOS is added; must outlive the variables.
-    AtmosVars(const AtmosMeshRM& mesh, const std::string& conf, FElib::file::FileRestartMeshField& restart);
+    AtmosVars(const AtmosMesh& mesh, const std::string& conf, FElib::file::FileRestartMeshField& restart);
     AtmosVars(const AtmosVars&) = delete;
     AtmosVars& operator=(const AtmosVars&) = delete;
 
@@ -67,6 +67,9 @@ public:
     //! tracers that have mass; MKINIT): Rtot = Rdry, CVtot = CVdry, CPtot = CPdry, Qdry = 1 (interior).
     void SetDryAir();
 
+    //! Sets the tendencies of the physics, with those of the tracers, to zero (interior).
+    void ClearTendencies();
+
     //! Registers the items of the history and the monitor. Call it once, after
     //! FileHistoryMeshField of the mesh is made and the dimension type ATM3D of
     //! the monitor is set.
@@ -84,7 +87,7 @@ public:
     void ReadRestart();
 
     //! A diagnostic variable (Fortran vars_calc_diagnoseVar_lc) into out, over
-    //! the interior: DENS, U, V, W, T, PT, PT_diff (from the hydrostatic
+    //! the interior: DENS, U, V, W, Umet, Vmet, T, PT, PT_diff (from the hydrostatic
     //! state), PRES_diff, ENGK, ENGP, ENGI, ENGT.
     //! @throws std::invalid_argument for another name.
     void CalcDiagVar(const std::string& name, FElib::data::MeshField3D& out) const;
@@ -109,7 +112,7 @@ private:
         int id;
     };
 
-    const AtmosMeshRM* mesh_;
+    const AtmosMesh* mesh_;
     FElib::model_framework::VarSet3D prg_, aux_, tp_, trc_, trc_tp_;
     FElib::data::MeshField3D work_;
     FElib::file::FileRestartMeshFieldComponent restart_;

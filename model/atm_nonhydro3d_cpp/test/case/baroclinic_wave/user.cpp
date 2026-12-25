@@ -122,7 +122,7 @@ void User::MkInit(const std::string& conf, AtmosComponent& atmos)
     constexpr int kIntrpPolyOrderMin = 8;
 
     const auto& c = common::Const();
-    const auto& prm = atmos.Mesh().Params();
+    const auto& prm = atmos.MeshRM().Params();
     const ExpParams e = ReadExpParams(conf);
     auto& MOMX = atmos.Vars().PrgVars()[AtmosVars::MOMX];
     auto& DENS_hyd = atmos.Vars().AuxVars()[AtmosVars::DENS_hyd];

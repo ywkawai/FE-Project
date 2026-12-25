@@ -1,6 +1,6 @@
 ################################################################################
 #
-# Makefile for the C++ version of the regional atmospheric model
+# Makefile for the C++ version of the atmospheric model
 # (model/atm_nonhydro3d): scale-dg_cpp and scale-dg_cpp_init
 #
 # It needs FElib (Fortran), the C++ library and the SCALE library:
@@ -47,6 +47,8 @@ SUB_SRCS = \
 	admin/dg_prep.cpp         \
 	atmos/atmos_component.cpp \
 	atmos/atmos_dyn.cpp       \
+	atmos/atmos_mesh.cpp      \
+	atmos/atmos_mesh_gm.cpp   \
 	atmos/atmos_mesh_rm.cpp   \
 	atmos/atmos_vars.cpp      \
 	preprocess/mkinit.cpp     \
@@ -75,7 +77,7 @@ $(LIBDG): $(SUB_OBJS)
 	$(RANLIB) $@
 
 # no errno from the math functions, so that GCC can call their vector variants (utility/simd_math.hpp)
-$(USER_OBJ): CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(USER_OBJ) $(BUILD_DIR)/atmos/atmos_mesh_gm.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 
 $(USER_OBJ): $(USER_SRC)
 	@mkdir -p $(@D)

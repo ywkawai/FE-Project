@@ -105,7 +105,7 @@ void User::RegisterOutput(AtmosComponent& atmos)
 
 void User::SetSponge(AtmosComponent& atmos)
 {
-    const auto& mesh = atmos.Mesh().Mesh();
+    const auto& mesh = atmos.MeshRM().Mesh();
     const double pi = common::Const().PI, width = prm_.SPONGE_LATERAL_WIDTH, height = prm_.SPONGE_HEIGHT;
     const double x00 = mesh.xmax_gl() - width, dt_tau = atmos.TimeManager().DtSec() * (1.0 / prm_.SPONGE_EFOLD_SEC);
     sfac_.emplace("sfac", "1", mesh);

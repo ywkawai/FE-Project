@@ -2,8 +2,8 @@
  * @par Description
  * Unit test of fluid_dyn_solver::hydrostatic (scale_atm_dyn_dgm_hydrostatic):
  * the hydrostatic states with a constant Brunt-Vaisala frequency
- * (CalcBasicStateConstBVFreq) and a constant potential temperature
- * (CalcBasicStateConstPT). For each:
+ * (CalcBasicStateConstBVFreq), a constant potential temperature
+ * (CalcBasicStateConstPT) and a constant temperature (CalcBasicStateConstT). For each:
  *  - The values at the nodes of the interior elements are those of the formulas of
  *    the Fortran version evaluated on the host; the halos are left untouched.
  *  - The state is hydrostatic: in each element, the volume integral of DENS_hyd * g
@@ -50,8 +50,11 @@ std::string Str(Real v)
     return os.str();
 }
 
-enum class State { kConstBVFreq, kConstPT };
-const char* Name(State s) { return s == State::kConstPT ? "const PT: " : "const BVFreq: "; }
+enum class State { kConstBVFreq, kConstPT, kConstT };
+const char* Name(State s)
+{
+    return s == State::kConstT ? "const T: " : s == State::kConstPT ? "const PT: " : "const BVFreq: ";
+}
 
 struct Setup {
     HexahedralElement elem{5, 5, true};
@@ -62,7 +65,9 @@ struct Setup {
     explicit Setup(State state, hs::ZCoord zcoord = hs::ZCoord::kComputational)
     {
         if (zcoord == hs::ZCoord::kHeight) SetZlev();
-        if (state == State::kConstPT) {
+        if (state == State::kConstT) {
+            hs::CalcBasicStateConstT(dens, pres, kPT0, kPsfc, zcoord);
+        } else if (state == State::kConstPT) {
             hs::CalcBasicStateConstPT(dens, pres, kPT0, kPsfc, zcoord);
         } else {
             hs::CalcBasicStateConstBVFreq(dens, pres, kN, kPT0, kPsfc, zcoord);
@@ -107,8 +112,10 @@ void TestValues(State state, hs::ZCoord zcoord = hs::ZCoord::kComputational)
                 const Real exner =
                     const_pt ? exner_sfc - c.GRAV / (c.CPdry * kPT0) * z
                              : exner_sfc + c.GRAV * c.GRAV / (c.CPdry * kN * kN) * (1.0 / pt - 1.0 / kPT0);
-                const Real pref = c.PRE00 * std::pow(exner, c.CPdry / c.Rdry);
-                const Real dref = pref / (c.Rdry * exner * pt);
+                const bool const_t = (state == State::kConstT);
+                const Real pref = const_t ? kPsfc * std::exp(-c.GRAV * z / (c.Rdry * kPT0))
+                                          : c.PRE00 * std::pow(exner, c.CPdry / c.Rdry);
+                const Real dref = const_t ? pref / (c.Rdry * kPT0) : pref / (c.Rdry * exner * pt);
                 err = std::max({err, std::abs(p(q, ke) - pref) / pref, std::abs(d(q, ke) - dref) / dref});
             }
         }
@@ -116,7 +123,8 @@ void TestValues(State state, hs::ZCoord zcoord = hs::ZCoord::kComputational)
             for (size_t q = 0; q < np; ++q) halo = std::max({halo, std::abs(p(q, ke)), std::abs(d(q, ke))});
         }
     }
-    Check(err <= 1e-14, name + std::string("values at the nodes: max relative difference from the host formulas ") + Str(err));
+    Check(err <= 1e-14,
+          name + std::string("values at the nodes: max relative difference from the host formulas ") + Str(err));
     Check(halo == 0.0, name + std::string("halos untouched"));
 }
 
@@ -147,7 +155,8 @@ void TestHydrostaticBalance(State state)
             if (zb == 0.0) psfc_err = std::max(psfc_err, std::abs(pb - kPsfc) / kPsfc);
         }
     }
-    Check(err <= 1e-12, Name(state) + std::string("hydrostatic balance in each element: max relative error ") + Str(err));
+    Check(err <= 1e-12,
+          Name(state) + std::string("hydrostatic balance in each element: max relative error ") + Str(err));
     Check(psfc_err <= 1e-14,
           Name(state) + std::string("PRES_hyd at the bottom = pres_sfc: max relative difference ") + Str(psfc_err));
 }
@@ -159,9 +168,13 @@ void TestArgs()
                 "fields on different meshes");
     CheckThrows([&] { hs::CalcBasicStateConstBVFreq(a.dens.Local(0), a.pres.Local(1), kN, kPT0, kPsfc); },
                 "local fields on different local meshes");
-    CheckThrows([&] { hs::CalcBasicStateConstPT(a.dens, b.pres, kPT0, kPsfc); }, "const PT: fields on different meshes");
+    CheckThrows([&] { hs::CalcBasicStateConstPT(a.dens, b.pres, kPT0, kPsfc); },
+                "const PT: fields on different meshes");
     CheckThrows([&] { hs::CalcBasicStateConstPT(a.dens.Local(0), a.pres.Local(1), kPT0, kPsfc); },
                 "const PT: local fields on different local meshes");
+    CheckThrows([&] { hs::CalcBasicStateConstT(a.dens, b.pres, kPT0, kPsfc); }, "const T: fields on different meshes");
+    CheckThrows([&] { hs::CalcBasicStateConstT(a.dens.Local(0), a.pres.Local(1), kPT0, kPsfc); },
+                "const T: local fields on different local meshes");
 }
 
 }  // namespace
@@ -169,7 +182,7 @@ void TestArgs()
 int main(int argc, char** argv)
 {
     return RunMPITestMain("test_hydrostatic_cpp", argc, argv, [] {
-        for (const State state : {State::kConstBVFreq, State::kConstPT}) {
+        for (const State state : {State::kConstBVFreq, State::kConstPT, State::kConstT}) {
             TestValues(state);
             TestValues(state, hs::ZCoord::kHeight);
             TestHydrostaticBalance(state);

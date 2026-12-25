@@ -2,7 +2,7 @@
  * @par Description
  * Hydrostatic basic states of the atmospheric dynamical cores (DGM).
  * Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_hydrostatic.F90:
- * so far hydrostatic_calc_basicstate_constPT and _constBVFreq only (the other
+ * so far hydrostatic_calc_basicstate_constT, _constPT and _constBVFreq only (the other
  * basic states and hydrostatic_build_rho_XYZ are ported when needed).
  *
  * Data: as the other functions of fluid_dyn_solver, the fields stay on the
@@ -35,6 +35,16 @@ enum class ZCoord {
     kComputational,  //!< the third coordinate of pos_en (the height without a topography)
     kHeight          //!< zlev, the height over the topography
 };
+
+//! The hydrostatic state with a constant temperature T0
+//! (Fortran hydrostatic_calc_basicstate_constT):
+//!   PRES_hyd = pres_sfc exp(- z / H0), H0 = Rdry T0 / g, DENS_hyd = PRES_hyd / (Rdry T0).
+//! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
+void CalcBasicStateConstT(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real temp0, Real pres_sfc,
+                          ZCoord zcoord = ZCoord::kComputational);
+//! The same on every local mesh.
+void CalcBasicStateConstT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real temp0, Real pres_sfc,
+                          ZCoord zcoord = ZCoord::kComputational);
 
 //! The hydrostatic state with a constant potential temperature PT0
 //! (Fortran hydrostatic_calc_basicstate_constPT):

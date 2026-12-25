@@ -94,10 +94,13 @@ void Schaer(const std::string& conf, MeshField2D& topo)
 
 }  // namespace
 
-bool MkTopo(const std::string& conf, AtmosMeshRM& mesh)
+bool MkTopo(const std::string& conf, AtmosMesh& mesh)
 {
     const std::string name = ReadMkTopoParams(conf).toponame;
     if (name == "NONE") return false;
+    if (dynamic_cast<const mesh::MeshCubedSphereDom3D*>(&mesh.Mesh())) {
+        throw std::invalid_argument("PARAM_MKTOPO: the topography is not supported yet on the global mesh");
+    }
     MeshField2D& topo = mesh.Topography().Topo();
     if (name == "FLAT") {
         Flat(conf, topo);
@@ -118,14 +121,14 @@ bool MkTopo(const std::string& conf, AtmosMeshRM& mesh)
     return true;
 }
 
-void MkTopoWrite(const std::string& conf, const AtmosMeshRM& mesh, int myrank)
+void MkTopoWrite(const std::string& conf, const AtmosMesh& mesh, int myrank)
 {
     const MkTopoParams p = ReadMkTopoParams(conf);
     if (p.OUT_BASENAME.empty()) throw std::invalid_argument("PARAM_MKTOPO: OUT_BASENAME is empty");
     const auto& topo = mesh.Topography().Topo();
     const common::TimeState st = common::TimeManagerState();
 
-    file::FileBaseMeshField file(1, mesh.Mesh().MeshRect2D());
+    file::FileBaseMeshField file(1, mesh.Mesh().Mesh2D());
     if (!file.Create(p.OUT_BASENAME, p.OUT_TITLE, p.OUT_DTYPE, myrank)) {
         file.PutGlobalAttributeTime(
             {st.nowdate[0], st.nowdate[1], st.nowdate[2], st.nowdate[3], st.nowdate[4], st.nowdate[5]}, st.nowsubsec);

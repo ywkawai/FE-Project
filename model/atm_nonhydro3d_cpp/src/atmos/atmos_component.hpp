@@ -12,10 +12,12 @@
  */
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 
 #include "atmos/atmos_dyn.hpp"
+#include "atmos/atmos_mesh_gm.hpp"
 #include "atmos/atmos_mesh_rm.hpp"
 #include "atmos/atmos_vars.hpp"
 #include "felib/common.hpp"
@@ -40,8 +42,12 @@ public:
     AtmosComponent& operator=(const AtmosComponent&) = delete;
 
     FElib::common::TimeManagerComponent& TimeManager() noexcept { return tm_; }
-    AtmosMeshRM& Mesh() noexcept { return mesh_; }
-    const AtmosMeshRM& Mesh() const noexcept { return mesh_; }
+    AtmosMesh& Mesh() noexcept { return *mesh_; }
+    const AtmosMesh& Mesh() const noexcept { return *mesh_; }
+    //! The mesh of the regional or global mode.
+    //! @throws std::invalid_argument if ATMOS_MESH_TYPE is the other.
+    const AtmosMeshRM& MeshRM() const;
+    const AtmosMeshGM& MeshGM() const;
     AtmosVars& Vars() noexcept { return vars_; }
     //! The history output of the mesh.
     //! @throws std::bad_optional_access in the preprocess.
@@ -51,6 +57,9 @@ public:
     void ReadRestart();
     //! Writes the restart data at the current time.
     void WriteRestart();
+    //! Resets the tendencies of the physics (Fortran calc_tendency; no process has a tendency yet).
+    //! The user part adds its tendencies after it.
+    void CalcTendency();
     //! One step of the atmosphere: the processes to be done at this step, and the range check.
     void Update();
     //! Puts the history items.
@@ -60,8 +69,9 @@ public:
 
 private:
     FElib::common::ProcContext proc_;
+    std::string mesh_type_;  // ATMOS_MESH_TYPE; set when the parameters of tm_ are read
     FElib::common::TimeManagerComponent tm_;
-    AtmosMeshRM mesh_;
+    std::unique_ptr<AtmosMesh> mesh_;
     AtmosVars vars_;
     std::optional<FElib::file::FileHistoryMeshField> hist_;
     std::optional<AtmosDyn> dyn_;

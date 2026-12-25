@@ -28,6 +28,7 @@ namespace {
 void RestartRead(AtmosComponent& atmos, UserBase& user)
 {
     atmos.ReadRestart();
+    atmos.CalcTendency();
     user.CalcTendency(atmos);
     atmos.History();
     atmos.Monitor();
@@ -60,6 +61,7 @@ void MainLoop(const FileRestartMeshField& restart, AtmosComponent& atmos, UserBa
         FileMonitorMeshField::Write("MAIN", TimeManagerState().nowstep);
 
         // the tendencies and the history
+        if (tm.DoStep()) atmos.CalcTendency();
         user.CalcTendency(atmos);
         atmos.History();
         FileHistoryMeshField::Write();

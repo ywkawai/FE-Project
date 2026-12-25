@@ -5,7 +5,7 @@
  * integration reads (TOPO_IN_BASENAME of PARAM_ATMOS_MESH).
  *
  * toponame: NONE (the default: nothing is made), FLAT, BELLSHAPE, SCHAER and
- * INPUT_FILE. Those of the global model are not supported.
+ * INPUT_FILE. On the global mesh, only NONE is supported yet.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -13,17 +13,17 @@
 
 #include <string>
 
-#include "atmos/atmos_mesh_rm.hpp"
+#include "atmos/atmos_mesh.hpp"
 
 namespace ScaleDG {
 
 //! Makes the topography of the mesh and sets the vertical coordinate again.
 //! @return whether the topography was made (and is to be written).
 //! @throws std::invalid_argument for an unknown or unsupported toponame.
-bool MkTopo(const std::string& conf, AtmosMeshRM& mesh);
+bool MkTopo(const std::string& conf, AtmosMesh& mesh);
 
 //! Writes the topography of the mesh to OUT_BASENAME of PARAM_MKTOPO.
 //! @throws std::invalid_argument if OUT_BASENAME is empty.
-void MkTopoWrite(const std::string& conf, const AtmosMeshRM& mesh, int myrank);
+void MkTopoWrite(const std::string& conf, const AtmosMesh& mesh, int myrank);
 
 }  // namespace ScaleDG
