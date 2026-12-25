@@ -56,6 +56,13 @@ void AtmosMeshRM::SetupVCoordinate()
                                 mesh_.zmax_gl(), comm3D, comm2D);
 }
 
+std::unique_ptr<data::MeshFieldCommBase> AtmosMeshRM::MakeComm(int sfield_num, int hvfield_num,
+                                                               int htensorfield_num) const
+{
+    return std::make_unique<data::MeshFieldCommCubeDom3D>(Proc().comm, sfield_num, hvfield_num, htensorfield_num,
+                                                                 mesh_);
+}
+
 void AtmosMeshRM::CalcUVmet(const MeshField3D& U, const MeshField3D& V, MetComponent comp, MeshField3D& out) const
 {
     const MeshField3D& in = (comp == MetComponent::kEastward) ? U : V;

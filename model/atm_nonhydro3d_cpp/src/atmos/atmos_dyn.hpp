@@ -9,10 +9,13 @@
  *
  * Conventions for a process of the atmosphere (there is no base class):
  *  - The names of the member functions are common to the processes: CalcTendency
- *    adds the tendencies, Update advances the variables. A process has only
- *    those it needs.
+ *    adds the tendencies, Update advances the variables, History puts the history items of
+ *    the process. A process has only those it needs.
  *  - A process does not refer to another process: AtmosComponent passes what it needs.
- *  - The tendencies are added to those of AtmosVars (PhyTends).
+ *  - A process of the physics holds its own tendencies: CalcTendency(vars, is_update) calculates
+ *    them only if is_update (at its time step, or after the restart data are read), and adds
+ *    them to those of AtmosVars (PhyTends, TracerTends), which are zero before, at every call.
+ *    The halos of the variables, PRES and PT are up to date there (AtmosVars::SetupPhysics).
  *  - The constructor registers the time step to the TimeManagerComponent.
  *
  * As in Fortran, the pressure PRES is not updated after the numerical diffusion. The
@@ -55,6 +58,9 @@ public:
 
     //! The ID of the process in the time manager of the atmosphere.
     int TmProcessId() const noexcept { return tm_process_id_; }
+
+    //! The boundary conditions of the dynamical core, which the turbulence also uses.
+    const FElib::fluid_dyn_solver::AtmDynBnd& BoundaryCond() const noexcept { return driver_.BoundaryCond(); }
 
     //! Sets the hydrostatic state of the dynamical core. Call it after the restart data are read.
     void SetHydrostaticState(AtmosVars& vars);
