@@ -2,7 +2,8 @@
  * @par Description
  * The dynamics of the atmosphere (mod_atmos_dyn of model/atm_nonhydro3d): the
  * settings of PARAM_ATMOS_DYN, PARAM_ATMOS_DYN_MODALFILTER,
- * PARAM_ATMOS_DYN_TRACER_MODALFILTER, PARAM_ATMOS_DYN_NUMDIFF, PARAM_ATMOS_DYN_BND and
+ * PARAM_ATMOS_DYN_TRACER_MODALFILTER, PARAM_ATMOS_DYN_SPONGELAYER,
+ * PARAM_ATMOS_DYN_NUMDIFF, PARAM_ATMOS_DYN_BND and
  * PARAM_ATMOS_DYN_CORIOLIS, the drivers of the dynamical core and of the tracer
  * advection, and the numerical diffusion. The tracers are those of AtmosVars, registered before it is made.
  *
@@ -19,8 +20,8 @@
  * the diagnostic variables made from PRES (T, PT, PT_diff, PRES_diff, ENGI, ENGT) do
  * not include the change of the pressure by the diffusion of the last step.
  *
- * The sponge layer and HIDE_MPI_COMM are not supported
- * (std::invalid_argument). ONLY_TRACERADV_FLAG without a tracer also throws (Fortran does nothing).
+ * HIDE_MPI_COMM is not supported (std::invalid_argument). ONLY_TRACERADV_FLAG without a
+ * tracer also throws (Fortran does nothing).
  *
  * On the global mesh, the numerical diffusion is not supported yet
  * (std::invalid_argument). As in Fortran, the global dynamical core has the Coriolis force

@@ -25,6 +25,8 @@
  *  b. a with the modal filter;
  *  c. a, periodic in x and y;
  *  d. general operator, p_h = 5, p_v = 3, with the modal filter;
+ *  f. d without the filter and with the sponge layer (strong damping of the three
+ *     components of the momentum above 4 km);
  * and on four processes (2 x 2, one local mesh each):
  *  e. a.
  *
@@ -57,7 +59,7 @@
 extern "C" {
 void felib_cmp_igw_f_init(int porder_h, int porder_v, int tensorprod, int NeGX, int NeGY, int NeGZ, double xmin,
                           double xmax, double ymin, double ymax, double zmin, double zmax, int perx, int pery,
-                          int nlocal, int nprcx, int nprcy, int nproc, int myrank, double dt, int filter,
+                          int nlocal, int nprcx, int nprcy, int nproc, int myrank, double dt, int filter, int sponge,
                           double etac_h, double alpha_h, int ord_h, double etac_v, double alpha_v, int ord_v,
                           int* ok);
 void felib_cmp_igw_f_final();
@@ -96,6 +98,7 @@ constexpr int kNstep = 20;
 constexpr Real kBVFreq = 1.0e-2, kTheta0 = 300.0, kDTheta = 0.01;
 constexpr Real kXc = 0.0, kYc = 0.0, kRx = 5.0e3, kRy = 5.0e3;
 constexpr Real kF0 = 1.0312445296824608e-4, kBeta = 1.6185982114610089e-11, kY0 = 0.0;
+const fd::SpongeLayerParams kSponge{2.0, 4.0e3, -1, true};  // as test.conf
 const FElib::element::ModalFilterParams kMFh{2.0 / 3.0, 36.0, 16}, kMFv{2.0 / 3.0, 36.0, 16};
 
 // IDs of the fields: the same as in compare_nh3d_igw_f.F90
@@ -112,6 +115,7 @@ struct Spec {
     int ph, pv;
     bool tensorprod, filter, periodic;
     int NprcX, NprcY, NLocal;  // the tiles: NLocal local meshes per process
+    bool sponge = false;
 };
 
 // Tolerances of the differences (common to the cases). A difference is
@@ -336,8 +340,8 @@ void RunCase(const Spec& s, const ProcContext& proc)
     int ok = 0;
     felib_cmp_igw_f_init(s.ph, s.pv, s.tensorprod ? 1 : 0, kNeG[0], kNeG[1], kNeG[2], kXmin, kXmax, kXmin, kXmax,
                          kZmin, kZmax, s.periodic ? 1 : 0, s.periodic ? 1 : 0, s.NLocal, s.NprcX, s.NprcY,
-                         proc.nprocs, proc.myrank, kDt, s.filter ? 1 : 0, kMFh.etac, kMFh.alpha, kMFh.order, kMFv.etac,
-                         kMFv.alpha, kMFv.order, &ok);
+                         proc.nprocs, proc.myrank, kDt, s.filter ? 1 : 0, s.sponge ? 1 : 0, kMFh.etac,
+                         kMFh.alpha, kMFh.order, kMFv.etac, kMFv.alpha, kMFv.order, &ok);
     Check(ok == 1, "Fortran mini-driver initialized");
     if (ok != 1) return;
 
@@ -365,6 +369,8 @@ void RunCase(const Spec& s, const ProcContext& proc)
     params.dt = kDt;
     params.tint_type = "ERK_SSP_4s3o";
     params.modal_filter_flag = s.filter;
+    params.sponge_layer_flag = s.sponge;
+    params.sponge = kSponge;
     params.mf_h = kMFh;
     params.mf_v = kMFv;
     for (int b = 0; b < fd::kDomBndNum; ++b) {
@@ -422,6 +428,9 @@ int main()
                     {"c. a, periodic in x and y", 7, 7, true, false, true, 2, 2, 4}, proc);
                 RunCase<ElementOperationGeneral>(
                     {"d. general, p_h = 5, p_v = 3, with the modal filter", 5, 3, false, true, false, 2, 2, 4},
+                    proc);
+                RunCase<ElementOperationGeneral>(
+                    {"f. general, p_h = 5, p_v = 3, with the sponge layer", 5, 3, false, false, false, 2, 2, 4, true},
                     proc);
             } else if (proc.nprocs == 4) {
                 RunCase<ElementOperationTensorProd3D>(
