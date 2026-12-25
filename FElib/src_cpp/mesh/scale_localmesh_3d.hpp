@@ -5,7 +5,8 @@
  * The constructor generates the local mesh: the overload taking a
  * CubeLocalDomain3D is the Fortran MeshCubeDom3D_setupLocalDom (with
  * MeshBase3D_setGeometricInfo and the box's coord_conv/calc_normal).
- * The local meshes of the cubed sphere will get an overload of their own.
+ * A local mesh of the cubed sphere is generated in the same way, with the central
+ * angles (alpha, beta) as x and y; SetHorizontalMetrics then replaces the metrics.
  *
  * Differences from Fortran (see mesh/PORTING_STATUS.md):
  *  - The 2D local mesh of the horizontal plane (Fortran lcmesh2D, set by
@@ -114,9 +115,17 @@ public:
     //! @throws std::invalid_argument on a size mismatch.
     void GetVmapZ3D(HostView<int, 2> VMapM, HostView<int, 2> VMapP) const;
 
+    //! Sets the horizontal metrics from the 2D local mesh LcMesh2D() (for the cubed sphere;
+    //! Fortran MeshCubedSphereDom3D_set_metric): GsqrtH, G_ij, GIJ, lon2D and lat2D, and
+    //! Gsqrt = GsqrtH with the values of the own side on the halo nodes; copies them to
+    //! the device. To be called before SetVCoordMetrics.
+    //! @throws std::logic_error if there is no 2D local mesh.
+    void SetHorizontalMetrics();
+
     //! Sets the metrics of the vertical general coordinate (Fortran
-    //! MeshCubeDom3D_set_geometric_with_vcoord): zlev over the interior
-    //! elements, Gsqrt and GI3 over all NeA elements; copies them to the device.
+    //! Mesh*Dom3D_set_geometric_with_vcoord): zlev over the interior elements, GI3 and
+    //! Gsqrt = GsqrtV * gam^2 * GsqrtH over all NeA elements; copies them to the device.
+    //! It can be called again (Fortran multiplies the current Gsqrt on the cubed sphere).
     //! @param GsqrtV, zlev, G13, G23 (Np, NeA).
     //! @throws std::invalid_argument on a size mismatch.
     void SetVCoordMetrics(HostView<const Real, 2> GsqrtV, HostView<const Real, 2> zlev, HostView<const Real, 2> G13,
@@ -134,6 +143,11 @@ private:
     //! from Escale at the face nodes (NfpTot, 3, 3).
     template <typename CoordConv, typename CalcNormal>
     void SetGeometricInfo(CoordConv&& coord_conv, CalcNormal&& calc_normal);
+
+    //! Gsqrt(p, ke) = f(p, ke) * gam^2 * GsqrtH over all NeA elements, with GsqrtH of the own
+    //! side on the halo nodes (1 at the unused nodes of the halo elements), on the host.
+    template <typename F>
+    void SetGsqrt(F&& f);
 
     std::size_t nfp_v() const { return static_cast<std::size_t>(refElem3D_->Nfp_v()); }
     std::size_t ne2D() const { return static_cast<std::size_t>(NeX_ * NeY_); }

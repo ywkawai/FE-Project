@@ -5,7 +5,9 @@
  * The constructor generates the local mesh: the overload taking a
  * RectLocalDomain2D is the Fortran MeshRectDom2D_setupLocalDom (with
  * MeshBase2D_setGeometricInfo and the rectangle's coord_conv/calc_normal).
- * The local meshes of the cubed sphere will get an overload of their own.
+ * A local mesh of the cubed sphere is generated in the same way in the plane of
+ * the central angles (alpha, beta) of its panel; SetCubedSphereMetrics then
+ * replaces the metrics.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -63,6 +65,12 @@ public:
     //! meshes; zero on a rectangle (left undefined in Fortran).
     HostView<const Real, 2> lon() const { return lon_.HostView<2>(np(), ne()); }
     HostView<const Real, 2> lat() const { return lat_.HostView<2>(np(), ne()); }
+
+    //! Sets Gsqrt (with the halo: the values of the own side), G_ij, GIJ, lon and lat of the
+    //! equiangular gnomonic cubed-sphere projection on panel PanelID(), taking pos_en as
+    //! (alpha, beta); copies them to the device. radius is the planetary radius.
+    //! @throws std::invalid_argument if PanelID() is not in [0, 6).
+    void SetCubedSphereMetrics(Real radius);
 
     //! Sizes and device views of the arrays.
     LocalMesh2DData<utility::DeviceSpace> DeviceData() const;

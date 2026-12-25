@@ -1,5 +1,6 @@
 #include "scale_localmesh_3d.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -278,6 +279,50 @@ void LocalMesh3D::GetVmapZ3D(HostView<int, 2> VMapM, HostView<int, 2> VMapP) con
     }
 }
 
+template <typename F>
+void LocalMesh3D::SetGsqrt(F&& f)
+{
+    const std::size_t np = this->np(), ne = this->ne(), neA = this->neA();
+    const auto h2d = refElem3D_->IndexH2Dto3D();
+    const auto emap = EMap3Dto2D();
+    const auto GsqrtH = this->GsqrtH(), gam = this->gam();
+    const auto VMapB = this->VMapB();
+    const auto Gsqrt = Gsqrt_.HostView<2>(np, neA);
+    const auto gh = [&](std::size_t p, std::size_t ke) {
+        return GsqrtH(static_cast<std::size_t>(h2d(p)), static_cast<std::size_t>(emap(ke)));
+    };
+    for (std::size_t ke = 0; ke < neA; ++ke) {
+        for (std::size_t p = 0; p < np; ++p) {
+            Real h = 1.0;
+            if (ke < ne) {
+                h = gh(p, ke);
+            } else if (const std::size_t b = p + (ke - ne) * np; b < VMapB.extent(0)) {
+                const std::size_t iM = static_cast<std::size_t>(VMapB(b));
+                h = gh(iM % np, iM / np);
+            }
+            Gsqrt(p, ke) = f(p, ke) * (gam(p, ke) * gam(p, ke)) * h;
+        }
+    }
+}
+
+void LocalMesh3D::SetHorizontalMetrics()
+{
+    if (lcmesh2D_ == nullptr) throw std::logic_error("LocalMesh3D::SetHorizontalMetrics: there is no 2D local mesh");
+    const std::size_t n2 = nfp_v(), ne2 = ne2D();
+    // The interior elements of the 2D arrays, of the same shapes
+    const auto copy = [](const Real* from, std::size_t n, utility::DualArray<Real>& to) {
+        std::copy(from, from + n, to.HostData());
+        to.UpdateDevice();
+    };
+    copy(lcmesh2D_->Gsqrt().data(), n2 * ne2, GsqrtH_);
+    copy(lcmesh2D_->G_ij().data(), n2 * ne2 * 4, G_ij_);
+    copy(lcmesh2D_->GIJ().data(), n2 * ne2 * 4, GIJ_);
+    copy(lcmesh2D_->lon().data(), n2 * ne2, lon2D_);
+    copy(lcmesh2D_->lat().data(), n2 * ne2, lat2D_);
+    SetGsqrt([](std::size_t, std::size_t) { return 1.0; });
+    Gsqrt_.UpdateDevice();
+}
+
 void LocalMesh3D::SetVCoordMetrics(HostView<const Real, 2> GsqrtV, HostView<const Real, 2> zlev_in,
                                    HostView<const Real, 2> G13, HostView<const Real, 2> G23)
 {
@@ -288,18 +333,17 @@ void LocalMesh3D::SetVCoordMetrics(HostView<const Real, 2> GsqrtV, HostView<cons
         }
     }
     const auto zlev = zlev_.HostView<2>(np, ne);
-    const auto Gsqrt = Gsqrt_.HostView<2>(np, neA);
     const auto GI3 = GI3_.HostView<3>(np, neA, std::size_t(2));
     for (std::size_t ke = 0; ke < ne; ++ke) {
         for (std::size_t p = 0; p < np; ++p) zlev(p, ke) = zlev_in(p, ke);
     }
     for (std::size_t ke = 0; ke < neA; ++ke) {
         for (std::size_t p = 0; p < np; ++p) {
-            Gsqrt(p, ke) = GsqrtV(p, ke);
             GI3(p, ke, 0) = G13(p, ke);
             GI3(p, ke, 1) = G23(p, ke);
         }
     }
+    SetGsqrt([&](std::size_t p, std::size_t ke) { return GsqrtV(p, ke); });
     zlev_.UpdateDevice();
     Gsqrt_.UpdateDevice();
     GI3_.UpdateDevice();

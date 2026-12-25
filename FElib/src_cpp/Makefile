@@ -55,7 +55,10 @@ OBJS_NAME_MESH = \
 	scale_mesh_cubedom3d.o \
 	scale_mesh_bndinfo.o \
 	scale_meshutil_vcoord.o \
-	scale_mesh_topography.o
+	scale_mesh_topography.o \
+	scale_meshutil_cubedsphere.o \
+	scale_mesh_cubedspheredom2d.o \
+	scale_mesh_cubedspheredom3d.o
 
 OBJS_NAME_DATA = \
 	scale_localmeshfield_base.o \

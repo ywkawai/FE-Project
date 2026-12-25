@@ -52,9 +52,6 @@ public:
     //! Reference element of the 2D mesh (Fortran refElem2D).
     const element::QuadrilateralElement& RefElem2D() const noexcept { return refElem2D_; }
 
-    void SetGeometricWithVCoord(int lcdomID, HostView<const Real, 2> GsqrtV, HostView<const Real, 2> zlev,
-                                HostView<const Real, 2> G13, HostView<const Real, 2> G23) override;
-
     int NeGX() const noexcept { return NeGX_; }
     int NeGY() const noexcept { return NeGY_; }
     int NeGZ() const noexcept { return NeGZ_; }
@@ -74,10 +71,6 @@ public:
     const std::vector<Real>& FZ() const noexcept { return FZ_; }
 
 private:
-    //! Checks the arguments not checked by MeshBase and MeshRectDom2D; returns PolyOrder_h.
-    static int CheckArgs(int NeGZ, Real dom_zmin, Real dom_zmax, const element::ElementBase3D& refElem,
-                         const std::vector<Real>& FZ);
-
     int NeGX_ = 0, NeGY_ = 0, NeGZ_ = 0;
     int NprcX_ = 0, NprcY_ = 0;
     Real xmin_gl_ = 0.0, xmax_gl_ = 0.0, ymin_gl_ = 0.0, ymax_gl_ = 0.0, zmin_gl_ = 0.0, zmax_gl_ = 0.0;

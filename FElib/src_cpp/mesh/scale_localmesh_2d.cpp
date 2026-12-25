@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "common/scale_cubedsphere_coord_cnv.hpp"
 #include "scale_meshutil_2d.hpp"
 
 namespace FElib {
@@ -161,6 +162,38 @@ void LocalMesh2D::SetGeometricInfo(CoordConv&& coord_conv, CalcNormal&& calc_nor
             }
         }
     }
+}
+
+void LocalMesh2D::SetCubedSphereMetrics(Real radius)
+{
+    const common::CubedSphereCoordCnv cnv(panelID_);
+    const std::size_t np = this->np(), ne = this->ne();
+    const auto pos = pos_en();
+    const auto Gsqrt = Gsqrt_.HostView<2>(np, neA());
+    const auto G_ij = G_ij_.HostView<4>(np, ne, std::size_t(2), std::size_t(2));
+    const auto GIJ = GIJ_.HostView<4>(np, ne, std::size_t(2), std::size_t(2));
+    const auto lon = lon_.HostView<2>(np, ne), lat = lat_.HostView<2>(np, ne);
+    for (std::size_t ke = 0; ke < ne; ++ke) {
+        for (std::size_t p = 0; p < np; ++p) {
+            const Real alpha = pos(p, ke, 0), beta = pos(p, ke, 1);
+            const auto m = common::CubedSphereGetMetric(alpha, beta, radius);
+            Gsqrt(p, ke) = m.Gsqrt;
+            for (std::size_t j = 0; j < 2; ++j) {
+                for (std::size_t i = 0; i < 2; ++i) {
+                    G_ij(p, ke, i, j) = m.G_ij[i][j];
+                    GIJ(p, ke, i, j) = m.GIJ[i][j];
+                }
+            }
+            const auto ll = cnv.CS2LonLatPos(alpha, beta, 1.0);
+            lon(p, ke) = ll.v1;
+            lat(p, ke) = ll.v2;
+        }
+    }
+    const auto VMapB = this->VMapB();
+    Real* const g = Gsqrt.data();
+    for (std::size_t b = 0; b < VMapB.extent(0); ++b) g[np * ne + b] = g[VMapB(b)];
+
+    for (utility::DualArray<Real>* a : {&Gsqrt_, &G_ij_, &GIJ_, &lon_, &lat_}) a->UpdateDevice();
 }
 
 LocalMesh2DData<utility::DeviceSpace> LocalMesh2D::DeviceData() const
