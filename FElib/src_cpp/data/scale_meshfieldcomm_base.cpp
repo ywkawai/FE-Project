@@ -452,6 +452,17 @@ void MeshFieldCommBase::Get(const std::vector<MeshFieldBase*>& fields, int varid
     utility::Fence();
 }
 
+void MeshFieldCommBase::ExchangeWithCovariantVec(const std::vector<MeshFieldBase*>& scalars, MeshFieldBase& u1,
+                                                 MeshFieldBase& u2)
+{
+    std::vector<MeshFieldBase*> f = scalars;
+    f.push_back(&u1);
+    f.push_back(&u2);
+    Put({f.begin(), f.end()}, 0);
+    Exchange();
+    Get(f, 0);
+}
+
 void MeshFieldCommBase::PreparePC()
 {
     if (use_pc_) throw std::logic_error("MeshFieldComm::PreparePC: already prepared");

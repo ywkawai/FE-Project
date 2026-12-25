@@ -32,9 +32,6 @@ MeshParamsGM AtmosMeshGM::ReadParams(const std::string& conf, int nprocs)
                                     "not supported");
     }
     if (p.isPeriodicZ) throw std::invalid_argument("PARAM_ATMOS_MESH: isPeriodicZ is not supported on the sphere");
-    if (!p.TOPO_IN_BASENAME.empty()) {
-        throw std::invalid_argument("PARAM_ATMOS_MESH: the topography is not supported yet on the sphere");
-    }
     if (p.Nprc != nprocs) throw std::invalid_argument("PARAM_ATMOS_MESH: Nprc must be the number of processes");
     return p;
 }
@@ -55,9 +52,8 @@ AtmosMeshGM::AtmosMeshGM(const common::ProcContext& proc, const MeshParamsGM& pr
 
 void AtmosMeshGM::SetupVCoordinate()
 {
-    // The topography is flat, so that G13 and G23 are zero, and are exchanged as scalars.
     data::MeshFieldCommCubedSphereDom2D comm2D(Proc().comm, 1, 0, 0, mesh_.MeshCubedSphere2D());
-    data::MeshFieldCommCubedSphereDom3D comm3D(Proc().comm, 4, 0, 0, mesh_);
+    data::MeshFieldCommCubedSphereDom3D comm3D(Proc().comm, 2, 1, 0, mesh_);
     Topography().SetVCoordinate(mesh_, mesh::meshutil_vcoord::VCoordTypeID(prm_.VERTICAL_COORD_NAME),
                                 mesh_.zmax_gl(), comm3D, comm2D);
 }

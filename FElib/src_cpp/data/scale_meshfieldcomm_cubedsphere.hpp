@@ -15,6 +15,7 @@
  *    applied in Get. The results are the same within the rounding error.
  *  - The covariant components (Fortran SetCovariantVec, before the exchange) are
  *    computed from the halo of the contravariant ones by SetCovariantHalo, after Get.
+ *    ExchangeWithCovariantVec does all the steps for a vector given by its covariant components.
  *  - Vectors and tensors with a halo of several rows of nodes are not supported:
  *    Fortran converts the received components at the positions of the own nodes,
  *    which are those of the received ones only in the first row.
@@ -43,6 +44,13 @@ public:
     //!         not of type kNodesVal; std::logic_error if the object has no vector field.
     void SetCovariantHalo(const MeshFieldBase& v1, const MeshFieldBase& v2, MeshFieldBase& u1, MeshFieldBase& u2) const;
 
+    //! See MeshFieldCommBase. The contravariant components v^a = G^ab u_b of the nodes to be sent
+    //! are exchanged as the first vector of this object, and the halos of u1, u2 are set from those.
+    //! @throws std::invalid_argument for more scalars than SFieldNum() (see also MeshFieldCommBase);
+    //!         std::logic_error if the object has no vector field.
+    void ExchangeWithCovariantVec(const std::vector<MeshFieldBase*>& scalars, MeshFieldBase& u1,
+                                  MeshFieldBase& u2) override;
+
 protected:
     //! The nodes of the faces.
     struct Layout {
@@ -65,7 +73,11 @@ private:
     void SetRotation(const std::vector<const mesh::LocalMesh2D*>& lcmeshes2D, const Layout& layout);
 
     std::vector<const mesh::LocalMeshBase*> lcmeshes_;
-    utility::DualArray<Real> metric_;  //< (3, halo nodes): G_11, G_12, G_22; empty without vector fields
+    // For each halo node j, or for the boundary node of the own side, VMapB(j), at the same position
+    // (empty without vector fields):
+    utility::DualArray<Real> metric_;      //< (3, halo nodes): G_11, G_12, G_22
+    utility::DualArray<Real> metric_inv_;  //< (4, halo nodes): G^11, G^21, G^12, G^22
+    utility::DualArray<int> bnd_node_;     //< (halo nodes): VMapB
 };
 
 }  // namespace data

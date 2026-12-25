@@ -65,18 +65,27 @@ void MeshFieldCommCubedSphereBase::SetRotation(const std::vector<const mesh::Loc
 {
     std::vector<int> faces;
     std::vector<Real> mat;
-    metric_ = utility::DualArray<Real>(3 * (HaloNodeBegin(LocalMeshNum() - 1) + HaloNodeNum(LocalMeshNum() - 1)));
+    const std::size_t nhalo = HaloNodeBegin(LocalMeshNum() - 1) + HaloNodeNum(LocalMeshNum() - 1);
+    metric_ = utility::DualArray<Real>(3 * nhalo);
+    metric_inv_ = utility::DualArray<Real>(4 * nhalo);
+    bnd_node_ = utility::DualArray<int>(nhalo);
     for (int n = 0; n < LocalMeshNum(); ++n) {
         const mesh::LocalMesh2D& lc = *lcmeshes2D[static_cast<std::size_t>(n)];
         const std::size_t np = static_cast<std::size_t>(lc.RefElem2D().Np());
         const auto pos = lc.pos_en();
-        const auto G = lc.G_ij();
+        const auto G = lc.G_ij(), GI = lc.GIJ();
+        const auto vmapB = lcmeshes_[static_cast<std::size_t>(n)]->VMapB();
         for (std::size_t j = 0; j < HaloNodeNum(n); ++j) {
             const std::size_t node = static_cast<std::size_t>(layout.node2D[j]), p = node % np, ke = node / np;
             Real* const g = metric_.HostData() + 3 * (HaloNodeBegin(n) + j);
             g[0] = G(p, ke, 0, 0);
             g[1] = G(p, ke, 0, 1);
             g[2] = G(p, ke, 1, 1);
+            Real* const gi = metric_inv_.HostData() + 4 * (HaloNodeBegin(n) + j);
+            for (std::size_t b = 0; b < 2; ++b) {
+                for (std::size_t a = 0; a < 2; ++a) gi[a + 2 * b] = GI(p, ke, a, b);
+            }
+            bnd_node_.HostData()[HaloNodeBegin(n) + j] = vmapB(j);
         }
         const common::CubedSphereCoordCnv own(lc.PanelID());
         for (int f = 0; f < 4; ++f) {
@@ -99,6 +108,8 @@ void MeshFieldCommCubedSphereBase::SetRotation(const std::vector<const mesh::Loc
         }
     }
     metric_.UpdateDevice();
+    metric_inv_.UpdateDevice();
+    bnd_node_.UpdateDevice();
     SetHaloRotation(faces, mat);
 }
 
@@ -126,6 +137,44 @@ void MeshFieldCommCubedSphereBase::SetCovariantHalo(const MeshFieldBase& v1, con
         });
     }
     utility::Fence();
+}
+
+void MeshFieldCommCubedSphereBase::ExchangeWithCovariantVec(const std::vector<MeshFieldBase*>& scalars,
+                                                            MeshFieldBase& u1, MeshFieldBase& u2)
+{
+    const std::string who = "MeshFieldCommCubedSphere::ExchangeWithCovariantVec";
+    if (HVFieldNum() == 0) throw std::logic_error(who + ": the object has no vector field");
+    if (scalars.size() > static_cast<std::size_t>(SFieldNum())) throw std::invalid_argument(who + ": too many scalars");
+    CheckFields({&u1, &u2}, SFieldNum(), who.c_str());
+
+    // the contravariant components: only the nodes to be sent
+    const auto v1 = u1.NewOnSameMesh("v1"), v2 = u2.NewOnSameMesh("v2");
+    for (int n = 0; n < LocalMeshNum(); ++n) {
+        const Real* const a = u1.LocalField(n).DeviceData().val.data();
+        const Real* const b = u2.LocalField(n).DeviceData().val.data();
+        Real* const c = v1->LocalField(n).DeviceData().val.data();
+        Real* const d = v2->LocalField(n).DeviceData().val.data();
+        const Real* const GI = metric_inv_.DeviceData() + 4 * HaloNodeBegin(n);
+        const int* const node = bnd_node_.DeviceData() + HaloNodeBegin(n);
+        utility::ParallelFor(HaloNodeNum(n), [=](std::size_t j) {
+            const Real* const g = GI + 4 * j;
+            const std::size_t i = static_cast<std::size_t>(node[j]);
+            const Real x = a[i], y = b[i];
+            c[i] = g[0] * x + g[2] * y;
+            d[i] = g[1] * x + g[3] * y;
+        });
+    }
+    utility::Fence();
+
+    // the slots of the last scalars and the first vector
+    std::vector<MeshFieldBase*> f = scalars;
+    f.push_back(v1.get());
+    f.push_back(v2.get());
+    const int slot = SFieldNum() - static_cast<int>(scalars.size());
+    Put({f.begin(), f.end()}, slot);
+    Exchange();
+    Get(f, slot);
+    SetCovariantHalo(*v1, *v2, u1, u2);
 }
 
 }  // namespace data

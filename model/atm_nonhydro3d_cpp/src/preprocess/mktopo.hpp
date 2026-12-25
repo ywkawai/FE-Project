@@ -4,8 +4,9 @@
  * of PARAM_MKTOPO in the preprocess, and writes it to a file, which the time
  * integration reads (TOPO_IN_BASENAME of PARAM_ATMOS_MESH).
  *
- * toponame: NONE (the default: nothing is made), FLAT, BELLSHAPE, SCHAER and
- * INPUT_FILE. On the global mesh, only NONE is supported yet.
+ * toponame: NONE (the default: nothing is made), FLAT and INPUT_FILE; BELLSHAPE and SCHAER
+ * (regional mesh only); BELLSHAPE_GLOBAL, SCHAER_GLOBAL and BAROCWAVE_GLOBAL_JW2006 (global
+ * mesh only).
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -19,7 +20,7 @@ namespace ScaleDG {
 
 //! Makes the topography of the mesh and sets the vertical coordinate again.
 //! @return whether the topography was made (and is to be written).
-//! @throws std::invalid_argument for an unknown or unsupported toponame.
+//! @throws std::invalid_argument for an unknown toponame, or one for the other mesh.
 bool MkTopo(const std::string& conf, AtmosMesh& mesh);
 
 //! Writes the topography of the mesh to OUT_BASENAME of PARAM_MKTOPO.

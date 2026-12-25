@@ -37,7 +37,9 @@ public:
     //! mesh3D, with their halo (Fortran SetVCoordinate).
     //! @param vcoord_id ID of the vertical coordinate (meshutil_vcoord::VCoordTypeID).
     //! @param zTop height of the top of the domain [m].
-    //! @param comm3D, comm2D communication of at least 4 fields on mesh3D, and 1 field on its 2D mesh.
+    //! @param comm3D communication of at least 2 scalar and 1 horizontal vector fields on mesh3D
+    //!        (ExchangeWithCovariantVec; on a box, 4 scalar fields are also fine).
+    //! @param comm2D communication of at least 1 scalar field on the 2D mesh of mesh3D.
     //! @throws std::invalid_argument if the topography is not on the 2D mesh of mesh3D, if it
     //!         reaches zTop, or as meshutil_vcoord::GetMetric.
     void SetVCoordinate(MeshBase3D& mesh3D, int vcoord_id, Real zTop, data::MeshFieldCommBase& comm3D,

@@ -7,7 +7,6 @@
  * Not supported (std::invalid_argument):
  *  - the deep atmosphere (SHALLOW_ATM_APPROX_FLAG = .false.)
  *  - isPeriodicZ = .true. (Fortran ignores it)
- *  - a topography (yet)
  *
  * @author Yuta Kawai, Team SCALE
  */

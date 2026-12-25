@@ -10,7 +10,6 @@
 #include <stdexcept>
 
 #include "mesh/scale_meshutil_vcoord.hpp"
-#include "utility/omp_pragma.hpp"
 
 namespace FElib {
 namespace mesh {
@@ -43,36 +42,17 @@ void MeshTopography::SetVCoordinate(MeshBase3D& mesh3D, int vcoord_id, Real zTop
     comm2D.Get({&topo_}, 0);
     topo_.UpdateHost();
 
-    // the metrics on the interior
+    // the metrics on the interior; G13 and G23 are the covariant components of a horizontal vector
     MeshField3D zlev("zlev", "m", mesh3D), GsqrtV("GsqrtV", "1", mesh3D);
     MeshField3D G13("G13", "1", mesh3D), G23("G23", "1", mesh3D);
     for (int n = 0; n < mesh3D.LocalMeshNum(); ++n) {
-        const auto& lc = mesh3D.LocalMesh(n);
-        const auto g13 = G13.Local(n).val(), g23 = G23.Local(n).val();
-        meshutil_vcoord::GetMetric(g13, g23, zlev.Local(n).val(), GsqrtV.Local(n).val(), topo_.Local(n).val(), zTop,
-                                   vcoord_id, lc, mesh2D.LocalMesh(n));
-        // the contravariant components with the horizontal metric (the identity for a box)
-        const auto GIJ = lc.GIJ();
-        const auto h2d = mesh3D.RefElem3D().IndexH2Dto3D();
-        const auto emap = lc.EMap3Dto2D();
-        const size_t ne = static_cast<size_t>(lc.Ne());
-        FELIB_OMP(omp parallel for)
-        for (size_t ke = 0; ke < ne; ++ke) {
-            const size_t ke2 = static_cast<size_t>(emap(ke));
-            for (size_t p = 0; p < g13.extent(0); ++p) {
-                const size_t h = static_cast<size_t>(h2d(p));
-                const Real a = g13(p, ke), b = g23(p, ke);
-                g13(p, ke) = GIJ(h, ke2, 0, 0) * a + GIJ(h, ke2, 0, 1) * b;
-                g23(p, ke) = GIJ(h, ke2, 1, 0) * a + GIJ(h, ke2, 1, 1) * b;
-            }
-        }
+        meshutil_vcoord::GetMetric(G13.Local(n).val(), G23.Local(n).val(), zlev.Local(n).val(), GsqrtV.Local(n).val(),
+                                   topo_.Local(n).val(), zTop, vcoord_id, mesh3D.LocalMesh(n), mesh2D.LocalMesh(n));
     }
 
     // the halo of the metrics
     for (auto* f : {&zlev, &GsqrtV, &G13, &G23}) f->UpdateDevice();
-    comm3D.Put({&zlev, &GsqrtV, &G13, &G23}, 0);
-    comm3D.Exchange();
-    comm3D.Get({&zlev, &GsqrtV, &G13, &G23}, 0);
+    comm3D.ExchangeWithCovariantVec({&zlev, &GsqrtV}, G13, G23);
     for (auto* f : {&zlev, &GsqrtV, &G13, &G23}) f->UpdateHost();
 
     for (int n = 0; n < mesh3D.LocalMeshNum(); ++n) {

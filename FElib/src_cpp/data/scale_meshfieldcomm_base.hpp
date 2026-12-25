@@ -129,6 +129,14 @@ public:
     //! @throws std::invalid_argument as Put; std::logic_error unless Exchange was called.
     void Get(const std::vector<MeshFieldBase*>& fields, int varid_s);
 
+    //! Fills the halos of scalar fields and of a horizontal vector given by its covariant
+    //! components u1, u2 (Put, Exchange and Get). Here the coordinates are those of the whole
+    //! domain and are Cartesian, so that u1, u2 are exchanged like the scalars, in the slots
+    //! after them. The coordinate-specific classes override it.
+    //! @throws as Put, Exchange and Get.
+    virtual void ExchangeWithCovariantVec(const std::vector<MeshFieldBase*>& scalars, MeshFieldBase& u1,
+                                          MeshFieldBase& u2);
+
     //! Sets up persistent communication (MPI_Send_init/MPI_Recv_init; Fortran
     //! Prepare_PC); Exchange then starts the persistent requests.
     //! @throws std::logic_error if already prepared or a communication is pending.

@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,6 +49,9 @@ public:
     //! @throws std::out_of_range if n is not in [0, LocalMeshNum()).
     virtual LocalMeshFieldBase& LocalField(int n) = 0;
     virtual const LocalMeshFieldBase& LocalField(int n) const = 0;
+
+    //! A new field (zero, of type kNodesVal) with the same unit on the same mesh.
+    virtual std::unique_ptr<MeshFieldBase> NewOnSameMesh(const std::string& varname) const = 0;
 
     //! Copies every local array host -> device / device -> host.
     void UpdateDevice(utility::Queue q = utility::kQueueDefault);
@@ -95,6 +99,11 @@ public:
 
     LocalMeshFieldBase& LocalField(int n) override { return Local(n); }
     const LocalMeshFieldBase& LocalField(int n) const override { return Local(n); }
+
+    std::unique_ptr<MeshFieldBase> NewOnSameMesh(const std::string& varname) const override
+    {
+        return std::make_unique<MeshField>(varname, Unit(), *mesh_);
+    }
 
 private:
     const MeshT* mesh_ = nullptr;
