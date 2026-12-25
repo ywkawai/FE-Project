@@ -7,8 +7,10 @@
 #include <string>
 
 #include "common/scale_const.hpp"
+#include "element/scale_element_operation.hpp"
 #include "mesh/scale_localmesh_3d.hpp"
 #include "utility/dual_array.hpp"
+#include "utility/omp_pragma.hpp"
 #include "utility/parallel_for.hpp"
 #include "utility/simd_math.hpp"
 
@@ -292,6 +294,41 @@ void CalcPhydHGrad(LocalMeshField3D& DPhydDx, LocalMeshField3D& DPhydDy, const L
     });
 
     Real *const dx = Ptr(DPhydDx), *const dy = Ptr(DPhydDy);
+#ifndef _OPENACC
+    // On the host, element by element, with the matrices read along the columns. The terms are added
+    // in the same order as in the kernel for the device below.
+    using element::operation_detail::DenseMatVecHost;
+    FELIB_OMP(omp parallel)
+    {
+        Real* const w = element::operation_detail::HostThreadBuffer(10 * np);
+        Real *const gv = w, *const flux = w + np, *const fz1 = w + 2 * np, *const fz2 = w + 3 * np;
+        Real *const df1 = w + 4 * np, *const df2 = w + 5 * np, *const df3x = w + 6 * np, *const df3y = w + 7 * np;
+        Real *const l1 = w + 8 * np, *const l2 = w + 9 * np;
+        FELIB_OMP(omp for)
+        for (std::size_t ke = 0; ke < ne; ++ke) {
+            const std::size_t ke2 = static_cast<std::size_t>(m.EMap3Dto2D(ke));
+            for (std::size_t q = 0; q < np; ++q) {
+                const std::size_t iq = q + np * ke;
+                gv[q] = gsqrt[iq] /
+                        (gam[iq] * gam[iq] * m.GsqrtH(static_cast<std::size_t>(e.IndexH2Dto3D(q)), ke2));
+                flux[q] = gv[q] * (phyd[iq] - pref[iq]);
+                fz1[q] = gi3[iq] * flux[q];
+                fz2[q] = gi3[iq + nall] * flux[q];
+            }
+            DenseMatVecHost(np, np, e.Dx1.data(), flux, 1, df1);
+            DenseMatVecHost(np, np, e.Dx2.data(), flux, 1, df2);
+            DenseMatVecHost(np, np, e.Dx3.data(), fz1, 1, df3x);
+            DenseMatVecHost(np, np, e.Dx3.data(), fz2, 1, df3y);
+            DenseMatVecHost(np, nfp, e.Lift.data(), d + nfp * (0 + 2 * ke), 1, l1);
+            DenseMatVecHost(np, nfp, e.Lift.data(), d + nfp * (1 + 2 * ke), 1, l2);
+            for (std::size_t p = 0; p < np; ++p) {
+                const Real e33 = m.Escale(p, ke, 2, 2);
+                dx[p + np * ke] = (m.Escale(p, ke, 0, 0) * df1[p] + e33 * df3x[p] + l1[p]) / gv[p];
+                dy[p + np * ke] = (m.Escale(p, ke, 1, 1) * df2[p] + e33 * df3y[p] + l2[p]) / gv[p];
+            }
+        }
+    }
+#else
     utility::ParallelFor(np, ne, [=](std::size_t p, std::size_t ke) {
         const std::size_t ke2 = static_cast<std::size_t>(m.EMap3Dto2D(ke));
         // Flux = GsqrtV * (PRES_hyd - PRES_hyd_ref); Div(Flux, Flux, G13 Flux), Dz(G23 Flux).
@@ -318,6 +355,7 @@ void CalcPhydHGrad(LocalMeshField3D& DPhydDx, LocalMeshField3D& DPhydDy, const L
         dx[p + np * ke] = gx / gvp;
         dy[p + np * ke] = gy / gvp;
     });
+#endif
     utility::Fence();
 }
 

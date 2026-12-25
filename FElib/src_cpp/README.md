@@ -4,7 +4,7 @@ This directory holds an experimental C++17 port of FElib. The library is
 `libScaleFECoreCpp`, with OpenACC for GPUs. **The Fortran FElib
 (`FElib/src`) is still the reference implementation**, and the models and
 samples in the top directory do not use the C++ code, except
-`model/atm_nonhydro3d_cpp`, the C++ version of the regional atmospheric model.
+`model/atm_nonhydro3d_cpp`, the C++ version of the regional and global atmospheric model.
 The C++ API may change without notice.
 
 This document is for co-developers and experienced users. It describes the
@@ -16,10 +16,10 @@ layout, how to build and test, and the conventions of the C++ code.
 |---|---|---|
 | `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants, coordinate conversions of the cubed sphere, Coriolis parameter, time steps of the model components |
 | `element/` | `element/` | Line, quadrilateral and hexahedral elements; element operations (tensor-product and general 3D); modal filters |
-| `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and topography and terrain-following vertical coordinate), 2D/3D cubed sphere (shallow atmosphere; not yet supported by `fluid_dyn_solver/`) |
+| `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and topography and terrain-following vertical coordinate), 2D/3D cubed sphere (shallow atmosphere; with topography) |
 | `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box, 2D/3D cubed sphere with horizontal vectors and tensors; GPU-aware MPI) |
 | `file/` | `file/` | History output (1D/2D/3D, through the SCALE FILE_HISTORY), monitor, netCDF files of mesh fields and restart files (through the SCALE FILE), also on the cubed sphere, numerical error analysis (1D/2D/3D) |
-| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional nonhydrostatic dynamical core (HEVE and HEVI, `rhot` form): tendencies, vertically implicit solver, boundary conditions, modal filter, hydrostatic base state, a driver |
+| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional and global (cubed sphere, shallow atmosphere) nonhydrostatic dynamical cores (HEVE and HEVI, `rhot` form): tendencies, vertically implicit solver, boundary conditions, modal filter, hydrostatic base state, a driver; advection of passive tracers with a limiter; numerical diffusion (regional only) |
 | `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
 | physics | — | Not ported |
 
@@ -53,7 +53,7 @@ FElib/sample_cpp/
   auxiliary/            helpers shared by the samples
   tools/                nccompare (netCDF files), numerrcompare (LOG_NUMERROR.peall)
 model/atm_nonhydro3d_cpp/
-                        C++ version of the regional model model/atm_nonhydro3d
+                        C++ version of the model model/atm_nonhydro3d, regional and global
                         (scale-dg_cpp_init, scale-dg_cpp; dynamics of the dry atmosphere
                         and passive tracers)
   src/                  the model; user/user_base.hpp: the interface of the user part
@@ -138,6 +138,12 @@ The other test cases are `rising_thermal_bubble/dry` (8 processes), `baroclinic_
 `Schaer_case`: 8 processes; one `user.cpp` for the three). In `mountain_wave`,
 `scale-dg_cpp_init` also makes the topography file (`PARAM_MKTOPO`).
 
+The cases `*_global` are those of the global mode (`ATMOS_MESH_TYPE = 'GLOBAL'`):
+`sound_wave_global`, `inertia_gravity_wave_global`, `mountain_wave_global` and
+`tracer_advection_global` (6 processes, one for each panel of the cubed sphere), and
+`baroclinic_wave_global` and `equatorial_wave_global` (24 processes). `Nprc` in the
+configuration files must be the number of processes.
+
 A test case adds tracers by registering them to the SCALE library in
 `UserBase::RegisterTracers` (see `tracer_advection/user.cpp`).
 
@@ -176,14 +182,21 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
 
 ## Known limitations
 
-- Only the domains used by the regional model are ported (1D, rectangular, box).
+- On the cubed sphere, only the shallow atmosphere is supported, and horizontal vectors and tensors
+  are exchanged only with a halo of one element.
 - The Fortran 1D history output (which the C++ code calls) supports only one
   process.
-- Of the dynamical cores, only the regional HEVE and HEVI (`rhot` form) are
-  ported. The `etot` and split forms and the global cores are not. With
-  topography, they are compared with the Fortran version only in short runs of
+- Of the dynamical cores, only HEVE and HEVI in the `rhot` form are ported, not the `etot` and split
+  forms. The global shallow water model is not ported. The numerical diffusion is not supported
+  in the global mode.
+- With topography, the regional cores are compared with the Fortran version only in short runs of
   the mountain wave cases (HEVE: up to 960 s, HEVI: 12 s). The baroclinic wave
-  (HEVI) is compared for the first 2 hours.
+  (HEVI) is compared for the first 2 hours. The global cases are compared for up to 1 hour
+  (`baroclinic_wave_global`: 6 hours without topography, `tracer_advection_global`: 12 days).
+- `tracer_advection_global` differs from Fortran by about 2e-5 after 6 hours: Fortran computes the
+  stabilization terms with the halo of the flow of the previous step. If this halo is updated, they agree
+  to rounding.
+- On GPUs, the halo exchange between several GPUs has not been tested.
 - Only passive tracers are supported. When the tracers are coupled with the
   dynamical core and the limiter is on, the negative values are removed in a
   different way from Fortran (which uses the negative fixer of the cloud
