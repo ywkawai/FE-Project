@@ -80,8 +80,12 @@ contains
   !> Initialize an object to manage computational mesh
   !!
   subroutine OceanMeshRM_Init( this )
+    use scale_const, only: &
+      UNDEF => CONST_UNDEF
     use scale_meshutil_vcoord, only: &
       MeshUtil_get_VCoord_TypeID
+    use scale_meshutil_3d, only: &
+      MeshUtil3D_is_FZ_specified
 
     implicit none
     class(OceanMeshRM), target, intent(inout) :: this
@@ -136,16 +140,13 @@ contains
       COMM_USE_MPI_PC,                             &
       COMM_USE_MPI_PC_FUJITSU_EXT
     
-    integer :: k
-    logical :: is_spec_FZ
-
     integer :: ierr
     !-------------------------------------------
 
     LOG_NEWLINE
     LOG_INFO("OCEAN_MESH_setup",*) 'Setup'
 
-    FZ(:) = -1.0_RP
+    FZ(:) = UNDEF
 #ifdef __FUJITSU
     COMM_USE_MPI_PC_FUJITSU_EXT = .true.
 #else
@@ -171,13 +172,7 @@ contains
 
     ! Setup the mesh
     
-    is_spec_FZ = .true.
-    do k=1, NeZ+1
-      if (FZ(k) < 0.0_RP) then
-        is_spec_FZ = .false.
-      end if
-    end do
-    if (is_spec_FZ) then
+    if ( MeshUtil3D_is_FZ_specified( FZ, NeZ ) ) then
       call this%mesh%Init( &
         NprcX*NeX, NprcY*NeY, NeZ,                                 &
         dom_xmin, dom_xmax,dom_ymin, dom_ymax, dom_zmin, dom_zmax, &

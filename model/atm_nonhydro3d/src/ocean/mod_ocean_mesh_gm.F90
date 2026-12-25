@@ -80,10 +80,13 @@ contains
 !OCL SERIAL
   subroutine OceanMeshGM_Init( this )    
     use scale_const, only: &
-      RPlanet => CONST_RADIUS
+      RPlanet => CONST_RADIUS, &
+      UNDEF => CONST_UNDEF
     use scale_mesh_base2d, only: MeshBase2D
     use scale_meshutil_vcoord, only: &
       MeshUtil_get_VCoord_TypeID
+    use scale_meshutil_3d, only: &
+      MeshUtil3D_is_FZ_specified
     
     implicit none
     class(OceanMeshGM), target, intent(inout) :: this
@@ -129,16 +132,13 @@ contains
       COMM_USE_MPI_PC,                             &
       COMM_USE_MPI_PC_FUJITSU_EXT
     
-    integer :: k
-    logical :: is_spec_FZ
-    
     integer :: ierr
     !-------------------------------------------
 
     LOG_NEWLINE
     LOG_INFO("OCN_MESH_setup",*) 'Setup'
 
-    FZ(:) = -1.0_RP
+    FZ(:) = UNDEF
 #ifdef __FUJITSU
     COMM_USE_MPI_PC_FUJITSU_EXT = .true.
 #else
@@ -164,13 +164,7 @@ contains
 
     !- Setup the mesh
 
-    is_spec_FZ = .true.
-    do k=1, NeZ+1
-      if (FZ(k) < 0.0_RP) then
-        is_spec_FZ = .false.
-      end if
-    end do
-    if (is_spec_FZ) then
+    if ( MeshUtil3D_is_FZ_specified( FZ, NeZ ) ) then
       call this%mesh%Init( &
         NeGX, NeGY, NeZ, RPlanet, dom_zmin, dom_zmax,          &
         this%element, NLocalMeshPerPrc, nproc=Nprc,            &

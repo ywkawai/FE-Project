@@ -245,7 +245,7 @@ contains
       call file%Put_GlobalAttribute_time( NOWDATE, NOWSUBSEC )
     end if
 
-    call file%Def_Var( topography%topo, "TOPOGRAPHY", vid_topo, MFTYPE2D_XY, 'XY' )
+    call file%Def_Var( OUT_VARNAME, topography%topo%unit, "TOPOGRAPHY", vid_topo, MFTYPE2D_XY, 'XY' )
     call file%End_def()
     call file%Write_var2D( vid_topo, topography%topo, NOWDAYSEC, NOWDAYSEC )
     call file%Close()

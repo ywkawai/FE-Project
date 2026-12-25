@@ -15,6 +15,7 @@ module scale_meshutil_3d
   !
   use scale_precision
   use scale_io
+  use scale_prc, only: PRC_abort
 
   !-----------------------------------------------------------------------------
   implicit none
@@ -30,6 +31,7 @@ module scale_meshutil_3d
   public :: MeshUtil3D_genPatchBoundaryMap
   public :: MeshUtil3D_genPatchBoundaryMap_wide
   public :: MeshUtil3D_buildGlobalMap
+  public :: MeshUtil3D_is_FZ_specified
 
 contains
 
@@ -893,5 +895,33 @@ contains
     ! end if
     
   end subroutine MeshUtil3D_buildGlobalMap
+
+  !> Check whether the vertical positions of element boundaries are specified in a namelist
+  !!
+  !! The elements of FZ need to be set to CONST_UNDEF before reading the namelist.
+  !! The program is aborted if some values are given but the first Ke_z+1 values are not complete.
+!OCL SERIAL
+  function MeshUtil3D_is_FZ_specified( FZ, Ke_z ) result(is_specified)
+    use scale_const, only: UNDEF => CONST_UNDEF
+    implicit none
+    real(RP), intent(in) :: FZ(:) !< Vertical positions of element boundaries read from a namelist
+    integer, intent(in) :: Ke_z   !< Number of finite elements in the vertical direction
+    logical :: is_specified       !< .false. if no value is given
+    !-----------------------------------------------------------------------------
+
+    is_specified = any( FZ(:) /= UNDEF )
+    if ( .not. is_specified ) return
+
+    if ( Ke_z+1 > size(FZ) ) then
+      LOG_ERROR("MeshUtil3D_is_FZ_specified",*) 'The number of vertical elements is too large to specify FZ. Check!', Ke_z, size(FZ)
+      call PRC_abort
+    end if
+    if ( any( FZ(1:Ke_z+1) == UNDEF ) ) then
+      LOG_ERROR("MeshUtil3D_is_FZ_specified",*) 'FZ must have NeZ+1 values. Check! NeZ+1=', Ke_z+1, ', given:', count( FZ(1:Ke_z+1) /= UNDEF )
+      call PRC_abort
+    end if
+
+    return
+  end function MeshUtil3D_is_FZ_specified
 
 end module scale_meshutil_3d

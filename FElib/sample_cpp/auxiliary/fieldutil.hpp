@@ -200,7 +200,7 @@ inline Profile3D GetProfile3DId(const std::string& name) { return GetProfile2DId
 //!  cosine-bell:   (1 + cos(pi d / params[3])) / 2 for d = |(x, y, z) - (params[0], params[1], params[2])|
 //!                 <= params[3], else 0
 //!  top-hat:       1 for |x - params[0]| <= params[3], |y - params[1]| <= params[4] and
-//!                 |y - params[2]| <= params[5], else 0 (y in the last condition, as in Fortran)
+//!                 |z - params[2]| <= params[5], else 0
 inline double GetProfile3DTracer(Profile3D id, double x, double y, double z, const double* params, double pi)
 {
     switch (id) {
@@ -222,7 +222,7 @@ inline double GetProfile3DTracer(Profile3D id, double x, double y, double z, con
     }
     case Profile3D::kTopHat:
         return (std::abs(x - params[0]) <= params[3] && std::abs(y - params[1]) <= params[4] &&
-                std::abs(y - params[2]) <= params[5])
+                std::abs(z - params[2]) <= params[5])
                    ? 1.0
                    : 0.0;
     }
