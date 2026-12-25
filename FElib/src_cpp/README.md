@@ -48,6 +48,8 @@ FElib/test_cpp/
 FElib/sample_cpp/
   advect1d/ advect2d/ advect3d/
                         C++ versions of sample/advect1d, 2d, 3d (history output, numerical errors)
+  advect2dGlobal/ advect3dGlobal/
+                        C++ versions of sample/advect2dGlobal, 3dGlobal (cubed sphere, history output)
   auxiliary/            helpers shared by the samples
   tools/                nccompare (netCDF files), numerrcompare (LOG_NUMERROR.peall)
 model/atm_nonhydro3d_cpp/
@@ -109,7 +111,7 @@ OpenACC. On the GPU, compare the C++ results with those on the CPU instead.
 ## Samples
 
 ```sh
-cd FElib/sample_cpp/advect1d     # also advect2d, advect3d
+cd FElib/sample_cpp/advect1d     # also advect2d, advect3d, advect2dGlobal, advect3dGlobal
 make && make run     # test.conf is the same as that of sample/advect1d
 make compare         # compare history.pe000000.nc and LOG_NUMERROR.peall with
                      # those of ../../../sample/advect1d (run with the same test.conf)

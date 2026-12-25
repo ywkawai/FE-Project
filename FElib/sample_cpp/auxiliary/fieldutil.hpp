@@ -1,8 +1,9 @@
 /*
  * @par Description
- * Profiles of the fields for the C++ samples (C++ version of the 1D, 2D and 3D
- * (box domain) parts of sample/auxiliary/mod_fieldutil.f90). The expressions are written in the
- * same order as in Fortran, so that the results are the same bit for bit.
+ * Profiles of the fields for the C++ samples (C++ version of
+ * sample/auxiliary/mod_fieldutil.f90): 1D, 2D and 3D on a box domain, and 2D and 3D on
+ * the sphere (...Global...). The expressions are written in the same order as in
+ * Fortran, so that the results are the same bit for bit.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -265,6 +266,163 @@ inline void GetUpwindPos3D(Flow3D id, double x, double y, double z, const double
         return;
     }
 }
+
+//-- On the sphere ----------------------------------------------------------
+
+//! Constants used by the profiles on the sphere (Fortran: those of scale_const).
+struct GlobalConst {
+    double pi;       //< PI
+    double RPlanet;  //< planetary radius [m]
+    double P00;      //< reference pressure [Pa]
+    double Grav;     //< gravitational acceleration [m/s2]
+    double Rdry;     //< gas constant of the dry air [J/kg/K]
+};
+
+//! Distance on the sphere [m] between (lon, lat) and (lon_c, lat_c).
+inline double GreatCircleDistance(double lon, double lat, double lon_c, double lat_c, const GlobalConst& cst)
+{
+    return cst.RPlanet *
+           std::acos(std::sin(lat_c) * std::sin(lat) + std::cos(lat_c) * std::cos(lat) * std::cos(lon - lon_c));
+}
+
+//! Kind of the profile of a tracer on the sphere: those supported in Fortran.
+enum class ProfileGlobal { kCosineBell, kDCMIP11q1 };
+
+//! @throws std::invalid_argument for a name not supported in 2D.
+inline ProfileGlobal GetProfile2DGlobalId(const std::string& name)
+{
+    if (name == "cosine-bell") return ProfileGlobal::kCosineBell;
+    throw std::invalid_argument("fieldutil_get_profile2dGlobal: " + name + " is not supported. Check!");
+}
+
+//! @throws std::invalid_argument for a name not supported in 3D.
+inline ProfileGlobal GetProfile3DGlobalId(const std::string& name)
+{
+    if (name == "cosine-bell") return ProfileGlobal::kCosineBell;
+    if (name == "DCMIP_Test1-1_q1") return ProfileGlobal::kDCMIP11q1;
+    throw std::invalid_argument("fieldutil_get_profile3dGlobal: " + name + " is not supported. Check!");
+}
+
+//! The tracer q1 of the DCMIP2012 test 1-1: two bells at 5 km on the equator (Fortran DCMIP2012_tracer).
+inline double GetDCMIP2012Tracer1(double lon, double lat, double z, const GlobalConst& cst)
+{
+    const double Rt = 0.5 * cst.RPlanet;       // horizontal half-width
+    constexpr double Zt = 1000.0;              // vertical half-width
+    constexpr double lat_c = 0.0, z_c = 5000.0;
+    const double lon_c[2] = {5.0 * cst.pi / 6.0, 7.0 * cst.pi / 6.0};
+    double d[2] = {0.0, 0.0};
+    for (int i = 0; i < 2; ++i) {
+        const double r = GreatCircleDistance(lon, lat, lon_c[i], lat_c, cst);
+        const double dist = (r / Rt) * (r / Rt) + ((z - z_c) / Zt) * ((z - z_c) / Zt);
+        d[i] = dist < 1.0 ? dist : 1.0;
+    }
+    return 1.0 + 0.5 * (std::cos(cst.pi * d[0]) + std::cos(cst.pi * d[1]));
+}
+
+//! Value of a tracer profile at (lon, lat) [rad] and z [m] (Fortran
+//! fieldutil_get_profile3dGlobal_tracer; in 2D fieldutil_get_profile2dGlobal_tracer, without z).
+//!  cosine-bell:      (1 + cos(pi d / params[2])) / 2 for d <= params[2], else 0
+//!                    (d: distance [m] from (params[0], params[1]) [rad])
+//!  DCMIP_Test1-1_q1: see GetDCMIP2012Tracer1
+inline double GetProfileGlobalTracer(ProfileGlobal id, double lon, double lat, double z, const double* params,
+                                     const GlobalConst& cst)
+{
+    switch (id) {
+    case ProfileGlobal::kCosineBell: {
+        const double dist = GreatCircleDistance(lon, lat, params[0], params[1], cst);
+        return (dist <= params[2]) ? (1.0 + std::cos(cst.pi * dist / params[2])) * 0.5 : 0.0;
+    }
+    case ProfileGlobal::kDCMIP11q1:
+        return GetDCMIP2012Tracer1(lon, lat, z, cst);
+    }
+    return 0.0;
+}
+
+//! Kind of the flow on the sphere.
+enum class FlowGlobal { kRigidBodyRot, kDCMIP11 };
+
+//! @throws std::invalid_argument for a name not supported in 2D.
+inline FlowGlobal GetFlow2DGlobalId(const std::string& name)
+{
+    if (name == "rigid-body-rot") return FlowGlobal::kRigidBodyRot;
+    throw std::invalid_argument("fieldutil_get_flow2dGlobal: " + name + " is not supported. Check!");
+}
+
+//! @throws std::invalid_argument for a name not supported in 3D.
+inline FlowGlobal GetFlow3DGlobalId(const std::string& name)
+{
+    if (name == "rigid-body-rot") return FlowGlobal::kRigidBodyRot;
+    if (name == "DCMIP_Test1-1") return FlowGlobal::kDCMIP11;
+    throw std::invalid_argument("fieldutil_get_flow3dGlobal: " + name + " is not supported. Check!");
+}
+
+//! A flow on the sphere (Fortran fieldutil_get_profile3dGlobal_flow; in 2D
+//! fieldutil_get_profile2dGlobal_flow). Trivially copyable.
+//!  rigid-body-rot: speed params[0] [m/s], axis tilted by params[1] [rad]
+//!  DCMIP_Test1-1:  3D deformational flow of the DCMIP2012 test 1-1, with the period of 12
+//!                  days, at the time params[3] [s] (Fortran DCMIP2012_deformation_flow)
+//! The factors that do not depend on the position are computed in the constructor.
+class GlobalFlow {
+public:
+    GlobalFlow(FlowGlobal id, const double* params, const GlobalConst& cst)
+        : id_(id), cst_(cst), speed_(params[0]), cos_tilt_(std::cos(params[1])), sin_tilt_(std::sin(params[1]))
+    {
+        const double pi = cst.pi, time = params[3];
+        OMG0_ = 23000.0 * pi / kTau;
+        lon_shift_ = 2.0 * pi * time / kTau;
+        cos_t_ = std::cos(pi * time / kTau);
+        cos_2t_ = std::cos(2.0 * pi * time / kTau);
+        exp_ptop_ = std::exp((kPtop - cst.P00) / (kB * kPtop));
+    }
+
+    //! Eastward, northward and vertical velocity [m/s] at (lon, lat) [rad] and z [m].
+    void Get(double lon, double lat, double z, double& u, double& v, double& w) const
+    {
+        switch (id_) {
+        case FlowGlobal::kRigidBodyRot:
+            u = speed_ * (cos_tilt_ * std::cos(lat) + sin_tilt_ * std::cos(lon) * std::sin(lat));
+            v = -speed_ * sin_tilt_ * std::sin(lon);
+            w = 0.0;
+            return;
+        case FlowGlobal::kDCMIP11:
+            GetDCMIP11(lon, lat, z, u, v, w);
+            return;
+        }
+    }
+
+private:
+    static constexpr double kTau = 1036800.0;   //< period of the motion [s]
+    static constexpr double kB = 0.2;           //< normalized pressure depth of the divergent layer
+    static constexpr double kPtop = 254.944E2;  //< [Pa]
+    static constexpr double kT0 = 300.0;        //< isothermal atmospheric temperature [K]
+
+    void GetDCMIP11(double lon, double lat, double z, double& u, double& v, double& w) const
+    {
+        const double R = cst_.RPlanet;
+        const double lon2 = lon - lon_shift_;
+        const double sin_lon2 = std::sin(lon2), cos_lat = std::cos(lat);
+
+        const double pres = cst_.P00 * std::exp(-cst_.Grav * z / (cst_.Rdry * kT0));
+        const double exp_bot = std::exp((pres - cst_.P00) / (kB * kPtop));
+        const double exp_top = std::exp((kPtop - pres) / (kB * kPtop));
+        const double omg = OMG0_ * sin_lon2 * cos_lat * cos_2t_ * (1.0 + exp_ptop_ - exp_bot - exp_top);
+
+        const double ua = 10.0 * R / kTau * (sin_lon2 * sin_lon2) * std::sin(2.0 * lat) * cos_t_ +
+                          2.0 * cst_.pi * R / kTau * cos_lat;
+        const double ud =
+            OMG0_ * R / (kB * kPtop) * std::cos(lon2) * (cos_lat * cos_lat) * cos_2t_ * (-exp_bot + exp_top);
+
+        u = ua + ud;
+        v = 10.0 * R / kTau * std::sin(2.0 * lon2) * cos_lat * cos_t_;
+        w = -omg / (cst_.Grav * pres / (cst_.Rdry * kT0));
+    }
+
+    FlowGlobal id_;
+    GlobalConst cst_;
+    double speed_, cos_tilt_, sin_tilt_;
+    double OMG0_;  //< maximum of the vertical pressure velocity [Pa/s]
+    double lon_shift_, cos_t_, cos_2t_, exp_ptop_;
+};
 
 }  // namespace fieldutil
 }  // namespace FElibSample

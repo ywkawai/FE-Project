@@ -110,24 +110,26 @@ public:
     //! At the poles, where they are not defined, the result is 0.
     Vec2 CS2LonLatVec(Real alpha, Real beta, Real gam, const Vec2& vec, Real lat) const
     {
-        return CS2LonLatVecImpl(alpha, beta, gam, vec, std::cos(lat));
+        return CS2LonLatVecImpl(std::tan(alpha), std::tan(beta), gam, vec, std::cos(lat));
     }
     //! The same, with the latitude computed from (alpha, beta).
     Vec2 CS2LonLatVec(Real alpha, Real beta, Real gam, const Vec2& vec) const
     {
-        return CS2LonLatVecImpl(alpha, beta, gam, vec, CosLat(alpha, beta));
+        const Real X = std::tan(alpha), Y = std::tan(beta);
+        return CS2LonLatVecImpl(X, Y, gam, vec, CosLat(alpha, X, Y));
     }
 
     //! Vector: components in (lon, lat) [m/s] to those in (alpha, beta) [rad/s].
     //! At the poles, the components in (lon, lat) are not defined, nor is the result.
     Vec2 LonLat2CSVec(Real alpha, Real beta, Real gam, const Vec2& vec, Real lat) const
     {
-        return LonLat2CSVecImpl(alpha, beta, gam, vec, std::cos(lat));
+        return LonLat2CSVecImpl(std::tan(alpha), std::tan(beta), gam, vec, std::cos(lat));
     }
     //! The same, with the latitude computed from (alpha, beta).
     Vec2 LonLat2CSVec(Real alpha, Real beta, Real gam, const Vec2& vec) const
     {
-        return LonLat2CSVecImpl(alpha, beta, gam, vec, CosLat(alpha, beta));
+        const Real X = std::tan(alpha), Y = std::tan(beta);
+        return LonLat2CSVecImpl(X, Y, gam, vec, CosLat(alpha, X, Y));
     }
 
     //! (alpha, beta) to the Cartesian position [m].
@@ -168,16 +170,15 @@ private:
     //! 1 on the panel at the north pole, -1 at the south pole.
     Real PoleSign() const noexcept { return panelID_ == 4 ? 1.0 : -1.0; }
 
-    Real CosLat(Real alpha, Real beta) const
+    //! cos(lat); X = tan(alpha), Y = tan(beta).
+    Real CosLat(Real alpha, Real X, Real Y) const
     {
-        if (IsEquatorial()) return std::cos(std::atan(std::tan(beta) * std::cos(alpha)));
-        const Real X = std::tan(alpha), Y = std::tan(beta);
+        if (IsEquatorial()) return std::cos(std::atan(Y * std::cos(alpha)));
         return std::cos(std::atan(PoleSign() / std::max(std::sqrt(X * X + Y * Y), EPS_)));
     }
 
-    Vec2 CS2LonLatVecImpl(Real alpha, Real beta, Real gam, const Vec2& vec, Real cos_lat) const
+    Vec2 CS2LonLatVecImpl(Real X, Real Y, Real gam, const Vec2& vec, Real cos_lat) const
     {
-        const Real X = std::tan(alpha), Y = std::tan(beta);
         const Real del2 = 1.0 + X * X + Y * Y;
         if (IsEquatorial()) {
             const Real radius = RPlanet_ * gam;
@@ -191,9 +192,8 @@ private:
                     (del2 * std::max(std::sqrt(rho2), EPS_))};
     }
 
-    Vec2 LonLat2CSVecImpl(Real alpha, Real beta, Real gam, const Vec2& vec, Real cos_lat) const
+    Vec2 LonLat2CSVecImpl(Real X, Real Y, Real gam, const Vec2& vec, Real cos_lat) const
     {
-        const Real X = std::tan(alpha), Y = std::tan(beta);
         const Real del2 = 1.0 + X * X + Y * Y;
         const Real u = vec.v1 / cos_lat;
         if (IsEquatorial()) {
