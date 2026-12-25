@@ -14,7 +14,7 @@ layout, how to build and test, and the conventions of the C++ code.
 
 | Fortran (`FElib/src/`) | C++ (`FElib/src_cpp/`) | Status |
 |---|---|---|
-| `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants, time steps of the model components |
+| `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants, coordinate conversions of the cubed sphere, Coriolis parameter, time steps of the model components |
 | `element/` | `element/` | Line, quadrilateral and hexahedral elements; element operations (tensor-product and general 3D); modal filters |
 | `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and topography and terrain-following vertical coordinate). Cubed-sphere meshes are not ported |
 | `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box; GPU-aware MPI) |
