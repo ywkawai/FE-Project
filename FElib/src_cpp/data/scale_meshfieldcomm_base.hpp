@@ -45,9 +45,18 @@
  *    (SetGPUAwareMPI(true); default true if built with -DGPU_AWARE_MPI), the
  *    device buffers are given to MPI. Faces on the same process are copied on
  *    the device in Get (after the receive buffer is updated).
+ *  - A face whose coordinates run in the opposite direction on the neighbor
+ *    tile (TileFaceReversed_globalMap of the mesh; some panel edges of the cubed
+ *    sphere) is sent in the order of the neighbor: the list of the nodes to send
+ *    is permuted at the construction, so Put has nothing more to do.
+ *  - The vectors and tensors received from a tile with other coordinate axes are
+ *    rotated in Get, with a 2 x 2 matrix per halo node given by the derived
+ *    class (SetHaloRotation). The field slots are, in order, the scalars, the two
+ *    components of each horizontal vector, and the four contravariant components
+ *    (1,1), (2,1), (1,2), (2,2) of each horizontal tensor.
  *  - Not ported: the Fujitsu MPI extension, extract_bounddata* /
  *    set_bounddata* and the buffers of the whole object (send_buf(:,:,:)), which
- *    only the cubed-sphere communication uses.
+ *    only the Fortran cubed-sphere communication uses.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -76,6 +85,7 @@ struct LocalMeshCommFace {
     int s_panelID = 0;      //< Destination panel
     int s_rank = 0;         //< Destination process
     int s_tilelocalID = 0;  //< Local mesh index of the destination tile in its process
+    bool reversed = false;  //< The nodes are in the opposite order on the destination face
 };
 
 class MeshFieldCommBase {
@@ -114,6 +124,8 @@ public:
     void Exchange();
     //! Waits for the communication, then copies the received values of field
     //! slots [varid_s, varid_s + fields.size()) into the halos of fields (Fortran Get).
+    //! With a rotation (see above), all the components of a vector or tensor must
+    //! have been put, even if only some of them are got.
     //! @throws std::invalid_argument as Put; std::logic_error unless Exchange was called.
     void Get(const std::vector<MeshFieldBase*>& fields, int varid_s);
 
@@ -135,13 +147,39 @@ protected:
     //! @param Nnode_face (nfaces_comm, LocalMeshNum) column-major: nodes per face.
     //! @param lcmeshes the local meshes of mesh (LocalMeshNum of them).
     //! @param VMapB2 widened VMapB shared by the local meshes; empty: their own VMapB.
+    //! @param reversed_nodes the order in which the nodes sent by a local mesh are sent if
+    //!        their face is reversed: node reversed_nodes[j] (of the same face) in place of
+    //!        node j. Needed only if the mesh has reversed faces.
     //! @throws std::invalid_argument on an invalid argument, or if the size or
     //!         rank of comm differs from those of mesh.
     MeshFieldCommBase(MPI_Comm comm, int sfield_num, int hvfield_num, int htensorfield_num, int bufsize_per_field,
                       int nfaces_comm, const std::vector<int>& Nnode_face, const mesh::MeshBase& mesh,
-                      std::vector<const mesh::LocalMeshBase*> lcmeshes, std::vector<int> VMapB2);
+                      std::vector<const mesh::LocalMeshBase*> lcmeshes, std::vector<int> VMapB2,
+                      const std::vector<int>& reversed_nodes = {});
+
+    //! Number of the nodes received by local mesh n, and the first one among those of all
+    //! the local meshes.
+    std::size_t HaloNodeNum(int n) const { return node_ofs_[static_cast<std::size_t>(n) + 1] - HaloNodeBegin(n); }
+    std::size_t HaloNodeBegin(int n) const { return node_ofs_[static_cast<std::size_t>(n)]; }
+    //! First node of face f among those of local mesh n.
+    int FaceBegin(int f, int n) const { return is_f_[FaceIndex(f, n)]; }
+    //! Sets the rotation of the vectors and tensors received across some of the faces.
+    //! @param faces indices f + n*NfacesComm() of these faces, ascending.
+    //! @param mat (4, number of the nodes of these faces, in order): the matrix R of each
+    //!        node, R(a, b) at a + 2*b; v^a = R(a, b) v'^b, v' being the received components.
+    //! @throws std::invalid_argument on a size mismatch.
+    void SetHaloRotation(const std::vector<int>& faces, const std::vector<Real>& mat);
+    void CheckFields(const std::vector<const MeshFieldBase*>& fields, int varid_s, const char* who) const;
 
 private:
+    //! What a field slot is: a component of a vector or tensor (which is rotated), or a scalar.
+    struct SlotKind {
+        int rank;   //< 0: scalar, 1: vector, 2: tensor
+        int first;  //< slot of the first component
+        int a, b;   //< indices of the component
+    };
+    SlotKind Kind(int slot) const;
+
     std::size_t FaceIndex(int f, int n) const
     {
         return static_cast<std::size_t>(f) + static_cast<std::size_t>(n) * static_cast<std::size_t>(nfaces_comm_);
@@ -154,7 +192,6 @@ private:
         return (gpu_aware_ ? b.DeviceData() : b.HostData()) + off_[fi];
     }
     bool StageOnHost() const noexcept { return utility::kHasDevice && !gpu_aware_ && has_remote_; }
-    void CheckFields(const std::vector<const MeshFieldBase*>& fields, int varid_s, const char* who) const;
     void CheckOrder(bool pending_expected, const char* who) const;
     void StartRequests();
     void WaitAll();
@@ -166,7 +203,6 @@ private:
     int bufsize_per_field_ = 0;
     std::vector<const mesh::LocalMeshBase*> lcmeshes_;
     std::vector<int> VMapB2_;
-    utility::DualArray<int> VMapB2_d_;      //< VMapB2_ on the device
     std::vector<LocalMeshCommFace> faces_;  //< (nfaces_comm, LocalMeshNum)
     std::vector<int> is_f_;                 //< (nfaces_comm, LocalMeshNum): first node of each face
     std::vector<std::size_t> off_;          //< (nfaces_comm, LocalMeshNum): offset of each face in the buffers
@@ -179,6 +215,15 @@ private:
     //! node_base_, node_stride_, local_dst_ and local_src_ are used by the kernels
     //! with OpenACC only (the host loops use is_f_ and off_).
     utility::DualArray<int> local_dst_, local_src_;
+    //! Volume node sent as boundary node j of local mesh n, at node_ofs_[n] + j: that of
+    //! VMapB2_ or of the VMapB of the local mesh, permuted on the reversed faces.
+    utility::DualArray<int> send_node_;
+    //! The rotation: matrices (4, *), the first one of each face (nfaces_comm, LocalMeshNum)
+    //! and that of each boundary node (as node_base_), -1 where nothing is rotated. Empty if
+    //! nothing is.
+    utility::DualArray<Real> rot_mat_;
+    std::vector<int> rot_face_;
+    utility::DualArray<int> rot_node_;
     bool has_remote_ = false;               //< some face is on another process
     std::vector<MPI_Request> requests_;     //< pending (or persistent) requests
     bool use_pc_ = false;

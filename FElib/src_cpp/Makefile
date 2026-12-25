@@ -67,6 +67,9 @@ OBJS_NAME_DATA = \
 	scale_meshfieldcomm_1d.o \
 	scale_meshfieldcomm_rectdom2d.o \
 	scale_meshfieldcomm_cubedom3d.o \
+	scale_meshfieldcomm_cubedsphere.o \
+	scale_meshfieldcomm_cubedspheredom2d.o \
+	scale_meshfieldcomm_cubedspheredom3d.o \
 	scale_meshfield_analysis_numerror.o
 
 OBJS_NAME_FLUID_DYN_SOLVER = \
