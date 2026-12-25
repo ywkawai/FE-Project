@@ -571,7 +571,7 @@ contains
     call qexact%Init( "qexact", "1", mesh )
     call U%Init( "U", "s-1", mesh )
     call V%Init( "V", "s-1", mesh )
-    call W%Init( "W", "s-1", mesh )
+    call W%Init( "W", "m/s", mesh )
 
     call prgvars_comm%Init(1, 0, 0, mesh)
     call auxvars_comm%Init(1, 1, 0, mesh)
