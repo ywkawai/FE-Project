@@ -62,8 +62,8 @@ public:
     Real xmax_gl() const noexcept { return xmax_gl_; }
     Real ymin_gl() const noexcept { return ymin_gl_; }
     Real ymax_gl() const noexcept { return ymax_gl_; }
-    Real zmin_gl() const noexcept { return zmin_gl_; }
-    Real zmax_gl() const noexcept { return zmax_gl_; }
+    Real zmin_gl() const noexcept override { return zmin_gl_; }
+    Real zmax_gl() const noexcept override { return zmax_gl_; }
     bool IsPeriodicX() const noexcept { return isPeriodicX_; }
     bool IsPeriodicY() const noexcept { return isPeriodicY_; }
     bool IsPeriodicZ() const noexcept { return isPeriodicZ_; }

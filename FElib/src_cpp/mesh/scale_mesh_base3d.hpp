@@ -37,6 +37,10 @@ public:
     //! 2D mesh of the horizontal plane (Fortran GetMesh2D).
     virtual const MeshBase2D& Mesh2D() const noexcept = 0;
 
+    //! Range of z.
+    virtual Real zmin_gl() const noexcept = 0;
+    virtual Real zmax_gl() const noexcept = 0;
+
     //! Sets the metrics of the vertical general coordinate of local mesh lcdomID
     //! (Fortran Set_geometric_with_vcoord); the arrays are (Np, NeA).
     //! @throws std::out_of_range if lcdomID is out of range; std::invalid_argument on a size mismatch.

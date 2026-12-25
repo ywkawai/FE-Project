@@ -54,8 +54,8 @@ public:
     Real xmax_gl() const noexcept { return mesh2D_.xmax_gl(); }
     Real ymin_gl() const noexcept { return mesh2D_.ymin_gl(); }
     Real ymax_gl() const noexcept { return mesh2D_.ymax_gl(); }
-    Real zmin_gl() const noexcept { return zmin_gl_; }
-    Real zmax_gl() const noexcept { return zmax_gl_; }
+    Real zmin_gl() const noexcept override { return zmin_gl_; }
+    Real zmax_gl() const noexcept override { return zmax_gl_; }
     //! z of the element boundaries (NeGZ+1).
     const std::vector<Real>& FZ() const noexcept { return FZ_; }
 

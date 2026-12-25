@@ -41,14 +41,14 @@ public:
     int NeGX() const noexcept { return NeGX_; }
     int NeGY() const noexcept { return NeGY_; }
     //! Numbers of tiles on a panel (n).
-    int NprcX() const noexcept { return Nprc1D_; }
-    int NprcY() const noexcept { return Nprc1D_; }
+    int NprcX() const noexcept override { return Nprc1D_; }
+    int NprcY() const noexcept override { return Nprc1D_; }
     Real RPlanet() const noexcept { return RPlanet_; }
     //! Range of alpha and beta on a panel.
     Real xmin_gl() const noexcept { return xmin_gl_; }
     Real xmax_gl() const noexcept { return xmax_gl_; }
-    Real ymin_gl() const noexcept { return xmin_gl_; }
-    Real ymax_gl() const noexcept { return xmax_gl_; }
+    Real ymin_gl() const noexcept override { return xmin_gl_; }
+    Real ymax_gl() const noexcept override { return xmax_gl_; }
 
 private:
     int NeGX_ = 0, NeGY_ = 0, Nprc1D_ = 0;

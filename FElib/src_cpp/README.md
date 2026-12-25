@@ -16,9 +16,9 @@ layout, how to build and test, and the conventions of the C++ code.
 |---|---|---|
 | `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants, coordinate conversions of the cubed sphere, Coriolis parameter, time steps of the model components |
 | `element/` | `element/` | Line, quadrilateral and hexahedral elements; element operations (tensor-product and general 3D); modal filters |
-| `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and topography and terrain-following vertical coordinate), 2D/3D cubed sphere (shallow atmosphere; not yet supported by `file/` and `fluid_dyn_solver/`) |
+| `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and topography and terrain-following vertical coordinate), 2D/3D cubed sphere (shallow atmosphere; not yet supported by `fluid_dyn_solver/`) |
 | `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box, 2D/3D cubed sphere with horizontal vectors and tensors; GPU-aware MPI) |
-| `file/` | `file/` | History output (1D/2D/3D, through the SCALE FILE_HISTORY), monitor, netCDF files of mesh fields and restart files (through the SCALE FILE), numerical error analysis (1D/2D/3D) |
+| `file/` | `file/` | History output (1D/2D/3D, through the SCALE FILE_HISTORY), monitor, netCDF files of mesh fields and restart files (through the SCALE FILE), also on the cubed sphere, numerical error analysis (1D/2D/3D) |
 | `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional nonhydrostatic dynamical core (HEVE and HEVI, `rhot` form): tendencies, vertically implicit solver, boundary conditions, modal filter, hydrostatic base state, a driver |
 | `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
 | physics | — | Not ported |

@@ -68,13 +68,13 @@ FileBaseMeshField::FileBaseMeshField(int var_num, const mesh::MeshBase1D& mesh, 
     RegisterComp(comp_name, var_num, mesh, dim_name_postfix);
 }
 
-FileBaseMeshField::FileBaseMeshField(int var_num, const mesh::MeshRectDom2D& mesh, const std::string& comp_name,
+FileBaseMeshField::FileBaseMeshField(int var_num, const mesh::MeshBase2D& mesh, const std::string& comp_name,
                                      const std::string& dim_name_postfix)
 {
     RegisterComp(comp_name, var_num, mesh, dim_name_postfix);
 }
 
-FileBaseMeshField::FileBaseMeshField(int var_num, const mesh::MeshCubeDom3D& mesh, const std::string& comp_name,
+FileBaseMeshField::FileBaseMeshField(int var_num, const mesh::MeshBase3D& mesh, const std::string& comp_name,
                                      const std::string& dim_name_postfix)
 {
     RegisterComp(comp_name, var_num, mesh, dim_name_postfix);
@@ -103,14 +103,14 @@ int FileBaseMeshField::RegisterComp(const std::string& comp_name, int var_num, c
     return AddComp(comp_name, var_num, std::make_unique<MeshFieldFileLayout>(mesh, dim_name_postfix));
 }
 
-int FileBaseMeshField::RegisterComp(const std::string& comp_name, int var_num, const mesh::MeshRectDom2D& mesh,
+int FileBaseMeshField::RegisterComp(const std::string& comp_name, int var_num, const mesh::MeshBase2D& mesh,
                                     const std::string& dim_name_postfix)
 {
     if (var_num < 0) throw std::invalid_argument("FileBaseMeshField: var_num must be >= 0");
     return AddComp(comp_name, var_num, std::make_unique<MeshFieldFileLayout>(mesh, dim_name_postfix));
 }
 
-int FileBaseMeshField::RegisterComp(const std::string& comp_name, int var_num, const mesh::MeshCubeDom3D& mesh,
+int FileBaseMeshField::RegisterComp(const std::string& comp_name, int var_num, const mesh::MeshBase3D& mesh,
                                     const std::string& dim_name_postfix)
 {
     if (var_num < 0) throw std::invalid_argument("FileBaseMeshField: var_num must be >= 0");

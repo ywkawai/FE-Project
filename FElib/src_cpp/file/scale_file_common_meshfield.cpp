@@ -133,49 +133,67 @@ void MeshFieldFileLayout::SetLocal(const mesh::LocalMesh1D& lc, const double* bu
 
 // ---- 2D ------------------------------------------------------------------------
 
-void MeshFieldFileLayout::ArrangeLocalMeshes(const mesh::MeshRectDom2D& mesh)
+void MeshFieldFileLayout::ArrangeLocalMeshes(const mesh::MeshBase2D& mesh)
 {
     const int nlocal = mesh.LocalMeshNum();
-    const int nprcx = mesh.NprcX();
+    const int nprcx = mesh.NprcX(), nprcy = mesh.NprcY();
 
-    // The rectangle of the tiles of the local meshes (tile t = i + j*NprcX).
-    int imin = INT_MAX, imax = INT_MIN, jmin = INT_MAX, jmax = INT_MIN;
-    for (int n = 0; n < nlocal; ++n) {
+    // The box of the tiles of the local meshes (tile t = i + (j + panel*NprcY)*NprcX).
+    struct Tile {
+        int i, j, p;
+    };
+    const auto tile = [&](int n) {
         const int t = mesh.LocalMesh(n).TileID();
-        imin = std::min(imin, t % nprcx);
-        imax = std::max(imax, t % nprcx);
-        jmin = std::min(jmin, t / nprcx);
-        jmax = std::max(jmax, t / nprcx);
+        return Tile{t % nprcx, t / nprcx % nprcy, t / (nprcx * nprcy)};
+    };
+    Tile lo{INT_MAX, INT_MAX, INT_MAX}, hi{INT_MIN, INT_MIN, INT_MIN};
+    for (int n = 0; n < nlocal; ++n) {
+        const Tile t = tile(n);
+        lo = {std::min(lo.i, t.i), std::min(lo.j, t.j), std::min(lo.p, t.p)};
+        hi = {std::max(hi.i, t.i), std::max(hi.j, t.j), std::max(hi.p, t.p)};
     }
     LocalGrid& g = grid_;
-    g.ni = imax - imin + 1;
-    g.nj = jmax - jmin + 1;
-    g.lcid.assign(static_cast<std::size_t>(g.ni) * static_cast<std::size_t>(g.nj), -1);
-    bool rect = (g.ni * g.nj == nlocal);
+    const int nj = hi.j - lo.j + 1, np = hi.p - lo.p + 1;
+    g.ni = hi.i - lo.i + 1;
+    g.nj = (ndim_ == 2) ? nj * np : nj;
+    g.nk = (ndim_ == 2) ? 1 : np;
+    g.lcid.assign(static_cast<std::size_t>(g.ni) * static_cast<std::size_t>(nj * np), -1);
+    bool rect = (g.ni * nj * np == nlocal);
     for (int n = 0; n < nlocal && rect; ++n) {
-        const int t = mesh.LocalMesh(n).TileID();
-        int& id = g.lcid[static_cast<std::size_t>((t % nprcx - imin) + (t / nprcx - jmin) * g.ni)];
+        const Tile t = tile(n);
+        int& id = g.lcid[static_cast<std::size_t>(t.i - lo.i + (t.j - lo.j + (t.p - lo.p) * nj) * g.ni)];
         rect = (id < 0);
         id = n;
     }
     if (!rect) {
-        throw std::invalid_argument("MeshFieldFileLayout: the local meshes of the process must form a rectangle of tiles");
+        throw std::invalid_argument(
+            "MeshFieldFileLayout: the local meshes of the process must form a rectangle of tiles (the same one on each "
+            "of their panels)");
     }
     const std::size_t nfp = static_cast<std::size_t>(mesh.RefElem2D().Nfp());
-    auto lc_at = [&](int i, int j) -> const mesh::LocalMesh2D& {
-        return mesh.LocalMesh(g.lcid[static_cast<std::size_t>(i + j * g.ni)]);
-    };
 
     // Sizes and offsets of the columns / rows (File_common_meshfield_get_dims2D/3D).
     g.xs.assign(static_cast<std::size_t>(g.ni) + 1, 0);
     g.ys.assign(static_cast<std::size_t>(g.nj) + 1, 0);
-    for (int i = 0; i < g.ni; ++i) g.xs[i + 1] = g.xs[i] + static_cast<std::size_t>(lc_at(i, 0).NeX()) * nfp;
-    for (int j = 0; j < g.nj; ++j) g.ys[j + 1] = g.ys[j] + static_cast<std::size_t>(lc_at(0, j).NeY()) * nfp;
+    for (int i = 0; i < g.ni; ++i) {
+        g.xs[i + 1] = g.xs[i] + static_cast<std::size_t>(mesh.LocalMesh(g.At(i, 0)).NeX()) * nfp;
+    }
+    for (int j = 0; j < g.nj; ++j) {
+        g.ys[j + 1] = g.ys[j] + static_cast<std::size_t>(mesh.LocalMesh(g.At(0, j)).NeY()) * nfp;
+    }
     dims_size_[0] = g.xs[g.ni];
     dims_size_[1] = g.ys[g.nj];
 }
 
-MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshRectDom2D& mesh, const std::string& dim_name_postfix)
+void MeshFieldFileLayout::CheckField2D(const char* what) const
+{
+    if (grid_.nk > 1) {
+        throw std::invalid_argument(std::string("MeshFieldFileLayout::") + what +
+                                    ": a 2D field can be in the files of a 3D mesh only if each process has one panel");
+    }
+}
+
+MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix)
     : mesh2D_(&mesh), postfix_(dim_name_postfix), ndim_(2)
 {
     using mesh::MeshBase2D;
@@ -183,7 +201,7 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshRectDom2D& mesh, const 
     const LocalGrid& g = grid_;
     const std::size_t nfp = static_cast<std::size_t>(mesh.RefElem2D().Nfp());
     auto lc_at = [&](int i, int j) -> const mesh::LocalMesh2D& {
-        return mesh.LocalMesh(g.lcid[static_cast<std::size_t>(i + j * g.ni)]);
+        return mesh.LocalMesh(g.At(i, j));
     };
 
     // Dimension types (File_common_meshfield_get_dims2D).
@@ -198,7 +216,7 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshRectDom2D& mesh, const 
 
     // Axes: x of the nodes on the south face of the elements of the first
     // row, y of those on the west face of the first column
-    // (File_common_meshfield_get_axis2D).
+    // (File_common_meshfield_get_axis2D), shifted by the panel.
     const auto fmask = mesh.RefElem2D().Fmask();
     std::vector<double> x(dims_size_[0]), y(dims_size_[1]);
     for (int i = 0; i < g.ni; ++i) {
@@ -214,11 +232,12 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshRectDom2D& mesh, const 
     for (int j = 0; j < g.nj; ++j) {
         const mesh::LocalMesh2D& lc = lc_at(0, j);
         const auto pos = lc.pos_en();
+        const Real y0 = static_cast<Real>(lc.PanelID()) * (mesh.ymax_gl() - mesh.ymin_gl());
         for (int ey = 0; ey < lc.NeY(); ++ey) {
             const std::size_t ke = static_cast<std::size_t>(ey) * static_cast<std::size_t>(lc.NeX());
             for (std::size_t p = 0; p < nfp; ++p) {
                 y[g.ys[j] + p + static_cast<std::size_t>(ey) * nfp] =
-                    pos(static_cast<std::size_t>(fmask(p, 3)), ke, 1);
+                    pos(static_cast<std::size_t>(fmask(p, 3)), ke, 1) + y0;
             }
         }
     }
@@ -229,6 +248,7 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshRectDom2D& mesh, const 
 void MeshFieldFileLayout::PutField(const data::MeshField2D& field, double* buf) const
 {
     CheckMesh(field, mesh2D_, "PutField");
+    CheckField2D("PutField");
     // File_common_meshfield_put_field2D_cartesbuf (without the uniform grid):
     // node (i2, j2) of element (i1, j1) of the local mesh at column i, row j
     // goes to (xs[i] + i2 + i1*Nfp, ys[j] + j2 + j1*Nfp).
@@ -237,7 +257,7 @@ void MeshFieldFileLayout::PutField(const data::MeshField2D& field, double* buf) 
     const LocalGrid& g = grid_;
     for (int j = 0; j < g.nj; ++j) {
         for (int i = 0; i < g.ni; ++i) {
-            const int n = g.lcid[static_cast<std::size_t>(i + j * g.ni)];
+            const int n = g.At(i, j);
             const mesh::LocalMesh2D& lc = mesh2D_->LocalMesh(n);
             const auto val = field.Local(n).val();
             const std::size_t nex = static_cast<std::size_t>(lc.NeX());
@@ -260,11 +280,12 @@ void MeshFieldFileLayout::PutField(const data::MeshField2D& field, double* buf) 
 void MeshFieldFileLayout::SetField(const double* buf, data::MeshField2D& field) const
 {
     CheckMesh(field, mesh2D_, "SetField");
+    CheckField2D("SetField");
     // File_common_meshfield_set_cartesbuf_field2D
     const LocalGrid& g = grid_;
     for (int j = 0; j < g.nj; ++j) {
         for (int i = 0; i < g.ni; ++i) {
-            const int n = g.lcid[static_cast<std::size_t>(i + j * g.ni)];
+            const int n = g.At(i, j);
             SetLocal(mesh2D_->LocalMesh(n), buf, dims_size_[0], g.xs[i], g.ys[j], field.Local(n).val());
         }
     }
@@ -291,22 +312,26 @@ void MeshFieldFileLayout::SetLocal(const mesh::LocalMesh2D& lc, const double* bu
 
 // ---- 3D ------------------------------------------------------------------------
 
-MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshCubeDom3D& mesh, const std::string& dim_name_postfix)
-    : mesh2D_(&mesh.MeshRect2D()), mesh3D_(&mesh), postfix_(dim_name_postfix), ndim_(3)
+MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std::string& dim_name_postfix)
+    : mesh2D_(&mesh.Mesh2D()), mesh3D_(&mesh), postfix_(dim_name_postfix), ndim_(3)
 {
     using mesh::MeshBase3D;
     // x and y: the local meshes on their tiles, as in 2D (the 2D reference
     // element has Nfp = Nnode_h1D nodes on a face).
-    ArrangeLocalMeshes(mesh.MeshRect2D());
-    const LocalGrid& g = grid_;
+    ArrangeLocalMeshes(mesh.Mesh2D());
+    LocalGrid& g = grid_;
     auto lc_at = [&](int i, int j) -> const mesh::LocalMesh3D& {
-        return mesh.LocalMesh(g.lcid[static_cast<std::size_t>(i + j * g.ni)]);
+        return mesh.LocalMesh(g.At(i, j));
     };
     const element::ElementBase3D& elem = mesh.RefElem3D();
     const std::size_t nh = static_cast<std::size_t>(elem.Nnode_h1D());
     const std::size_t nv = static_cast<std::size_t>(elem.Nnode_v());
-    // z: the whole column (NprcZ = 1: a single layer of local meshes).
-    dims_size_[2] = static_cast<std::size_t>(lc_at(0, 0).NeZ()) * nv;
+    // z: the whole column (NprcZ = 1: a single layer of local meshes) of each panel.
+    g.zs.assign(static_cast<std::size_t>(g.nk) + 1, 0);
+    for (int k = 0; k < g.nk; ++k) {
+        g.zs[k + 1] = g.zs[k] + static_cast<std::size_t>(mesh.LocalMesh(g.At(0, 0, k)).NeZ()) * nv;
+    }
+    dims_size_[2] = g.zs[g.nk];
 
     // Dimension types (File_common_meshfield_get_dims3D, which gives the type
     // XY to XYT).
@@ -327,7 +352,8 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshCubeDom3D& mesh, const 
     // Axes (File_common_meshfield_get_axis3D): x of the bottom nodes on the
     // south face of the elements of the first row and layer, y of those on
     // the west face of the first column and layer, z of the nodes of the
-    // first vertical line of the elements of the first column and row.
+    // first vertical line of the elements of the first column and row,
+    // shifted by the panel.
     const auto fmask_h = elem.Fmask_h();
     const auto colmask = elem.Colmask();
     std::vector<double> x(dims_size_[0]), y(dims_size_[1]), z(dims_size_[2]);
@@ -347,18 +373,21 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshCubeDom3D& mesh, const 
         for (int ey = 0; ey < lc.NeY(); ++ey) {
             const std::size_t ke = static_cast<std::size_t>(ey) * static_cast<std::size_t>(lc.NeX());
             for (std::size_t p = 0; p < nh; ++p) {
-                y[g.ys[j] + p + static_cast<std::size_t>(ey) * nh] = pos(static_cast<std::size_t>(fmask_h(p, 3)), ke, 1);
+                y[g.ys[j] + p + static_cast<std::size_t>(ey) * nh] =
+                    pos(static_cast<std::size_t>(fmask_h(p, 3)), ke, 1);
             }
         }
     }
-    {
-        const mesh::LocalMesh3D& lc = lc_at(0, 0);
+    for (int k = 0; k < g.nk; ++k) {
+        const mesh::LocalMesh3D& lc = mesh.LocalMesh(g.At(0, 0, k));
+        const Real z0 = static_cast<Real>(lc.PanelID()) * (mesh.zmax_gl() - mesh.zmin_gl());
         const auto pos = lc.pos_en();
         const std::size_t nexy = static_cast<std::size_t>(lc.NeX()) * static_cast<std::size_t>(lc.NeY());
         for (int ez = 0; ez < lc.NeZ(); ++ez) {
             const std::size_t ke = static_cast<std::size_t>(ez) * nexy;
             for (std::size_t p = 0; p < nv; ++p) {
-                z[p + static_cast<std::size_t>(ez) * nv] = pos(static_cast<std::size_t>(colmask(p, 0)), ke, 2);
+                z[g.zs[k] + p + static_cast<std::size_t>(ez) * nv] =
+                    pos(static_cast<std::size_t>(colmask(p, 0)), ke, 2) + z0;
             }
         }
     }
@@ -372,31 +401,33 @@ void MeshFieldFileLayout::PutField(const data::MeshField3D& field, double* buf) 
     CheckMesh(field, mesh3D_, "PutField");
     // File_common_meshfield_put_field3D_cartesbuf (without the uniform grid):
     // node (i2, j2, k2) of element (i1, j1, k1) of the local mesh at column i,
-    // row j goes to (xs[i] + i2 + i1*Nnode_h1D, ys[j] + j2 + j1*Nnode_h1D, k2 + k1*Nnode_v).
+    // row j, level k goes to (xs[i] + i2 + i1*Nnode_h1D, ys[j] + j2 + j1*Nnode_h1D, zs[k] + k2 + k1*Nnode_v).
     const element::ElementBase3D& elem = mesh3D_->RefElem3D();
     const std::size_t nh = static_cast<std::size_t>(elem.Nnode_h1D());
     const std::size_t nv = static_cast<std::size_t>(elem.Nnode_v());
     const std::size_t nx = dims_size_[0], ny = dims_size_[1];
     const LocalGrid& g = grid_;
-    for (int j = 0; j < g.nj; ++j) {
-        for (int i = 0; i < g.ni; ++i) {
-            const int n = g.lcid[static_cast<std::size_t>(i + j * g.ni)];
-            const mesh::LocalMesh3D& lc = mesh3D_->LocalMesh(n);
-            const auto val = field.Local(n).val();
-            const std::size_t nex = static_cast<std::size_t>(lc.NeX());
-            const std::size_t ney = static_cast<std::size_t>(lc.NeY());
-            const std::size_t nez = static_cast<std::size_t>(lc.NeZ());
-            for (std::size_t k1 = 0; k1 < nez; ++k1) {
-                for (std::size_t j1 = 0; j1 < ney; ++j1) {
-                    for (std::size_t i1 = 0; i1 < nex; ++i1) {
-                        const std::size_t ke = i1 + j1 * nex + k1 * nex * ney;
-                        for (std::size_t k2 = 0; k2 < nv; ++k2) {
-                            const std::size_t kk = k2 + k1 * nv;
-                            for (std::size_t j2 = 0; j2 < nh; ++j2) {
-                                const std::size_t jj = g.ys[j] + j2 + j1 * nh;
-                                for (std::size_t i2 = 0; i2 < nh; ++i2) {
-                                    buf[g.xs[i] + i2 + i1 * nh + (jj + kk * ny) * nx] =
-                                        val(i2 + j2 * nh + k2 * nh * nh, ke);
+    for (int k = 0; k < g.nk; ++k) {
+        for (int j = 0; j < g.nj; ++j) {
+            for (int i = 0; i < g.ni; ++i) {
+                const int n = g.At(i, j, k);
+                const mesh::LocalMesh3D& lc = mesh3D_->LocalMesh(n);
+                const auto val = field.Local(n).val();
+                const std::size_t nex = static_cast<std::size_t>(lc.NeX());
+                const std::size_t ney = static_cast<std::size_t>(lc.NeY());
+                const std::size_t nez = static_cast<std::size_t>(lc.NeZ());
+                for (std::size_t k1 = 0; k1 < nez; ++k1) {
+                    for (std::size_t j1 = 0; j1 < ney; ++j1) {
+                        for (std::size_t i1 = 0; i1 < nex; ++i1) {
+                            const std::size_t ke = i1 + j1 * nex + k1 * nex * ney;
+                            for (std::size_t k2 = 0; k2 < nv; ++k2) {
+                                const std::size_t kk = g.zs[k] + k2 + k1 * nv;
+                                for (std::size_t j2 = 0; j2 < nh; ++j2) {
+                                    const std::size_t jj = g.ys[j] + j2 + j1 * nh;
+                                    for (std::size_t i2 = 0; i2 < nh; ++i2) {
+                                        buf[g.xs[i] + i2 + i1 * nh + (jj + kk * ny) * nx] =
+                                            val(i2 + j2 * nh + k2 * nh * nh, ke);
+                                    }
                                 }
                             }
                         }
@@ -410,13 +441,15 @@ void MeshFieldFileLayout::PutField(const data::MeshField3D& field, double* buf) 
 void MeshFieldFileLayout::SetField(const double* buf, data::MeshField3D& field) const
 {
     CheckMesh(field, mesh3D_, "SetField");
-    // File_common_meshfield_set_cartesbuf_field3D (a single layer of local meshes in z)
+    // File_common_meshfield_set_cartesbuf_field3D
     const LocalGrid& g = grid_;
-    for (int j = 0; j < g.nj; ++j) {
-        for (int i = 0; i < g.ni; ++i) {
-            const int n = g.lcid[static_cast<std::size_t>(i + j * g.ni)];
-            SetLocal(mesh3D_->LocalMesh(n), buf, dims_size_[0], dims_size_[1], g.xs[i], g.ys[j], 0,
-                     field.Local(n).val());
+    for (int k = 0; k < g.nk; ++k) {
+        for (int j = 0; j < g.nj; ++j) {
+            for (int i = 0; i < g.ni; ++i) {
+                const int n = g.At(i, j, k);
+                SetLocal(mesh3D_->LocalMesh(n), buf, dims_size_[0], dims_size_[1], g.xs[i], g.ys[j], g.zs[k],
+                         field.Local(n).val());
+            }
         }
     }
 }

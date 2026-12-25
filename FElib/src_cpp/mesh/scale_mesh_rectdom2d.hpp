@@ -36,12 +36,12 @@ public:
 
     int NeGX() const noexcept { return NeGX_; }
     int NeGY() const noexcept { return NeGY_; }
-    int NprcX() const noexcept { return NprcX_; }
-    int NprcY() const noexcept { return NprcY_; }
+    int NprcX() const noexcept override { return NprcX_; }
+    int NprcY() const noexcept override { return NprcY_; }
     Real xmin_gl() const noexcept { return xmin_gl_; }
     Real xmax_gl() const noexcept { return xmax_gl_; }
-    Real ymin_gl() const noexcept { return ymin_gl_; }
-    Real ymax_gl() const noexcept { return ymax_gl_; }
+    Real ymin_gl() const noexcept override { return ymin_gl_; }
+    Real ymax_gl() const noexcept override { return ymax_gl_; }
     bool IsPeriodicX() const noexcept { return isPeriodicX_; }
     bool IsPeriodicY() const noexcept { return isPeriodicY_; }
 

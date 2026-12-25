@@ -25,9 +25,10 @@
  * those of FElib Fortran (see file/scale_file_common_meshfield.hpp): in 2D and
  * 3D, each process writes its own part of the domain into its own file; the
  * 1D files are meant for one process. The 2D fields of the horizontal plane
- * of a 3D mesh (MeshCubeDom3D::MeshRect2D) can also be put, with the
+ * of a 3D mesh (MeshBase3D::Mesh2D) can also be put, with the
  * dimension types XY of the 3D mesh (FILE_HISTORY_meshfield_put2D).
- * The cubed sphere and the uniform grid (force_uniform_grid) of Fortran are not ported.
+ * On the cubed sphere, this needs one panel per process.
+ * The uniform grid (force_uniform_grid) of Fortran is not ported.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -40,8 +41,8 @@
 #include "data/scale_meshfield_base.hpp"
 #include "file/scale_file_common_meshfield.hpp"
 #include "mesh/scale_mesh_base1d.hpp"
-#include "mesh/scale_mesh_cubedom3d.hpp"
-#include "mesh/scale_mesh_rectdom2d.hpp"
+#include "mesh/scale_mesh_base2d.hpp"
+#include "mesh/scale_mesh_base3d.hpp"
 
 namespace FElib {
 namespace file {
@@ -58,15 +59,15 @@ public:
     //!        the dimension types (for several meshes in the same files).
     explicit FileHistoryMeshField(const mesh::MeshBase1D& mesh, const std::string& dim_name_postfix = "");
     //! Set the dimensions (X, Y, XY, XYT) and the axes (x, y) of a 2D
-    //! rectangular mesh (Fortran set_dim_axis2D).
+    //! mesh (Fortran set_dim_axis2D, set_dim_axis2D_cubedsphere).
     //! @throws std::invalid_argument if the local meshes of the process do not
     //!         form a rectangle of tiles.
-    explicit FileHistoryMeshField(const mesh::MeshRectDom2D& mesh, const std::string& dim_name_postfix = "");
+    explicit FileHistoryMeshField(const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix = "");
     //! Set the dimensions (X, Y, Z, ZT, XY, XYZ, XYZT; the XYT of Fortran is
-    //! of the type XY) and the axes (x, y, z) of a 3D box mesh (Fortran set_dim_axis3D).
+    //! of the type XY) and the axes (x, y, z) of a 3D mesh (Fortran set_dim_axis3D, set_dim_axis3D_cubedsphere).
     //! @throws std::invalid_argument if the local meshes of the process do not
     //!         form a rectangle of tiles.
-    explicit FileHistoryMeshField(const mesh::MeshCubeDom3D& mesh, const std::string& dim_name_postfix = "");
+    explicit FileHistoryMeshField(const mesh::MeshBase3D& mesh, const std::string& dim_name_postfix = "");
 
     FileHistoryMeshField(const FileHistoryMeshField&) = delete;
     FileHistoryMeshField& operator=(const FileHistoryMeshField&) = delete;
@@ -88,7 +89,7 @@ public:
     //! Put a field of this mesh to the item (FILE_HISTORY_meshfield_put2D):
     //! the nodes of each element are placed on the (x, y) grid of the file
     //! (File_common_meshfield_put_field2D_cartesbuf without the uniform grid).
-    //! For a 3D mesh, the field is on its horizontal plane (MeshRect2D()).
+    //! For a 3D mesh, the field is on its horizontal plane (Mesh2D()).
     //! @throws std::invalid_argument if the field is not on this mesh.
     void Put(int hstid, const data::MeshField2D& field) const;
     //! Put a field of this 3D mesh to the item (FILE_HISTORY_meshfield_put3D):

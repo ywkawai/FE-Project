@@ -78,7 +78,7 @@ void FileRestartMeshFieldComponent::Init2(const std::string& comp_name, const Re
 
 FileRestartMeshFieldComponent::FileRestartMeshFieldComponent(FileRestartMeshField& restart_file,
                                                              const std::string& comp_name, int var_num,
-                                                             const mesh::MeshRectDom2D& mesh,
+                                                             const mesh::MeshBase2D& mesh,
                                                              const std::string& dim_name_postfix)
 {
     Init1(restart_file, comp_name, var_num, mesh, dim_name_postfix);
@@ -86,7 +86,7 @@ FileRestartMeshFieldComponent::FileRestartMeshFieldComponent(FileRestartMeshFiel
 
 FileRestartMeshFieldComponent::FileRestartMeshFieldComponent(FileRestartMeshField& restart_file,
                                                              const std::string& comp_name, int var_num,
-                                                             const mesh::MeshCubeDom3D& mesh,
+                                                             const mesh::MeshBase3D& mesh,
                                                              const std::string& dim_name_postfix)
 {
     Init1(restart_file, comp_name, var_num, mesh, dim_name_postfix);
@@ -95,7 +95,7 @@ FileRestartMeshFieldComponent::FileRestartMeshFieldComponent(FileRestartMeshFiel
 FileRestartMeshFieldComponent::FileRestartMeshFieldComponent(const std::string& comp_name,
                                                              const RestartFileInfo& info, int var_num,
                                                              const std::string& dim_name_postfix,
-                                                             const mesh::MeshRectDom2D& mesh, int myrank)
+                                                             const mesh::MeshBase2D& mesh, int myrank)
 {
     Init2(comp_name, info, var_num, dim_name_postfix, mesh, myrank);
 }
@@ -103,7 +103,7 @@ FileRestartMeshFieldComponent::FileRestartMeshFieldComponent(const std::string& 
 FileRestartMeshFieldComponent::FileRestartMeshFieldComponent(const std::string& comp_name,
                                                              const RestartFileInfo& info, int var_num,
                                                              const std::string& dim_name_postfix,
-                                                             const mesh::MeshCubeDom3D& mesh, int myrank)
+                                                             const mesh::MeshBase3D& mesh, int myrank)
 {
     Init2(comp_name, info, var_num, dim_name_postfix, mesh, myrank);
 }
