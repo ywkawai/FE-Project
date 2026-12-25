@@ -47,6 +47,10 @@ build: $(BINNAME)
 $(BINNAME): $(OBJS) $(LIBCPP) $(LIBFE)
 	$(LD) $(LDFLAGS) $(LDFLAGS_CXXMAIN) -o $@ $(OBJS) $(LINK_LIBS)
 
+# The velocity is computed with many mathematical functions in every stage
+# (CXXFLAGS_NOMATHERRNO: set in Makedef for GCC; no errno, as in gfortran)
+$(BUILD_DIR)/test_advect3dGlobal.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+
 $(BUILD_DIR)/%.o: %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(CXXINC) -MMD -MP -MT $@ -o $@ -c $<
 

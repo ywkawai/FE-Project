@@ -17,7 +17,6 @@
  *  - InitCond_GalerkinProjFlag = .true. stops the program (Fortran: ignored).
  *  - The numerical errors are evaluated in neither version: PolyOrderErrorCheck and
  *    nstep_eval_error are read, but not used, and qexact is the initial q.
- *  - The velocity is set only once, since the flow is steady (Fortran: in every stage).
  *  - The unit of lon and lat in the history files is rad (Fortran: s-1).
  *  - NLocalMeshPerPrc is 6 / nprocs (at least 1) if it is not given (Fortran: not set).
  *
@@ -147,15 +146,15 @@ public:
             }
             for (data::MeshField2D* f : {&q_, &qexact_, &lon_, &lat_, &Gsqrt_}) f->Local(n).UpdateDevice();
         }
-        SetVelocity();
+        SetVelocity(0.0);
 
-        // The flow is steady: the velocity and its halo are set only here
+        // The halo of the velocity is exchanged only here (as in Fortran): the flow must be steady
         auxvars_comm_.Put({&U_, &V_}, 0);
         auxvars_comm_.Exchange();
         auxvars_comm_.Get({&U_, &V_}, 0);
     }
 
-    //! One time step.
+    //! One time step. The velocity is that at the beginning of the step in every stage.
     void Step()
     {
         for (int s = 0; s < tinteg_[0]->Nstage(); ++s) {
@@ -165,12 +164,18 @@ public:
                 prgvars_comm_.Exchange();
                 prgvars_comm_.Get({&q_}, 0);
             }
+            {
+                ProfScope prof("set_velocity", 1);
+                SetVelocity(tsec_);
+            }
             for (int n = 0; n < mesh_.LocalMeshNum(); ++n) {
                 CalTend(n, s);
                 UpdateVar(n, s);
             }
         }
         utility::Fence();
+        const auto st = TimeManagerState();
+        tsec_ = st.dtsec * (st.nowstep - 1);
     }
 
     //! The output of the fields (those to be output at this step).
@@ -181,12 +186,13 @@ public:
     }
 
 private:
-    //! The contravariant components of the velocity on the interior elements
-    //! (Fortran set_velocity_lc).
-    void SetVelocity()
+    //! The contravariant components of the velocity at time tsec on the interior
+    //! elements (Fortran set_velocity_lc).
+    void SetVelocity(double tsec)
     {
-        ProfScope prof("set_velocity", 1);
-        const fu::GlobalFlow flow(flow_, prm_.VelTypeParams.data(), cst_);
+        std::array<double, 4> params = prm_.VelTypeParams;
+        params[3] = tsec;
+        const fu::GlobalFlow flow(flow_, params.data(), cst_);
         for (int n = 0; n < mesh_.LocalMeshNum(); ++n) {
             const auto m = mesh_.LocalMesh(n).DeviceData();
             const CubedSphereCoordCnv cnv(mesh_.LocalMesh(n).PanelID());
@@ -230,6 +236,7 @@ private:
     data::MeshFieldCommCubedSphereDom2D prgvars_comm_, auxvars_comm_;
     FileHistoryMeshField hist_;
     std::vector<std::pair<int, const data::MeshField2D*>> hst_;  //< history ID and field
+    double tsec_ = 0.0;
     std::vector<std::unique_ptr<TimeIntRK<2>>> tinteg_;
     std::vector<std::unique_ptr<FElibSample::advect2dGlobal::Advect2DGlobalKernel>> kernel_;
 };
