@@ -33,9 +33,35 @@ contains
 
     !------
     call atmos%setup()
+    call check_fill_zero( atmos%vars%V, "V" )
+    call check_fill_zero( atmos%vars%T, "T" )
 
     return
   end subroutine init
+
+  !> The whole array of a registered field, including the halo, is zero (fill_zero is .true. by default in 1D).
+  !! The halo of an array which is not initialized can be zero by chance: use MALLOC_PERTURB_ of glibc to detect it.
+  subroutine check_fill_zero( field, name )
+    implicit none
+    type(MeshField1D), intent(in) :: field
+    character(*), intent(in) :: name
+
+    integer :: domID
+    !---------
+
+    do domID=1, field%mesh%LOCAL_MESH_NUM
+      if ( size(field%local(domID)%val,2) <= field%mesh%lcmesh_list(domID)%Ne ) then
+        LOG_ERROR('check_fill_zero',*) 'No halo in ', name
+        call PRC_abort
+      end if
+      if ( .not. all( field%local(domID)%val(:,:) == 0.0_RP ) ) then
+        LOG_ERROR('check_fill_zero',*) 'Not filled with zero: ', name, domID
+        call PRC_abort
+      end if
+    end do
+
+    return
+  end subroutine check_fill_zero
 
   subroutine final()
     implicit none
