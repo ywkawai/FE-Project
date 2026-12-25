@@ -5,10 +5,48 @@
 #include <vector>
 
 #include "common/scale_const.hpp"
+#include "common/scale_cubedsphere_coord_cnv.hpp"
 #include "scale_meshutil_cubedsphere.hpp"
 
 namespace FElib {
 namespace mesh {
+
+namespace {
+
+//! Sets the metrics, longitude and latitude of a local mesh, whose coordinates are the
+//! central angles (alpha, beta) of its panel (Fortran MeshCubedSphereDom2D_setupLocalDom).
+void SetMetrics(LocalMesh2D& lcmesh, Real RPlanet)
+{
+    const common::CubedSphereCoordCnv cnv(lcmesh.PanelID());
+    const std::size_t np = static_cast<std::size_t>(lcmesh.RefElem2D().Np());
+    const std::size_t ne = static_cast<std::size_t>(lcmesh.Ne()), len = np * ne;
+    std::vector<Real> Gsqrt(len), G_ij(4 * len), GIJ(4 * len), lon(len), lat(len);
+    const auto pos = lcmesh.pos_en();
+    for (std::size_t ke = 0; ke < ne; ++ke) {
+        for (std::size_t p = 0; p < np; ++p) {
+            const std::size_t n = p + ke * np;
+            const Real alpha = pos(p, ke, 0), beta = pos(p, ke, 1);
+            const auto metric = common::CubedSphereGetMetric(alpha, beta, RPlanet);
+            Gsqrt[n] = metric.Gsqrt;
+            for (std::size_t j = 0; j < 2; ++j) {
+                for (std::size_t i = 0; i < 2; ++i) {
+                    G_ij[n + (i + 2 * j) * len] = metric.G_ij[i][j];
+                    GIJ[n + (i + 2 * j) * len] = metric.GIJ[i][j];
+                }
+            }
+            const auto lonlat = cnv.CS2LonLatPos(alpha, beta, 1.0);
+            lon[n] = lonlat.v1;
+            lat[n] = lonlat.v2;
+        }
+    }
+    const auto scalar = [&](const std::vector<Real>& a) { return HostView<const Real, 2>(a.data(), np, ne); };
+    const auto tensor = [&](const std::vector<Real>& a) {
+        return HostView<const Real, 4>(a.data(), np, ne, std::size_t(2), std::size_t(2));
+    };
+    lcmesh.SetHorizontalMetrics(scalar(Gsqrt), tensor(G_ij), tensor(GIJ), scalar(lon), scalar(lat));
+}
+
+}  // namespace
 
 MeshCubedSphereDom2D::MeshCubedSphereDom2D(int NeGX, int NeGY, Real RPlanet, const element::ElementBase2D& refElem,
                                            int NLocalMeshPerPrc, int nprocs, int myrank)
@@ -54,7 +92,7 @@ MeshCubedSphereDom2D::MeshCubedSphereDom2D(int NeGX, int NeGY, Real RPlanet, con
         dom.ymin = xmin_gl_ + pj_table[t] * del;
         dom.ymax = xmin_gl_ + (pj_table[t] + 1) * del;
         lcmesh_list_.emplace_back(n, refElem, prc_myrank_, dom);
-        lcmesh_list_.back().SetCubedSphereMetrics(RPlanet_);
+        SetMetrics(lcmesh_list_.back(), RPlanet_);
     }
 }
 

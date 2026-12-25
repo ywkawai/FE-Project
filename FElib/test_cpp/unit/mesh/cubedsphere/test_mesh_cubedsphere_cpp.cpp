@@ -275,6 +275,16 @@ void TestErrors()
     bool zero = true;
     for (int f = 0; f < 4; ++f) zero = zero && rect.TileFaceReversed_globalMap()(f, 0) == 0;
     Check(zero, "rectangular mesh: no reversed faces");
+
+    // SetHorizontalMetrics: the arrays without the halo
+    using FElib::utility::HostView;
+    LocalMesh2D lc(0, elem, 0, {0, 0, 2, 2, 0.0, 1.0, 0.0, 1.0});
+    const size_t np = elem.Np(), ne = lc.Ne();
+    const std::vector<Real> a(np * ne * 4, 1.0);
+    const HostView<const Real, 2> s(a.data(), np, ne), bad_s(a.data(), np, ne - 1);
+    const HostView<const Real, 4> t(a.data(), np, ne, size_t(2), size_t(2)), bad_t(a.data(), np, ne, size_t(2), size_t(1));
+    CheckThrows([&] { lc.SetHorizontalMetrics(s, t, t, s, bad_s); }, "SetHorizontalMetrics: size of lat");
+    CheckThrows([&] { lc.SetHorizontalMetrics(s, t, bad_t, s, s); }, "SetHorizontalMetrics: size of GIJ");
 }
 
 }  // namespace

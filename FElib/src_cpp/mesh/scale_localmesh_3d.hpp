@@ -5,8 +5,8 @@
  * The constructor generates the local mesh: the overload taking a
  * CubeLocalDomain3D is the Fortran MeshCubeDom3D_setupLocalDom (with
  * MeshBase3D_setGeometricInfo and the box's coord_conv/calc_normal).
- * A local mesh of the cubed sphere is generated in the same way, with the central
- * angles (alpha, beta) as x and y; SetHorizontalMetrics then replaces the metrics.
+ * The horizontal metrics are those of the Cartesian coordinates; a mesh with other
+ * coordinates replaces them by those of its 2D mesh with SetHorizontalMetrics.
  *
  * Differences from Fortran (see mesh/PORTING_STATUS.md):
  *  - The 2D local mesh of the horizontal plane (Fortran lcmesh2D, set by
@@ -115,8 +115,7 @@ public:
     //! @throws std::invalid_argument on a size mismatch.
     void GetVmapZ3D(HostView<int, 2> VMapM, HostView<int, 2> VMapP) const;
 
-    //! Sets the horizontal metrics from the 2D local mesh LcMesh2D() (for the cubed sphere;
-    //! Fortran MeshCubedSphereDom3D_set_metric): GsqrtH, G_ij, GIJ, lon2D and lat2D, and
+    //! Replaces the horizontal metrics by those of the 2D local mesh LcMesh2D(): GsqrtH, G_ij, GIJ, lon2D and lat2D, and
     //! Gsqrt = GsqrtH with the values of the own side on the halo nodes; copies them to
     //! the device. To be called before SetVCoordMetrics.
     //! @throws std::logic_error if there is no 2D local mesh.

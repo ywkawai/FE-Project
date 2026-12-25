@@ -1,11 +1,11 @@
 #include "scale_localmesh_2d.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
 #include <vector>
 
-#include "common/scale_cubedsphere_coord_cnv.hpp"
 #include "scale_meshutil_2d.hpp"
 
 namespace FElib {
@@ -164,34 +164,30 @@ void LocalMesh2D::SetGeometricInfo(CoordConv&& coord_conv, CalcNormal&& calc_nor
     }
 }
 
-void LocalMesh2D::SetCubedSphereMetrics(Real radius)
+void LocalMesh2D::SetHorizontalMetrics(HostView<const Real, 2> Gsqrt, HostView<const Real, 4> G_ij,
+                                       HostView<const Real, 4> GIJ, HostView<const Real, 2> lon,
+                                       HostView<const Real, 2> lat)
 {
-    const common::CubedSphereCoordCnv cnv(panelID_);
-    const std::size_t np = this->np(), ne = this->ne();
-    const auto pos = pos_en();
-    const auto Gsqrt = Gsqrt_.HostView<2>(np, neA());
-    const auto G_ij = G_ij_.HostView<4>(np, ne, std::size_t(2), std::size_t(2));
-    const auto GIJ = GIJ_.HostView<4>(np, ne, std::size_t(2), std::size_t(2));
-    const auto lon = lon_.HostView<2>(np, ne), lat = lat_.HostView<2>(np, ne);
-    for (std::size_t ke = 0; ke < ne; ++ke) {
-        for (std::size_t p = 0; p < np; ++p) {
-            const Real alpha = pos(p, ke, 0), beta = pos(p, ke, 1);
-            const auto m = common::CubedSphereGetMetric(alpha, beta, radius);
-            Gsqrt(p, ke) = m.Gsqrt;
-            for (std::size_t j = 0; j < 2; ++j) {
-                for (std::size_t i = 0; i < 2; ++i) {
-                    G_ij(p, ke, i, j) = m.G_ij[i][j];
-                    GIJ(p, ke, i, j) = m.GIJ[i][j];
-                }
-            }
-            const auto ll = cnv.CS2LonLatPos(alpha, beta, 1.0);
-            lon(p, ke) = ll.v1;
-            lat(p, ke) = ll.v2;
+    const std::size_t np = this->np(), ne = this->ne(), len = np * ne;
+    for (const auto& v : {Gsqrt, lon, lat}) {
+        if (v.extent(0) != np || v.extent(1) != ne) {
+            throw std::invalid_argument("LocalMesh2D::SetHorizontalMetrics: Gsqrt, lon and lat must be (Np, Ne)");
         }
     }
+    for (const auto& v : {G_ij, GIJ}) {
+        if (v.extent(0) != np || v.extent(1) != ne || v.extent(2) != 2 || v.extent(3) != 2) {
+            throw std::invalid_argument("LocalMesh2D::SetHorizontalMetrics: G_ij and GIJ must be (Np, Ne, 2, 2)");
+        }
+    }
+    std::copy_n(Gsqrt.data(), len, Gsqrt_.HostData());
+    std::copy_n(G_ij.data(), 4 * len, G_ij_.HostData());
+    std::copy_n(GIJ.data(), 4 * len, GIJ_.HostData());
+    std::copy_n(lon.data(), len, lon_.HostData());
+    std::copy_n(lat.data(), len, lat_.HostData());
+
     const auto VMapB = this->VMapB();
-    Real* const g = Gsqrt.data();
-    for (std::size_t b = 0; b < VMapB.extent(0); ++b) g[np * ne + b] = g[VMapB(b)];
+    Real* const g = Gsqrt_.HostData();
+    for (std::size_t b = 0; b < VMapB.extent(0); ++b) g[len + b] = g[VMapB(b)];
 
     for (utility::DualArray<Real>* a : {&Gsqrt_, &G_ij_, &GIJ_, &lon_, &lat_}) a->UpdateDevice();
 }
