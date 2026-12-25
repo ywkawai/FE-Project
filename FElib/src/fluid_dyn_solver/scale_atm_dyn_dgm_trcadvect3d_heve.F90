@@ -92,7 +92,7 @@ contains
     allocate( FaceIntWeight(elem%Nfaces,elem%NfpTot) )
     call elem%Generate_FaceIntweight( FaceIntWeight ) ! (out)
 
-    call FaceIntMat%Init( FaceIntWeight )
+    call FaceIntMat%Init( FaceIntWeight, storage_format='ELL' )
     return
   end subroutine atm_dyn_dgm_trcadvect3d_heve_Init
   

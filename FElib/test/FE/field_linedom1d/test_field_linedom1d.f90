@@ -25,11 +25,13 @@ program test_field1d
     FILE_HISTORY_meshfield_put,     &
     FILE_HISTORY_meshfield_write,   &
     FILE_HISTORY_meshfield_finalize
+  use scale_file_common_meshfield, only: &
+    File_common_meshfield_put_field1D_cartesbuf
 
   use mod_test_meshfield_util, only: &
     TEST_field_val, TEST_perform_comm, TEST_check_face_node
   use scale_unittest_util, only: UNITTEST_init, UNITTEST_final
-  use scale_unittest_assert, only: UNITTEST_assert_equal
+  use scale_unittest_assert, only: UNITTEST_assert_equal, UNITTEST_assert_close
   implicit none
 
   integer, parameter :: NeGX = 4
@@ -72,6 +74,9 @@ program test_field1d
     call check_interior_data(n, mesh%lcmesh_list(n), q%local(n)%val, q%local(n)%val)
     call check_halo_data(n, mesh%lcmesh_list(n), q%local(n)%val, q%local(n)%val)
   end do
+  !----
+  write(*,*) "* Check the output buffers after the output on a uniform grid.."
+  call check_uniform_grid_flag()
   !----
 
   call final()
@@ -154,6 +159,42 @@ contains
 
     return
   end subroutine perform_comm
+
+  !> Check that the flag force_uniform_grid does not remain in the next call without it
+  subroutine check_uniform_grid_flag()
+    implicit none
+
+    integer, parameter :: PolyOrder_ = 4            ! The nodes with PolyOrder = 2 are on a uniform grid
+    integer, parameter :: Nx = (PolyOrder_+1)*NeGX
+    type(LineElement) :: elem
+    type(MeshLineDom1D), target :: mesh_
+    type(MeshField1D) :: f
+    real(RP) :: buf(Nx), buf_uniform(Nx), buf_after(Nx)
+    integer :: ldom, ke
+    !---------------------------
+
+    call elem%Init( PolyOrder_, .true. )
+    call mesh_%Init( NeGX, dom_xmin, dom_xmax, elem, NLocalMeshPerPrc )
+    call mesh_%Generate()
+    call f%Init( "f", "1", mesh_ )
+    do ldom=1, mesh_%LOCAL_MESH_NUM
+      do ke=mesh_%lcmesh_list(ldom)%NeS, mesh_%lcmesh_list(ldom)%NeE
+        f%local(ldom)%val(:,ke) = mesh_%lcmesh_list(ldom)%pos_en(:,ke,1)**3
+      end do
+    end do
+
+    call File_common_meshfield_put_field1D_cartesbuf( mesh_, f, buf )
+    call File_common_meshfield_put_field1D_cartesbuf( mesh_, f, buf_uniform, force_uniform_grid=.true. )
+    call File_common_meshfield_put_field1D_cartesbuf( mesh_, f, buf_after )
+    if ( maxval( abs(buf_uniform(:) - buf(:)) ) < 1.0E-3_RP ) error stop "The values on the uniform grid are the same as those at the nodes"
+    call UNITTEST_assert_close( buf_after(:), buf(:), 'put_field1D after force_uniform_grid=.true.', rtol=0.0_RP, atol=0.0_RP )
+
+    call f%Final()
+    call mesh_%Final()
+    call elem%Final()
+
+    return
+  end subroutine check_uniform_grid_flag
 
   subroutine check_interior_data(n, lcmesh_, lcfield, lcfield_fl)
     integer, intent(in) :: n

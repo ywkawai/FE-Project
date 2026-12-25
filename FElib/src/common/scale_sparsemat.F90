@@ -108,7 +108,7 @@ contains
     integer :: tmp_rowptr(0:size(mat,1)+1)
 
     real(RP) :: EPS_
-    character(len=H_MID) :: storage_format_ = 'CSR' 
+    character(len=H_MID) :: storage_format_
 
     integer :: row_nonzero_counter(size(mat,1))
     integer :: col_size_l
@@ -132,6 +132,8 @@ contains
 
     if (present(storage_format)) then
       storage_format_ = storage_format
+    else
+      storage_format_ = 'CSR'
     end if
 
     select case (storage_format_)

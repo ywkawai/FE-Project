@@ -168,10 +168,11 @@ contains
     type(ElementBase1D), pointer :: refElem
     type(LocalMesh1D), pointer :: lcmesh
 
-    logical :: uniform_grid = .false.
+    logical :: uniform_grid
     real(RP), allocatable :: x_local(:)
     !-------------------------------------------------
     
+    uniform_grid = .false.
     if ( present(force_uniform_grid) ) uniform_grid = force_uniform_grid
 
     do n=1,mesh1D%LOCAL_MESH_NUM
@@ -212,7 +213,7 @@ contains
     type(ElementBase1D), pointer :: refElem
     integer :: i0_s
 
-    logical :: uniform_grid = .false.
+    logical :: uniform_grid
     integer :: Np
     real(RP), allocatable :: x_local(:)
     real(RP) :: x_local0, delx
@@ -221,6 +222,7 @@ contains
     real(RP), allocatable :: P1D_ori_x(:,:)
     !------------------------------------------------
 
+    uniform_grid = .false.
     if ( present(force_uniform_grid) ) uniform_grid = force_uniform_grid
 
     i0_s = 0
@@ -469,11 +471,12 @@ contains
 
     integer :: is, js, ie, je, igs, jgs
 
-    logical :: uniform_grid = .false.
+    logical :: uniform_grid
     real(RP), allocatable :: x_local(:)
     real(RP), allocatable :: y_local(:)
     !-------------------------------------------------
     
+    uniform_grid = .false.
     if ( present(force_uniform_grid) ) uniform_grid = force_uniform_grid
 
     igs = 0; jgs = 0
@@ -534,11 +537,13 @@ contains
 
     integer :: is, js, ie, je, igs, jgs
 
-    logical :: uniform_grid = .false.
+    logical :: uniform_grid
     real(RP), allocatable :: x_local(:)
     real(RP), allocatable :: y_local(:)
     !-------------------------------------------------
     
+    uniform_grid = .false.
+
     igs = 0; jgs = 0
     
     do np=1, size(mesh2D%rcdomIJP2LCMeshID,3) 
@@ -597,7 +602,7 @@ contains
     type(ElementBase2D), pointer :: refElem
     integer :: i0_s, j0_s
 
-    logical :: uniform_grid = .false.
+    logical :: uniform_grid
     integer :: Nfp
     real(RP), allocatable :: x_local(:)
     real(RP) :: x_local0, delx
@@ -610,6 +615,7 @@ contains
     integer :: l, p1, p2
     !------------------------------------------------
 
+    uniform_grid = .false.
     if ( present(force_uniform_grid) ) uniform_grid = force_uniform_grid
 
     i0_s = 0; j0_s = 0
@@ -1052,12 +1058,13 @@ contains
     integer :: is, js, ks, ie, je, ke, igs, jgs, kgs
     integer :: Nnode_h1D, Nnode_v
 
-    logical :: uniform_grid = .false.
+    logical :: uniform_grid
     real(RP), allocatable :: x_local(:)
     real(RP), allocatable :: y_local(:)
     real(RP), allocatable :: z_local(:)
     !------------------------------------------------------------------------------------------
     
+    uniform_grid = .false.
     if ( present(force_uniform_grid) ) uniform_grid = force_uniform_grid
 
     igs = 0; jgs = 0; kgs = 0
@@ -1129,12 +1136,14 @@ contains
 
     integer :: is, js, ks, ie, je, ke, igs, jgs, kgs
 
-    logical :: uniform_grid = .false.
+    logical :: uniform_grid
     real(RP), allocatable :: x_local(:)
     real(RP), allocatable :: y_local(:)
     real(RP), allocatable :: z_local(:)
     !-------------------------------------------------
     
+    uniform_grid = .false.
+
     igs = 0; jgs = 0; kgs = 0
     
     do np=1, size(mesh3D%rcdomIJKP2LCMeshID,4) 
@@ -1204,7 +1213,7 @@ contains
     type(ElementBase3D), pointer :: refElem
     integer :: i0_s, j0_s, k0_s, indx
 
-    logical :: uniform_grid = .false.
+    logical :: uniform_grid
     integer :: Nnode_h1D, Nnode_v
     real(RP), allocatable :: x_local(:)
     real(RP) :: x_local0, delx
@@ -1220,6 +1229,7 @@ contains
     integer :: l, p1, p2, p3
     !----------------------------------------------------
 
+    uniform_grid = .false.
     if ( present(force_uniform_grid) ) uniform_grid = force_uniform_grid
 
     i0_s = 0; j0_s = 0; k0_s = 0

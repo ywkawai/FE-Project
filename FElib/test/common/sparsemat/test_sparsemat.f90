@@ -7,13 +7,14 @@ program test_sparsemat
   use scale_prc
   use scale_sparsemat
   use scale_unittest_util, only: UNITTEST_init, UNITTEST_final
-  use scale_unittest_assert, only: UNITTEST_assert_close
+  use scale_unittest_assert, only: UNITTEST_assert_close, UNITTEST_assert_equal
   implicit none
 
   integer, parameter :: N = 5 
   real(RP), save :: A(N,N)
   type(SparseMat) :: Acsr
   type(SparseMat) :: Aell
+  type(SparseMat) :: Adef
   real(RP), save :: x(N), b(N), b_ans(N)
   integer :: i, j
   !----------------------------------------
@@ -37,6 +38,9 @@ program test_sparsemat
   call Aell%Print()
   call check_storage( Aell, "GetVal (ELL format)" )
   
+  !* Check that the default storage format is CSR also after the initialization with ELL format
+  call UNITTEST_assert_equal( int(Adef%GetStorageFormatId()), SPARSEMAT_STORAGE_TYPEID_CSR, "Default storage format" )
+
   !* Check SpMV operation
 
   x(:) = 1.0_RP
@@ -93,6 +97,7 @@ contains
 
     call Acsr%Init( A, EPS=EPS, storage_format='CSR' )
     call Aell%Init( A, EPS=EPS, storage_format='ELL' )
+    call Adef%Init( A, EPS=EPS )
 
     return
   end subroutine init
@@ -102,6 +107,7 @@ contains
     !-----------------------------------
     call Acsr%Final()
     call Aell%Final()
+    call Adef%Final()
     call UNITTEST_final()
     return
   end subroutine final
