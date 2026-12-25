@@ -333,6 +333,9 @@ contains
       s = 1.0_RP / this%RPlanet
     end if
 
+    ! Reset Gsqrt to its horizontal part, because this subroutine can be called more than once for the same mesh
+    call set_Gsqrt_horizontal( lcmesh, lcmesh%refElem3D )
+
     !$omp parallel
     !$omp do
     !$acc parallel present(lcmesh%zlev, lcmesh%gam, lcmesh%Gsqrt, lcmesh%GI3, zlev_lc, GsqrtV_lc, G13_lc, G23_lc)
@@ -653,7 +656,7 @@ contains
     class(MeshCubedSphereDom3D), intent(inout), target :: this
 
     integer :: n
-    integer :: ke, ke2D, p
+    integer :: ke, p
     integer :: Np
 
     class(LocalMesh3D), pointer :: lcmesh
@@ -662,7 +665,6 @@ contains
     class(ElementBase2D), pointer :: elem2D
 
     real(RP), allocatable :: gam2D(:,:)
-    integer, allocatable :: IndexH2Dto3D(:)
     real(RP) :: s
     !----------------------------------------------------
 
@@ -680,11 +682,9 @@ contains
       Np = elem%Np
 
       allocate( gam2D(elem2D%Np,lcmesh2D%Ne) )
-      allocate( IndexH2Dto3D(elem%Np) )
       gam2D(:,:) = 1.0_RP
-      IndexH2Dto3D(:) = elem%IndexH2Dto3D(:)
 
-      !$acc data copyin( gam2D, IndexH2Dto3D )
+      !$acc data copyin( gam2D )
 
       call CubedSphereCoordCnv_CS2LonLatPos( &
         lcmesh2D%panelID, lcmesh2D%pos_en(:,:,1), lcmesh2D%pos_en(:,:,2), gam2D(:,:), & ! (in)
@@ -697,37 +697,73 @@ contains
         lcmesh%G_ij, lcmesh%GIJ, lcmesh%GsqrtH                                                 ) ! (out)
       !$acc update host(lcmesh%G_ij, lcmesh%GIJ, lcmesh%GsqrtH)
       
-      !$omp parallel do private(ke2D)
-      !$acc parallel loop gang present(lcmesh%GsqrtH, lcmesh%GIJ, lcmesh%G_ij, lcmesh%pos_en, lcmesh%gam, lcmesh%EMap3Dto2D)
+      !$omp parallel do
+      !$acc parallel loop gang present(lcmesh%pos_en, lcmesh%gam)
       do ke=lcmesh%NeS, lcmesh%NeE
-        ke2D = lcmesh%EMap3Dto2D(ke)
         !$acc loop vector
         do p=1, Np
           lcmesh%gam(p,ke) = 1.0_RP + s * lcmesh%pos_en(p,ke,3)
-          lcmesh%Gsqrt(p,ke) = lcmesh%GsqrtH(IndexH2Dto3D(p),ke2D)        
         end do
       end do
-      
-      call fill_halo_metric( lcmesh%Gsqrt, lcmesh%gam, lcmesh%VMapM, lcmesh%VMapP, lcmesh, lcmesh%refElem3D )
+      call fill_halo_metric( lcmesh%gam, lcmesh%VMapM, lcmesh%VMapP, lcmesh, lcmesh%refElem3D )
+
+      call set_Gsqrt_horizontal( lcmesh, lcmesh%refElem3D )
       !$acc update host(lcmesh%gam, lcmesh%Gsqrt)
 
       !$acc end data
-      deallocate( gam2D, IndexH2Dto3D )
+      deallocate( gam2D )
       !--
     end do
 
     return
   end subroutine MeshCubedSphereDom3D_set_metric
 
+  !> Set Gsqrt to the Jacobian of horizontal transformation (GsqrtH), including the halo
 !OCL SERIAL
-  subroutine fill_halo_metric( Gsqrt, gam, vmapM, vmapP, lmesh, elem )
+  subroutine set_Gsqrt_horizontal( lcmesh, elem )
+    implicit none
+    class(LocalMesh3D), intent(inout) :: lcmesh
+    class(ElementBase3D), intent(in) :: elem
+
+    integer :: ke, ke2D, p
+    integer :: Np
+    integer :: IndexH2Dto3D(elem%Np)
+    !------------------------------------------------
+
+    Np = elem%Np
+    IndexH2Dto3D(:) = elem%IndexH2Dto3D(:)
+
+    !$omp parallel do private(ke2D)
+    !$acc parallel loop gang present(lcmesh%Gsqrt, lcmesh%GsqrtH, lcmesh%EMap3Dto2D) copyin(IndexH2Dto3D)
+    do ke=lcmesh%NeS, lcmesh%NeE
+      ke2D = lcmesh%EMap3Dto2D(ke)
+      !$acc loop vector
+      do p=1, Np
+        lcmesh%Gsqrt(p,ke) = lcmesh%GsqrtH(IndexH2Dto3D(p),ke2D)
+      end do
+    end do
+    !$omp parallel do
+    !$acc parallel loop gang present(lcmesh%Gsqrt)
+    do ke=lcmesh%NeE+1, lcmesh%NeA
+      !$acc loop vector
+      do p=1, Np
+        lcmesh%Gsqrt(p,ke) = 1.0_RP
+      end do
+    end do
+
+    call fill_halo_metric( lcmesh%Gsqrt, lcmesh%VMapM, lcmesh%VMapP, lcmesh, elem )
+
+    return
+  end subroutine set_Gsqrt_horizontal
+
+!OCL SERIAL
+  subroutine fill_halo_metric( var, vmapM, vmapP, lmesh, elem )
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
     integer, intent(in) :: vmapM(elem%NfpTot*lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot*lmesh%Ne)
-    real(RP), intent(inout) :: Gsqrt(elem%Np*lmesh%NeA)
-    real(RP), intent(inout) :: gam(elem%Np*lmesh%NeA)
+    real(RP), intent(inout) :: var(elem%Np*lmesh%NeA)
 
     integer :: i, iM, iP
     integer :: NpxNe
@@ -736,12 +772,11 @@ contains
     NpxNe = elem%Np * lmesh%Ne
 
     !$omp parallel do private(i, iM, iP)
-    !$acc parallel loop present(Gsqrt, gam, vmapM, vmapP)
+    !$acc parallel loop present(var, vmapM, vmapP)
     do i=1, elem%NfpTot*lmesh%Ne
       iM = vmapM(i); iP = vmapP(i)
       if ( iP > NpxNe ) then
-        Gsqrt(iP) = Gsqrt(iM)
-        gam(iP) = gam(iM)
+        var(iP) = var(iM)
       end if
     end do  
     return

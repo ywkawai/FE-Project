@@ -35,6 +35,9 @@ program test_mesh_cubedsphere3d
   do n=1, mesh%LOCAL_MESH_NUM
     call check_connectivity( mesh%lcmesh_list(n), refElem )
   end do  
+  do n=1, mesh%LOCAL_MESH_NUM
+    call check_vcoord_twice( mesh, n, mesh%lcmesh_list(n), refElem )
+  end do
 
   call final()
   
@@ -51,7 +54,8 @@ contains
     !------
     call refElem%Init(PolyOrder_h, PolyOrder_v, .true.)
 
-    call mesh%Init( NeGX, NeGY, NeGZ, RPlanet, dom_zmin, dom_zmax, refElem, NLocalMeshPerPrc )
+    call mesh%Init( NeGX, NeGY, NeGZ, RPlanet, dom_zmin, dom_zmax, refElem, NLocalMeshPerPrc, &
+      shallow_approx=.false. )
 
     call mesh%Generate()
 
@@ -207,6 +211,44 @@ contains
     return
   end subroutine check_connectivity
 
+  !> Set the vertical coordinate twice with different metrics: Gsqrt has only the factors of the last one.
+  !! The interior nodes and the halo nodes connected to the faces are checked.
+  subroutine check_vcoord_twice( mesh3D, lcdomID, lcmesh, elem )
+    type(MeshCubedSphereDom3D), intent(inout) :: mesh3D
+    integer, intent(in) :: lcdomID
+    type(LocalMesh3D), intent(in) :: lcmesh
+    type(HexahedralElement), intent(in) :: elem
+
+    real(RP) :: Gsqrt0(elem%Np*lcmesh%NeA), Gsqrt(elem%Np*lcmesh%NeA), gam(elem%Np*lcmesh%NeA)
+    real(RP) :: GsqrtV(elem%Np,lcmesh%NeA), zlev(elem%Np,lcmesh%NeA), G13(elem%Np,lcmesh%NeA), G23(elem%Np,lcmesh%NeA)
+    logical :: used(elem%Np*lcmesh%NeA)
+    integer :: i, itr
+    !---------------------------
+
+    used(:) = .false.
+    used(1:elem%Np*lcmesh%Ne) = .true.
+    do i=1, lcmesh%Ne
+      used(lcmesh%VMapP(:,i)) = .true.
+    end do
+
+    Gsqrt0(:) = reshape( lcmesh%Gsqrt, shape(Gsqrt0) ) ! horizontal part
+    G13(:,:) = 0.0_RP; G23(:,:) = 0.0_RP
+
+    do itr=1, 2
+      GsqrtV(:,:) = 0.5_RP + 0.25_RP * itr
+      zlev(:,:) = 1.0E4_RP * itr
+      call mesh3D%Set_geometric_with_vcoord( lcdomID, GsqrtV, zlev, G13, G23 )
+
+      Gsqrt(:) = reshape( lcmesh%Gsqrt, shape(Gsqrt) )
+      gam  (:) = reshape( lcmesh%gam, shape(gam) )
+      if ( any( used .and. abs( Gsqrt / ( GsqrtV(1,1) * gam**2 * Gsqrt0 ) - 1.0_RP ) > 1.0E-12_RP ) ) then
+        LOG_ERROR("check_vcoord_twice",*) 'Gsqrt is wrong. local domain, call:', lcdomID, itr
+        call PRC_abort
+      end if
+    end do
+
+    return
+  end subroutine check_vcoord_twice
 
   !--------------------------
 
