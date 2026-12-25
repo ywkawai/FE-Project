@@ -441,11 +441,15 @@ void TestArgumentChecks()
 int main(int argc, char** argv)
 {
     return RunMPITestMain("test_driver_trcadv3d_cpp", argc, argv, [] {
-        TestTranslation();
-        TestConservation();
-        TestDynUnchanged();
+        int nprocs = 1;
+        MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+        if (nprocs == 1) {  // these do not depend on the number of processes
+            TestTranslation();
+            TestConservation();
+            TestDynUnchanged();
+            TestNotAdvected();
+            TestArgumentChecks();
+        }
         TestDecomposition();
-        TestNotAdvected();
-        TestArgumentChecks();
     });
 }

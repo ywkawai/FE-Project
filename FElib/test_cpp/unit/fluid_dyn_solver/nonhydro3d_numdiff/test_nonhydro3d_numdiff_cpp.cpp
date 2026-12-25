@@ -197,6 +197,7 @@ void TestDecay()
         for (const char* vel : {"SLIP", "NOSLIP"}) {
             const bool slip = std::string(vel) == "SLIP";
             for (const bool pt : {false, true}) {
+                if (pt && !slip) continue;  // THERM_TYPE and the condition of the velocity are independent
                 // the density is uniform (not diffused) with DDENS = 0
                 const auto wave = [&](int i, Real x, Real, Real z, const Real*) {
                     if (i == 0 || i >= 6) return 0.0;
@@ -451,11 +452,15 @@ void TestArgumentChecks()
 int main(int argc, char** argv)
 {
     return RunMPITestMain("test_nonhydro3d_numdiff_cpp", argc, argv, [] {
-        TestDecay();
-        TestConservation();
-        TestBatchAndSubstep();
-        TestZeroVerticalCoef();
+        int nprocs = 1;
+        MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+        if (nprocs == 1) {  // these do not depend on the number of processes
+            TestDecay();
+            TestConservation();
+            TestBatchAndSubstep();
+            TestZeroVerticalCoef();
+            TestArgumentChecks();
+        }
         TestDecomposition();
-        TestArgumentChecks();
     });
 }

@@ -70,15 +70,19 @@ MPIRUN = $(TEST_MPIEXEC)
 # processes: each process writes its own part of the domain into its own file.
 # The case 3d_lm2 is run with one process and compared with the case 3d of
 # Fortran (FCASE).
+# By default, a set of cases that covers each dimension, several processes and
+# several local meshes; TEST_FULL=T also runs the other combinations.
 run: $(BINNAME)
 	$(MAKE) run_case CASE=1d NPROCS=1
+	$(MAKE) run_case CASE=2d_lm2 NPROCS=4
+	$(MAKE) run_case CASE=3d NPROCS=4
+	$(MAKE) run_case CASE=3d_lm2 FCASE=3d NPROCS=1
+ifeq ($(TEST_FULL),T)
 	$(MAKE) run_case CASE=2d NPROCS=1
 	$(MAKE) run_case CASE=2d_lm2 NPROCS=1
 	$(MAKE) run_case CASE=2d NPROCS=4
-	$(MAKE) run_case CASE=2d_lm2 NPROCS=4
 	$(MAKE) run_case CASE=3d NPROCS=1
-	$(MAKE) run_case CASE=3d NPROCS=4
-	$(MAKE) run_case CASE=3d_lm2 FCASE=3d NPROCS=1
+endif
 
 # One case: each version writes the files, then they are compared.
 CASE   = 1d

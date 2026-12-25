@@ -652,15 +652,19 @@ void TestArgs()
 int main(int argc, char** argv)
 {
     return RunMPITestMain("test_driver_nonhydro3d_cpp", argc, argv, [] {
-        TestRestState();
-        TestConservation();
-        TestBubbleRises();
+        int nprocs = 1;
+        MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+        if (nprocs == 1) {  // these do not depend on the number of processes
+            TestRestState();
+            TestConservation();
+            TestBubbleRises();
+            TestOperations();
+            TestEulerStep();
+            TestTimeOrder();
+            TestFilterAtEndOfStep();
+            TestHevi();
+            TestArgs();
+        }
         TestDecomposition();
-        TestOperations();
-        TestEulerStep();
-        TestTimeOrder();
-        TestFilterAtEndOfStep();
-        TestHevi();
-        TestArgs();
     });
 }

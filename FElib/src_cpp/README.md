@@ -98,6 +98,7 @@ Run these in `FElib/src_cpp`:
 make -j6 test        # build the library and run every unit test (FElib/test_cpp/unit)
 make test_cbind      # C binding tests (needs FElib Fortran and SCALE)
 make test_compare    # comparisons with the Fortran version (same inputs, same outputs)
+make test_compare TEST_FULL=T    # also all the combinations of the file comparisons (before a release or after changing file/)
 make bench_build     # build the benchmarks (run them with `make -C <dir> run`)
 ```
 

@@ -7,6 +7,11 @@ on:
   #  branches: 
   #  - feature/ci_* 
 
+# A new push to a pull request stops the run of the previous one
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   SCALE_SYS: Linux64-gnu-ompi
   PACKAGE_NAME: scalelib_ubuntu_latest_ubuntu2404_gnu_ompi
@@ -70,7 +75,7 @@ jobs:
         echo "Build FE library .."
         export SCALE_FE_SYS=Linux64-gnu-ompi
         export SCALE=${GITHUB_WORKSPACE}/../scale
-        make -j 2 -C FElib/src
+        make -j $(nproc) -C FElib/src
 
     - name: unit test for common
       env: 
@@ -121,7 +126,7 @@ jobs:
         export SCALE_FE_SYS=${{ env.SCALE_SYS }}
         export SCALE=${GITHUB_WORKSPACE}/../scale
 
-        make -j 2 -C FElib/src_cpp test
+        make -j $(nproc) -C FElib/src_cpp test
 
     - name: C binding & comparison tests for FElib C++
       run: |
@@ -130,8 +135,8 @@ jobs:
         export SCALE_FE_SYS=${{ env.SCALE_SYS }}
         export SCALE=${GITHUB_WORKSPACE}/../scale
 
-        make -C FElib/src_cpp test_cbind
-        make -C FElib/src_cpp test_compare
+        make -j $(nproc) -C FElib/src_cpp test_cbind
+        make -j $(nproc) -C FElib/src_cpp test_compare
 
     - name: Build benchmarks & samples for FElib C++
       run: |
@@ -176,16 +181,16 @@ jobs:
         export SCALE=${GITHUB_WORKSPACE}/../scale
 
         echo "Build global shallow water model"
-        make -j 2 -C global_shallow_water/src
+        make -j $(nproc) -C global_shallow_water/src
 
         echo "Build 2D nonhydrostatic atmospheric model"
-        make -j 2 -C atm_nonhydro2d/src
+        make -j $(nproc) -C atm_nonhydro2d/src
 
         echo "Build 3D nonhydrostatic atmospheric model"
-        make -j 2 -C atm_nonhydro3d/src
+        make -j $(nproc) -C atm_nonhydro3d/src
       
         echo "Build 3D nonhydrostatic atmospheric model (C++ version)"
-        make -j 2 -C atm_nonhydro3d_cpp/src
+        make -j $(nproc) -C atm_nonhydro3d_cpp/src
 
         echo "Build the global test cases of the C++ version"
         for case in atm_nonhydro3d_cpp/test/case/*_global; do
@@ -193,9 +198,9 @@ jobs:
         done
 
         echo "Build 3D nonhydrostatic atmospheric model / util / regrid_tool"
-        make -j 2 -C atm_nonhydro3d/util/regrid_tool
+        make -j $(nproc) -C atm_nonhydro3d/util/regrid_tool
 
         echo "Build 3D nonhydrostatic atmospheric model / util / spectra_analysis"
-        make -j 2 -C atm_nonhydro3d/util/spectral_analysis        
+        make -j $(nproc) -C atm_nonhydro3d/util/spectral_analysis        
 
 

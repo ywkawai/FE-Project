@@ -60,17 +60,21 @@ MPIRUN = $(TEST_MPIEXEC)
 # The cases (see compare_file_cubedsphere.cpp): all the panels on one process,
 # three panels, one panel, and one tile of 2 x 2 on a panel per process; and one
 # panel of 2 x 2 local meshes per process, compared with one local mesh of Fortran.
+# By default, a set of cases that covers each dimension, several processes and
+# several local meshes; TEST_FULL=T also runs the other combinations.
 run: $(BINNAME)
-	$(MAKE) run_case CASE=2d NPROCS=1 NLOCAL=6
 	$(MAKE) run_case CASE=3d NPROCS=1 NLOCAL=6
 	$(MAKE) run_case CASE=2d NPROCS=2 NLOCAL=3
-	$(MAKE) run_case CASE=3d NPROCS=2 NLOCAL=3
-	$(MAKE) run_case CASE=2d NPROCS=6 NLOCAL=1
 	$(MAKE) run_case CASE=3d NPROCS=6 NLOCAL=1
 	$(MAKE) run_case CASE=2d NPROCS=6 NLOCAL=4 FNLOCAL=1
+ifeq ($(TEST_FULL),T)
+	$(MAKE) run_case CASE=2d NPROCS=1 NLOCAL=6
+	$(MAKE) run_case CASE=3d NPROCS=2 NLOCAL=3
+	$(MAKE) run_case CASE=2d NPROCS=6 NLOCAL=1
 	$(MAKE) run_case CASE=3d NPROCS=6 NLOCAL=4 FNLOCAL=1
 	$(MAKE) run_case CASE=2d NPROCS=24 NLOCAL=1
 	$(MAKE) run_case CASE=3d NPROCS=24 NLOCAL=1
+endif
 
 # One case: each version writes its files, each reads the restart files of the
 # other, then the files are compared.

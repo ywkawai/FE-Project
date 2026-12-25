@@ -65,15 +65,19 @@ MPIRUN = $(TEST_MPIEXEC)
 
 # The cases (see compare_file_monitor.cpp) are run with 1 and 4 processes:
 # the values of the monitor file are summed over the processes.
+# By default, a set of cases that covers each dimension, several processes and
+# several local meshes; TEST_FULL=T also runs the other combinations.
 run: $(BINNAME)
+	$(MAKE) run_case CASE=2d_lm2 NPROCS=4
+	$(MAKE) run_case CASE=3d_lm2 NPROCS=1
+	$(MAKE) run_case CASE=3d NPROCS=4
+ifeq ($(TEST_FULL),T)
 	$(MAKE) run_case CASE=2d NPROCS=1
 	$(MAKE) run_case CASE=2d_lm2 NPROCS=1
 	$(MAKE) run_case CASE=3d NPROCS=1
-	$(MAKE) run_case CASE=3d_lm2 NPROCS=1
 	$(MAKE) run_case CASE=2d NPROCS=4
-	$(MAKE) run_case CASE=2d_lm2 NPROCS=4
-	$(MAKE) run_case CASE=3d NPROCS=4
 	$(MAKE) run_case CASE=3d_lm2 NPROCS=4
+endif
 
 # One case: the integrals of the C++ layer are checked against their exact
 # values, each version writes the monitor file, then they are compared.
