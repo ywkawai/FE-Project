@@ -8,6 +8,7 @@
 
 #include "common/scale_const.hpp"
 #include "common/scale_linalgebra.hpp"
+#include "mesh/scale_localmesh_2d.hpp"
 #include "mesh/scale_localmesh_3d.hpp"
 #include "utility/device.hpp"
 #include "utility/parallel_for.hpp"
@@ -102,6 +103,38 @@ void CalcBasicStateConstPT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real pt
     }
 }
 
+void CalcBasicStateConstPTLAPS(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real ptlaps, Real pt0,
+                               Real pres_sfc, ZCoord zcoord)
+{
+    if (ptlaps == 0.0) return CalcBasicStateConstPT(DENS_hyd, PRES_hyd, pt0, pres_sfc, zcoord);
+    CheckFields("CalcBasicStateConstPTLAPS", DENS_hyd, PRES_hyd);
+    const auto m = DENS_hyd.Mesh().DeviceData();
+    const auto z = ZView(DENS_hyd.Mesh(), zcoord);
+    const std::size_t np = static_cast<std::size_t>(DENS_hyd.Mesh().RefElem3D().Np());
+    const auto c = common::Const();
+    const Real grav = c.GRAV, rdry = c.Rdry, cpdry = c.CPdry, pre00 = c.PRE00;
+    const Real rovcp = rdry / cpdry, cpovr = cpdry / rdry;
+    const Real exner_sfc = std::pow(pres_sfc / pre00, rovcp);
+    const auto dens = DENS_hyd.DeviceData().val;
+    const auto pres = PRES_hyd.DeviceData().val;
+    utility::ParallelFor(np, m.Ne, [=](std::size_t p, std::size_t ke) {
+        const Real pt = pt0 + ptlaps * z(p, ke);
+        const Real exner = exner_sfc - grav / (cpdry * ptlaps) * std::log(1.0 + ptlaps / pt0 * z(p, ke));
+        pres(p, ke) = pre00 * std::pow(exner, cpovr);
+        dens(p, ke) = pres(p, ke) / (rdry * exner * pt);
+    });
+    utility::Fence();
+}
+
+void CalcBasicStateConstPTLAPS(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real ptlaps, Real pt0, Real pres_sfc,
+                               ZCoord zcoord)
+{
+    CheckFields("CalcBasicStateConstPTLAPS", DENS_hyd, PRES_hyd);
+    for (int n = 0; n < DENS_hyd.LocalMeshNum(); ++n) {
+        CalcBasicStateConstPTLAPS(DENS_hyd.Local(n), PRES_hyd.Local(n), ptlaps, pt0, pres_sfc, zcoord);
+    }
+}
+
 void CalcBasicStateConstBVFreq(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real bv_freq, Real pt0,
                                Real pres_sfc, ZCoord zcoord)
 {
@@ -135,9 +168,13 @@ void CalcBasicStateConstBVFreq(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Rea
 }
 
 void BuildRhoXYZ(LocalMeshField3D& DDENS, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
-                 const LocalMeshField3D& PT)
+                 const LocalMeshField3D& PT, const LocalMeshField2D* SFC_PRES)
 {
     for (const LocalMeshField3D* f : {&DENS_hyd, &PRES_hyd, &PT}) CheckFields("BuildRhoXYZ", DDENS, *f);
+    if (SFC_PRES && (&SFC_PRES->Mesh() != DDENS.Mesh().LcMesh2D() ||
+                     SFC_PRES->DataType() != data::LocalMeshFieldType::kNodesVal)) {
+        throw std::invalid_argument("hydrostatic::BuildRhoXYZ: SFC_PRES must be a kNodesVal field on the 2D mesh");
+    }
     using std::size_t;
     const auto& lc = DDENS.Mesh();
     const auto& elem = lc.RefElem3D();
@@ -172,7 +209,7 @@ void BuildRhoXYZ(LocalMeshField3D& DDENS, const LocalMeshField3D& DENS_hyd, cons
     std::vector<Real> r(nv), p(nv), b(nv), a(nv * nv);
     for (size_t ke2 = 0; ke2 < ne2d; ++ke2) {
         for (size_t n = 0; n < nh; ++n) {
-            Real p_below = pres_hyd(u(col(0, n)), ke2);
+            Real p_below = SFC_PRES ? SFC_PRES->val()(n, ke2) : pres_hyd(u(col(0, n)), ke2);
             for (size_t kz = 0; kz < nez; ++kz) {
                 const size_t ke = ke2 + kz * ne2d;
                 const Real nz = normal(fp_btm + n, ke, 2), fs = fscale(fp_btm + n, ke);
@@ -217,11 +254,13 @@ void BuildRhoXYZ(LocalMeshField3D& DDENS, const LocalMeshField3D& DENS_hyd, cons
     }
 }
 
-void BuildRhoXYZ(MeshField3D& DDENS, const MeshField3D& DENS_hyd, const MeshField3D& PRES_hyd, const MeshField3D& PT)
+void BuildRhoXYZ(MeshField3D& DDENS, const MeshField3D& DENS_hyd, const MeshField3D& PRES_hyd, const MeshField3D& PT,
+                 const MeshField2D* SFC_PRES)
 {
     for (const MeshField3D* f : {&DENS_hyd, &PRES_hyd, &PT}) CheckFields("BuildRhoXYZ", DDENS, *f);
     for (int n = 0; n < DDENS.LocalMeshNum(); ++n) {
-        BuildRhoXYZ(DDENS.Local(n), DENS_hyd.Local(n), PRES_hyd.Local(n), PT.Local(n));
+        BuildRhoXYZ(DDENS.Local(n), DENS_hyd.Local(n), PRES_hyd.Local(n), PT.Local(n),
+                    SFC_PRES ? &SFC_PRES->Local(n) : nullptr);
     }
 }
 
