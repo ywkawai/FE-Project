@@ -2,18 +2,19 @@
  * @par Description
  * Hydrostatic basic states of the atmospheric dynamical cores (DGM).
  * Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_hydrostatic.F90:
- * so far hydrostatic_calc_basicstate_constT, _constPT and _constBVFreq only (the other
- * basic states and hydrostatic_build_rho_XYZ are ported when needed).
+ * so far hydrostatic_calc_basicstate_constT, _constPT and _constBVFreq, and the dry version of
+ * hydrostatic_build_rho_XYZ (the others are ported when needed).
  *
  * Data: as the other functions of fluid_dyn_solver, the fields stay on the
  * device: the values are computed at the nodes of the interior elements
  * [0, Ne) from the node positions of the local mesh, with a kernel on queue
  * kQueueDefault, and the function returns after it completes. The halos are
- * not set.
+ * not set. BuildRhoXYZ is the exception: it is for the initial data and works on the host.
  *
  * Differences from the Fortran version: the coordinates are taken from the
  * local mesh instead of the x, y, z arguments. The argument zcoord chooses z
- * (ZCoord): over a topography the callers in Fortran pass either of them.
+ * (ZCoord): over a topography the callers in Fortran pass either of them. For
+ * BuildRhoXYZ, see its comment.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -68,6 +69,27 @@ void CalcBasicStateConstBVFreq(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRE
 //! The same on every local mesh.
 void CalcBasicStateConstBVFreq(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real bv_freq, Real pt0, Real pres_sfc,
                                ZCoord zcoord = ZCoord::kComputational);
+
+//! The density in the discrete hydrostatic balance with the potential temperature PT of the dry air
+//! (Fortran hydrostatic_build_rho_XYZ): DDENS such that, for DENS = DENS_hyd + DDENS and
+//! PRES = PRE00 (Rdry DENS PT / PRE00)^(CPdry/CVdry),
+//!   (dPRES/dz with the DG derivative) = - g I(DENS),
+//! where I removes the highest vertical mode of the element, the flux at the face between two elements
+//! is PRES of the lower one, and that at the bottom PRES_hyd there.
+//!
+//! Host to host: DENS_hyd, PRES_hyd and PT are read, and DDENS is set in the interior, in the host
+//! memory (call UpdateHost and UpdateDevice as needed).
+//!
+//! Difference from the Fortran version: an element depends only on that below it, and the horizontal
+//! nodes are independent, so Newton's method is applied to each vertical line of an element from the
+//! bottom, with a direct solver instead of GMRES for the whole column.
+//! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
+//! @throws std::runtime_error if the iteration does not converge.
+void BuildRhoXYZ(LocalMeshField3D& DDENS, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
+                 const LocalMeshField3D& PT);
+//! The same on every local mesh.
+void BuildRhoXYZ(MeshField3D& DDENS, const MeshField3D& DENS_hyd, const MeshField3D& PRES_hyd,
+                 const MeshField3D& PT);
 
 }  // namespace hydrostatic
 }  // namespace fluid_dyn_solver

@@ -19,8 +19,9 @@ namespace {
 
 //! PARAM_ATMOS: checks the flags, and makes the time manager of the component.
 //! @param mesh_type (out) ATMOS_MESH_TYPE
+//! @param do_phy_tb (out) ATMOS_PHY_TB_DO
 common::TimeManagerComponent ReadAtmosParams(const std::string& conf, AtmosComponent::Mode mode,
-                                             std::string& mesh_type)
+                                             std::string& mesh_type, bool& do_phy_tb)
 {
     const double undef = Const().UNDEF8;
     bool ACTIVATE_FLAG = true, ATMOS_DYN_DO = true;
@@ -36,11 +37,13 @@ common::TimeManagerComponent ReadAtmosParams(const std::string& conf, AtmosCompo
                   NML(ATMOS_PHY_BL_DO), NML(ATMOS_USE_QV)},
                  "AtmosComponent_setup");
 #undef NML
-    if (!ACTIVATE_FLAG || !ATMOS_DYN_DO || ATMOS_PHY_SF_DO || ATMOS_PHY_TB_DO ||
-        ATMOS_PHY_MP_DO || ATMOS_PHY_MAC_DO || ATMOS_PHY_RD_DO || ATMOS_PHY_CP_DO || ATMOS_PHY_BL_DO || ATMOS_USE_QV) {
-        throw std::invalid_argument("PARAM_ATMOS: only the dynamics of the dry atmosphere is supported");
+    if (!ACTIVATE_FLAG || !ATMOS_DYN_DO || ATMOS_PHY_SF_DO || ATMOS_PHY_MP_DO || ATMOS_PHY_MAC_DO ||
+        ATMOS_PHY_RD_DO || ATMOS_PHY_CP_DO || ATMOS_PHY_BL_DO || ATMOS_USE_QV) {
+        throw std::invalid_argument(
+            "PARAM_ATMOS: only the dynamics and the turbulence of the dry atmosphere are supported");
     }
     mesh_type = ATMOS_MESH_TYPE;
+    do_phy_tb = ATMOS_PHY_TB_DO;
     if (mode == AtmosComponent::Mode::Preprocess) return common::TimeManagerComponent("ATMOS");
     std::optional<double> dt, dt_restart;
     if (TIME_DT != undef) dt = common::CalendarUnitToSec(TIME_DT, TIME_DT_UNIT);
@@ -61,7 +64,7 @@ std::unique_ptr<AtmosMesh> MakeMesh(const std::string& type, const common::ProcC
 AtmosComponent::AtmosComponent(const common::ProcContext& proc, const std::string& conf,
                                file::FileRestartMeshField& restart, Mode mode)
     : proc_(proc),
-      tm_(ReadAtmosParams(conf, mode, mesh_type_)),
+      tm_(ReadAtmosParams(conf, mode, mesh_type_, do_phy_tb_)),
       mesh_(MakeMesh(mesh_type_, proc, conf)),
       vars_(*mesh_, conf, restart)
 {
@@ -70,6 +73,10 @@ AtmosComponent::AtmosComponent(const common::ProcContext& proc, const std::strin
     file::FileMonitorMeshField::SetDim(mesh_->Mesh(), "ATM3D");
     vars_.RegisterOutput();
     dyn_.emplace(proc, *mesh_, conf, tm_);
+    if (do_phy_tb_) {
+        vars_.SetupPhysics();
+        phy_tb_.emplace(proc, *mesh_, conf, dyn_->BoundaryCond(), tm_);
+    }
 }
 
 const AtmosMeshRM& AtmosComponent::MeshRM() const
@@ -97,10 +104,12 @@ void AtmosComponent::WriteRestart()
     vars_.WriteRestart(proc_.comm);
 }
 
-void AtmosComponent::CalcTendency()
+void AtmosComponent::CalcTendency(bool force)
 {
     ProfScope prof("ATM_tendency", 1);
+    if (force || tm_.DoStep()) vars_.ExchangeForPhysics();
     vars_.ClearTendencies();
+    if (phy_tb_) phy_tb_->CalcTendency(vars_, force || tm_.DoProcess(phy_tb_->TmProcessId()));
 }
 
 void AtmosComponent::Update()
@@ -111,6 +120,7 @@ void AtmosComponent::Update()
         for (int i = 0; i < tm_.InnerItrNum(dyn_->TmProcessId()); ++i) dyn_->Update(vars_);
     }
     utility::Fence();
+    vars_.UpdateDiagnostics();
     ProfScope prof_check("ATM_check", 1);
     vars_.Check();
 }
@@ -119,6 +129,7 @@ void AtmosComponent::History()
 {
     ProfScope prof("ATM_history", 1);
     vars_.History(Hist());
+    if (phy_tb_) phy_tb_->History(Hist());
 }
 
 void AtmosComponent::Monitor()

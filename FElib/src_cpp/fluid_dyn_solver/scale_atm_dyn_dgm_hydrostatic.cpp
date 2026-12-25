@@ -1,10 +1,13 @@
 #include "scale_atm_dyn_dgm_hydrostatic.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "common/scale_const.hpp"
+#include "common/scale_linalgebra.hpp"
 #include "mesh/scale_localmesh_3d.hpp"
 #include "utility/device.hpp"
 #include "utility/parallel_for.hpp"
@@ -128,6 +131,97 @@ void CalcBasicStateConstBVFreq(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Rea
     CheckFields("CalcBasicStateConstBVFreq", DENS_hyd, PRES_hyd);
     for (int n = 0; n < DENS_hyd.LocalMeshNum(); ++n) {
         CalcBasicStateConstBVFreq(DENS_hyd.Local(n), PRES_hyd.Local(n), bv_freq, pt0, pres_sfc, zcoord);
+    }
+}
+
+void BuildRhoXYZ(LocalMeshField3D& DDENS, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
+                 const LocalMeshField3D& PT)
+{
+    for (const LocalMeshField3D* f : {&DENS_hyd, &PRES_hyd, &PT}) CheckFields("BuildRhoXYZ", DDENS, *f);
+    using std::size_t;
+    const auto& lc = DDENS.Mesh();
+    const auto& elem = lc.RefElem3D();
+    const auto u = [](int i) { return static_cast<size_t>(i); };
+    const size_t nv = u(elem.Nnode_v()), nh = u(elem.Nfp_v()), np = u(elem.Np());
+    const size_t ne2d = u(lc.NeX()) * u(lc.NeY()), nez = u(lc.NeZ());
+    const auto col = elem.Colmask();
+    const auto escale = lc.Escale();
+    const auto fscale = lc.Fscale();
+    const auto normal = lc.normal_fn();
+    const auto gsqrt = lc.Gsqrt();
+    const auto gsqrtH = lc.GsqrtH();
+    const auto h2d = elem.IndexH2Dto3D();
+
+    // The matrices of a vertical line, the same for all the horizontal nodes: the derivative, the
+    // lifting of the bottom face, and I.
+    const size_t fp_btm = u(elem.Nfp_h()) * u(elem.Nfaces_h());
+    std::vector<Real> dz(nv * nv), lift(nv), intrp(nv * nv, 0.0);
+    for (size_t j = 0; j < nv; ++j) {
+        for (size_t i = 0; i < nv; ++i) {
+            const size_t pi = u(col(i, 0)), pj = u(col(j, 0));
+            dz[i + nv * j] = elem.Dx3()(pi, pj);
+            for (size_t l = 0; l < np - nh; ++l) intrp[i + nv * j] += elem.V()(pi, l) * elem.InvV()(l, pj);
+        }
+    }
+    for (size_t i = 0; i < nv; ++i) lift[i] = elem.Lift()(u(col(i, 0)), fp_btm);
+
+    const auto c = common::Const();
+    const Real gamma = c.CPdry / c.CVdry;
+    const auto dens_hyd = DENS_hyd.val(), pres_hyd = PRES_hyd.val(), pt = PT.val();
+    const auto ddens = DDENS.val();
+    std::vector<Real> r(nv), p(nv), b(nv), a(nv * nv);
+    for (size_t ke2 = 0; ke2 < ne2d; ++ke2) {
+        for (size_t n = 0; n < nh; ++n) {
+            Real p_below = pres_hyd(u(col(0, n)), ke2);
+            for (size_t kz = 0; kz < nez; ++kz) {
+                const size_t ke = ke2 + kz * ne2d;
+                const Real nz = normal(fp_btm + n, ke, 2), fs = fscale(fp_btm + n, ke);
+                const auto pres = [&](size_t i) {
+                    const size_t q = u(col(i, n));
+                    return c.PRE00 * std::pow(c.Rdry / c.PRE00 * r[i] * pt(q, ke), gamma);
+                };
+                for (size_t i = 0; i < nv; ++i) r[i] = dens_hyd(u(col(i, n)), ke);
+                Real change = 1.0;
+                for (int itr = 0; itr < 20 && change > 1e-13; ++itr) {
+                    for (size_t i = 0; i < nv; ++i) p[i] = pres(i);
+                    for (size_t i = 0; i < nv; ++i) {
+                        const size_t q = u(col(i, n));
+                        const Real rgv = gsqrtH(u(h2d(q)), ke2) / gsqrt(q, ke);
+                        const Real es = escale(q, ke, 2, 2) * rgv, lf = lift[i] * fs * nz * rgv;
+                        b[i] = -lf * (p_below - p[0]);
+                        for (size_t j = 0; j < nv; ++j) {
+                            const Real dpdr = gamma * p[j] / r[j];
+                            b[i] -= es * dz[i + nv * j] * p[j] + c.GRAV * intrp[i + nv * j] * r[j];
+                            a[i + nv * j] = (es * dz[i + nv * j] - (j == 0 ? lf : 0.0)) * dpdr +
+                                            c.GRAV * intrp[i + nv * j];
+                        }
+                    }
+                    const utility::HostView<Real, 1> bv(b.data(), nv);
+                    common::linalgebra::SolveLinEq(utility::HostView<const Real, 2>(a.data(), nv, nv), bv, bv);
+                    change = 0.0;
+                    for (size_t i = 0; i < nv; ++i) {
+                        change = std::max(change, std::abs(b[i] / r[i]));
+                        r[i] += b[i];
+                    }
+                }
+                if (!(change <= 1e-10)) {
+                    throw std::runtime_error("hydrostatic::BuildRhoXYZ: the iteration did not converge");
+                }
+                for (size_t i = 0; i < nv; ++i) {
+                    const size_t q = u(col(i, n));
+                    ddens(q, ke) = r[i] - dens_hyd(q, ke);
+                }
+                p_below = pres(nv - 1);
+            }
+        }
+    }
+}
+
+void BuildRhoXYZ(MeshField3D& DDENS, const MeshField3D& DENS_hyd, const MeshField3D& PRES_hyd, const MeshField3D& PT)
+{
+    for (const MeshField3D* f : {&DENS_hyd, &PRES_hyd, &PT}) CheckFields("BuildRhoXYZ", DDENS, *f);
+    for (int n = 0; n < DDENS.LocalMeshNum(); ++n) {
+        BuildRhoXYZ(DDENS.Local(n), DENS_hyd.Local(n), PRES_hyd.Local(n), PT.Local(n));
     }
 }
 

@@ -88,6 +88,14 @@ std::vector<VariableInfo> TracerTendInfo()
     return l;
 }
 
+//! Fills the halos of the fields, which are all the slots of comm.
+void ExchangeHalo(data::MeshFieldCommBase& comm, const std::vector<data::MeshFieldBase*>& fields)
+{
+    comm.Put({fields.begin(), fields.end()}, 0);
+    comm.Exchange();
+    comm.Get(fields, 0);
+}
+
 //! A diagnostic variable for the output: name, description and unit.
 struct DiagInfo {
     const char* name;
@@ -147,6 +155,32 @@ fd::PhyTends AtmosVars::DynTends() const
     return {tp_[DENS_tp], tp_[MOMX_tp], tp_[MOMY_tp], tp_[MOMZ_tp], tp_[RHOT_tp], tp_[RHOH_p]};
 }
 
+void AtmosVars::SetupPhysics()
+{
+    phy_comm_.emplace();
+    phy_comm_->prg = mesh_->MakeComm(3, 1, 0);
+    if (trc_.Num() > 0) phy_comm_->trc = mesh_->MakeComm(trc_.Num(), 0, 0);
+    phy_comm_->aux = mesh_->MakeComm(2, 0, 0);
+}
+
+void AtmosVars::UpdateDiagnostics()
+{
+    if (!phy_comm_) return;
+    CalcDiagVar("PT", aux_[PT]);
+    ExchangeHalo(*phy_comm_->aux, {&aux_[PRES], &aux_[PT]});
+}
+
+void AtmosVars::ExchangeForPhysics()
+{
+    if (!phy_comm_) return;
+    common::ProfScope prof("ATM_exchange_prgv", 2);
+    ExchangeHalo(*phy_comm_->prg, {&prg_[DDENS], &prg_[THERM], &prg_[MOMZ], &prg_[MOMX], &prg_[MOMY]});
+    if (!phy_comm_->trc) return;
+    std::vector<data::MeshFieldBase*> trc;
+    for (auto& q : trc_) trc.push_back(&q);
+    ExchangeHalo(*phy_comm_->trc, trc);
+}
+
 void AtmosVars::RegisterOutput()
 {
     for (int i = 0; i < kPrgNum; ++i) {
@@ -173,9 +207,9 @@ void AtmosVars::RegisterOutput()
 
 void AtmosVars::History(const FileHistoryMeshField& hist)
 {
-    // PT is computed only for the output (the other auxiliary variables are up to date)
+    // Without the physics, PT is computed only for the output (the other auxiliary variables are up to date).
     const int id_pt = aux_[PT].HistID();
-    if (id_pt > 0 && FileHistoryMeshField::Query(id_pt)) CalcDiagVar("PT", aux_[PT]);
+    if (!phy_comm_ && id_pt > 0 && FileHistoryMeshField::Query(id_pt)) CalcDiagVar("PT", aux_[PT]);
     prg_.PutHistory(hist);
     trc_.PutHistory(hist);
     aux_.PutHistory(hist);
@@ -289,6 +323,12 @@ void AtmosVars::ReadRestart()
     }
     utility::Fence();
     CheckRange();
+
+    UpdateDiagnostics();
+    if (phy_comm_) {
+        ExchangeHalo(*phy_comm_->aux, {&aux_[Rtot], &aux_[CVtot]});
+        ExchangeHalo(*phy_comm_->aux, {&aux_[CPtot], &aux_[Qdry]});
+    }
 }
 
 void AtmosVars::CalcDiagVar(const std::string& name, MeshField3D& out) const

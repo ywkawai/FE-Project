@@ -16,6 +16,9 @@
  *    atmosphere of its own) are not supported (std::invalid_argument).
  *  - Only passive tracers are supported: a tracer with mass, specific heats, a gas
  *    constant or an internal energy offset throws std::invalid_argument.
+ *  - The halos and PT are updated only if a process of the physics uses them (SetupPhysics;
+ *    Fortran: always). The halos of the specific heats, which do not change in the dry
+ *    atmosphere, are exchanged only after the restart data are read.
  *  - The history items RH, RAIN, SNOW, PREC and PREC_ENGI and the
  *    monitor item QTOT are not supported.
  *
@@ -23,6 +26,8 @@
  */
 #pragma once
 
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -70,6 +75,15 @@ public:
     //! Sets the tendencies of the physics, with those of the tracers, to zero (interior).
     void ClearTendencies();
 
+    //! Makes the halo exchange for the physics. Without it, UpdateDiagnostics and
+    //! ExchangeForPhysics do nothing. Collective; call it before ReadRestart.
+    void SetupPhysics();
+    //! Calculates PT and exchanges the halos of PRES and PT (Fortran Calc_diagnostics and the
+    //! exchange of the auxiliary variables). ReadRestart does it, too.
+    void UpdateDiagnostics();
+    //! Exchanges the halos of the prognostic variables and the tracers.
+    void ExchangeForPhysics();
+
     //! Registers the items of the history and the monitor. Call it once, after
     //! FileHistoryMeshField of the mesh is made and the dimension type ATM3D of
     //! the monitor is set.
@@ -83,7 +97,9 @@ public:
     //! the prognostic variables, PRES_hyd, DENS_hyd and the tracers, at the current time.
     void WriteRestart(MPI_Comm comm);
     //! Reads the restart data and sets the auxiliary variables (Fortran
-    //! Read_restart_file: the specific heats, THERM_hyd, PRES, PRES_hyd_REF = 0).
+    //! Read_restart_file: the specific heats, THERM_hyd, PRES, PRES_hyd_REF = 0). With
+    //! SetupPhysics, also PT and the halos of the variables that are not hydrostatic (those of the
+    //! hydrostatic ones: AtmosDyn::SetHydrostaticState).
     void ReadRestart();
 
     //! A diagnostic variable (Fortran vars_calc_diagnoseVar_lc) into out, over
@@ -112,7 +128,13 @@ private:
         int id;
     };
 
+    //! The halo exchange for the physics.
+    struct PhysicsComm {
+        std::unique_ptr<FElib::data::MeshFieldCommBase> prg, trc, aux;  //!< trc: null without tracers; aux: 2 scalars
+    };
+
     const AtmosMesh* mesh_;
+    std::optional<PhysicsComm> phy_comm_;  //!< empty without the physics
     FElib::model_framework::VarSet3D prg_, aux_, tp_, trc_, trc_tp_;
     FElib::data::MeshField3D work_;
     FElib::file::FileRestartMeshFieldComponent restart_;

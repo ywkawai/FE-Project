@@ -4,7 +4,7 @@
  * the halo at the domain boundaries, from which the numerical fluxes are
  * evaluated. Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_bnd.F90
  * (AtmDynBnd: Init, SetBCInfo, ApplyBC_PROGVARS_lc, ApplyBC_numdiff_odd/even_lc,
- * Inquire_bound_flag, Final).
+ * ApplyBC_Grad_TBVARS_lc, ApplyBC_Grad_TBStress_lc, Inquire_bound_flag, Final).
  *
  * The boundaries of a box domain are numbered 0-based as in Fortran (minus 1):
  * kDomBndSouth = 0, East = 1, North = 2, West = 3, Bottom = 4, Top = 5. A
@@ -30,7 +30,8 @@
  *    face nodes with the condition that changes the values, from the lists made by
  *    the constructor; the flags is_bound are given separately (InquireBoundFlag for
  *    the even one, InquireNumdiffOddFlag for the odd one).
- * Not ported yet: ApplyBC_Grad_TBVARS/TBStress_lc (turbulence).
+ *  - ApplyBCGradTbVars and ApplyBCGradTbStress (turbulence) also visit only the face nodes with
+ *    a condition; PRES_hyd, which the Fortran version does not use, is not an argument.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -115,6 +116,23 @@ public:
     //! Whether each face node (NfpTot * Ne) is on a boundary with a SLIP or an ADIABATIC
     //! condition (Fortran is_bound of ApplyBC_numdiff_odd_lc).
     std::vector<bool> InquireNumdiffOddFlag(int lcdomID) const;
+
+    //! Turbulence: sets the halo at the walls before the gradients are calculated (Fortran
+    //! ApplyBC_Grad_TBVARS_lc): the momentum as ApplyBCPrgVars and, with the thermal condition FIXVAL,
+    //! PT and DDENS, such that the mean of the temperatures on both sides is the given value.
+    //! PRES, Rtot, CPtot and DENS_hyd are read in the interior only.
+    //! @throws std::invalid_argument if a field is not a kNodesVal field on that local mesh (also below).
+    void ApplyBCGradTbVars(int lcdomID, LocalMeshField3D& DDENS, LocalMeshField3D& MOMX, LocalMeshField3D& MOMY,
+                           LocalMeshField3D& MOMZ, LocalMeshField3D& PT, const LocalMeshField3D& PRES,
+                           const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& Rtot,
+                           const LocalMeshField3D& CPtot) const;
+    //! Turbulence: sets the halo of the stress tensor T (T11, T12, T13, T21, ..., T33) with SLIP (the
+    //! tangential stress on the wall is reversed) and of the diffusive heat flux DF with ADIABATIC (the
+    //! normal component is reversed); Fortran ApplyBC_Grad_TBStress_lc. Without these conditions, the
+    //! values of the halo exchange, which are those of the inner side at the walls, are kept.
+    //! As in Fortran, the metric terms G13 and G23 are not included in the normal component of T3j.
+    void ApplyBCGradTbStress(int lcdomID, const std::array<LocalMeshField3D*, 9>& T,
+                             const std::array<LocalMeshField3D*, 3>& DF) const;
 
 private:
     void CheckFields(const char* who, int lcdomID, std::initializer_list<const LocalMeshField3D*> fields) const;

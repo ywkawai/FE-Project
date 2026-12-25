@@ -14,7 +14,7 @@ include $(TOPDIR)/Mkinclude
 LIBNAME = libScaleFECoreCpp$(POSTFIX).a
 
 VPATH = \
-	common:element:mesh:data:fluid_dyn_solver:file:
+	common:element:mesh:data:fluid_dyn_solver:turbulence:file:
 
 OBJS_NAME_COMMON = \
 	scale_sparsemat.o   \
@@ -23,6 +23,7 @@ OBJS_NAME_COMMON = \
 	scale_timeint_rk_butcher_tab.o \
 	scale_timeint_rk.o  \
 	scale_const.o       \
+	scale_random.o      \
 	scale_cbind_scalelib.o \
 	scale_namelist.o \
 	scale_namelist_log.o \
@@ -87,6 +88,12 @@ OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_nonhydro3d_numdiff.o \
 	scale_atm_dyn_dgm_hydrostatic.o
 
+OBJS_NAME_TURBULENCE = \
+	scale_atm_phy_tb_dgm_common.o \
+	scale_atm_phy_tb_dgm_dns.o \
+	scale_atm_phy_tb_dgm_smg.o \
+	scale_atm_phy_tb_dgm_driver.o
+
 OBJS_NAME_FILE = \
 	scale_file_common_meshfield.o \
 	scale_file_base_meshfield.o \
@@ -100,6 +107,7 @@ OBJS_NAME = \
 	$(OBJS_NAME_MESH) \
 	$(OBJS_NAME_DATA) \
 	$(OBJS_NAME_FLUID_DYN_SOLVER) \
+	$(OBJS_NAME_TURBULENCE) \
 	$(OBJS_NAME_FILE)
 
 # Tests of the C++ library: FElib/test_cpp/{unit,cbind,compare,bench}/<group>/<name>
@@ -244,6 +252,7 @@ $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.o: CXXFLAGS += $(CXXFLAGS_NO
 $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_globalnonhydro3d_rhot.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_trcadvect3d_heve.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_phy_tb_dgm_smg.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -MT $@ -o $@ -c $<

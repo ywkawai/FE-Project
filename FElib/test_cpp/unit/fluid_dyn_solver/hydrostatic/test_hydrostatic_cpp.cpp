@@ -11,6 +11,10 @@
  *    bottom and the top of the element (the box has a flat bottom).
  *  - With ZCoord::kHeight, z of the formulas is zlev instead of pos_en.
  *  - Fields on different meshes are rejected.
+ * BuildRhoXYZ: from the reference state of a constant potential temperature and PT of a constant
+ * Brunt-Vaisala frequency, the density is that of CalcBasicStateConstBVFreq up to the error of the
+ * discretization, and in each vertical line of an element the difference of the pressure from the
+ * top of the element below equals the integral of DENS g.
  * The comparison with the Fortran version is in test_cpp/compare/nh3d_igw.
  *
  * @author Yuta Kawai, Team SCALE
@@ -161,6 +165,72 @@ void TestHydrostaticBalance(State state)
           Name(state) + std::string("PRES_hyd at the bottom = pres_sfc: max relative difference ") + Str(psfc_err));
 }
 
+//! With height, z = zlev = 500 + 0.95 z (GsqrtV = 0.95).
+void TestBuildRho(bool height)
+{
+    const std::string name = std::string("BuildRhoXYZ: ") + (height ? "z = zlev: " : "");
+    const auto zc = height ? hs::ZCoord::kHeight : hs::ZCoord::kComputational;
+    Setup ref(State::kConstPT, zc), sol(State::kConstBVFreq, zc);
+    const auto& c = Const();
+    const Real gv = height ? 0.95 : 1.0;
+    if (height) {
+        MeshField3D g("GsqrtV", "1", ref.mesh), z("zlev", "m", ref.mesh), o("zero", "1", ref.mesh);
+        for (int n = 0; n < ref.mesh.LocalMeshNum(); ++n) {
+            const auto v = g.Local(n).val(), zv = z.Local(n).val();
+            const auto zl = ref.mesh.LocalMesh(n).zlev();
+            for (size_t i = 0; i < v.extent(0) * v.extent(1); ++i) v.data()[i] = gv, zv.data()[i] = zl.data()[i];
+            ref.mesh.SetGeometricWithVCoord(n, v, zv, o.Local(n).val(), o.Local(n).val());
+        }
+    }
+    MeshField3D PT("PT", "K", ref.mesh), DDENS("DDENS", "kg/m3", ref.mesh);
+    for (int n = 0; n < ref.mesh.LocalMeshNum(); ++n) {
+        const auto pt = PT.Local(n).val(), p = sol.pres.Local(n).val(), d = sol.dens.Local(n).val();
+        // the pressure at the surface is that of the solution
+        const auto pref = ref.pres.Local(n).val();
+        for (size_t ke = 0; ke < static_cast<size_t>(ref.mesh.LocalMesh(n).Ne()); ++ke) {
+            for (size_t q = 0; q < pt.extent(0); ++q) {
+                pt(q, ke) = p(q, ke) / (c.Rdry * d(q, ke)) * std::pow(c.PRE00 / p(q, ke), c.Rdry / c.CPdry);
+                pref(q, ke) = p(q, ke);
+            }
+        }
+    }
+    hs::BuildRhoXYZ(DDENS, ref.dens, ref.pres, PT);
+
+    Real err = 0.0, err_b = 0.0;
+    const auto col = ref.elem.Colmask();
+    const size_t nv = col.extent(0);
+    const auto w = ref.elem.IntWeightLgl();
+    for (int n = 0; n < ref.mesh.LocalMeshNum(); ++n) {
+        const auto& lc = ref.mesh.LocalMesh(n);
+        const auto pos = lc.pos_en();
+        const size_t ne2d = static_cast<size_t>(lc.NeX() * lc.NeY());
+        const auto dens = [&](size_t q, size_t ke) {
+            return ref.dens.Local(n).val()(q, ke) + DDENS.Local(n).val()(q, ke);
+        };
+        const auto pres = [&](size_t q, size_t ke) {
+            return c.PRE00 * std::pow(c.Rdry / c.PRE00 * dens(q, ke) * PT.Local(n).val()(q, ke), c.CPdry / c.CVdry);
+        };
+        for (size_t ke = 0; ke < static_cast<size_t>(lc.Ne()); ++ke) {
+            for (size_t h = 0; h < col.extent(1); ++h) {
+                const auto node = [&](size_t k) { return static_cast<size_t>(col(k, h)); };
+                Real mass = 0.0, sum = 0.0;
+                for (size_t k = 0; k < nv; ++k) {
+                    const Real d0 = sol.dens.Local(n).val()(node(k), ke);
+                    err = std::max(err, std::abs(dens(node(k), ke) - d0) / d0);
+                    mass += w(node(k)) * dens(node(k), ke);
+                    sum += w(node(k));
+                }
+                const Real dz = gv * (pos(node(nv - 1), ke, 2) - pos(node(0), ke, 2));
+                const Real pb = ke < ne2d ? ref.pres.Local(n).val()(node(0), ke) : pres(node(nv - 1), ke - ne2d);
+                const Real dp = pb - pres(node(nv - 1), ke);
+                err_b = std::max(err_b, std::abs(dp - c.GRAV * mass / sum * dz) / dp);
+            }
+        }
+    }
+    Check(err <= 1e-5, name + "max relative difference from the density of the constant BV frequency " + Str(err));
+    Check(err_b <= 1e-10, name + "hydrostatic balance in each vertical line: max relative error " + Str(err_b));
+}
+
 void TestArgs()
 {
     Setup a(State::kConstBVFreq), b(State::kConstBVFreq);
@@ -175,6 +245,7 @@ void TestArgs()
     CheckThrows([&] { hs::CalcBasicStateConstT(a.dens, b.pres, kPT0, kPsfc); }, "const T: fields on different meshes");
     CheckThrows([&] { hs::CalcBasicStateConstT(a.dens.Local(0), a.pres.Local(1), kPT0, kPsfc); },
                 "const T: local fields on different local meshes");
+    CheckThrows([&] { hs::BuildRhoXYZ(a.dens, a.dens, a.pres, b.pres); }, "BuildRhoXYZ: fields on different meshes");
 }
 
 }  // namespace
@@ -187,6 +258,8 @@ int main(int argc, char** argv)
             TestValues(state, hs::ZCoord::kHeight);
             TestHydrostaticBalance(state);
         }
+        TestBuildRho(false);
+        TestBuildRho(true);
         TestArgs();
     });
 }

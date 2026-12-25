@@ -1,8 +1,8 @@
 /*
  * @par Description
  * The component of the atmosphere (mod_atmos_component of model/atm_nonhydro3d):
- * the settings of PARAM_ATMOS, the mesh, the variables and the processes, of
- * which only the dynamics is supported.
+ * the settings of PARAM_ATMOS, the mesh, the variables and the processes: the
+ * dynamics and the sub-grid scale turbulence. The others are not supported.
  *
  * There are no base classes of the components and the processes: a process is a
  * member (std::optional, empty if it is not used), and this class calls them in
@@ -19,6 +19,7 @@
 #include "atmos/atmos_dyn.hpp"
 #include "atmos/atmos_mesh_gm.hpp"
 #include "atmos/atmos_mesh_rm.hpp"
+#include "atmos/atmos_phy_tb.hpp"
 #include "atmos/atmos_vars.hpp"
 #include "felib/common.hpp"
 #include "felib/file.hpp"
@@ -57,9 +58,12 @@ public:
     void ReadRestart();
     //! Writes the restart data at the current time.
     void WriteRestart();
-    //! Resets the tendencies of the physics (Fortran calc_tendency; no process has a tendency yet).
-    //! The user part adds its tendencies after it.
-    void CalcTendency();
+    //! Sets the tendencies of the physics to zero, and prepares the variables which the processes
+    //! of the physics refer to (Fortran calc_tendency). The processes add their tendencies here,
+    //! and the user part after it.
+    //! @param force whether all the processes calculate their tendencies, whatever their time
+    //!        steps are (after the restart data are read).
+    void CalcTendency(bool force);
     //! One step of the atmosphere: the processes to be done at this step, and the range check.
     void Update();
     //! Puts the history items.
@@ -69,12 +73,14 @@ public:
 
 private:
     FElib::common::ProcContext proc_;
-    std::string mesh_type_;  // ATMOS_MESH_TYPE; set when the parameters of tm_ are read
+    std::string mesh_type_;  // ATMOS_MESH_TYPE; set, as do_phy_tb_, when the parameters of tm_ are read
+    bool do_phy_tb_ = false;
     FElib::common::TimeManagerComponent tm_;
     std::unique_ptr<AtmosMesh> mesh_;
     AtmosVars vars_;
     std::optional<FElib::file::FileHistoryMeshField> hist_;
     std::optional<AtmosDyn> dyn_;
+    std::optional<AtmosPhyTb> phy_tb_;  // empty without ATMOS_PHY_TB_DO; refers to dyn_
 };
 
 }  // namespace ScaleDG

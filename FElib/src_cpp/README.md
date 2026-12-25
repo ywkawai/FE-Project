@@ -14,14 +14,15 @@ layout, how to build and test, and the conventions of the C++ code.
 
 | Fortran (`FElib/src/`) | C++ (`FElib/src_cpp/`) | Status |
 |---|---|---|
-| `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants, coordinate conversions of the cubed sphere, Coriolis parameter, time steps of the model components |
+| `common/` | `common/` | Sparse matrices (CSR/ELL), polynomials, part of linear algebra, Runge-Kutta time integrators, constants, coordinate conversions of the cubed sphere, Coriolis parameter, time steps of the model components, uniform random numbers |
 | `element/` | `element/` | Line, quadrilateral and hexahedral elements; element operations (tensor-product and general 3D); modal filters |
 | `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and topography and terrain-following vertical coordinate), 2D/3D cubed sphere (shallow atmosphere; with topography) |
 | `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box, 2D/3D cubed sphere with horizontal vectors and tensors; GPU-aware MPI) |
 | `file/` | `file/` | History output (1D/2D/3D, through the SCALE FILE_HISTORY), monitor, netCDF files of mesh fields and restart files (through the SCALE FILE), also on the cubed sphere, numerical error analysis (1D/2D/3D) |
-| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional and global (cubed sphere, shallow atmosphere) nonhydrostatic dynamical cores (HEVE and HEVI, `rhot` form): tendencies, vertically implicit solver, boundary conditions, modal filter, hydrostatic base state, a driver; advection of passive tracers with a limiter; numerical diffusion (regional only) |
+| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional and global (cubed sphere, shallow atmosphere) nonhydrostatic dynamical cores (HEVE and HEVI, `rhot` form): tendencies, vertically implicit solver, boundary conditions, modal filter, hydrostatic base states, a driver; advection of passive tracers with a limiter; numerical diffusion (regional only) |
 | `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
-| physics | — | Not ported |
+| `turbulence/` | `turbulence/` | Regional sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky, with the modal filter of the coefficients. Not ported: the global Smagorinsky scheme and the quasi-global filters |
+| other physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
 (`bind(C)` wrappers in `FElib/src/common/scale_cbind_scalelib.F90` and
@@ -134,7 +135,8 @@ make compare         # compare the init, topography, restart and history files w
 
 The other test cases are `rising_thermal_bubble/dry` (8 processes), `baroclinic_wave`
 (8 processes; HEVI), `density_current` (4 processes; with the numerical diffusion),
-`tracer_advection` (4 processes; a passive tracer in a prescribed wind) and the three of
+`tracer_advection` (4 processes; a passive tracer in a prescribed wind),
+`Kelvin_Helmholtz_wave` (8 processes; with the Smagorinsky scheme) and the three of
 `mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case` and
 `Schaer_case`: 8 processes; one `user.cpp` for the three). In `mountain_wave`,
 `scale-dg_cpp_init` also makes the topography file (`PARAM_MKTOPO`).
@@ -144,6 +146,9 @@ The cases `*_global` are those of the global mode (`ATMOS_MESH_TYPE = 'GLOBAL'`)
 `tracer_advection_global` (6 processes, one for each panel of the cubed sphere), and
 `baroclinic_wave_global` and `equatorial_wave_global` (24 processes). `Nprc` in the
 configuration files must be the number of processes.
+
+The random numbers in the initial state of `Kelvin_Helmholtz_wave` differ from those of Fortran. To
+compare the two, set `RANDOM_U = 0` in both `init.conf`, or use the same initial data.
 
 A test case adds tracers by registering them to the SCALE library in
 `UserBase::RegisterTracers` (see `tracer_advection/user.cpp`).
@@ -199,6 +204,7 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   stabilization terms with the halo of the flow of the previous step. If this halo is updated, they agree
   to rounding.
 - On GPUs, the halo exchange between several GPUs has not been tested.
+- Of the physics, only the regional turbulence (`ATMOS_PHY_TB_DO`) is supported.
 - Only passive tracers are supported. When the tracers are coupled with the
   dynamical core and the limiter is on, the negative values are removed in a
   different way from Fortran (which uses the negative fixer of the cloud

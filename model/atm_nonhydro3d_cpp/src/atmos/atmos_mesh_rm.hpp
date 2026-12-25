@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include <memory>
 #include <string>
 
 #include "atmos/atmos_mesh.hpp"
@@ -31,6 +32,8 @@ public:
     const FElib::mesh::MeshCubeDom3D& Mesh() const noexcept override { return mesh_; }
     const MeshParamsRM& Params() const noexcept override { return prm_; }
     void SetupVCoordinate() override;
+    std::unique_ptr<FElib::data::MeshFieldCommBase> MakeComm(int sfield_num, int hvfield_num,
+                                                             int htensorfield_num) const override;
     void CalcUVmet(const FElib::data::MeshField3D& U, const FElib::data::MeshField3D& V, MetComponent comp,
                    FElib::data::MeshField3D& out) const override;
 

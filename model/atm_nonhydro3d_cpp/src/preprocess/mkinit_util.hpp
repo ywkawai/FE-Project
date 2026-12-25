@@ -11,12 +11,17 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <string>
 #include <vector>
 
 #include "common/scale_const.hpp"
 #include "common/scale_cubedsphere_coord_cnv.hpp"
+#include "common/scale_random.hpp"
+#include "felib/common.hpp"
 #include "felib/mesh_3d.hpp"
 #include "utility/omp_pragma.hpp"
 #include "utility/simd_math.hpp"
@@ -119,6 +124,19 @@ inline std::vector<double> CosineBellGlobal(const FElib::element::HexahedralElem
         const double bell = qmax * (0.5 * (1.0 + std::cos(pi * r))) * std::sin(nv * pi * z / zt);
         return r <= 1.0 ? bell : 0.0;
     });
+}
+
+//! The random numbers for the disturbances of the initial state, with the settings of PARAM_RANDOM:
+//! RANDOM_FIX (default: false) and RANDOM_FIXED_SEED. Without RANDOM_FIX the seed is made from the time.
+inline FElib::common::Random MakeRandom(const std::string& conf, int rank)
+{
+    bool RANDOM_FIX = false;
+    int RANDOM_FIXED_SEED = -999;
+    FElib::common::ReadNamelist(conf, "PARAM_RANDOM",
+                                {{"RANDOM_FIX", RANDOM_FIX}, {"RANDOM_FIXED_SEED", RANDOM_FIXED_SEED}},
+                                "RANDOM_setup");
+    const auto time = std::chrono::system_clock::now().time_since_epoch().count();
+    return FElib::common::Random(static_cast<std::uint64_t>(RANDOM_FIX ? RANDOM_FIXED_SEED : time), rank);
 }
 
 }  // namespace mkinit_util

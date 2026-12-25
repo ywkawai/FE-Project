@@ -20,6 +20,7 @@
 #include "felib/common.hpp"
 #include "felib/mesh_3d.hpp"
 #include "felib/meshfield.hpp"
+#include "felib/meshfield_comm.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_nonhydro3d.hpp"
 #include "mesh/scale_mesh_topography.hpp"
 
@@ -63,6 +64,11 @@ public:
     void ReadTopography(const std::string& basename, const std::string& varname);
     //! Sets the metrics of the vertical coordinate over the topography (Fortran Setup_vcoordinate).
     virtual void SetupVCoordinate() = 0;
+
+    //! The halo exchange of scalar, horizontal vector and horizontal tensor fields on the mesh (Fortran
+    //! Create_communicator). Collective.
+    virtual std::unique_ptr<FElib::data::MeshFieldCommBase> MakeComm(int sfield_num, int hvfield_num,
+                                                                     int htensorfield_num) const = 0;
 
     //! The components of a horizontal vector in the (lon, lat) coordinates (Fortran Calc_UVmet).
     enum class MetComponent { kEastward, kNorthward };
