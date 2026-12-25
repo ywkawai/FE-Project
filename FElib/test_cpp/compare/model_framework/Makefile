@@ -71,8 +71,14 @@ run: $(BINNAME)
 
 # The settings for which C++ throws (checked in the mode time) must stop
 # Fortran with its message (kErrors of compare_model_framework.cpp).
+# Stopping SCALE takes several seconds, so only the first setting is run by default
+# (all of them with TEST_FULL=T); C++ is checked for all of them in any case.
+ERROR_CASES = 0
+ifeq ($(TEST_FULL),T)
+ERROR_CASES = 0 1 2 3
+endif
 run_error: $(BINNAME)
-	@for n in 0 1 2 3; do \
+	@for n in $(ERROR_CASES); do \
 	  if $(MPIRUN) 1 ./$(BINNAME) time_error test_cpp.conf $$n > LOG_error.out 2>&1; then \
 	    echo "  FAILED: Fortran accepts the wrong setting $$n"; exit 1; \
 	  elif ! cat LOG_error.out LOG_cpp.pe000000 | grep -q "must be a multiple of delta t"; then \

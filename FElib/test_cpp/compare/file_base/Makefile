@@ -67,19 +67,23 @@ MPIRUN = $(TEST_MPIEXEC)
 # and 3d with 1 and 4 processes (each process writes its own part of the
 # domain into its own file). _lm2 and _lm4: 2 and 4 (2 x 2) local meshes per
 # process.
+# By default, a set of cases that covers each dimension, several processes and
+# several local meshes; TEST_FULL=T also runs the other combinations.
 run: $(BINNAME)
 	$(MAKE) run_case CASE=1d NPROCS=1
+	$(MAKE) run_case CASE=2d_lm2 NPROCS=4
+	$(MAKE) run_case CASE=3d NPROCS=4
+	$(MAKE) run_case CASE=3d_lm4 NPROCS=1
+ifeq ($(TEST_FULL),T)
 	$(MAKE) run_case CASE=1d_lm2 NPROCS=1
 	$(MAKE) run_case CASE=2d NPROCS=1
 	$(MAKE) run_case CASE=2d_lm2 NPROCS=1
 	$(MAKE) run_case CASE=2d_lm4 NPROCS=1
 	$(MAKE) run_case CASE=2d NPROCS=4
-	$(MAKE) run_case CASE=2d_lm2 NPROCS=4
 	$(MAKE) run_case CASE=3d NPROCS=1
-	$(MAKE) run_case CASE=3d NPROCS=4
 	$(MAKE) run_case CASE=3d_lm2 NPROCS=1
-	$(MAKE) run_case CASE=3d_lm4 NPROCS=1
 	$(MAKE) run_case CASE=3d_lm2 NPROCS=4
+endif
 
 # One case: each version writes its files, each reads those of the other, then
 # the files are compared.
