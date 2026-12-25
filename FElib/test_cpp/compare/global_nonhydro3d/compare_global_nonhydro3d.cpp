@@ -7,7 +7,8 @@
  * update of scale_atm_dyn_dgm_driver_nonhydro3d), with a C++ main program:
  *  1. pseudo-random fields and metrics of the vertical coordinate in all the elements with
  *     the halo, on each of the six panels: the jump of the numerical flux, the explicit
- *     tendencies, and the implicit ones of HEVI (impl_fac = 0 and > 0);
+ *     tendencies, and the implicit ones of HEVI (impl_fac = 0 and > 0), and the tracer
+ *     advection (trcadvect3d, Fortran scale_atm_dyn_dgm_trcadvect3d_heve);
  *  2. time steps from an isothermal atmosphere with a zonal flow and a warm bubble over a
  *     mountain (terrain-following coordinate), with the Coriolis force, the SLIP
  *     conditions and the modal filter, on 1 and 6 processes.
@@ -39,6 +40,7 @@
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_nonhydro3d.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_globalnonhydro3d_rhot.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_trcadvect3d_heve.hpp"
 #include "mesh/scale_mesh_cubedspheredom3d.hpp"
 #include "mesh/scale_meshutil_vcoord.hpp"
 #include "utility/dual_array.hpp"
@@ -57,6 +59,9 @@ void felib_cmp_gnh_f_get(int n, int id, int Np, int NeA, double* v);
 void felib_cmp_gnh_f_numflux(int n, int NfpTot, int Ne, double* del_flux);
 void felib_cmp_gnh_f_cal_tend(int n);
 void felib_cmp_gnh_f_cal_vi(int n, double impl_fac, double dt);
+void felib_cmp_gnh_f_trc(int n, int mode, int Np, int NeA, int NfpTot, int Ne, double wh, double wv, double rk_c,
+                         double dt, double* alph_M, double* alph_P, double* momflx_M, double* momflx_P,
+                         double* numflux, double* fct_coef, double* QTRC_dt);
 void felib_cmp_gnh_f_hydrostatic();
 void felib_cmp_gnh_f_step(int nstep);
 }
@@ -72,6 +77,7 @@ using FElib::element::HexahedralElement;
 using FElib::mesh::MeshCubedSphereDom3D;
 namespace fd = FElib::fluid_dyn_solver;
 namespace nh = FElib::fluid_dyn_solver::nonhydro3d;
+namespace trc = FElib::fluid_dyn_solver::trcadvect3d;
 namespace vc = FElib::mesh::meshutil_vcoord;
 using Real = double;
 using std::size_t;
@@ -215,6 +221,70 @@ void FillRandom(MeshField3D& f, unsigned seed, double lo, double hi)
 
 // ---------------------------------------------------------------------------
 
+//! The tracer advection with the fields of c, which are set on both sides: the tracer Q0 + 4, DDENS0 = Q0.
+void CompareTracer(Case& c)
+{
+    constexpr Real wh = 0.4, wv = 0.3, rk_c = 0.6;
+    const Real dt = 2.0e-2;  // some elements are limited and others are not
+    const size_t np = static_cast<size_t>(c.np), nfp = static_cast<size_t>(c.elem.NfpTot());
+    trc::TrcAdvect3DHeve solver(c.mesh);
+    MeshField3D mx("MFLX_x", "", c.mesh), my("MFLX_y", "", c.mesh), mz("MFLX_z", "", c.mesh), fct("FCT", "1", c.mesh);
+    for (const int mode : {0, 1}) {  // with the dynamical core, by a prescribed flow
+        FillRandom(fct, 301, 0.0, 1.0);  // for the halo
+        size_t limited = 0, total = 0;
+        for (int n = 0; n < c.mesh.LocalMeshNum(); ++n) {
+            const auto L = [&](int i) -> const trc::LocalMeshField3D& { return c.F(i).Local(n); };
+            const size_t ne = static_cast<size_t>(c.mesh.LocalMesh(n).Ne()), nea = static_cast<size_t>(c.NeA(n));
+            enum { alphM, alphP, mflxM, mflxP, nflx, JFs, sgn, kNumFace };
+            const char* const name[] = {"alph_dens_M", "alph_dens_P", "momflx_M", "momflx_P", "numflux"};
+            std::vector<FElib::utility::DualArray<Real>> face, vol;
+            for (int i = 0; i < kNumFace; ++i) face.emplace_back(nfp * ne);
+            for (int i = 0; i < 4; ++i) vol.emplace_back(np * nea);
+            const auto B = [&](int i) { return face[static_cast<size_t>(i)].DeviceView<2>(nfp, ne); };
+            const auto V = [&](int i) { return vol[static_cast<size_t>(i)].DeviceView<2>(np, nea); };
+            std::vector<std::vector<Real>> ff(5, std::vector<Real>(nfp * ne));
+            std::vector<Real> ffct(fct.Local(n).val().data(), fct.Local(n).val().data() + np * nea), ftend(np * nea);
+
+            if (mode == 0) {
+                trc::SaveMassFlux(mx.Local(n), my.Local(n), mz.Local(n), B(alphM), B(alphP), L(DDENS), L(MOMX), L(MOMY),
+                                  L(MOMZ), L(DPRES), L(DENS_hyd), L(PRES_hyd), 0, wh, wv, c.opt.hevi);
+            } else {
+                trc::CalAlphDensAdvtest(B(alphM), B(alphP), L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DENS_hyd));
+            }
+            const trc::MassFluxViews mflx{B(mflxM), B(mflxP), B(JFs), V(0), V(1), V(2)};
+            trc::PrepMassFlux(mflx, L(MOMX), L(MOMY), L(MOMZ));
+            solver.CalcFctCoef(fct.Local(n), B(nflx), B(sgn), L(Q0 + 4), mflx, L(DENS_tp), B(alphM), B(alphP),
+                               L(DENS_hyd), L(DDENS), L(Q0), rk_c, dt);
+            c.WithOp([&](const auto& op) {
+                solver.CalTend(V(3), L(Q0 + 4), mflx, B(nflx), B(sgn), fct.Local(n), L(DENS_tp), op);
+            });
+            felib_cmp_gnh_f_trc(n + 1, mode, c.np, c.NeA(n), static_cast<int>(nfp), static_cast<int>(ne), wh, wv, rk_c,
+                                dt, ff[0].data(), ff[1].data(), ff[2].data(), ff[3].data(), ff[4].data(), ffct.data(),
+                                ftend.data());
+
+            const std::string s = c.opt.name + (mode == 0 ? ": tracer " : ": tracer (prescribed flow) ");
+            const std::string panel = " panel " + std::to_string(c.mesh.LocalMesh(n).PanelID());
+            const auto cmp = [&](const std::string& what, const Real* a, const Real* b, size_t len) {
+                Diff d;
+                d.Add(a, b, len);
+                d.CheckTol(s + what + panel, 1.0e-12, c.proc.comm);
+            };
+            for (size_t i = 0; i < 5; ++i) {
+                face[i].UpdateHost();
+                cmp(name[i], face[i].HostData(), ff[i].data(), nfp * ne);
+            }
+            fct.Local(n).UpdateHost();
+            cmp("fct_coef", fct.Local(n).val().data(), ffct.data(), np * ne);
+            vol[3].UpdateHost();
+            cmp("tendency", vol[3].HostData(), ftend.data(), np * ne);
+            for (size_t ke = 0; ke < ne; ++ke) limited += ffct[np * ke] < 1.0 ? 1 : 0;
+            total += ne;
+        }
+        Check(limited > 0 && limited < total, c.opt.name + ": some elements are limited: " + std::to_string(limited) +
+                                                  " of " + std::to_string(total));
+    }
+}
+
 void CompareTendencies(const Opt& opt, const ProcContext& proc, Real dpres_max)
 {
     Case c(opt, proc);
@@ -292,6 +362,7 @@ void CompareTendencies(const Opt& opt, const ProcContext& proc, Real dpres_max)
             CompareField(c, DT + i, "cal_vi impl_fac = " + std::to_string(impl_fac) + " " + kPrgName[i], 1.0e-11);
         }
     }
+    CompareTracer(c);
     felib_cmp_gnh_f_final();
 }
 

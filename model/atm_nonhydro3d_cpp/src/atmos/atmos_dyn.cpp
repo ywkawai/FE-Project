@@ -175,13 +175,16 @@ AtmosDyn::AtmosDyn(const common::ProcContext& proc, const AtmosMesh& mesh, const
     if (tracers.empty() && !numdiff_params_) return;
 
     const auto* rm = dynamic_cast<const AtmosMeshRM*>(&mesh);
-    if (!rm) {
-        throw std::invalid_argument("AtmosDyn: the tracers and NUMDIFF_FLAG are not supported yet on the global mesh");
-    }
     if (!tracers.empty()) {
-        trc_driver_.emplace(proc, rm->Mesh(), mesh.Op(), driver_.BoundaryCond(), trc_params_, tracers);
+        if (rm) {
+            trc_driver_.emplace(proc, rm->Mesh(), mesh.Op(), driver_.BoundaryCond(), trc_params_, tracers);
+        } else {
+            trc_driver_.emplace(proc, dynamic_cast<const AtmosMeshGM&>(mesh).Mesh(), mesh.Op(),
+                                driver_.BoundaryCond(), trc_params_, tracers);
+        }
     }
     if (numdiff_params_) {
+        if (!rm) throw std::invalid_argument("AtmosDyn: NUMDIFF_FLAG is not supported yet on the global mesh");
         numdiff_.emplace(proc, rm->Mesh(), mesh.Op(), driver_.BoundaryCond(), *numdiff_params_, tracers);
     }
 }

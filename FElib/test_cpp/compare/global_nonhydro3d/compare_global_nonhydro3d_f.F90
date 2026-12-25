@@ -13,6 +13,9 @@
 !!        felib_cmp_gnh_f_numflux     numflux_get_generalhvc of HEVE or HEVI
 !!        felib_cmp_gnh_f_cal_tend    the explicit tendencies of HEVE or HEVI
 !!        felib_cmp_gnh_f_cal_vi      the implicit tendencies of HEVI
+!!        felib_cmp_gnh_f_trc         the tracer advection: the coefficients of the stabilization
+!!                                    term, the mass flux at the faces, the numerical flux,
+!!                                    the FCT coefficients and the tendency
 !!        felib_cmp_gnh_f_hydrostatic the halos of the hydrostatic fields, and DPhydDx, DPhydDy
 !!        felib_cmp_gnh_f_step        time steps, the same procedure as
 !!                                    AtmDynDGMDriver_nonhydro3d_update (which needs the
@@ -49,6 +52,13 @@ module compare_global_nonhydro3d_f
     heve_numflux => atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalhvc
   use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux, only: &
     hevi_numflux => atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux_get_generalhvc
+  use scale_atm_dyn_dgm_trcadvect3d_heve, only: &
+    atm_dyn_dgm_trcadvect3d_heve_Init, atm_dyn_dgm_trcadvect3d_heve_Final, &
+    atm_dyn_dgm_trcadvect3d_save_massflux,                                 &
+    atm_dyn_dgm_trcadvect3d_heve_cal_alphdens_advtest,                     &
+    atm_dyn_dgm_trcadvect3d_heve_prep_massflux,                            &
+    atm_dyn_dgm_trcadvect3d_heve_calc_fct_coef,                            &
+    atm_dyn_dgm_trcadvect3d_heve_cal_tend
   use scale_atm_dyn_dgm_globalnonhydro3d_rhot_heve, only: &
     heve_Init => atm_dyn_dgm_globalnonhydro3d_rhot_heve_Init,   &
     heve_Final => atm_dyn_dgm_globalnonhydro3d_rhot_heve_Final, &
@@ -343,6 +353,48 @@ contains
       mesh, .false. )
     return
   end subroutine calc_pressure
+
+  !> The tracer advection on the local mesh n, with the mass flux (MOMX, MOMY, MOMZ), the tracer in
+  !! Q0_ID+4, DDENS0 in Q0_ID, RHOQ_tp in TP_ID.
+  !! mode = 0: atm_dyn_dgm_trcadvect3d_save_massflux with the scheme of felib_cmp_gnh_f_init (one
+  !! stage with the weights wh and wv), 1: ..._cal_alphdens_advtest
+  subroutine felib_cmp_gnh_f_trc( n, mode, Np, NeA, NfpTot, Ne, wh, wv, rk_c, dt, &
+      alph_M, alph_P, momflx_M, momflx_P, numflux, fct_coef, QTRC_dt ) bind(C, name="felib_cmp_gnh_f_trc")
+    integer(c_int), value :: n, mode, Np, NeA, NfpTot, Ne
+    real(c_double), value :: wh, wv, rk_c, dt
+    real(c_double), intent(inout), dimension(NfpTot,Ne) :: alph_M, alph_P, momflx_M, momflx_P, numflux
+    real(c_double), intent(inout) :: fct_coef(Np,NeA) !< in: the halo, out: the interior
+    real(c_double), intent(inout) :: QTRC_dt(Np,NeA)
+
+    type(SparseMat) :: FaceIntMat
+    real(RP), allocatable, dimension(:,:) :: mx, my, mz, cx, cy, cz, JFscale, upw_sign
+    !-------------------------------------------------------
+    allocate( mx(Np,NeA), my(Np,NeA), mz(Np,NeA), cx(Np,NeA), cy(Np,NeA), cz(Np,NeA) )
+    allocate( JFscale(NfpTot,Ne), upw_sign(NfpTot,Ne) )
+    associate( lc => mesh%lcmesh_list(n), DDENS => fld(DDENS_ID)%local(n)%val, MOMX => fld(MOMX_ID)%local(n)%val, &
+      MOMY => fld(MOMY_ID)%local(n)%val, MOMZ => fld(MOMZ_ID)%local(n)%val,                                       &
+      DENS_hyd => fld(DENS_hyd_ID)%local(n)%val, QTRC => fld(Q0_ID+4)%local(n)%val )
+    call atm_dyn_dgm_trcadvect3d_heve_Init( mesh, FaceIntMat )
+    if ( mode == 0 ) then
+      call atm_dyn_dgm_trcadvect3d_save_massflux( mx, my, mz, alph_M, alph_P, &
+        DDENS, MOMX, MOMY, MOMZ, fld(DPRES_ID)%local(n)%val, DENS_hyd, fld(PRES_hyd_ID)%local(n)%val,       &
+        fld(Rtot_ID)%local(n)%val, fld(CVtot_ID)%local(n)%val, fld(CPtot_ID)%local(n)%val, lc, elem, 1, wh, wv, hevi )
+    else
+      call atm_dyn_dgm_trcadvect3d_heve_cal_alphdens_advtest( alph_M, alph_P, DDENS, MOMX, MOMY, MOMZ, DENS_hyd, &
+        lc%Gsqrt, lc%normal_fn(:,:,1), lc%normal_fn(:,:,2), lc%normal_fn(:,:,3), lc%VMapM, lc%VMapP, lc, elem )
+    end if
+    call atm_dyn_dgm_trcadvect3d_heve_prep_massflux( momflx_M, momflx_P, JFscale, cx, cy, cz, MOMX, MOMY, MOMZ, &
+      lc, elem, lc%lcmesh2D, lc%lcmesh2D%refElem2D )
+    call atm_dyn_dgm_trcadvect3d_heve_calc_fct_coef( fct_coef, numflux, upw_sign, QTRC, momflx_M, momflx_P, JFscale, &
+      fld(TP_ID)%local(n)%val, alph_M, alph_P, DENS_hyd, DDENS, fld(Q0_ID)%local(n)%val, rk_c, dt, FaceIntMat,       &
+      lc, elem, lc%lcmesh2D, lc%lcmesh2D%refElem2D, .false. )
+    call atm_dyn_dgm_trcadvect3d_heve_cal_tend( QTRC_dt, QTRC, cx, cy, cz, numflux, momflx_M, upw_sign, fct_coef, &
+      fld(TP_ID)%local(n)%val, optr, lc, elem, lc%lcmesh2D, lc%lcmesh2D%refElem2D )
+    call FaceIntMat%Final()
+    call atm_dyn_dgm_trcadvect3d_heve_Final()
+    end associate
+    return
+  end subroutine felib_cmp_gnh_f_trc
 
   !> nstep steps of AtmDynDGMDriver_nonhydro3d_update (scale_atm_dyn_dgm_driver_nonhydro3d.F90)
   !! without the hiding of the halo exchange, the sponge layer and tracers.

@@ -22,7 +22,7 @@
  * The sponge layer and HIDE_MPI_COMM are not supported
  * (std::invalid_argument). ONLY_TRACERADV_FLAG without a tracer also throws (Fortran does nothing).
  *
- * On the global mesh, the tracers and the numerical diffusion are not supported yet
+ * On the global mesh, the numerical diffusion is not supported yet
  * (std::invalid_argument). As in Fortran, the global dynamical core has the Coriolis force
  * of the sphere with CONST_OHM, whatever PARAM_ATMOS_DYN_CORIOLIS is.
  *
