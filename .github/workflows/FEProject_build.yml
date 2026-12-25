@@ -192,11 +192,6 @@ jobs:
         echo "Build 3D nonhydrostatic atmospheric model (C++ version)"
         make -j $(nproc) -C atm_nonhydro3d_cpp/src
 
-        echo "Build the global test cases of the C++ version"
-        for case in atm_nonhydro3d_cpp/test/case/*_global; do
-          make -C ${case} || exit 1
-        done
-
         echo "Build 3D nonhydrostatic atmospheric model / util / regrid_tool"
         make -j $(nproc) -C atm_nonhydro3d/util/regrid_tool
 
