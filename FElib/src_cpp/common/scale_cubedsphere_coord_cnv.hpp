@@ -92,8 +92,7 @@ public:
         if (IsEquatorial()) {
             Real lon_ = lon;
             if (panelID_ == 0) {
-                // Fortran: only if lon >= 7PI/4, so a point outside of the panel edge
-                // by a rounding error gave alpha near 7PI/4
+                // PI, not 7PI/4: lon on the western boundary can be below 7PI/4 by a rounding error
                 if (lon >= PI_) lon_ = lon - 2.0 * PI_;
             } else if (lon < 0.0) {
                 lon_ = lon + 2.0 * PI_;

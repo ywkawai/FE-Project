@@ -25,6 +25,7 @@ extern "C" {
 void felib_cmp_cnv_f_panel(int panelID, int Np, const double* alpha, const double* beta, const double* gam,
                            const double* radius, const double* vcs, const double* vll, const double* vcart, double* out,
                            int* ok);
+void felib_cmp_cnv_f_lonlat2cspos(int panelID, int Np, const double* lon, const double* lat, double* out);
 void felib_cmp_cnv_f_geo(int Np, const double* orth_p, const double* vec, double angle, double f0, double beta,
                          double y0, double* out);
 }
@@ -118,6 +119,22 @@ void ComparePanel(int panel)
     CheckColumns(f, c, np, 29, 30, s + "Gsqrt");
 }
 
+//! Longitudes around 7PI/4 (one rounding error below, equal and above): alpha is around -PI/4 on panel 0.
+void CompareWesternBoundary()
+{
+    const double PI = Const().PI, w = 1.75 * PI;
+    const std::vector<double> lon{std::nextafter(w, 0.0), w, std::nextafter(w, 7.0)}, lat(3, 0.1);
+    Columns f(6), c(6);
+    felib_cmp_cnv_f_lonlat2cspos(1, 3, lon.data(), lat.data(), f.data());
+    const CubedSphereCoordCnv cnv(0);
+    for (std::size_t p = 0; p < 3; ++p) {
+        const Vec2 r = cnv.LonLat2CSPos(lon[p], lat[p]);
+        c[p] = r.v1, c[p + 3] = r.v2;
+        Check(std::abs(f[p] + 0.25 * PI) < kTol, "panel 0: alpha of Fortran is -PI/4 for a longitude around 7PI/4");
+    }
+    CheckColumns(f, c, 3, 0, 2, "panel 0: LonLat2CSPos around 7PI/4");
+}
+
 void CompareGeographic()
 {
     // Points in all the octants, on the axes and on the coordinate planes
@@ -170,6 +187,7 @@ int main()
     ConstSyncFromFortran();
     const int ret = RunTestMain("compare_coord_cnv", [] {
         for (int panel = 0; panel < 6; ++panel) ComparePanel(panel);
+        CompareWesternBoundary();
         CompareGeographic();
     });
     ScaleFinalize();

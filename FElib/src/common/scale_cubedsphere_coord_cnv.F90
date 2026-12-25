@@ -297,7 +297,8 @@ contains
         !$omp do
         !$acc parallel loop
         do p=1, Np
-          if ( lon(p) >= 2.0_RP * PI - 0.25_RP * PI ) then
+          ! PI, not 7PI/4: lon on the western boundary can be below 7PI/4 by a rounding error
+          if ( lon(p) >= PI ) then
             lon_(p) = lon(p) - 2.0_RP * PI
           else
             lon_(p) = lon(p)
