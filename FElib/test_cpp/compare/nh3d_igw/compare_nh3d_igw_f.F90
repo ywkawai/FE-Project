@@ -51,6 +51,7 @@ module compare_nh3d_igw_f
   use scale_timeint_rk, only: timeint_rk, timeint_rk_var
   use scale_atm_dyn_dgm_bnd, only: AtmDynBnd
   use scale_atm_dyn_dgm_modalfilter, only: atm_dyn_dgm_modalfilter_apply
+  use scale_atm_dyn_dgm_spongelayer, only: AtmDynSpongeLayer
   use scale_atm_dyn_dgm_hydrostatic, only: hydrostatic_calc_basicstate_constBVFreq
   use scale_atm_dyn_dgm_nonhydro3d_common, only: &
     atm_dyn_dgm_nonhydro3d_common_calc_pressure,   &
@@ -86,7 +87,9 @@ module compare_nh3d_igw_f
   type(MeshField2D), target, save :: coriolis
   type(MeshFieldCommCubeDom3D), save :: comm_prg, comm_dpres, comm_hyd
   type(timeint_rk), allocatable, save :: tint(:)
+  type(AtmDynSpongeLayer), save :: sponge_layer
   logical, save :: modalfilter_flag = .false.
+  logical, save :: spongelayer_flag = .false.
   logical, save :: initialized = .false.
 
   character(len=*), parameter :: fld_name(0:FIELD_NUM-1) = (/ &
@@ -99,11 +102,11 @@ contains
 
   subroutine felib_cmp_igw_f_init( porder_h, porder_v, tensorprod, &
       NeGX, NeGY, NeGZ, xmin, xmax, ymin, ymax, zmin, zmax, perx, pery,   &
-      nlocal, nprcx, nprcy, nproc, myrank, dt, filter,                    &
+      nlocal, nprcx, nprcy, nproc, myrank, dt, filter, sponge,            &
       etac_h, alpha_h, ord_h, etac_v, alpha_v, ord_v, ok ) bind(C, name="felib_cmp_igw_f_init")
     integer(c_int), value :: porder_h, porder_v, tensorprod
     integer(c_int), value :: NeGX, NeGY, NeGZ, perx, pery
-    integer(c_int), value :: nlocal, nprcx, nprcy, nproc, myrank, filter
+    integer(c_int), value :: nlocal, nprcx, nprcy, nproc, myrank, filter, sponge
     real(c_double), value :: xmin, xmax, ymin, ymax, zmin, zmax, dt
     real(c_double), value :: etac_h, alpha_h, etac_v, alpha_v
     integer(c_int), value :: ord_h, ord_v
@@ -158,6 +161,10 @@ contains
       ! Base3D_Init of scale_atm_dyn_dgm_driver_nonhydro3d
       call tint(n)%Init( 'ERK_SSP_4s3o', dt, PRGVAR_NUM, 2, (/ elem%Np, lc%NeA /) )
     end do
+
+    ! Init reads PARAM_ATMOS_DYN_SPONGELAYER
+    spongelayer_flag = ( sponge /= 0 )
+    if ( spongelayer_flag ) call sponge_layer%Init( mesh, dt )
 
     allocate( bnd )
     call bnd%Init()
@@ -316,7 +323,7 @@ contains
 
   !> nstep steps of AtmDynDGMDriver_nonhydro3d_update (scale_atm_dyn_dgm_driver_nonhydro3d.F90)
   !! with EQS_TYPE NONHYDRO3D_HEVE, without the hiding of the halo exchange
-  !! (hide_mpi_comm_flag = .false.), the energy-conserving scheme, the sponge layer and
+  !! (hide_mpi_comm_flag = .false.), the energy-conserving scheme and
   !! tracers. The comments name the corresponding parts of the update.
   subroutine felib_cmp_igw_f_step( nstep ) bind(C, name="felib_cmp_igw_f_step")
     integer(c_int), value :: nstep
@@ -398,6 +405,16 @@ contains
             tp(4)%local(n)%val, tp(5)%local(n)%val, tp(6)%local(n)%val,                         & ! (in)
             optr, Dx, Dy, Dz, Dx, Dy, Dz, Lift,                                                 & ! (in) (Sx, Sy, Sz are not used)
             lc, lc%refElem3D, lc%lcmesh2D, lc%lcmesh2D%refElem2D                                ) ! (in)
+
+          !- Sponge layer
+          if ( spongelayer_flag ) then
+            call sponge_layer%AddTend(                                                            &
+              tint(n)%tend_buf2D_ex(:,:,MOMX_VID,tintbuf_ind),                                    & ! (inout)
+              tint(n)%tend_buf2D_ex(:,:,MOMY_VID,tintbuf_ind),                                    & ! (inout)
+              tint(n)%tend_buf2D_ex(:,:,MOMZ_VID,tintbuf_ind),                                    & ! (inout)
+              fld(MOMX_ID)%local(n)%val, fld(MOMY_ID)%local(n)%val, fld(MOMZ_ID)%local(n)%val,    & ! (in)
+              lc, lc%refElem3D                                                                    ) ! (in)
+          end if
         end do
 
         !- Advance (ATM_DYN_update_advance)

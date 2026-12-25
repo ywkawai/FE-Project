@@ -51,7 +51,8 @@ fd::NumdiffParams ReadNumdiffParams(const std::string& conf, double dt)
 }
 
 //! PARAM_ATMOS_DYN, PARAM_ATMOS_DYN_MODALFILTER, PARAM_ATMOS_DYN_TRACER_MODALFILTER, PARAM_ATMOS_DYN_BND
-//! and, with HEVI, PARAM_ATMOS_DYN_HEVI_VI_SOLVER, to the parameters of the drivers (that of the tracers: trc),
+//! and, with SPONGELAYER_FLAG, PARAM_ATMOS_DYN_SPONGELAYER and, with HEVI, PARAM_ATMOS_DYN_HEVI_VI_SOLVER,
+//! to the parameters of the drivers (that of the tracers: trc),
 //! and, with NUMDIFF_FLAG, PARAM_ATMOS_DYN_NUMDIFF to numdiff.
 //! Registers the process ATMOS_DYN, whose step is that of the drivers.
 fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeManagerComponent& tm, int& process_id,
@@ -69,9 +70,7 @@ fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeMa
                   NML(TRACERADV_DISABLE_LIMITER), NML(TRACERADV_MODALFILTER_FLAG), NML(HIDE_MPI_COMM_FLAG)},
                  "AtmosDyn_setup");
 #undef NML
-    if (SPONGELAYER_FLAG || HIDE_MPI_COMM_FLAG) {
-        throw std::invalid_argument("PARAM_ATMOS_DYN: the sponge layer and HIDE_MPI_COMM are not supported");
-    }
+    if (HIDE_MPI_COMM_FLAG) throw std::invalid_argument("PARAM_ATMOS_DYN: HIDE_MPI_COMM is not supported");
     fd::DriverNonhydro3DParams p;
     p.eqs_type = EQS_TYPE;
     p.tint_type = TINTEG_TYPE;
@@ -83,6 +82,14 @@ fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeMa
     p.modal_filter_flag = MODALFILTER_FLAG;
     if (MODALFILTER_FLAG) {
         ReadModalFilter(conf, "PARAM_ATMOS_DYN_MODALFILTER", "ATMOS_DYN_setup_modalfilter", p.mf_h, p.mf_v);
+    }
+
+    p.sponge_layer_flag = SPONGELAYER_FLAG;
+    if (SPONGELAYER_FLAG) {
+        ReadNamelist(conf, "PARAM_ATMOS_DYN_SPONGELAYER",
+                     {{"SL_WDAMP_TAU", p.sponge.wdamp_tau}, {"SL_WDAMP_HEIGHT", p.sponge.wdamp_height},
+                      {"SL_WDAMP_LAYER", p.sponge.wdamp_layer}, {"SL_HORIVELDAMP_FLAG", p.sponge.hveldamp}},
+                     "ATMOS_DYN_setup_spongelayer");
     }
 
     trc.tint_type = TINTEG_TYPE_TRACER;
