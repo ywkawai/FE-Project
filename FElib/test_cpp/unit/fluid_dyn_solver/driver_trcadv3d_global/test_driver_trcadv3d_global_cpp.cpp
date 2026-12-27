@@ -7,10 +7,10 @@
  *    panels, carries a smooth tracer, and the error converges with the resolution;
  *  - over a topography, the tracer mass is conserved and, with the limiter, no value is negative
  *    (with a discontinuous tracer, which becomes negative without the limiter);
- *  - a uniform tracer stays uniform with the dynamical core: to rounding with HEVE without a
- *    topography, and otherwise approximately, because the stabilization terms of the density and
- *    the tracers differ in the vertical direction, as in Fortran (HEVI: the sound speed is not
- *    included in that of the tracers; topography: it is not multiplied by the metrics there);
+ *  - a uniform tracer stays uniform with the dynamical core: to rounding with HEVE, also over a
+ *    topography, and approximately with HEVI, because the stabilization terms of the density and
+ *    the tracers differ in the vertical direction, as in Fortran (the sound speed is not included
+ *    in that of the tracers);
  *  - the division into tiles and processes does not change the results;
  *  - the argument checks.
  *
@@ -344,7 +344,7 @@ void TestConservation()
             }
             if (!opt.scheme.empty()) {
                 const Real d1 = c.MaxDiff(2, [](Real, Real, Real) { return 1.0; });
-                Check(d1 <= 1e-5, Str(s + ": the uniform tracer stays nearly uniform", d1));
+                Check(d1 <= (opt.scheme == "HEVI" ? 1e-5 : 1e-12), Str(s + ": the uniform tracer stays uniform", d1));
             }
         }
     }

@@ -29,7 +29,7 @@
  *  - FaceIntMat (a sparse matrix) is kept by TrcAdvect3DHeve as the weight of each face
  *    node, and the work arrays are kept and grown on demand.
  *  - Unused arguments are left out: Rtot, CVtot and CPtot of save_massflux (the sound speed
- *    uses gamma = CPdry / CVdry), and G12.
+ *    uses gamma = CPdry / CVdry).
  *
  * @author Yuta Kawai, Team SCALE
  */

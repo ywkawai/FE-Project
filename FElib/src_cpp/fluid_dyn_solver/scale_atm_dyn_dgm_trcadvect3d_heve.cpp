@@ -93,21 +93,35 @@ void SaveMassFlux(LocalMeshField3D& MFLX_x_tavg, LocalMeshField3D& MFLX_y_tavg, 
     const Real gamm = common::Const().CPdry / common::Const().CVdry;
     const Real snd_v = is_hevi ? 0.0 : 1.0;  // the sound speed in the vertical direction
     const auto h2d = lc.RefElem3D().DeviceData().IndexH2Dto3D_bnd;
-    // Fortran cal_alphdens_dyn: the terms (termM, termP) to be added to alph_dens_M, alph_dens_P
+    const Real *gsqrt = m.Gsqrt.data(), *gam = m.gam.data(), *g13 = &m.GI3(0, 0, 0), *g23 = &m.GI3(0, 0, 1);
+    // Fortran cal_alphdens_dyn: the terms (termM, termP) to be added to alph_dens_M, alph_dens_P.
+    // The wave speed must be the same as that in the numerical flux of the density (HEVE).
     const auto alph_dens = [=](std::size_t fp, std::size_t ke, Real& termM, Real& termP) {
         const std::size_t im = static_cast<std::size_t>(m.VMapM(fp, ke)), ip = static_cast<std::size_t>(m.VMapP(fp, ke));
         const std::size_t ij = static_cast<std::size_t>(h2d(fp)), ke2d = static_cast<std::size_t>(m.EMap3Dto2D(ke));
         const Real nx = m.normal_fn(fp, ke, 0), ny = m.normal_fn(fp, ke, 1), nz = m.normal_fn(fp, ke, 2);
         const Real densM = ddens[im] + dens_hyd[im], densP = ddens[ip] + dens_hyd[ip];
-        const Real gnn = m.GIJ(ij, ke2d, 0, 0) * std::abs(nx) + m.GIJ(ij, ke2d, 1, 1) * std::abs(ny) +
-                         snd_v * std::abs(nz);
-        const Real velM = (momx[im] * nx + momy[im] * ny + momz[im] * nz) / densM;
-        const Real velP = (momx[ip] * nx + momy[ip] * ny + momz[ip] * nz) / densP;
-        const Real alpha = std::max(std::sqrt(gnn * gamm * (pres_hyd[im] + dpres[im]) / densM) + std::abs(velM),
-                                    std::sqrt(gnn * gamm * (pres_hyd[ip] + dpres[ip]) / densP) + std::abs(velP));
+        const Real G11 = m.GIJ(ij, ke2d, 0, 0), G12 = m.GIJ(ij, ke2d, 0, 1), G22 = m.GIJ(ij, ke2d, 1, 1);
+        const Real gh = m.GsqrtH(ij, ke2d);
+        const Real rgam2M = 1.0 / (gam[im] * gam[im]), rgam2P = 1.0 / (gam[ip] * gam[ip]);
+        const Real rgvM = gh / (gsqrt[im] * rgam2M), rgvP = gh / (gsqrt[ip] * rgam2P);  // 1 / GsqrtV
+        const Real g13M = g13[im], g13P = g13[ip], g23M = g23[im], g23P = g23[ip];
+        const Real gh_nn = G11 * std::abs(nx) + G22 * std::abs(ny);
+        const Real gnnM = rgam2M * gh_nn +
+                          snd_v * (rgvM * rgvM + rgam2M * (g13M * (G11 * g13M + G12 * g23M) +
+                                                           g23M * (G12 * g13M + G22 * g23M))) * std::abs(nz);
+        const Real gnnP = rgam2P * gh_nn +
+                          snd_v * (rgvP * rgvP + rgam2P * (g13P * (G11 * g13P + G12 * g23P) +
+                                                           g23P * (G12 * g13P + G22 * g23P))) * std::abs(nz);
+        const Real velM = (momx[im] * nx + momy[im] * ny +
+                           (momz[im] * rgvM + g13M * momx[im] + g23M * momy[im]) * nz) / densM;
+        const Real velP = (momx[ip] * nx + momy[ip] * ny +
+                           (momz[ip] * rgvP + g13P * momx[ip] + g23P * momy[ip]) * nz) / densP;
+        const Real alpha = std::max(std::sqrt(gnnM * gamm * (pres_hyd[im] + dpres[im]) / densM) + std::abs(velM),
+                                    std::sqrt(gnnP * gamm * (pres_hyd[ip] + dpres[ip]) / densP) + std::abs(velP));
         const Real w = (wh * (std::abs(nx) + std::abs(ny)) + wv * std::abs(nz)) * alpha;
-        termM = w * densM * m.Gsqrt.data()[im];
-        termP = w * densP * m.Gsqrt.data()[ip];
+        termM = w * densM * gsqrt[im];
+        termP = w * densP * gsqrt[ip];
     };
     // Two kernels: with a test of `first` around the loads, GCC does not vectorize the loop
     if (first) {
