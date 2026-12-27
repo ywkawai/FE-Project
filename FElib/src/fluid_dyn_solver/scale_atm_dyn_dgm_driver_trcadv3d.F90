@@ -401,6 +401,12 @@ contains
       call PROG_VARS%Get3D(MOMX_VID , MOMX)
       call PROG_VARS%Get3D(MOMY_VID , MOMY)
 
+      !* Exchange halo data of the prognostic variables, because the prescribed flow may have been updated after the last exchange
+      !  (e.g., in the user part of the model) and the coefficients of the stabilization terms below use the halo data.
+      call PROF_rapstart( 'ATM_DYN_exchange_prgv', 3)
+      call PROG_VARS%MeshFieldComm_Exchange()
+      call PROF_rapend( 'ATM_DYN_exchange_prgv', 3)
+
       do n=1, mesh3D%LOCAL_MESH_NUM
         lcmesh3D => mesh3D%lcmesh_list(n)
 
