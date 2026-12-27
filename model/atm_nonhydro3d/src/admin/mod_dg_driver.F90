@@ -165,7 +165,10 @@ contains
       if ( atmos  %IsActivated() .and. atmos%time_manager%do_step ) call atmos%calc_tendency( force=.false. )
       if ( ocean  %IsActivated() .and. ocean%time_manager%do_step ) call ocean%calc_tendency( force=.false. )
       if ( coupler%IsActivated() .and. atmos%time_manager%do_step ) call atmos%calc_tendency_from_sflux(force=.false.)
-      call user_%calc_tendency( atmos )
+
+      ! The user part may add its tendencies to the existing ones. Hence, it is called only in the steps in which
+      ! atmos%calc_tendency resets them; otherwise, they are added repeatedly until the next step of the dynamics.
+      if ( ( .not. atmos%IsActivated() ) .or. atmos%time_manager%do_step ) call user_%calc_tendency( atmos )
   
       !* output history files *************************
 

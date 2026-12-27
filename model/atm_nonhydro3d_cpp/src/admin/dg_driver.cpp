@@ -60,10 +60,12 @@ void MainLoop(const FileRestartMeshField& restart, AtmosComponent& atmos, UserBa
         if (restart.FlagOutput() && tm.DoRestart()) atmos.WriteRestart();
         FileMonitorMeshField::Write("MAIN", TimeManagerState().nowstep);
 
-        // The tendencies and the history. The tendencies are reset in every step, not only if tm.DoStep():
-        // the user part adds its own in every step.
-        atmos.CalcTendency();
-        user.CalcTendency(atmos);
+        // The tendencies and the history. The user part adds its tendencies to the existing ones, so that
+        // it is called only in the steps in which they are reset.
+        if (tm.DoStep()) {
+            atmos.CalcTendency();
+            user.CalcTendency(atmos);
+        }
         atmos.History();
         FileHistoryMeshField::Write();
 
