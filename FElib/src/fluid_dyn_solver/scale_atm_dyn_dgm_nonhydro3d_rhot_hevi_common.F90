@@ -426,6 +426,7 @@ contains
     real(RP) :: Id(elem%Nnode_v,elem%Nnode_v)
     real(RP) :: Dd(elem%Nnode_v)
     real(RP) :: tmp1(elem%Nnode_v)
+    real(RP) :: GsqrtV_M, GsqrtV_P  ! GsqrtV at the inner and outer nodes of the face
     real(RP) :: fac
     integer :: ij, v1, v2, pv1, pv2,  g_kj, g_kjp1, g_kjm1, pb1
     logical :: bc_flag
@@ -489,7 +490,7 @@ contains
     !$omp end parallel
 
     !$omp parallel private(ke_z, ke, ColMask, p, fp, fp2, v, f1, f2, ke_z2, fac_dz_p,    &
-    !$omp fac, tmp1, FmV,                                                                &
+    !$omp fac, tmp1, FmV, GsqrtV_M, GsqrtV_P,                                           &
     !$omp ij, v1, v2, pv1, pv2, pb1, g_kj, g_kjp1, g_kjm1, bc_flag,                      &
     !$omp Dd                                                                           ) &
     !$omp firstprivate(PmatD, PmatL, PmatU)
@@ -546,18 +547,22 @@ contains
         fp  = elem%Nfp_h * elem%Nfaces_h + (f1-1)*elem%Nfp_v + ij
         fp2 = elem%Nfp_h * elem%Nfaces_h + (f2-1)*elem%Nfp_v + ij
 
+        ! The penalty terms are proportional to the jump of GsqrtV * q
+        GsqrtV_M = GsqrtV(Colmask(pv1),ke_z)
+        GsqrtV_P = GsqrtV(Colmask(pv2),ke_z2)
+
         !--
         tmp1(:) = fac * elem%Lift(Colmask(:),fp) * lmesh%Fscale(fp,ke) &
              * max( alph(fp,ke_z), alph(fp2,ke_z2) )
         if (bc_flag) then
-          PmatD(:,pv1,MOMZ_VID_LC,MOMZ_VID_LC) = PmatD(:,pv1,MOMZ_VID_LC,MOMZ_VID_LC) + 2.0_RP * tmp1(:)
+          PmatD(:,pv1,MOMZ_VID_LC,MOMZ_VID_LC) = PmatD(:,pv1,MOMZ_VID_LC,MOMZ_VID_LC) + 2.0_RP * tmp1(:) * GsqrtV_M
         else         
           do v=1, 3
-            PmatD(:,pv1,v,v) = PmatD(:,pv1,v,v) + tmp1(:)         
+            PmatD(:,pv1,v,v) = PmatD(:,pv1,v,v) + tmp1(:) * GsqrtV_M
             if (f1 == 1) then
-              PmatL(:,pv2,v,v) = - tmp1(:)                              
+              PmatL(:,pv2,v,v) = - tmp1(:) * GsqrtV_P
             else
-              PmatU(:,pv2,v,v) = - tmp1(:)
+              PmatU(:,pv2,v,v) = - tmp1(:) * GsqrtV_P
             end if
           end do
         end if 
@@ -695,6 +700,7 @@ contains
     real(RP) :: Id(elem%Nnode_v,elem%Nnode_v)
     real(RP) :: Dd(elem%Nnode_v)
     real(RP) :: tmp1(elem%Nnode_v)
+    real(RP) :: GsqrtV_M, GsqrtV_P  ! GsqrtV at the inner and outer nodes of the face
     real(RP) :: fac
     integer :: ij, v1, v2, pv1, pv2,  g_kj, g_kjp1, g_kjm1, pb1
     logical :: bc_flag
@@ -718,7 +724,7 @@ contains
     !$omp end parallel
 
     !$omp parallel private(ke_z, ke, ColMask, p, fp, fp2, v, f1, f2, ke_z2,    &
-    !$omp fac, tmp1, FmV,                                                      &
+    !$omp fac, tmp1, FmV, GsqrtV_M, GsqrtV_P,                                 &
     !$omp ij, v1, v2, pv1, pv2, pb1, g_kj, g_kjp1, g_kjm1, bc_flag,            &
     !$omp Dd                                                                 ) &
     !$omp firstprivate(PmatD_uv, PmatL_uv, PmatU_uv)
@@ -758,16 +764,20 @@ contains
         fp  = elem%Nfp_h * elem%Nfaces_h + (f1-1)*elem%Nfp_v + ij
         fp2 = elem%Nfp_h * elem%Nfaces_h + (f2-1)*elem%Nfp_v + ij
 
+        ! The penalty terms are proportional to the jump of GsqrtV * q
+        GsqrtV_M = GsqrtV(Colmask(pv1),ke_z)
+        GsqrtV_P = GsqrtV(Colmask(pv2),ke_z2)
+
         !--
         tmp1(:) = fac * elem%Lift(Colmask(:),fp) * lmesh%Fscale(fp,ke) &
              * max( alph(fp,ke_z), alph(fp2,ke_z2) )
         if (bc_flag) then
         else         
-          PmatD_uv(:,pv1) = PmatD_uv(:,pv1) + tmp1(:)
+          PmatD_uv(:,pv1) = PmatD_uv(:,pv1) + tmp1(:) * GsqrtV_M
           if (f1 == 1) then
-            PmatL_uv(:,pv2) = - tmp1(:)                        
+            PmatL_uv(:,pv2) = - tmp1(:) * GsqrtV_P
           else
-            PmatU_uv(:,pv2) = - tmp1(:)
+            PmatU_uv(:,pv2) = - tmp1(:) * GsqrtV_P
           end if
         end if
       end do
@@ -872,10 +882,10 @@ contains
         
         !----                                
         del_flux(i,ij,MOMX_VID) = 0.5_RP * ( &
-                  - alph(i,ij) * ( PVARS_(iP,MOMX_VID,ij) - PVARS_(iM,MOMX_VID,ij) ) )
+                  - alph(i,ij) * ( GsqrtV_(iP,ij) * PVARS_(iP,MOMX_VID,ij) - GsqrtV_(iM,ij) * PVARS_(iM,MOMX_VID,ij) ) )
         
         del_flux(i,ij,MOMY_VID) = 0.5_RP * ( &  
-                  - alph(i,ij) * ( PVARS_(iP,MOMY_VID,ij) - PVARS_(iM,MOMY_VID,ij) ) )                       
+                  - alph(i,ij) * ( GsqrtV_(iP,ij) * PVARS_(iP,MOMY_VID,ij) - GsqrtV_(iM,ij) * PVARS_(iM,MOMY_VID,ij) ) )                       
       end do
     end do
     end do
@@ -972,16 +982,16 @@ contains
 
         del_flux(i,ij,DENS_VID) = 0.5_RP * ( &
                   + ( MOMW_P - MOMW_M ) * nz(i,ij)                   &
-                  - alph(i,ij) * ( PVARS_(iP,DENS_VID,ij) - PVARS_(iM,DENS_VID,ij) ) )
+                  - alph(i,ij) * ( GsqrtV_(iP,ij) * PVARS_(iP,DENS_VID,ij) - GsqrtV_(iM,ij) * PVARS_(iM,DENS_VID,ij) ) )
         
         
         del_flux(i,ij,MOMZ_VID) = 0.5_RP * ( &
                   + ( dpresP - dpresM ) * nz(i,ij)                                   &                    
-                  - alph(i,ij) * ( MOMZ_P                 - PVARS_(iM,MOMZ_VID,ij) ) )
+                  - alph(i,ij) * ( GsqrtV_(iP,ij) * MOMZ_P - GsqrtV_(iM,ij) * PVARS_(iM,MOMZ_VID,ij) ) )
         
         del_flux(i,ij,RHOT_VID) = 0.5_RP * ( &
                   + ( pottP * MOMW_P  - pottM * MOMW_M ) * nz(i,ij)  &
-                  - alph(i,ij) * ( PVARS_(iP,RHOT_VID,ij) - PVARS_(iM,RHOT_VID,ij) ) )
+                  - alph(i,ij) * ( GsqrtV_(iP,ij) * PVARS_(iP,RHOT_VID,ij) - GsqrtV_(iM,ij) * PVARS_(iM,RHOT_VID,ij) ) )
       end do
     end do
     end do
