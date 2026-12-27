@@ -18,7 +18,6 @@
  *  - InitCond_GalerkinProjFlag = .true. stops the program (Fortran: ignored).
  *  - The numerical errors are evaluated in neither version: PolyOrderErrorCheck and
  *    nstep_eval_error are read, but not used, and qexact is the initial q.
- *  - The unit of W in the history files is m/s (Fortran: s-1).
  *  - NLocalMeshPerPrc is 6 / nprocs (at least 1) if it is not given (Fortran: not set),
  *    and dom_zmin and dom_zmax must be given.
  *

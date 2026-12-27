@@ -288,7 +288,6 @@ private:
 //! Faces: the Nfaces_h = 4 "horizontal" faces (lateral faces, whose normal is
 //! horizontal; Nfp_h = Nnode_h1D*Nnode_v nodes each) come first, then the
 //! Nfaces_v = 2 "vertical" faces (bottom and top; Nfp_v = Nnode_h1D^2 nodes each).
-//! (The comments of Nfaces_h/Nfp_h and Nfaces_v/Nfp_v are swapped in the Fortran source.)
 //! All index arrays hold 0-based indices.
 class ElementBase3D : public ElementBase {
 public:

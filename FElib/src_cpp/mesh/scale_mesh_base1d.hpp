@@ -2,10 +2,8 @@
  * @par Description
  * Base class of a 1D computational mesh. Ported from FElib/src/mesh/scale_mesh_base1d.F90.
  *
- * Difference from Fortran: the number of elements of a local mesh is
- * NeG / LocalMeshNumGlobal() (Fortran: NeG / PRC_NUM, which overruns FX when
- * NLocalMeshPerPrc > 1), and NeG must be divisible by it (Fortran drops the
- * remainder silently).
+ * The number of elements of a local mesh is NeG / LocalMeshNumGlobal(), and
+ * NeG must be divisible by LocalMeshNumGlobal().
  *
  * @author Yuta Kawai, Team SCALE
  */
