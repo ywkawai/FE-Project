@@ -237,7 +237,9 @@ contains
     do itr=1, 2
       GsqrtV(:,:) = 0.5_RP + 0.25_RP * itr
       zlev(:,:) = 1.0E4_RP * itr
+      !$acc data copyin( GsqrtV, zlev, G13, G23 )
       call mesh3D%Set_geometric_with_vcoord( lcdomID, GsqrtV, zlev, G13, G23 )
+      !$acc end data
 
       Gsqrt(:) = reshape( lcmesh%Gsqrt, shape(Gsqrt) )
       gam  (:) = reshape( lcmesh%gam, shape(gam) )
