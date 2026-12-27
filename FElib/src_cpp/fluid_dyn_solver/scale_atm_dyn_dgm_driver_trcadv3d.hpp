@@ -32,7 +32,8 @@
  *  - The negative values that remain in an element are removed with TMAR also when the tracers
  *    are coupled with the dynamical core. Fortran uses TMAR only with ONLY_TRACERADV_FLAG and
  *    otherwise the negative fixer of the cloud microphysics
- *    (atm_phy_cloud_dgm_common_negative_fixer), which assumes water species.
+ *    (atm_phy_cloud_dgm_common_negative_fixer), which also changes the density and the pressure for
+ *    the tracers with mass. The two agree for the passive tracers.
  *    TODO: port it together with the moist processes.
  *  - Only passive tracers: a tracer with mass throws std::invalid_argument, so Rtot, CVtot, CPtot
  *    and PRES do not depend on the tracers and are not updated (Fortran

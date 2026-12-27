@@ -193,12 +193,9 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   the mountain wave cases (HEVE: up to 960 s, HEVI: 12 s). The baroclinic wave
   (HEVI) is compared for the first 2 hours. The global cases are compared for up to 1 hour
   (`baroclinic_wave_global`: 6 hours without topography, `tracer_advection_global`: 12 days).
-- `tracer_advection_global` differs from Fortran by about 2e-5 after 6 hours: Fortran computes the
-  stabilization terms with the halo of the flow of the previous step. If this halo is updated, they agree
-  to rounding.
 - On GPUs, the halo exchange between several GPUs has not been tested.
 - Only passive tracers are supported. When the tracers are coupled with the
   dynamical core and the limiter is on, the negative values are removed in a
   different way from Fortran (which uses the negative fixer of the cloud
-  microphysics), so the results differ; without the limiter they agree.
+  microphysics), but the results agree to rounding (`tracer_advection`).
 - Only `Linux64-gnu-ompi` and `Aquarius` have C++ settings in their Makedef.

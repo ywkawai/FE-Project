@@ -603,12 +603,16 @@ contains
     return
   end subroutine atm_phy_cloud_dgm_common_condensate_removal_momentum
 
+!> Fix negative values of the tracers while conserving the mass of each tracer in each element
+!!
+!! The density, pressure and DRHOT are changed only by the tracers with mass (TRACER_MASS > 0).
+!!
 !OCL SERIAL
   subroutine atm_phy_cloud_dgm_common_negative_fixer( &
     QTRC, DDENS, PRES,                       &
     CVtot, CPtot, Rtot,                      &
     DENS_hyd, PRES_hyd,                      &
-    dt, lmesh, elem, QA, QLA, QIA,           &
+    dt, lmesh, elem, QA,                     &
     DRHOT                                    )
 
     use scale_const, only: &
@@ -635,7 +639,6 @@ contains
     real(RP), intent(in) :: DENS_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: PRES_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: dt
-    integer, intent(in) :: QLA, QIA
     real(RP), intent(inout), optional :: DRHOT(elem%Np,lmesh%NeA)
 
     integer :: ke
@@ -691,7 +694,7 @@ contains
       InternalEn(:) = InternalEn0(:)
 
       int_w(:) = lmesh%Gsqrt(:,ke) * lmesh%J(:,ke) * elem%IntWeight_lgl(:)
-      do iq = 1, 1 + QLA + QIA  
+      do iq = 1, QA
         TRCMASS0(:) = DENS(:) * QTRC_tmp(:,iq)
         TRCMASS1(:,iq) = max( TRC_EPS, TRCMASS0(:) )
 
@@ -700,8 +703,10 @@ contains
         TRCMASS1(:,iq) = max(MASS0_elem, 0.0E0_RP) / MASS1_elem * TRCMASS1(:,iq)
 !        TRCMASS1(:,iq) = MASS0_elem / MASS1_elem * TRCMASS1(:,iq)
 
-        DDENS(:,ke) = DDENS(:,ke) + ( TRCMASS1(:,iq) - TRCMASS0(:) )
-        InternalEn(:) = InternalEn(:) + ( TRCMASS1(:,iq) - TRCMASS0(:) ) * TRACER_CV(iq) * TEMP(:)
+        if ( TRACER_MASS(iq) > 0.0_RP ) then
+          DDENS(:,ke) = DDENS(:,ke) + ( TRCMASS1(:,iq) - TRCMASS0(:) )
+          InternalEn(:) = InternalEn(:) + ( TRCMASS1(:,iq) - TRCMASS0(:) ) * TRACER_CV(iq) * TEMP(:)
+        end if
       end do
 
       !--
