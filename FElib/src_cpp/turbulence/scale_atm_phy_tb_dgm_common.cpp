@@ -78,7 +78,7 @@ std::vector<data::VariableInfo> TbAuxInfo()
 
 std::vector<data::VariableInfo> TbDiagInfo()
 {
-    return {{kTKE, "TKE", "SGS turbluence kinetic energy", "m2/s2", 3, "XYZ", ""},  // the spelling of Fortran
+    return {{kTKE, "TKE", "SGS turbulence kinetic energy", "m2/s2", 3, "XYZ", ""},
             {kNu, "NU", "eddy viscosity", "m2/s", 3, "XYZ", ""},
             {kKh, "KH", "eddy diffusion", "m2/s", 3, "XYZ", ""}};
 }

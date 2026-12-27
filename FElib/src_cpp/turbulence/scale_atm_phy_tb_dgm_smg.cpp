@@ -19,7 +19,7 @@ void AtmPhyTbDgmSmg::CalStressFlux(const AtmPhyTbDgmCommon& common, int n, TbVar
 {
     const Real *const lambda = lambda_[static_cast<std::size_t>(n)].DeviceView().data();
     const Real* const pt = in.PT.Local(n).DeviceData().val.data();
-    const Real grav = common::Const().GRAV, eps = common::Const().EPS;
+    const Real grav = FElib::common::Const().GRAV, eps = FElib::common::Const().EPS;
     const Real nu_max = params_.nu_max, tke_fac = params_.consistent_tke ? 1.0 : 0.0;
 
     common.CalStressFlux(n, tb, in, [=](std::size_t i, Real S2, Real dPTdz) {

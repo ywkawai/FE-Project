@@ -141,7 +141,7 @@ contains
 
     type(VariableInfo) :: ATMOS_PHY_TB_DIAG_VINFO(ATMOS_PHY_TB_DIAG_NUM)
     DATA ATMOS_PHY_TB_DIAG_VINFO / &
-      VariableInfo( ATMOS_PHY_TB_DIAG_TKE_ID, 'TKE', 'SGS turbluence kinetic energy',   &
+      VariableInfo( ATMOS_PHY_TB_DIAG_TKE_ID, 'TKE', 'SGS turbulence kinetic energy',   &
                     'm2/s2',  3, 'XYZ',  ''                                          ), &
       VariableInfo( ATMOS_PHY_TB_DIAG_NU_ID, 'NU', 'eddy viscosity',                    &
                     'm2/s',  3, 'XYZ',  ''                                           ), &
