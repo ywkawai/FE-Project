@@ -199,9 +199,8 @@ contains
         !$acc exit data delete( this%rcdomIJKP2LCMeshID )
         deallocate( this%rcdomIJKP2LCMeshID )
       end if
-    else
-      if ( allocated( this%FZ ) ) deallocate( this%FZ )
     end if
+    if ( allocated( this%FZ ) ) deallocate( this%FZ )
 
     call this%mesh2D%Final()
     call this%refElem2D%Final()

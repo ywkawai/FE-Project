@@ -328,11 +328,9 @@ contains
     integer :: n
     integer :: prc
     integer :: tileID
-    integer :: is_lc, js_lc
+    integer :: ts_lc, te_lc
     integer :: ilc_count, jlc_count
     integer :: ilc, jlc
-    
-    type(LocalMesh2D), pointer :: lcmesh    
     !-----------------------------------------------------------------------------
 
     call MeshUtil2D_buildGlobalMap( &
@@ -347,24 +345,21 @@ contains
     do prc=1, this%PRC_NUM
     do n=1, this%LOCAL_MESH_NUM
       tileID = n + (prc-1)*this%LOCAL_MESH_NUM
-      lcmesh => this%lcmesh_list(n)      
-      !-
       tileID_table(n,prc)                 = tileID
       this%tileID_global2localMap(tileID) = n
       this%PRCRank_globalMap(tileID)      = prc - 1
-
-      !-
-      if ( this%PRCRank_globalMap(tileID) == lcmesh%PRC_myrank ) then
-        if (n==1) then
-          is_lc = pi_table(tileID); ilc_count = 1
-          js_lc = pj_table(tileID); jlc_count = 1
-        end if
-        if(is_lc < pi_table(tileID)) ilc_count = ilc_count + 1
-        if(js_lc < pj_table(tileID)) jlc_count = jlc_count + 1
-      end if 
     end do
     end do
     !$acc update device(this%tileID_global2localMap, this%PRCRank_globalMap)
+
+    !- Arrangement of the local meshes of this process
+    ts_lc = this%lcmesh_list(1)%PRC_myrank * this%LOCAL_MESH_NUM + 1
+    te_lc = ts_lc + this%LOCAL_MESH_NUM - 1
+    ilc_count = maxval(pi_table(ts_lc:te_lc)) - minval(pi_table(ts_lc:te_lc)) + 1
+    jlc_count = maxval(pj_table(ts_lc:te_lc)) - minval(pj_table(ts_lc:te_lc)) + 1
+    if ( ilc_count * jlc_count /= this%LOCAL_MESH_NUM ) then
+      LOG_WARN("MeshRectDom2D_assignDomID",*) "The local meshes of a process are not arranged in a rectangle. File I/O is not supported."
+    end if
 
     allocate( this%rcdomIJ2LCMeshID(ilc_count,jlc_count) )
     do jlc=1, jlc_count

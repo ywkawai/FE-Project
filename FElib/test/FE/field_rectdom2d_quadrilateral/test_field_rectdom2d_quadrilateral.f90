@@ -77,9 +77,71 @@ program test_field2d
   end do
   !----
 
+  write(*,*) "* Check the output with several local meshes.."
+  call check_output_several_localmeshes()
+
   call final()
 
 contains
+
+  !> The output buffers and the axes with 2 x 2 local meshes must be the same as those with one local mesh
+  subroutine check_output_several_localmeshes()
+    use scale_mesh_base2d, only: &
+      MESHBASE2D_DIMTYPE_NUM, MESHBASE2D_DIMTYPEID_X, MESHBASE2D_DIMTYPEID_Y
+    use scale_file_common_meshfield, only: &
+      FILE_common_meshfield_diminfo,       &
+      File_common_meshfield_get_dims2D,    &
+      File_common_meshfield_get_axis2D,    &
+      File_common_meshfield_put_field2D_cartesbuf
+    use scale_unittest_assert, only: UNITTEST_assert_close
+    implicit none
+
+    type(QuadrilateralElement) :: elem
+    type(MeshRectDom2D), target :: mesh_
+    type(MeshField2D) :: f
+    type(LocalMesh2D), pointer :: lc
+    type(FILE_common_meshfield_diminfo) :: dims(MESHBASE2D_DIMTYPE_NUM)
+    real(RP), allocatable :: x(:), y(:), buf(:,:)
+    real(RP), allocatable :: ans(:)
+    integer :: i, ldom, ke
+    logical :: uniform_grid
+    character(len=H_SHORT) :: postfix
+    !---------------------------
+
+    call elem%Init( 3, .true. )
+    postfix = ""
+    do i=0, 3
+      uniform_grid = ( i >= 2 )
+      call mesh_%Init( 4, 4, 0.0_RP, 1.0_RP, 0.0_RP, 2.0_RP, .true., .true., &
+        elem, merge(1, 4, mod(i,2)==0), merge(1, 2, mod(i,2)==0), merge(1, 2, mod(i,2)==0), 1, 0 )
+      call mesh_%Generate()
+      call f%Init( "f", "1", mesh_ )
+      do ldom=1, mesh_%LOCAL_MESH_NUM
+        lc => mesh_%lcmesh_list(ldom)
+        do ke=lc%NeS, lc%NeE
+          f%local(ldom)%val(:,ke) = lc%pos_en(:,ke,1)**3 + 10.0_RP * lc%pos_en(:,ke,2)**2
+        end do
+      end do
+
+      call File_common_meshfield_get_dims2D( mesh_, postfix, dims )
+      allocate( x(dims(MESHBASE2D_DIMTYPEID_X)%size), y(dims(MESHBASE2D_DIMTYPEID_Y)%size) )
+      allocate( buf(size(x),size(y)) )
+      call File_common_meshfield_get_axis2D( mesh_, dims, x, y, force_uniform_grid=uniform_grid )
+      call File_common_meshfield_put_field2D_cartesbuf( mesh_, f, buf, force_uniform_grid=uniform_grid )
+      if ( mod(i,2) == 0 ) then
+        ans = (/ x, y, buf /)
+      else
+        call UNITTEST_assert_close( (/ x, y, buf /), ans, 'output with several local meshes', rtol=0.0_RP, atol=1.0E-10_RP )
+      end if
+
+      deallocate( x, y, buf )
+      call f%Final()
+      call mesh_%Final()
+    end do
+    call elem%Final()
+
+    return
+  end subroutine check_output_several_localmeshes
 
   subroutine get_field_val(val, lmesh, elem)
     class(LocalMesh2D), intent(in) :: lmesh

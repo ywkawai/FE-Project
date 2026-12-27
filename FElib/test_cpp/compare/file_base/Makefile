@@ -65,17 +65,21 @@ MPIRUN = $(TEST_MPIEXEC)
 # The cases (see compare_file_base.cpp) are run as those of file_history: 1d
 # with one process (the 1D file of FElib Fortran is for one process only), 2d
 # and 3d with 1 and 4 processes (each process writes its own part of the
-# domain into its own file), and 3d_lm2 with one process, compared with the
-# case 3d of Fortran (FCASE).
+# domain into its own file). _lm2 and _lm4: 2 and 4 (2 x 2) local meshes per
+# process.
 run: $(BINNAME)
 	$(MAKE) run_case CASE=1d NPROCS=1
+	$(MAKE) run_case CASE=1d_lm2 NPROCS=1
 	$(MAKE) run_case CASE=2d NPROCS=1
 	$(MAKE) run_case CASE=2d_lm2 NPROCS=1
+	$(MAKE) run_case CASE=2d_lm4 NPROCS=1
 	$(MAKE) run_case CASE=2d NPROCS=4
 	$(MAKE) run_case CASE=2d_lm2 NPROCS=4
 	$(MAKE) run_case CASE=3d NPROCS=1
 	$(MAKE) run_case CASE=3d NPROCS=4
-	$(MAKE) run_case CASE=3d_lm2 FCASE=3d NPROCS=1
+	$(MAKE) run_case CASE=3d_lm2 NPROCS=1
+	$(MAKE) run_case CASE=3d_lm4 NPROCS=1
+	$(MAKE) run_case CASE=3d_lm2 NPROCS=4
 
 # One case: each version writes its files, each reads those of the other, then
 # the files are compared.

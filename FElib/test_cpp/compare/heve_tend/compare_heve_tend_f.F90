@@ -49,9 +49,7 @@ module compare_heve_tend_f
   integer, parameter :: PRGVAR_NUM = 5
 
   type(HexahedralElement), target, save :: elem
-  ! allocatable: deallocated after Final, because MeshCubeDom3D_Final keeps FZ once the
-  ! mesh is generated (Init again would fail)
-  type(MeshCubeDom3D), allocatable, target, save :: mesh
+  type(MeshCubeDom3D), target, save :: mesh
   type(SparseMat), target, save :: Dx, Dy, Dz, Lift
   type(SparseMat), save :: Dx2D, Dy2D, Lift2D
   class(ElementOperationTensorProd3D), allocatable, target, save :: optr_tp
@@ -91,7 +89,6 @@ contains
       optr => optr_g
     end if
 
-    allocate( mesh )
     call mesh%Init( NeGX, NeGY, NeGZ, xmin, xmax, ymin, ymax, zmin, zmax, &
       perx /= 0, pery /= 0, perz /= 0, elem, 1, 1, 1, nproc=1, myrank=0 )
     call mesh%Generate()
@@ -121,7 +118,6 @@ contains
     nullify( optr )
     call Dx2D%Final(); call Dy2D%Final(); call Lift2D%Final()
     call mesh%Final()
-    deallocate( mesh )
     call Dx%Final(); call Dy%Final(); call Dz%Final(); call Lift%Final()
     call elem%Final()
     initialized = .false.

@@ -67,13 +67,13 @@ module compare_file_base_f
 
 contains
 
-  !> 1D: [0,1], NeG elements, one local mesh; one component.
-  subroutine felib_cmp_fb_f_init1d( NeG, PolyOrder ) bind(C, name="felib_cmp_fb_f_init1d")
-    integer(c_int), value :: NeG, PolyOrder
+  !> 1D: [0,1], NeG elements; one component.
+  subroutine felib_cmp_fb_f_init1d( NeG, PolyOrder, NLocalMeshPerPrc ) bind(C, name="felib_cmp_fb_f_init1d")
+    integer(c_int), value :: NeG, PolyOrder, NLocalMeshPerPrc
 
     ndim = 1
     call elem1D%Init( int(PolyOrder), .false. )
-    call mesh1D%Init( int(NeG), 0.0_RP, 1.0_RP, elem1D, 1 )
+    call mesh1D%Init( int(NeG), 0.0_RP, 1.0_RP, elem1D, int(NLocalMeshPerPrc) )
     call mesh1D%Generate()
     call f1D(1)%Init( "q", "1", mesh1D )
     call f1D(2)%Init( "qx", "m", mesh1D )

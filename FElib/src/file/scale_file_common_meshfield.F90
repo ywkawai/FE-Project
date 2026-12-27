@@ -181,9 +181,9 @@ contains
 
       allocate( x_local(refElem%Np) )
 
-      do i=1,mesh1D%NeG
+      do i=1, lcmesh%Ne
         x_local(:) = lcmesh%pos_en(:,i,1)
-        if ( uniform_grid ) call get_uniform_grid1D( x_local, refElem%Nfp )
+        if ( uniform_grid ) call get_uniform_grid1D( x_local, refElem%Np )
 
         is = 1 + (i-1)*refElem%Np + (n-1)*refElem%Np*lcmesh%Ne
         ie = is + refElem%Np -1 
@@ -618,9 +618,9 @@ contains
     uniform_grid = .false.
     if ( present(force_uniform_grid) ) uniform_grid = force_uniform_grid
 
-    i0_s = 0; j0_s = 0
-    
+    j0_s = 0
     do j0=1, size(mesh2D%rcdomIJ2LCMeshID,2)
+      i0_s = 0
       do i0=1, size(mesh2D%rcdomIJ2LCMeshID,1)
         n =  mesh2D%rcdomIJ2LCMeshID(i0,j0)
 
@@ -1050,7 +1050,8 @@ contains
     real(RP), intent(out) :: z(dimsinfo(MeshBase3D_DIMTYPEID_Z)%size)
     logical, intent(in), optional :: force_uniform_grid
 
-    integer :: n, kelem
+    integer :: n, ni, nj, nk
+    integer :: kelem
     integer :: i, j, k
     type(ElementBase3D), pointer :: refElem
     type(LocalMesh3D), pointer :: lcmesh
@@ -1069,7 +1070,10 @@ contains
 
     igs = 0; jgs = 0; kgs = 0
 
-    do n=1 ,mesh3D%LOCAL_MESH_NUM
+    do nk=1, size(mesh3D%rcdomIJK2LCMeshID,3)
+    do nj=1, size(mesh3D%rcdomIJK2LCMeshID,2)
+    do ni=1, size(mesh3D%rcdomIJK2LCMeshID,1)
+      n = mesh3D%rcdomIJK2LCMeshID(ni,nj,nk)
       lcmesh => mesh3D%lcmesh_list(n)
       refElem => lcmesh%refElem3D
       Nnode_h1D = refElem%Nnode_h1D
@@ -1082,7 +1086,7 @@ contains
       do j=1, lcmesh%NeY
       do i=1, lcmesh%NeX
         kelem = i + (j-1)*lcmesh%NeX + (k-1)*lcmesh%NeX*lcmesh%NeY
-        if ( j==1 .and. k==1) then
+        if ( j==1 .and. nj==1 .and. k==1 .and. nk==1 ) then
           x_local(:) = lcmesh%pos_en(refElem%Fmask_h(1:Nnode_h1D,1),kelem,1)
           if ( uniform_grid ) call get_uniform_grid1D( x_local, Nnode_h1D )
 
@@ -1090,7 +1094,7 @@ contains
           ie = is + Nnode_h1D - 1
           x(is:ie) = x_local(:)
         end if
-        if ( i==1 .and. k==1) then
+        if ( i==1 .and. ni==1 .and. k==1 .and. nk==1 ) then
           y_local(:) = lcmesh%pos_en(refElem%Fmask_h(1:Nnode_h1D,4),kelem,2)
           if ( uniform_grid ) call get_uniform_grid1D( y_local, Nnode_h1D )
 
@@ -1098,7 +1102,7 @@ contains
           je = js + Nnode_h1D - 1
           y(js:je) = y_local(:)
         end if
-        if ( i==1 .and. j==1) then
+        if ( i==1 .and. ni==1 .and. j==1 .and. nj==1 ) then
           z_local(:) = lcmesh%pos_en(refElem%Colmask(:,1),kelem,3)
           if ( uniform_grid ) call get_uniform_grid1D( z_local, Nnode_v )
 
@@ -1113,6 +1117,8 @@ contains
       igs = ie; jgs = je; kgs = ke
       deallocate( x_local, y_local )
       deallocate( z_local )
+    end do
+    end do
     end do
 
     return
@@ -1325,6 +1331,7 @@ contains
             deallocate( x_local, y_local )
             deallocate( z_local )
             deallocate( spectral_coef )
+            deallocate( P1D_ori_x, P1D_ori_y, P1D_ori_z )
           end if
 
           i0_s = i0_s + lcmesh%NeX * refElem%Nnode_h1D

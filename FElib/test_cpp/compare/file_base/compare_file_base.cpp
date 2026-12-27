@@ -11,15 +11,16 @@
  *   compare_file_base cmp  NPROCS                     compare the files of each process
  * The cases are
  *   1d      MeshLineDom1D, NeG = 8, p = 3 (one process only, as for the history)
+ *   1d_lm2  the same with two local meshes
  *   2d      MeshRectDom2D, 8 x 6 elements on [0,1]x[0,2], p = 3, one local mesh
  *           per process (NprcX x NprcY = 1 x 1 or 2 x 2); a second component
  *           (dimension names with the postfix "_b") on [0,2]x[0,1], 4 x 2 elements
  *   2d_lm2  the same with two local meshes per process, side by side in x
+ *   2d_lm4  the same with 2 x 2 local meshes (one process)
  *   3d      MeshCubeDom3D, 8 x 6 x 4 elements on [0,1]x[0,2]x[0,3], p_h = 3,
  *           p_v = 2, one local mesh per process; the second component on
  *           [0,2]x[0,1]x[0,1], 4 x 2 x 2 elements
- *   3d_lm2  the same with two local meshes per process; only with one process,
- *           compared with the case 3d of Fortran (see the Makefile of file_history)
+ *   3d_lm2, 3d_lm4  the same with several local meshes per process, as in 2D
  * The variables are q (REAL8), qx (REAL4, with a standard name), qt (with the
  * time interval 0.5 s, written at the two steps [0, 0.5] and [0.5, 1]), qs
  * (3D: on the horizontal plane) and p (the variable of the second component,
@@ -57,7 +58,7 @@
 #include "mesh/scale_mesh_rectdom2d.hpp"
 
 extern "C" {
-void felib_cmp_fb_f_init1d(int NeG, int PolyOrder);
+void felib_cmp_fb_f_init1d(int NeG, int PolyOrder, int NLocalMeshPerPrc);
 void felib_cmp_fb_f_init2d(int NeGX, int NeGY, int NeGX_b, int NeGY_b, int PolyOrder, int NLocalMeshPerPrc,
                            int NprcX, int NprcY);
 void felib_cmp_fb_f_init3d(int NeGX, int NeGY, int NeGZ, int NeGX_b, int NeGY_b, int NeGZ_b, int PolyOrder_h,
@@ -394,7 +395,7 @@ struct Tiles {
     int nlocal, nprcx, nprcy;
     Tiles(const std::string& c, int nprocs)
     {
-        nlocal = (c.size() > 3 && c.substr(2) == "_lm2") ? 2 : 1;
+        nlocal = (c.size() > 3) ? std::stoi(c.substr(5)) : 1;  // e.g. 2d_lm2
         const int ntile = nlocal * nprocs;
         nprcy = (ntile >= 4) ? 2 : 1;
         nprcx = ntile / nprcy;
@@ -413,10 +414,11 @@ int Run(const std::string& mode, const std::string& conf, const std::string& cpp
         const int rank = proc.myrank;
         if (dim == "1d") {
             const element::LineElement elem(kPolyOrder, false);
-            const mesh::MeshLineDom1D mesh(kNeG, 0.0, 1.0, elem, 1, proc.nprocs, proc.myrank);
+            const int nlocal = Tiles(cpp_case, proc.nprocs).nlocal;
+            const mesh::MeshLineDom1D mesh(kNeG, 0.0, 1.0, elem, nlocal, proc.nprocs, proc.myrank);
             const CaseMeshes<mesh::MeshLineDom1D> m{mesh, nullptr, mesh::MeshBase1D::kDimTypeID_X, -1};
             RunCase<mesh::MeshLineDom1D, data::MeshField1D>(mode, m, m, rank,
-                                                            [] { felib_cmp_fb_f_init1d(kNeG, kPolyOrder); });
+                                                            [&] { felib_cmp_fb_f_init1d(kNeG, kPolyOrder, nlocal); });
         } else if (dim == "2d") {
             const element::QuadrilateralElement elem(kPolyOrder, false);
             const auto meshes = [&](const Tiles& t) {

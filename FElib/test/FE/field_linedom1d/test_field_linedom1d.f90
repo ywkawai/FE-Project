@@ -35,7 +35,7 @@ program test_field1d
   implicit none
 
   integer, parameter :: NeGX = 4
-  integer, parameter :: NLocalMeshPerPrc = 1
+  integer, parameter :: NLocalMeshPerPrc = 2
 
   real(RP), parameter :: dom_xmin = -1.0_RP
   real(RP), parameter :: dom_xmax = +1.0_RP

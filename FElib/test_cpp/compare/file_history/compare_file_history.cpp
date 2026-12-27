@@ -10,18 +10,16 @@
  * The cases are
  *   1d      MeshLineDom1D, NeG = 8, p = 3, one local mesh (one process only:
  *           see the Makefile); q (dimension type X, REAL8), qx (XT, REAL4)
+ *   1d_lm2  the same with two local meshes
  *   2d      MeshRectDom2D, 8 x 6 elements, p = 3, one local mesh per process
  *           (NprcX x NprcY = 1 x 1 or 2 x 2); q (XY, REAL8), qx (XYT, REAL4)
  *   2d_lm2  the same with two local meshes per process, side by side in x
  *           (NprcX = 2 * nprocs / NprcY)
+ *   2d_lm4  the same with 2 x 2 local meshes (one process)
  *   3d      MeshCubeDom3D, 8 x 6 x 4 elements, p_h = 3, p_v = 2, one local mesh
  *           per process (NprcX x NprcY as in 2d); q (XYZ, REAL8), qx (XYZT,
  *           REAL4), and qs (XY, REAL8) on the horizontal plane
- *   3d_lm2  the same with two local meshes per process; only with one
- *           process, compared with the files of the case 3d of Fortran (the
- *           same domain on one tile; with more than one local mesh per
- *           process, File_common_meshfield_get_axis3D of FElib Fortran writes
- *           the axes beyond their ends)
+ *   3d_lm2, 3d_lm4  the same with several local meshes per process, as in 2D
  * In 1D and 2D, q is also put as qs (the item of the field of the
  * horizontal plane in 3D; the configuration files are those of all the cases).
  * The first two runs drive the time manager of the C binding as
@@ -56,7 +54,7 @@
 #include "mesh/scale_mesh_rectdom2d.hpp"
 
 extern "C" {
-void felib_cmp_hist_f_init1d(int NeG, int PolyOrder);
+void felib_cmp_hist_f_init1d(int NeG, int PolyOrder, int NLocalMeshPerPrc);
 void felib_cmp_hist_f_init2d(int NeGX, int NeGY, int PolyOrder, int NLocalMeshPerPrc, int NprcX, int NprcY);
 void felib_cmp_hist_f_init3d(int NeGX, int NeGY, int NeGZ, int PolyOrder_h, int PolyOrder_v, int NLocalMeshPerPrc,
                              int NprcX, int NprcY);
@@ -199,13 +197,14 @@ int Write(bool cpp, const std::string& conf, const std::string& tcase)
         common::CalendarSetup();
         common::TimeManagerInit();
         int r = 0;
-        if (tcase == "1d") {
+        const std::string dim = tcase.substr(0, 2);
+        const int nlocal = (tcase.size() > 3) ? std::stoi(tcase.substr(5)) : 1;  // e.g. 2d_lm2
+        if (dim == "1d") {
             const element::LineElement elem(kPolyOrder, false);
-            const mesh::MeshLineDom1D mesh(kNeG, 0.0, 1.0, elem, 1, proc.nprocs, proc.myrank);
+            const mesh::MeshLineDom1D mesh(kNeG, 0.0, 1.0, elem, nlocal, proc.nprocs, proc.myrank);
             r = WriteHistory<mesh::MeshLineDom1D, data::MeshField1D>(
-                cpp, proc, mesh, "X", "XT", [] { felib_cmp_hist_f_init1d(kNeG, kPolyOrder); });
-        } else if (tcase == "2d" || tcase == "2d_lm2") {
-            const int nlocal = (tcase == "2d") ? 1 : 2;
+                cpp, proc, mesh, "X", "XT", [&] { felib_cmp_hist_f_init1d(kNeG, kPolyOrder, nlocal); });
+        } else if (dim == "2d") {
             const int ntile = nlocal * proc.nprocs;
             const int nprcy = (ntile >= 4) ? 2 : 1;
             const int nprcx = ntile / nprcy;
@@ -215,8 +214,7 @@ int Write(bool cpp, const std::string& conf, const std::string& tcase)
             r = WriteHistory<mesh::MeshRectDom2D, data::MeshField2D>(cpp, proc, mesh, "XY", "XYT", [&] {
                 felib_cmp_hist_f_init2d(kNeGX, kNeGY, kPolyOrder, nlocal, nprcx, nprcy);
             });
-        } else if (tcase == "3d" || tcase == "3d_lm2") {
-            const int nlocal = (tcase == "3d") ? 1 : 2;
+        } else if (dim == "3d") {
             const int ntile = nlocal * proc.nprocs;
             const int nprcy = (ntile >= 4) ? 2 : 1;
             const int nprcx = ntile / nprcy;
