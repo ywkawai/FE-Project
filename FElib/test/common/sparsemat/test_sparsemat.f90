@@ -52,6 +52,9 @@ program test_sparsemat
   call sparsemat_matmul(Aell, x, b)
   call UNITTEST_assert_close( b(:), b_ans(:), "SpMV (ELL format)", rtol=0.0_RP, atol=EPS )
 
+  !* Check the padding of the ELL format
+  call check_ell_padding()
+
   !* Finalize
 
   call final()
@@ -80,6 +83,32 @@ contains
 
     return
   end subroutine check_storage
+
+  !> The padding of a row must not refer to the columns which the row does not have (the first row is empty)
+  subroutine check_ell_padding()
+    use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
+    use scale_const, only: UNDEF8 => CONST_UNDEF8
+    implicit none
+    type(SparseMat) :: Amat
+    real(RP) :: A_(4,4), x_(4), b_(4)
+    !-----------------------------------
+
+    A_(:,:) = 0.0_RP
+    A_(2,1:3) = (/ 1.0_RP, 2.0_RP, 3.0_RP /)
+    A_(3,2)   = 4.0_RP
+    A_(4,3:4) = (/ 5.0_RP, 6.0_RP /)
+    call Amat%Init( A_, EPS=EPS, storage_format='ELL' )
+    call UNITTEST_assert_equal( merge(1, 0, Amat%colIdx(:) >= 1 .and. Amat%colIdx(:) <= 4), spread(1, 1, size(Amat%colIdx)), "Column indices (ELL format)" )
+
+    x_(:) = 1.0_RP
+    x_(4) = ieee_value( x_(4), ieee_quiet_nan )
+    call sparsemat_matmul( Amat, x_, b_ )
+    call UNITTEST_assert_close( b_(1:3), (/ 0.0_RP, 6.0_RP, 4.0_RP /), "SpMV with NaN in an unrelated column (ELL format)", rtol=0.0_RP, atol=EPS )
+    call UNITTEST_assert_close( (/ Amat%GetVal(3,1), Amat%GetVal(3,3), Amat%GetVal(3,4) /), spread(UNDEF8, 1, 3), "GetVal of the elements not stored (ELL format)", rtol=0.0_RP, atol=0.0_RP )
+    call Amat%Final()
+
+    return
+  end subroutine check_ell_padding
 
   subroutine init()
     implicit none

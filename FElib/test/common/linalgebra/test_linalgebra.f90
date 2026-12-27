@@ -25,6 +25,7 @@ program test_linalgebra
 
   call test_SolveLinEq()
   call test_SolveLinEq_bndmat()
+  call test_SolveLinEq_GMRES()
 
   call final()
 
@@ -125,6 +126,66 @@ contains
 
     return
   end subroutine test_SolveLinEq_bndmat
+
+  !> GMRES with the ILU(0) preconditioner
+  subroutine test_SolveLinEq_GMRES
+    use scale_linalgebra, only: linalgebra_SolveLinEq_GMRES
+    use scale_sparsemat, only: SparseMat, sparsemat_matmul
+    implicit none
+
+    integer, parameter :: NX = 12
+    integer, parameter :: NN = NX**2
+    real(RP), parameter :: CRIT = 1.0E-10_RP
+    real(RP) :: mat(NN,NN)
+    real(RP) :: rhs(NN), x(NN), x_ref(NN)
+    type(SparseMat) :: A_sm
+    integer :: i, j, l
+    !-------------------------------
+
+    do l=1, NN
+      x_ref(l) = sin( 0.7_RP * real(l, kind=RP) )
+    end do
+
+    !-- Tridiagonal matrix: ILU(0) is the exact LU factorization, and one iteration is enough
+    mat(:,:) = 0.0_RP
+    do l=1, NN
+      mat(l,l) = 2.1_RP
+      if (l >  1) mat(l,l-1) = -1.2_RP
+      if (l < NN) mat(l,l+1) = -0.8_RP
+    end do
+    call A_sm%Init( mat )
+    rhs(:) = matmul( mat, x_ref )
+    x(:) = 0.0_RP
+    call linalgebra_SolveLinEq_GMRES( A_sm, rhs, x, 1, 1, CRIT )
+    call UNITTEST_assert_less( maxval(abs(x(:) - x_ref(:))), 1.0E-9_RP, 'GMRES (tridiagonal matrix, 1 iteration)' )
+
+    !-- The initial value is the solution
+    x(:) = x_ref(:)
+    call linalgebra_SolveLinEq_GMRES( A_sm, rhs, x, 5, 2, CRIT )
+    call UNITTEST_assert_less( maxval(abs(x(:) - x_ref(:))), 1.0E-9_RP, 'GMRES (started from the solution)' )
+    call A_sm%Final()
+
+    !-- 2D advection-diffusion: ILU(0) neglects the fill-in
+    mat(:,:) = 0.0_RP
+    do j=1, NX
+    do i=1, NX
+      l = i + (j-1)*NX
+      mat(l,l) = 4.0_RP
+      if (i >  1) mat(l,l-1 ) = -1.3_RP
+      if (i < NX) mat(l,l+1 ) = -0.7_RP
+      if (j >  1) mat(l,l-NX) = -1.1_RP
+      if (j < NX) mat(l,l+NX) = -0.9_RP
+    end do
+    end do
+    call A_sm%Init( mat )
+    rhs(:) = matmul( mat, x_ref )
+    x(:) = 0.0_RP
+    call linalgebra_SolveLinEq_GMRES( A_sm, rhs, x, 22, 1, CRIT )
+    call UNITTEST_assert_less( maxval(abs(x(:) - x_ref(:))), 1.0E-8_RP, 'GMRES (2D advection-diffusion, 22 iterations)' )
+    call A_sm%Final()
+
+    return
+  end subroutine test_SolveLinEq_GMRES
 
   subroutine check_ans( x, lbl, x_ans_ )
     implicit none

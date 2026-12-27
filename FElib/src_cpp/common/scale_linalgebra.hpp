@@ -10,8 +10,8 @@
  * scale_element_line.cpp's element construction (`linalgebra_inv`).
  * `linalgebra_LU`, `linalgebra_SolveLinEq_BndMat`, and
  * `linalgebra_SolveLinEq_GMRES` are not ported yet; see PORTING_STATUS.md for
- * the remaining scope and open questions (an apparent bug in the Fortran
- * ILU(0) preconditioner, a SparseMat API extension GMRES would need, etc.).
+ * the remaining scope and open questions (a SparseMat API extension GMRES
+ * would need, etc.).
  *
  * Matrices are utility::HostView (column-major, LayoutLeft): A(i, j) is row i,
  * column j, as in Fortran and LAPACK, and the first index varies fastest. The

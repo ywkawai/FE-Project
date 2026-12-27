@@ -262,12 +262,8 @@ void TestEpsBoundaryAsymmetry()
           "ELL includes a value exactly == eps (inclusive '>=' in the Fortran source)");
 }
 
-// The Fortran ELL padding-fixup loop (scale_sparsemat.F90) starts at flat
-// index 2 and never touches flat index 1, which corresponds to (row=0,
-// slot=0). If row 0 has no stored nonzeros at all, that slot's column index
-// is left at -1, and a subsequent SpMV could read out of bounds. The C++
-// port pads an empty row with column 0 (and val 0), so this case must not
-// crash and must yield 0.
+// An empty row is padded with column 0 (and val 0), so an SpMV with an
+// all-zero first row must not read out of bounds and must yield 0.
 void TestEllAllZeroFirstRow()
 {
     std::cout << "-- TestEllAllZeroFirstRow\n";
@@ -291,8 +287,7 @@ void TestEllAllZeroFirstRow()
     Check(b[0] == 0.0, "MatVec does not crash and yields 0 for the all-zero first row");
 }
 
-// ELL padding borrows a column of the SAME row (the Fortran version borrows
-// the previous slot, i.e. the previous row's column). Feed each row a vector
+// ELL padding borrows a column of the SAME row. Feed each row a vector
 // that is NaN outside the row's own stored columns: the product must stay
 // finite and exact.
 void TestEllPaddingUsesOwnRow()

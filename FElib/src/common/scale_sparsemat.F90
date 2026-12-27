@@ -196,10 +196,18 @@ contains
       !$acc enter data attach( this%rowPtr )
       this%rowPtrSize = rowptr_counter
     case('ELL')
-      do l=2, val_counter
+      ! Padding (the value is 0): use the last column stored in the same row, or 1 for an empty row
+      do j=1, this%col_size
+      do i=1, this%M
+        l = i + (j-1)*this%M
         if (this%colIdx(l) == -1) then
-          this%colIdx(l) = this%colIdx(l-1)
+          if (j == 1) then
+            this%colIdx(l) = 1
+          else
+            this%colIdx(l) = this%colIdx(l-this%M)
+          end if
         end if
+      end do
       end do
     end select
     !$acc enter data copyin( this%val, this%colIdx )
@@ -340,7 +348,7 @@ contains
         row_val(:) = 0.0_RP
         do j1=1, A%col_size
           j2 = p + (j1-1)*A%M
-         row_val(A%colIdx(j2)) = A%val(j2)
+          row_val(A%colIdx(j2)) = row_val(A%colIdx(j2)) + A%val(j2) ! The column of the padding is that of a stored value
         end do
         write(*,*) row_val(:)
       end do

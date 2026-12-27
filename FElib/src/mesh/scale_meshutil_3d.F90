@@ -139,6 +139,7 @@ contains
     integer :: n
     integer :: Nnodes
     integer :: Nnodes_row
+    integer :: rank
     integer :: matchL(2,3), matchR(2,3)
 
     real(RP) :: EToE_1d(Ne*Nfaces)
@@ -181,8 +182,24 @@ contains
        EToF(ke,:) = (/ 1, 2, 3, 4, 5, 6 /)
     end do
 
-    face_ids(:) = nodes(:,1) * Nnodes**3 + nodes(:,2) * Nnodes**2 &
-                + nodes(:,3) * Nnodes    + nodes(:,4) + 1
+    !- Set the unique ID of each face, whose order is the lexicographical order of the four sorted vertices.
+    !  The first two vertices are replaced by their rank (<= Ne*Nfaces), because Nnodes**4 can exceed the range of 8-byte integers.
+    do n=1, Nnodes_row
+      sorted_faceid(n) = int(nodes(n,1), kind=8) * Nnodes + nodes(n,2)
+      sort_indx(n)     = n
+    end do
+    call QUICKSORT_exec_with_idx( Ne*Nfaces, sorted_faceid, sort_indx )
+
+    rank = 0
+    do n=1, Nnodes_row
+      if ( n > 1 ) then
+        if ( sorted_faceid(n) /= sorted_faceid(n-1) ) rank = rank + 1
+      end if
+      face_ids(sort_indx(n)) = rank
+    end do
+    do n=1, Nnodes_row
+      face_ids(n) = ( face_ids(n) * Nnodes + nodes(n,3) ) * Nnodes + nodes(n,4) + 1
+    end do
 
     do f=1, Nfaces
     do ke=1, Ne
