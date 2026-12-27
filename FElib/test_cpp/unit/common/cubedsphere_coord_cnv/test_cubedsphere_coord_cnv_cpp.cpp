@@ -218,6 +218,24 @@ void TestVectorsAndMetrics()
         const CubedSphereCoordCnv c(panel);
         const Vec2 u = c.CS2LonLatVec(0.0, 0.0, 1.0, v);
         Check(u.v1 == 0.0 && u.v2 == 0.0, "panel " + std::to_string(panel) + ": 0 at the pole");
+
+        // A uniform flow across the pole, at the pole and around it (within rounding errors and farther)
+        const Vec3 w{30.0, -20.0, 0.0};
+        Real err = 0.0;
+        for (const Real d : {0.0, 1.0e-17, 1.0e-10, 1.0e-3}) {
+            for (int k = 0; k < 8; ++k) {
+                const Real a = d * std::cos(0.25 * PI * k + 0.1), b = d * std::sin(0.25 * PI * k + 0.1);
+                const Vec2 ll = c.CS2LonLatPos(a, b, 1.0);
+                const Vec3 g = geo::OrthToGeoVec(w, {ll.v1, ll.v2, R});
+                const Vec2 x = c.Cart2CSVec(a, b, 1.0, w);
+                for (const Vec2& y : {c.LonLat2CSVec(a, b, 1.0, {g.v1, g.v2}),
+                                      c.LonLat2CSVec(a, b, 1.0, {g.v1, g.v2}, ll.v2)}) {
+                    err = std::max({err, std::abs(y.v1 - x.v1) * R / 30.0, std::abs(y.v2 - x.v2) * R / 30.0});
+                }
+            }
+        }
+        std::cout << "  panel " << panel << ": max error around the pole " << err << "\n";
+        Check(err < 1.0e-8, "panel " + std::to_string(panel) + ": vector from (lon, lat) at and around the pole");
     }
 
     const auto x = polynomial::GenGaussLegendrePt(20), w = polynomial::GenGaussLegendrePtIntWeight(20);

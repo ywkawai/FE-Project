@@ -353,6 +353,8 @@ contains
 
   !> Convert the components of a vector in longitude and latitude coordinates to those in local coordinates with an equiangular gnomonic cubed-sphere projection
   !!
+  !! At a pole, the components must be those for longitude 0, which CubedSphereCoordCnv_CS2LonLatPos gives there.
+  !!
 !OCL SERIAL
   subroutine CubedSphereCoordCnv_LonLat2CSVec( &
     panelID, alpha, beta, gam, Np,         & ! (in)
@@ -381,6 +383,7 @@ contains
     real(RP) :: radius
     real(RP) :: cos_Lat
     real(RP) :: VecLon_ov_cosLat
+    real(RP) :: rho, ex, ey
 
     integer :: gpu_async_id_
     !-----------------------------------------------------------------------------
@@ -442,36 +445,62 @@ contains
     select case( panelID )
     case( 5, 6 )
       if ( present(lat) ) then
-        !$omp parallel do private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat )
+        !$omp parallel do private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat, rho, ex, ey )
         !$acc parallel loop private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat ) present(lat) async(gpu_async_id_)
         do p=1, Np
           X = tan( alpha(p) )
           Y = tan( beta (p) )
           del2 = 1.0_RP + X**2 + Y**2
           radius = s * RPlanet * gam(p)
-          cos_Lat = cos( lat(p) )
-          VecLon_ov_cosLat = VecLon(p) / cos_Lat
 
-          VecAlpha(p) = (- Y * VecLon_ov_cosLat - del2 * X / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
-                      / ( radius * ( 1.0_RP + X**2 ) )
-          VecBeta (p) = (  X * VecLon_ov_cosLat - del2 * Y / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
-                      / ( radius * ( 1.0_RP + Y**2 ) )
+          rho = sqrt( X**2 + Y**2 )
+          if ( rho**2 < EPS ) then
+            ! (ex,ey) is the direction from the pole to the node; at the pole, that of longitude 0
+            if ( rho > 0.0_RP ) then
+              ex = X / rho; ey = Y / rho
+            else
+              ex = 0.0_RP; ey = - s
+            end if
+            VecAlpha(p) = ( - ey * VecLon(p) - ex * VecLat(p) ) / radius
+            VecBeta (p) = (   ex * VecLon(p) - ey * VecLat(p) ) / radius
+          else
+            cos_Lat = cos( lat(p) )
+            VecLon_ov_cosLat = VecLon(p) / cos_Lat
+
+            VecAlpha(p) = (- Y * VecLon_ov_cosLat - del2 * X / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
+                        / ( radius * ( 1.0_RP + X**2 ) )
+            VecBeta (p) = (  X * VecLon_ov_cosLat - del2 * Y / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
+                        / ( radius * ( 1.0_RP + Y**2 ) )
+          end if
         end do
       else
-        !$omp parallel do private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat )
+        !$omp parallel do private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat, rho, ex, ey )
         !$acc parallel loop private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat ) async(gpu_async_id_)
         do p=1, Np
           X = tan( alpha(p) )
           Y = tan( beta (p) )
           del2 = 1.0_RP + X**2 + Y**2
           radius = s * RPlanet * gam(p)
-          cos_Lat =  cos( atan( s / sqrt(max(X**2 + Y**2, EPS)) ) )
-          VecLon_ov_cosLat = VecLon(p) / cos_Lat
 
-          VecAlpha(p) = (- Y * VecLon_ov_cosLat - del2 * X / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
-                      / ( radius * ( 1.0_RP + X**2 ) )
-          VecBeta (p) = (  X * VecLon_ov_cosLat - del2 * Y / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
-                      / ( radius * ( 1.0_RP + Y**2 ) )
+          rho = sqrt( X**2 + Y**2 )
+          if ( rho**2 < EPS ) then
+            ! (ex,ey) is the direction from the pole to the node; at the pole, that of longitude 0
+            if ( rho > 0.0_RP ) then
+              ex = X / rho; ey = Y / rho
+            else
+              ex = 0.0_RP; ey = - s
+            end if
+            VecAlpha(p) = ( - ey * VecLon(p) - ex * VecLat(p) ) / radius
+            VecBeta (p) = (   ex * VecLon(p) - ey * VecLat(p) ) / radius
+          else
+            cos_Lat =  cos( atan( s / sqrt(max(X**2 + Y**2, EPS)) ) )
+            VecLon_ov_cosLat = VecLon(p) / cos_Lat
+
+            VecAlpha(p) = (- Y * VecLon_ov_cosLat - del2 * X / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
+                        / ( radius * ( 1.0_RP + X**2 ) )
+            VecBeta (p) = (  X * VecLon_ov_cosLat - del2 * Y / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
+                        / ( radius * ( 1.0_RP + Y**2 ) )
+          end if
         end do
       end if
     end select

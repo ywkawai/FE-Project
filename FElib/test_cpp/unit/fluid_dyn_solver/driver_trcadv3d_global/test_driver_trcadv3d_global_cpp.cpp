@@ -185,13 +185,10 @@ struct Case {
                 v(aux, 5)(p, ke) = c.Rdry;
                 v(aux, 6)(p, ke) = c.CVdry;
                 v(aux, 7)(p, ke) = c.CPdry;
-                // the components in (lon, lat) are not defined at the poles: there, those of a point nearby
-                const Real alp = pos(p, ke, 0) + (std::cos(lat) < 1.0e-6 ? 1.0e-5 : 0.0), bet = pos(p, ke, 1);
-                const auto ll = cnv.CS2LonLatPos(alp, bet, 1.0);
-                const Real u = kU0 * (std::cos(kTilt) * std::cos(ll.v2) +
-                                      std::sin(kTilt) * std::cos(ll.v1) * std::sin(ll.v2));
-                const Real vv = -kU0 * std::sin(kTilt) * std::sin(ll.v1);
-                const auto uv = cnv.LonLat2CSVec(alp, bet, 1.0, {u, vv}, ll.v2);
+                const Real u = kU0 * (std::cos(kTilt) * std::cos(lat) +
+                                      std::sin(kTilt) * std::cos(lon) * std::sin(lat));
+                const Real vv = -kU0 * std::sin(kTilt) * std::sin(lon);
+                const auto uv = cnv.LonLat2CSVec(pos(p, ke, 0), pos(p, ke, 1), 1.0, {u, vv}, lat);
                 v(prg, 1)(p, ke) = d0 * uv.v1;
                 v(prg, 2)(p, ke) = d0 * uv.v2;
                 const Real s = Smooth(lon, lat, pos(p, ke, 2), 0.0);

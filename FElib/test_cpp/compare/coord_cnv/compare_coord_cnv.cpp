@@ -97,12 +97,6 @@ void ComparePanel(int panel)
         for (int j = 0; j < 2; ++j) put(m.GIJ[0][j]), put(m.GIJ[1][j]);
         put(m.Gsqrt);
     }
-    // The pole: the conversion from (lon, lat) is not defined there (division by cos(lat) = 0), and is left out
-    // so that its huge values do not hide the differences at the other nodes.
-    if (panel >= 4) {
-        const std::size_t p = np / 2;
-        for (std::size_t col = 8; col < 12; ++col) f[p + np * col] = c[p + np * col] = 0.0;
-    }
     const std::string s = "panel " + std::to_string(panel) + ": ";
     CheckColumns(f, c, np, 0, 2, s + "CS2LonLatPos");
     CheckColumns(f, c, np, 2, 4, s + "LonLat2CSPos");

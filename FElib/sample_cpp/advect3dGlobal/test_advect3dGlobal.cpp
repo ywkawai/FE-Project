@@ -21,12 +21,6 @@
  *  - NLocalMeshPerPrc is 6 / nprocs (at least 1) if it is not given (Fortran: not set),
  *    and dom_zmin and dom_zmax must be given.
  *
- * Note: as in the Fortran version, the velocity is converted from its (lon, lat)
- * components, which are not defined at the poles: it becomes 0 at a node at a pole. It is
- * correct for the flows that vanish there, but not for rigid-body-rot with a tilted axis
- * (VelTypeParams(2) /= 0) on a mesh with nodes at the poles (NeGX and NeGY even, or
- * PolyOrder_h even): the tracer accumulates at these nodes.
- *
  * @author Yuta Kawai, Team SCALE
  */
 
