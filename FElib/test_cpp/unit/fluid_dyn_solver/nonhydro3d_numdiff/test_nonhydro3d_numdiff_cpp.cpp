@@ -236,12 +236,6 @@ void TestDecay()
                     m << "N = " << N << ", " << vel << (pt ? ", PT, " : ", DRHOT, ") << kNames[i]
                       << ": relative error of the decay rate " << err[0][i] << " -> " << err[1][i] << ", ratio "
                       << err[0][i] / err[1][i];
-                    // As Fortran, AtmDynNumdiff does not apply the condition at the walls (0 for these waves)
-                    // to the vertical Laplacian, so the rate does not converge to that of the wave.
-                    if (N == 2 && i <= 3 && (!slip || i == 3)) {
-                        std::cout << "  (not checked) " << m.str() << "\n";
-                        continue;
-                    }
                     Check(err[1][i] <= 0.01 && err[0][i] >= 8.0 * err[1][i], m.str());
                 }
             }

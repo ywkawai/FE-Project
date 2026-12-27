@@ -25,9 +25,6 @@
  *  - The derivatives are those along the computational coordinates: the metrics of the
  *    terrain-following coordinate (Gsqrt, G13, G23) are not taken into account.
  *  - The pressure is not updated.
- *  - For N > 1, the conditions at the walls are applied to the horizontal Laplacian but not to the
- *    vertical one. So with coef_v /= 0, the vertical part is not consistent at the top and the bottom
- *    for the momentum with NOSLIP and for MOMZ with SLIP (the other variables are not affected).
  *
  * Differences from the Fortran version:
  *  - The parameters are given by NumdiffParams instead of the namelist PARAM_ATMOS_DYN_NUMDIFF, and

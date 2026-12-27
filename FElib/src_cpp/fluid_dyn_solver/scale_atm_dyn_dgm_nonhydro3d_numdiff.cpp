@@ -284,8 +284,8 @@ void AtmDynNumdiff::ApplyBatch(const ElemOp& op, std::size_t is, std::size_t ie,
             for (int n = 0; n < nlocal; ++n) {
                 {
                     ProfScope prof("ND_bc", 3);
-                    // not applied to lap_v, as in Fortran (see the header)
                     bnd_->ApplyBCNumdiffEven(n, w.lap_h->Local(n), t.bc_id);
+                    if (calc_v_) bnd_->ApplyBCNumdiffEven(n, w.lap_v->Local(n), t.bc_id);
                     if (t.wall_copy) {
                         bnd_->CopyToWallHalo(n, w.lap_h->Local(n));
                         bnd_->CopyToWallHalo(n, w.lap_v->Local(n));
