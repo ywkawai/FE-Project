@@ -191,6 +191,11 @@ contains
         call MKTOPO_barocwave_global_JW2006( mesh2D, topography%topo )
       end select
 
+      ! The topography is calculated on the host, while the vertical coordinate is set on the device.
+      do n=1, mesh2D%LOCAL_MESH_NUM
+        !$acc update device( topography%topo%local(n)%val )
+      end do
+
       call PROF_rapend  ('_MkTOPO_main', 3)
       LOG_PROGRESS(*) 'end making topography data'
 

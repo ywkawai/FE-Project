@@ -316,7 +316,7 @@ contains
     integer, parameter :: IntrpPolyOrder_h = 8
     integer, parameter :: IntrpPolyOrder_v = 8
 
-    integer :: ke
+    integer :: ke, p
     integer :: ierr
 
     !-----------------------------------------------------------------------------
@@ -338,9 +338,13 @@ contains
     !---
 
     !$omp parallel do
+    !$acc parallel loop gang present(MOMX, MOMY, DENS_hyd, lcmesh, elem)
     do ke=lcmesh%NeS, lcmesh%NeE
-      MOMX(:,ke) = DENS_hyd(:,ke) * U0
-      MOMY(:,ke) = 0.0_RP
+      !$acc loop vector
+      do p=1, elem%Np
+        MOMX(p,ke) = DENS_hyd(p,ke) * U0
+        MOMY(p,ke) = 0.0_RP
+      end do
     end do
 
     return

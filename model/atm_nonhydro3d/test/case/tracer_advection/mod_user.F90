@@ -187,7 +187,7 @@ contains
     integer, parameter :: IntrpPolyOrder_h = 8
     integer, parameter :: IntrpPolyOrder_v = 8
 
-    integer :: ke
+    integer :: ke, p
     integer :: ierr
     integer :: iq
     real(RP) :: TEMP0
@@ -223,9 +223,13 @@ contains
     !---
 
     !$omp parallel do
+    !$acc parallel loop gang present(MOMX, MOMY, DENS_hyd, lcmesh, elem)
     do ke=lcmesh%NeS, lcmesh%NeE
-      MOMX(:,ke) = ENV_U * DENS_hyd(:,ke)
-      MOMY(:,ke) = ENV_V * DENS_hyd(:,ke)
+      !$acc loop vector
+      do p=1, elem%Np
+        MOMX(p,ke) = ENV_U * DENS_hyd(p,ke)
+        MOMY(p,ke) = ENV_V * DENS_hyd(p,ke)
+      end do
     end do
 
     !---

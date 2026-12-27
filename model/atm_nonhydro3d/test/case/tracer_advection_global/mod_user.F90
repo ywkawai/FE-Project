@@ -286,6 +286,9 @@ contains
 
     !---
 
+    ! The tracer and wind are calculated on the host.
+    !$acc update host( DENS_hyd )
+
     call TRACER_inq_id( "PTracer", iq )
     !$omp parallel do private(ke2D, lon3D, lat3D, W)
     do ke=lcmesh%NeS, lcmesh%NeE
@@ -307,12 +310,15 @@ contains
       svec(:,ke,2) = DENS_hyd(:,ke) * svec(:,ke,2)
       MOMZ(:,ke) = DENS_hyd(:,ke) * W(:)
     end do
-        
+
+    !$acc update device( MOMZ(:,lcmesh%NeS:lcmesh%NeE), tracer_field_list(iq)%ptr%val(:,lcmesh%NeS:lcmesh%NeE) )
+    !$acc data copyin( svec )
     call CubedSphereCoordCnv_LonLat2CSVec( &
       lcmesh%panelID, lcmesh%pos_en(:,:,1), lcmesh%pos_en(:,:,2),  & ! (in)
       lcmesh%gam(:,lcmesh%NeS:lcmesh%NeE), lcmesh%Ne * elem%Np,    & ! (in)
       svec(:,:,1), svec(:,:,2),                                    & ! (in)
       MOMX(:,lcmesh%NeS:lcmesh%NeE), MOMY(:,lcmesh%NeS:lcmesh%NeE) ) ! (out)
+    !$acc end data
 
     return
   end subroutine exp_SetInitCond_tracer_advection
