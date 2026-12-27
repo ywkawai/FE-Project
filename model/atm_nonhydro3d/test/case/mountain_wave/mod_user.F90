@@ -184,7 +184,6 @@ contains
     class(AtmosComponent), intent(inout) :: atm
 
     class(LocalMesh3D), pointer :: lcmesh
-    class(ElementBase3D), pointer :: elem
     class(LocalMeshFieldBase), pointer :: DDENS, MOMX, MOMY, MOMZ, DRHOT
     class(LocalMeshFieldBase), pointer :: DENS_hyd, PRES_hyd
     class(LocalMeshFieldBase), pointer :: PRES, PT
@@ -193,11 +192,6 @@ contains
     real(RP) :: rtau
 
     integer :: n
-    integer :: ke
-
-    real(RP), allocatable :: DENS(:)
-    real(RP), allocatable :: sfac(:)
-    real(RP), allocatable :: rsfac(:)
 
     real(DP) :: dt
     real(RP) :: sponge_lateral_x00
@@ -218,33 +212,64 @@ contains
       call AtmosVars_GetLocalMeshPhyAuxVars( n,  atm%mesh%ptr_mesh, &
         atm%vars%AUXVARS_manager, PRES, PT                          )
       
-      elem => lcmesh%refElem3D
-      allocate( DENS(elem%Np), sfac(elem%Np), rsfac(elem%Np) )
-
-      !$omp parallel do private(DENS, sfac, rsfac)
-      do ke=lcmesh%NeS, lcmesh%NeE
-        DENS(:) = DENS_hyd%val(:,ke) + DDENS%val(:,ke)
-
-        sfac(:) = 0.0_RP 
-        where ( lcmesh%pos_en(:,ke,1) > sponge_lateral_x00 )
-          sfac(:) = dt * rtau * 0.5_RP * ( 1.0_RP - cos( 2.0_RP * PI * ( ( lcmesh%pos_en(:,ke,1) - sponge_lateral_x00 ) / SPONGE_LATERAL_WIDTH ) ) )
-        end where        
-        where ( lcmesh%pos_en(:,ke,3) > SPONGE_HEIGHT )
-          sfac(:) = sfac(:) + dt * rtau * 0.5_RP * ( 1.0_RP - cos( PI * ( lcmesh%pos_en(:,ke,3) - SPONGE_HEIGHT ) / ( zTop - SPONGE_HEIGHT ) ) )
-        end where
-
-        rsfac(:) = 1.0_RP / ( 1.0_RP + sfac(:) )
-
-        MOMX%val(:,ke) = ( MOMX%val(:,ke) + sfac(:) * DENS(:) * U0 ) * rsfac(:)
-        MOMY%val(:,ke) = MOMY%val(:,ke) * rsfac(:)
-        MOMZ%val(:,ke) = MOMZ%val(:,ke) * rsfac(:)
-        DRHOT%val(:,ke) = DRHOT%val(:,ke) * rsfac(:)
-      end do
-      deallocate( DENS, sfac, rsfac )
+      call apply_sponge( MOMX%val, MOMY%val, MOMZ%val, DRHOT%val,       & ! (inout)
+        DDENS%val, DENS_hyd%val, dt, rtau, sponge_lateral_x00,          & ! (in)
+        lcmesh, lcmesh%refElem3D                                        ) ! (in)
     end do
 
     return
   end subroutine USER_update
+
+  !> Damp the perturbation from the uniform flow in the sponge layers
+!OCL SERIAL
+  subroutine apply_sponge( MOMX, MOMY, MOMZ, DRHOT,  & ! (inout)
+    DDENS, DENS_hyd, dt, rtau, sponge_lateral_x00,   & ! (in)
+    lcmesh, elem                                     ) ! (in)
+    use scale_const, only: &
+      PI => CONST_PI
+    implicit none
+    type(LocalMesh3D), intent(in) :: lcmesh
+    class(ElementBase3D), intent(in) :: elem
+    real(RP), intent(inout) :: MOMX(elem%Np,lcmesh%NeA)
+    real(RP), intent(inout) :: MOMY(elem%Np,lcmesh%NeA)
+    real(RP), intent(inout) :: MOMZ(elem%Np,lcmesh%NeA)
+    real(RP), intent(inout) :: DRHOT(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: DDENS(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: DENS_hyd(elem%Np,lcmesh%NeA)
+    real(DP), intent(in) :: dt
+    real(RP), intent(in) :: rtau
+    real(RP), intent(in) :: sponge_lateral_x00
+
+    integer :: ke, p
+    real(RP) :: DENS, sfac, rsfac
+    !------------------------------------------
+
+    !$omp parallel do private(DENS, sfac, rsfac)
+    !$acc parallel loop gang present(MOMX, MOMY, MOMZ, DRHOT, DDENS, DENS_hyd, lcmesh, elem)
+    do ke=lcmesh%NeS, lcmesh%NeE
+      !$acc loop vector
+      do p=1, elem%Np
+        DENS = DENS_hyd(p,ke) + DDENS(p,ke)
+
+        sfac = 0.0_RP
+        if ( lcmesh%pos_en(p,ke,1) > sponge_lateral_x00 ) then
+          sfac = dt * rtau * 0.5_RP * ( 1.0_RP - cos( 2.0_RP * PI * ( ( lcmesh%pos_en(p,ke,1) - sponge_lateral_x00 ) / SPONGE_LATERAL_WIDTH ) ) )
+        end if
+        if ( lcmesh%pos_en(p,ke,3) > SPONGE_HEIGHT ) then
+          sfac = sfac + dt * rtau * 0.5_RP * ( 1.0_RP - cos( PI * ( lcmesh%pos_en(p,ke,3) - SPONGE_HEIGHT ) / ( zTop - SPONGE_HEIGHT ) ) )
+        end if
+
+        rsfac = 1.0_RP / ( 1.0_RP + sfac )
+
+        MOMX(p,ke) = ( MOMX(p,ke) + sfac * DENS * U0 ) * rsfac
+        MOMY(p,ke) = MOMY(p,ke) * rsfac
+        MOMZ(p,ke) = MOMZ(p,ke) * rsfac
+        DRHOT(p,ke) = DRHOT(p,ke) * rsfac
+      end do
+    end do
+
+    return
+  end subroutine apply_sponge
 
 !OCL SERIAL
   subroutine USER_calc_tendency( this, atm )
