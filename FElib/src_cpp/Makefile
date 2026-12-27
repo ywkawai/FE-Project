@@ -14,7 +14,7 @@ include $(TOPDIR)/Mkinclude
 LIBNAME = libScaleFECoreCpp$(POSTFIX).a
 
 VPATH = \
-	common:element:mesh:data:fluid_dyn_solver:file:
+	common:element:mesh:data:fluid_dyn_solver:turbulence:surface:file:
 
 OBJS_NAME_COMMON = \
 	scale_sparsemat.o   \
@@ -23,6 +23,7 @@ OBJS_NAME_COMMON = \
 	scale_timeint_rk_butcher_tab.o \
 	scale_timeint_rk.o  \
 	scale_const.o       \
+	scale_random.o      \
 	scale_cbind_scalelib.o \
 	scale_namelist.o \
 	scale_namelist_log.o \
@@ -80,11 +81,21 @@ OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_globalnonhydro3d_rhot.o \
 	scale_atm_dyn_dgm_bnd.o \
 	scale_atm_dyn_dgm_modalfilter.o \
+	scale_atm_dyn_dgm_spongelayer.o \
 	scale_atm_dyn_dgm_trcadvect3d_heve.o \
 	scale_atm_dyn_dgm_driver_nonhydro3d.o \
 	scale_atm_dyn_dgm_driver_trcadv3d.o \
 	scale_atm_dyn_dgm_nonhydro3d_numdiff.o \
 	scale_atm_dyn_dgm_hydrostatic.o
+
+OBJS_NAME_TURBULENCE = \
+	scale_atm_phy_tb_dgm_common.o \
+	scale_atm_phy_tb_dgm_dns.o \
+	scale_atm_phy_tb_dgm_smg.o \
+	scale_atm_phy_tb_dgm_driver.o
+
+OBJS_NAME_SURFACE = \
+	scale_atm_phy_sf_dgm_driver.o
 
 OBJS_NAME_FILE = \
 	scale_file_common_meshfield.o \
@@ -99,6 +110,8 @@ OBJS_NAME = \
 	$(OBJS_NAME_MESH) \
 	$(OBJS_NAME_DATA) \
 	$(OBJS_NAME_FLUID_DYN_SOLVER) \
+	$(OBJS_NAME_TURBULENCE) \
+	$(OBJS_NAME_SURFACE) \
 	$(OBJS_NAME_FILE)
 
 # Tests of the C++ library: FElib/test_cpp/{unit,cbind,compare,bench}/<group>/<name>
@@ -113,12 +126,15 @@ CPP_TEST_BUILD_TARGETS = $(patsubst $(CPP_TESTROOT)/unit/%, test_build/%, $(CPP_
 # `make test_cbind`. They also need FElib (Fortran, libScaleFECore) and the
 # SCALE library built, so `make test` does not run them.
 CBIND_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/cbind/*/Makefile)))
+CBIND_BUILD_TARGETS = $(patsubst $(CPP_TESTROOT)/%, fortran_test_build/%, $(CBIND_TEST_DIRS))
 
 # Comparisons of the results with the Fortran version (FElib/test_cpp/compare/*): the
 # same computation is called from Fortran (bind(C) wrappers) and C++ on the same
 # inputs, run by `make test_compare`. Like the C binding tests, they need FElib
-# (Fortran) built.
+# (Fortran) built. The comparisons of the files run a set of representative cases;
+# `make test_compare TEST_FULL=T` runs all of them.
 COMPARE_TEST_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/compare/*/Makefile)))
+COMPARE_BUILD_TARGETS = $(patsubst $(CPP_TESTROOT)/%, fortran_test_build/%, $(COMPARE_TEST_DIRS))
 
 # Performance comparisons with the Fortran version (FElib/test_cpp/bench/*), built by
 # `make bench_build` and run by hand (`make -C <dir> run`, on a GPU node for an
@@ -175,9 +191,19 @@ test_build: $(CPP_TEST_BUILD_TARGETS)
 $(CPP_TEST_BUILD_TARGETS): test_build/%:
 	$(MAKE) -C $(CPP_TESTROOT)/unit/$* build
 
+# Like `make test`, test_cbind and test_compare compile in parallel with -jN, and
+# then run the tests one at a time.
+test_cbind_build: $(CBIND_BUILD_TARGETS)
+
+test_compare_build: $(COMPARE_BUILD_TARGETS)
+
+$(CBIND_BUILD_TARGETS) $(COMPARE_BUILD_TARGETS): fortran_test_build/%:
+	$(MAKE) -C $(CPP_TESTROOT)/$* build
+
 test_cbind:
 	$(MAKE) build
 	$(MAKE) install
+	-$(MAKE) test_cbind_build
 	@failed=""; \
 	for d in $(CBIND_TEST_DIRS); do \
 	  echo; echo "### $${d#$(CPP_TESTROOT)/}"; \
@@ -190,6 +216,7 @@ test_cbind:
 test_compare:
 	$(MAKE) build
 	$(MAKE) install
+	-$(MAKE) test_compare_build
 	@failed=""; \
 	for d in $(COMPARE_TEST_DIRS); do \
 	  echo; echo "### $${d#$(CPP_TESTROOT)/}"; \
@@ -229,10 +256,12 @@ $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.o: CXXFLAGS += $(CXXFLAGS_NO
 $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_globalnonhydro3d_rhot.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_trcadvect3d_heve.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_phy_tb_dgm_smg.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -MT $@ -o $@ -c $<
 
-.PHONY : all build install test test_build $(CPP_TEST_BUILD_TARGETS) test_cbind test_compare bench_build test_clean clean distclean allclean
+.PHONY : all build install test test_build $(CPP_TEST_BUILD_TARGETS) test_cbind test_compare \
+	test_cbind_build test_compare_build $(CBIND_BUILD_TARGETS) $(COMPARE_BUILD_TARGETS) bench_build test_clean clean distclean allclean
 
 -include $(DEPS)

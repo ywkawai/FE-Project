@@ -153,6 +153,8 @@ AtmDynDGMDriverNonhydro3D::AtmDynDGMDriverNonhydro3D(const common::ProcContext& 
             op_);
     }
 
+    if (params_.sponge_layer_flag) sponge_.emplace(mesh, params_.sponge, params_.dt);
+
     // Halo exchange (collective; the same order on every process).
     comm_prg_ = make_comm(kPrgVarScalarNum, kPrgVarHVecNum);
     comm_dpres_ = make_comm(1, 0);
@@ -322,6 +324,12 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
                                        tp.MOMZ_tp.Local(n), tp.RHOT_tp.Local(n), tp.RHOH_p.Local(n), op);
                     },
                     scheme_);
+            }
+            if (sponge_) {
+                ProfScope prof("ATM_DYN_caltend_sponge");
+                sponge_->AddTend(n, tint.TendBufEx(kPrgVarMOMX, slot), tint.TendBufEx(kPrgVarMOMY, slot),
+                                 tint.TendBufEx(kPrgVarMOMZ, slot), prg.MOMX.Local(n), prg.MOMY.Local(n),
+                                 prg.MOMZ.Local(n));
             }
             if (trc_mflx != nullptr) {
                 ProfScope prof("ATM_DYN_tavg_mflx");

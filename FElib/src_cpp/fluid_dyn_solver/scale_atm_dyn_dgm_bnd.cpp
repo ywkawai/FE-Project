@@ -1,5 +1,6 @@
 #include "scale_atm_dyn_dgm_bnd.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -55,8 +56,8 @@ AtmDynBnd::AtmDynBnd(const AtmDynBndParams& params, const mesh::MeshBase3D& mesh
         }
         // The face nodes with a velocity boundary condition (used by ApplyBCPrgVars)
         vel.SetFacenodeList({mesh::kBndTypeSlipID, mesh::kBndTypeNoslipID}, lc.VMapP(), elem.Np() * lc.Ne());
-        // ... and with an adiabatic condition (used by ApplyBCNumdiffOdd)
-        thermal.SetFacenodeList({mesh::kBndTypeAdiabatID}, lc.VMapP(), elem.Np() * lc.Ne());
+        // ... and with a thermal one (used by ApplyBCNumdiffOdd and ApplyBCGradTb*)
+        thermal.SetFacenodeList({mesh::kBndTypeAdiabatID, mesh::kBndTypeFixvalID}, lc.VMapP(), elem.Np() * lc.Ne());
         vel_bc_list_.push_back(std::move(vel));
         thermal_bc_list_.push_back(std::move(thermal));
     }
@@ -230,6 +231,118 @@ std::vector<bool> AtmDynBnd::InquireNumdiffOddFlag(int lcdomID) const
     set(VelBC(lcdomID), mesh::kBndTypeSlipID);
     set(ThermalBC(lcdomID), mesh::kBndTypeAdiabatID);
     return is_bound;
+}
+
+void AtmDynBnd::ApplyBCGradTbVars(int lcdomID, LocalMeshField3D& DDENS, LocalMeshField3D& MOMX,
+                                  LocalMeshField3D& MOMY, LocalMeshField3D& MOMZ, LocalMeshField3D& PT,
+                                  const LocalMeshField3D& PRES, const LocalMeshField3D& DENS_hyd,
+                                  const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot) const
+{
+    CheckFields("ApplyBCGradTbVars", lcdomID, {&DDENS, &MOMX, &MOMY, &MOMZ, &PT, &PRES, &DENS_hyd, &Rtot, &CPtot});
+    ApplyBCPrgVars(lcdomID, MOMX, MOMY, MOMZ);
+    const auto bc = ThermalBC(lcdomID).DeviceData();
+    if (bc.fnode_num == 0) return;
+
+    const auto m = mesh_->LocalMesh(lcdomID).DeviceData();
+    const std::size_t nin = static_cast<std::size_t>(mesh_->RefElem3D().Np()) * m.Ne;
+    Real *const ddens = DDENS.DeviceData().val.data(), *const pt = PT.DeviceData().val.data();
+    const Real *const pres = PRES.DeviceData().val.data(), *const dens_hyd = DENS_hyd.DeviceData().val.data();
+    const Real *const rtot = Rtot.DeviceData().val.data(), *const cptot = CPtot.DeviceData().val.data();
+    const Real pre00 = common::Const().PRE00;
+    utility::ParallelFor(bc.fnode_num, [=](std::size_t ib) {
+        if (bc.fnode_type(ib) != mesh::kBndTypeFixvalID) return;
+        const std::size_t p = static_cast<std::size_t>(bc.fnode_p(ib)), ke = static_cast<std::size_t>(bc.fnode_ke(ib));
+        const std::size_t iM = static_cast<std::size_t>(m.VMapM(p, ke)), iP = static_cast<std::size_t>(m.VMapP(p, ke));
+        const Real tempP = 2.0 * bc.val(iP - nin) - pres[iM] / ((dens_hyd[iM] + ddens[iM]) * rtot[iM]);
+        pt[iP] = tempP * std::pow(pre00 / pres[iM], rtot[iM] / cptot[iM]);
+        ddens[iP] = pres[iM] / (rtot[iM] * tempP) - dens_hyd[iM];
+    });
+    utility::Fence();
+}
+
+namespace {
+//! The metrics at face node p of element ke for the conditions of the turbulence: the normal vector
+//! (nx, ny, nz) of the face, the vector with which the normal component is reversed (v), and G13, G23, 1/GsqrtV.
+struct WallMetric {
+    Real nx, ny, nz, v[3], g13, g23, rgsqrtV;
+    //! The component of the flux (a, b, c) normal to the face.
+    Real Normal(Real a, Real b, Real c) const { return a * nx + b * ny + (c * rgsqrtV + g13 * a + g23 * b) * nz; }
+};
+template <typename MeshData, typename ElemData>
+inline WallMetric GetWallMetric(const MeshData& m, const ElemData& e, std::size_t p, std::size_t ke)
+{
+    const std::size_t iM = static_cast<std::size_t>(m.VMapM(p, ke)), ke2D = static_cast<std::size_t>(m.EMap3Dto2D(ke));
+    const std::size_t h = static_cast<std::size_t>(e.IndexH2Dto3D_bnd(p)), np = e.Np;
+    WallMetric w;
+    w.nx = m.normal_fn(p, ke, 0);
+    w.ny = m.normal_fn(p, ke, 1);
+    w.nz = m.normal_fn(p, ke, 2);
+    const Real gsqrtV = m.Gsqrt.data()[iM] / m.GsqrtH(h, ke2D);
+    const Real G11 = m.GIJ(h, ke2D, 0, 0), G12 = m.GIJ(h, ke2D, 0, 1), G22 = m.GIJ(h, ke2D, 1, 1);
+    w.g13 = m.GI3.data()[iM];
+    w.g23 = m.GI3.data()[iM + np * m.NeA];
+    w.rgsqrtV = 1.0 / gsqrtV;
+    const Real a = gsqrtV * w.g13, c = gsqrtV * w.g23;
+    const Real fac = w.nz * gsqrtV * gsqrtV / (1.0 + G11 * a * a + 2.0 * G12 * a * c + G22 * c * c);
+    w.v[0] = w.nx + fac * (G11 * w.g13 + G12 * w.g23);
+    w.v[1] = w.ny + fac * (G12 * w.g13 + G22 * w.g23);
+    w.v[2] = fac / gsqrtV;
+    return w;
+}
+}  // namespace
+
+void AtmDynBnd::ApplyBCGradTbStress(int lcdomID, const std::array<LocalMeshField3D*, 9>& T,
+                                    const std::array<LocalMeshField3D*, 3>& DF) const
+{
+    for (const auto* f : T) CheckFields("ApplyBCGradTbStress", lcdomID, {f});
+    for (const auto* f : DF) CheckFields("ApplyBCGradTbStress", lcdomID, {f});
+    const mesh::LocalMesh3D& lc = mesh_->LocalMesh(lcdomID);
+    const auto m = lc.DeviceData();
+    const auto e = lc.RefElem3D().DeviceData();
+
+    const auto vbc = VelBC(lcdomID).DeviceData();
+    if (vbc.fnode_num > 0) {
+        struct Ptr9 {
+            Real* p[9];
+        } t;
+        for (std::size_t i = 0; i < 9; ++i) t.p[i] = T[i]->DeviceData().val.data();
+        utility::ParallelFor(vbc.fnode_num, [=](std::size_t ib) {
+            if (vbc.fnode_type(ib) != mesh::kBndTypeSlipID) return;
+            const std::size_t p = static_cast<std::size_t>(vbc.fnode_p(ib));
+            const std::size_t ke = static_cast<std::size_t>(vbc.fnode_ke(ib));
+            const std::size_t iM = static_cast<std::size_t>(m.VMapM(p, ke));
+            const std::size_t iP = static_cast<std::size_t>(m.VMapP(p, ke));
+            const WallMetric w = GetWallMetric(m, e, p, ke);
+            // the stress on the wall, and its tangential part
+            Real s[3];
+            s[0] = w.Normal(t.p[0][iM], t.p[1][iM], t.p[2][iM]);
+            s[1] = w.Normal(t.p[3][iM], t.p[4][iM], t.p[5][iM]);
+            s[2] = t.p[6][iM] * w.nx + t.p[7][iM] * w.ny + t.p[8][iM] * w.rgsqrtV * w.nz;
+            const Real sn = s[0] * w.v[0] + s[1] * w.v[1] + s[2] * w.v[2];
+            for (int i = 0; i < 3; ++i) {
+                const Real st = s[i] - sn * w.v[i];
+                for (int j = 0; j < 3; ++j) t.p[3 * i + j][iP] = t.p[3 * i + j][iM] - 2.0 * st * w.v[j];
+            }
+        });
+    }
+    const auto tbc = ThermalBC(lcdomID).DeviceData();
+    if (tbc.fnode_num > 0) {
+        Real *const df1 = DF[0]->DeviceData().val.data(), *const df2 = DF[1]->DeviceData().val.data();
+        Real* const df3 = DF[2]->DeviceData().val.data();
+        utility::ParallelFor(tbc.fnode_num, [=](std::size_t ib) {
+            if (tbc.fnode_type(ib) != mesh::kBndTypeAdiabatID) return;
+            const std::size_t p = static_cast<std::size_t>(tbc.fnode_p(ib));
+            const std::size_t ke = static_cast<std::size_t>(tbc.fnode_ke(ib));
+            const std::size_t iM = static_cast<std::size_t>(m.VMapM(p, ke));
+            const std::size_t iP = static_cast<std::size_t>(m.VMapP(p, ke));
+            const WallMetric w = GetWallMetric(m, e, p, ke);
+            const Real normal_flux = w.Normal(df1[iM], df2[iM], df3[iM]);
+            df1[iP] = df1[iM] - 2.0 * normal_flux * w.v[0];
+            df2[iP] = df2[iM] - 2.0 * normal_flux * w.v[1];
+            df3[iP] = df3[iM] - 2.0 * normal_flux * w.v[2];
+        });
+    }
+    utility::Fence();
 }
 
 }  // namespace fluid_dyn_solver

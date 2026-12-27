@@ -18,6 +18,7 @@
  *     for each local mesh: boundary conditions         (ATM_DYN_applyBC_prgv)
  *     for each local mesh: tendencies into the tendency buffers of the RK scheme
  *                          (CalTend of the scheme)     (ATM_DYN_update_caltend_ex)
+ *                          the sponge layer, if enabled (ATM_DYN_caltend_sponge)
  *                          the mass flux for the tracers, if given (ATM_DYN_tavg_mflx)
  *                          and the stage update        (ATM_DYN_update_advance)
  *   HEVI: release the LU factors kept within the step
@@ -43,8 +44,8 @@
  *  - Only the RHOT schemes: HEVE (EQS_TYPE NONHYDRO3D_HEVE / NONHYDRO3D_RHOT_HEVE)
  *    with an explicit RK scheme, and HEVI (NONHYDRO3D_HEVI / NONHYDRO3D_RHOT_HEVI) with
  *    an IMEX one, on MeshCubeDom3D; the same names with the prefix GLOBAL on
- *    MeshCubedSphereDom3D (shallow atmosphere). No hiding of the halo exchange, no sponge
- *    layer. Other settings and combinations throw std::invalid_argument (Fortran does
+ *    MeshCubedSphereDom3D (shallow atmosphere). No hiding of the halo exchange.
+ *    Other settings and combinations throw std::invalid_argument (Fortran does
  *    not check the combinations of EQS_TYPE with TINTEG_TYPE and the mesh).
  *  - The parameters are given (DriverParams) instead of read from the namelists.
  *  - The halos of the hydrostatic fields are exchanged by SetHydrostaticState
@@ -61,6 +62,7 @@
 #include <functional>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -76,6 +78,7 @@
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_modalfilter.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_heve.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_spongelayer.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
 #include "mesh/scale_mesh_cubedspheredom3d.hpp"
 
@@ -89,7 +92,8 @@ using data::MeshField3D;
 using ElemOpRef = std::variant<const element::ElementOperationTensorProd3D*, const element::ElementOperationGeneral*>;
 
 //! Parameters of the driver (the Fortran namelists PARAM_ATMOS_DYN,
-//! PARAM_ATMOS_DYN_MODALFILTER, PARAM_ATMOS_DYN_BND and PARAM_ATMOS_DYN_HEVI_VI_SOLVER).
+//! PARAM_ATMOS_DYN_MODALFILTER, PARAM_ATMOS_DYN_SPONGELAYER, PARAM_ATMOS_DYN_BND and
+//! PARAM_ATMOS_DYN_HEVI_VI_SOLVER).
 struct DriverNonhydro3DParams {
     std::string eqs_type = "NONHYDRO3D_HEVE";  //< EQS_TYPE (the RHOT HEVE or HEVI scheme)
     std::string tint_type = "ERK_SSP_4s3o";    //< TINTEG_TYPE (HEVE: explicit, HEVI: IMEX schemes)
@@ -97,6 +101,8 @@ struct DriverNonhydro3DParams {
     bool modal_filter_flag = false;            //< MODALFILTER_FLAG
     //! MF_ETAC_h, MF_ALPHA_h, MF_ORDER_h and the vertical ones (defaults as in Fortran).
     element::ModalFilterParams mf_h{2.0 / 3.0, 36.0, 16}, mf_v{2.0 / 3.0, 36.0, 16};
+    bool sponge_layer_flag = false;  //< SPONGELAYER_FLAG
+    SpongeLayerParams sponge;        //< used with sponge_layer_flag
     AtmDynBndParams bnd;      //< boundary conditions
     bool vi_reuse_lu = true;  //< VI_reuse_lu_flag (HEVI): see RhotHevi::RhotHevi
 };
@@ -216,6 +222,7 @@ private:
     std::vector<common::TimeIntRK<2>> tint_;  //< one per local mesh
     Scheme scheme_;                           //< EQS_TYPE
     AtmDynBnd bnd_;
+    std::optional<AtmDynSpongeLayer> sponge_;  //< empty without sponge_layer_flag
     AtmDynModalFilter filter_apply_;
     //! The modal filter (matching the element operation), if enabled.
     std::variant<std::monostate, element::ModalFilter3DTensorProd, element::ModalFilter3DGeneral> filter_;

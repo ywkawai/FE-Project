@@ -12,6 +12,8 @@
  *    the terrain-following coordinate) is reversed in the halo, so that its mean
  *    vanishes, and on a flat box the tangential components are kept;
  *  - NOSLIP: the momentum is reversed;
+ *  - the conditions of the turbulence on a flat box: the fixed temperature, the stress on a SLIP wall
+ *    without the tangential components, and the heat flux through an ADIABATIC wall zero;
  *  - the argument checks.
  * The fields are filled on the host, copied to the device, processed there and
  * copied back.
@@ -19,6 +21,7 @@
  * @author Yuta Kawai, Team SCALE
  */
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <iostream>
@@ -27,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include "common/scale_const.hpp"
 #include "cpp_test_harness_mpi.hpp"
 #include "data/scale_meshfield_base.hpp"
 #include "data/scale_meshfieldcomm_cubedom3d.hpp"
@@ -335,6 +339,108 @@ void TestNumdiff()
     CheckThrows([&] { bnd.ApplyBCNumdiffEven(0, g.Local(0), nh::kPrgVarMOMX); }, "a field on another mesh throws");
 }
 
+//! The conditions of the turbulence: SLIP and FIXVAL at the bottom, NOSLIP and ADIABATIC at the top,
+//! SLIP and ADIABATIC at the north, no condition elsewhere.
+void TestTurbulence()
+{
+    std::cout << "TestTurbulence\n";
+    const HexahedralElement elem(3, 2, true);
+    const MeshCubeDom3D mesh(3, 2, 2, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, false, false, false, elem, 1, 1, 1, 1, 0);
+    const Real kT0 = 290.0, kR = 287.0, kCp = 1004.0;
+    fd::AtmDynBndParams prm;
+    prm.vel_bc[fd::kDomBndBtm] = "SLIP";
+    prm.vel_bc[fd::kDomBndTop] = "NOSLIP";
+    prm.vel_bc[fd::kDomBndNorth] = "SLIP";
+    prm.thermal_bc[fd::kDomBndBtm] = "FIXVAL";
+    prm.thermal_fixval[fd::kDomBndBtm] = kT0;
+    prm.thermal_bc[fd::kDomBndTop] = "ADIABATIC";
+    prm.thermal_bc[fd::kDomBndNorth] = "ADIABATIC";
+    const fd::AtmDynBnd bnd(prm, mesh);
+    const auto& lc = mesh.LocalMesh(0);
+    const auto vm = lc.VMapM(), vp = lc.VMapP();
+    const auto nrm = lc.normal_fn();
+    const size_t nin = static_cast<size_t>(elem.Np() * lc.Ne());
+
+    // f(iM, iP, normal) at the wall nodes of a boundary
+    const auto each = [&](Real ny, Real nz, auto&& f) {
+        for (size_t ke = 0; ke < vm.extent(1); ++ke) {
+            for (size_t p = 0; p < vm.extent(0); ++p) {
+                if (static_cast<size_t>(vp(p, ke)) < nin) continue;
+                if (nrm(p, ke, 1) * ny + nrm(p, ke, 2) * nz < 0.5) continue;
+                f(static_cast<size_t>(vm(p, ke)), static_cast<size_t>(vp(p, ke)));
+            }
+        }
+    };
+
+    std::vector<MeshField3D> v, w;
+    for (const char* n : {"DDENS", "MOMX", "MOMY", "MOMZ", "PT", "PRES", "DENS_hyd", "Rtot", "CPtot"}) {
+        v.emplace_back(n, "1", mesh);
+    }
+    for (int i = 0; i < 12; ++i) w.emplace_back("flux" + std::to_string(i), "1", mesh);
+    FillMomentum(v);
+    FillMomentum(w);
+    const Real base[9] = {0.0, 0.0, 0.0, 0.0, 300.0, 1e5, 1.2, kR, kCp}, amp[9] = {1e-3, 1, 1, 1, 1, 50.0, 0, 0, 0};
+    for (size_t i = 0; i < 9; ++i) {
+        auto a = v[i].Local(0).val();
+        for (size_t j = 0; j < a.size(); ++j) a.data()[j] = base[i] + amp[i] * a.data()[j];
+        v[i].UpdateDevice();
+    }
+    const auto d = [](std::vector<MeshField3D>& f, size_t i) { return f[i].Local(0).val().data(); };
+    const std::vector<Real> pt0(d(v, 4), d(v, 4) + v[4].Local(0).val().size());
+    bnd.ApplyBCGradTbVars(0, v[0].Local(0), v[1].Local(0), v[2].Local(0), v[3].Local(0), v[4].Local(0), v[5].Local(0),
+                          v[6].Local(0), v[7].Local(0), v[8].Local(0));
+    for (auto& f : v) f.UpdateHost();
+    Real err_t = 0.0, err_p = 0.0;
+    bool mom = true, keep = true;
+    each(0, -1, [&](size_t iM, size_t iP) {
+        const Real p = d(v, 5)[iM], exner = std::pow(p / FElib::common::Const().PRE00, kR / kCp);
+        const Real tM = p / (kR * (1.2 + d(v, 0)[iM])), rhoP = 1.2 + d(v, 0)[iP];
+        err_t = std::max(err_t, std::abs(0.5 * (tM + d(v, 4)[iP] * exner) - kT0));
+        err_p = std::max(err_p, std::abs(rhoP * kR * d(v, 4)[iP] * exner / p - 1.0));
+        mom = mom && d(v, 1)[iP] == d(v, 1)[iM] && std::abs(d(v, 3)[iP] + d(v, 3)[iM]) <= 1e-13;
+    });
+    each(0, 1, [&](size_t iM, size_t iP) {
+        for (size_t i = 1; i < 4; ++i) mom = mom && d(v, i)[iP] == -d(v, i)[iM];
+        keep = keep && d(v, 4)[iP] == pt0[iP];
+    });
+    Check(err_t <= 1e-10 && err_p <= 1e-13, "ApplyBCGradTbVars: FIXVAL, the mean temperature at the wall, with PRES");
+    Check(mom && keep, "ApplyBCGradTbVars: the momentum (SLIP, NOSLIP), and PT without FIXVAL is not changed");
+
+    std::vector<std::vector<Real>> w0;
+    for (size_t i = 0; i < 12; ++i) w0.emplace_back(d(w, i), d(w, i) + w[i].Local(0).val().size());
+    std::array<FElib::data::LocalMeshField3D*, 9> T;
+    for (size_t i = 0; i < 9; ++i) T[i] = &w[i].Local(0);
+    bnd.ApplyBCGradTbStress(0, T, {&w[9].Local(0), &w[10].Local(0), &w[11].Local(0)});
+    for (auto& f : w) f.UpdateHost();
+    // the mean over both sides of component j (normal) of row i of the stress, or of the heat flux (i = 3)
+    Real err_s = 0.0, err_h = 0.0;
+    bool keep_s = true;
+    const auto slip = [&](size_t j) {
+        return [&, j](size_t iM, size_t iP) {
+            for (size_t i = 0; i < 3; ++i) {
+                const Real mean = 0.5 * (d(w, 3 * i + j)[iM] + d(w, 3 * i + j)[iP]);
+                err_s = std::max(err_s, std::abs(mean - (i == j ? d(w, 3 * i + j)[iM] : 0.0)));
+            }
+        };
+    };
+    const auto heat = [&](size_t j) {
+        return [&, j](size_t iM, size_t iP) { err_h = std::max(err_h, std::abs(d(w, 9 + j)[iM] + d(w, 9 + j)[iP])); };
+    };
+    each(0, -1, slip(2));
+    each(1, 0, slip(1));
+    each(0, 1, heat(2));
+    each(1, 0, heat(1));
+    each(0, 1, [&](size_t, size_t iP) {
+        for (size_t i = 0; i < 9; ++i) keep_s = keep_s && d(w, i)[iP] == w0[i][iP];
+    });
+    each(0, -1, [&](size_t, size_t iP) {
+        for (size_t i = 9; i < 12; ++i) keep_s = keep_s && d(w, i)[iP] == w0[i][iP];
+    });
+    Check(err_s <= 1e-13, "ApplyBCGradTbStress: SLIP, only the normal stress remains on the wall");
+    Check(err_h <= 1e-13, "ApplyBCGradTbStress: ADIABATIC, no heat flux through the wall");
+    Check(keep_s, "ApplyBCGradTbStress: the stress (NOSLIP) and the heat flux (FIXVAL) are not changed");
+}
+
 void TestArgumentChecks()
 {
     std::cout << "TestArgumentChecks\n";
@@ -358,6 +464,7 @@ int main(int argc, char** argv)
         TestSlip();
         TestNoslip();
         TestNumdiff();
+        TestTurbulence();
         TestArgumentChecks();
     });
 }

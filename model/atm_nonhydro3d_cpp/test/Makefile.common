@@ -2,7 +2,7 @@
 #
 # Common Makefile of the test cases of the C++ version (included by the Makefile
 # of each case, which sets TOPDIR and FORTRAN_DIR, and may set USER_SRC, INITCONF,
-# RUNCONF, TPROC, CMP_TOL and CMP_ATOL)
+# RUNCONF, TPROC, RUN_DIRS, CMP_TOL and CMP_ATOL)
 #
 #   make             build scale-dg_cpp and scale-dg_cpp_init with user.cpp of the
 #                    case, in the directory of the case
@@ -15,6 +15,9 @@
 #                    CMP_ATOL (VAR=ATOL ...; fields that are zero except for rounding
 #                    errors) also pass with an absolute difference up to ATOL.
 #   make clean       remove the output files
+#
+# RUN_DIRS: the directories of the output files, if the configuration files write
+# them to subdirectories of the case ("make run" makes them; . by default).
 #
 ################################################################################
 
@@ -29,10 +32,12 @@ RUNCONF  ?= run.conf
 TPROC    ?= 4
 CMP_TOL  ?= 1e-6
 CMP_ATOL ?=
+RUN_DIRS ?= .
 
 SRCDIR    = $(TOPDIR)/model/atm_nonhydro3d_cpp/src
 TOOLSDIR  = $(SCALEFELIBDIR)/sample_cpp/tools
 NCCOMPARE = $(TOOLSDIR)/nccompare
+NC_FILES  = init_*.pe*.nc TOPO.pe*.nc restart_*.pe*.nc history.pe*.nc
 # The launcher is $(MPIEXEC) of sysdep/Makedef.* (written there with quotes for the job scripts).
 MPIRUN    = $(subst ",,$(MPIEXEC))
 
@@ -42,13 +47,14 @@ build:
 	$(MAKE) -C $(SRCDIR) build USER_SRC=$(USER_SRC) USER_BUILD_DIR=$(CURDIR)/.libs$(POSTFIX) BINDIR=$(CURDIR)
 
 run: build
+	mkdir -p $(RUN_DIRS)
 	$(MPIRUN) $(TPROC) ./scale-dg_cpp_init$(POSTFIX) $(INITCONF)
 	$(MPIRUN) $(TPROC) ./scale-dg_cpp$(POSTFIX) $(RUNCONF)
 
 # The global attribute "source" has the commit each program was built from.
 compare:
 	$(MAKE) -C $(TOOLSDIR) nccompare
-	@files=$$(ls init_*.pe*.nc TOPO.pe*.nc restart_*.pe*.nc history.pe*.nc 2> /dev/null); \
+	@files=$$(ls $(foreach d,$(RUN_DIRS),$(addprefix $(d)/,$(NC_FILES))) 2> /dev/null); \
 	if [ -z "$$files" ]; then echo "no output files: make run first"; exit 1; fi; \
 	failed=""; \
 	for f in $$files; do \
@@ -58,6 +64,6 @@ compare:
 	else echo "All files agree with $(FORTRAN_DIR) (relative differences <= $(CMP_TOL))."; fi
 
 clean:
-	rm -f history.pe*.nc init_*.pe*.nc TOPO.pe*.nc restart_*.pe*.nc monitor.peall LOG.pe* init_LOG.pe*
+	rm -f $(foreach d,$(RUN_DIRS),$(addprefix $(d)/,$(NC_FILES) monitor.peall LOG.pe* init_LOG.pe*))
 
 .PHONY : all build run compare clean
