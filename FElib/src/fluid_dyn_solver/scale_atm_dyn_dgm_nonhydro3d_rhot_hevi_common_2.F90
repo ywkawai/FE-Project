@@ -1134,7 +1134,8 @@ contains
 
     real(RP) :: rdz(im,elem%Nnode_v)   ! Escale(:,:,3,3) / GsqrtV
     real(RP) :: fac_dz
-    real(RP) :: tmp1(im,elem%Nnode_v)
+    real(RP) :: tmp1(im,elem%Nnode_v)    ! penalty term, for q in this element
+    real(RP) :: tmp1_P(im,elem%Nnode_v)  ! penalty term, for q in the neighboring element
     real(RP) :: tmp2(im,elem%Nnode_v)
 
     integer :: p, pv, pv1, pv2
@@ -1215,6 +1216,8 @@ contains
         !--
         fac  = 0.5_RP * impl_fac / GsqrtV(p,ke) * elem%Lift(p,fp) * lmesh%Fscale(fp,ke)
         tmp1(i,pv) = fac * max( alph(fp,ke), alph(fp2,ke_2) )
+        tmp1_P(i,pv) = tmp1(i,pv) * GsqrtV(ij+(pv2-1)*im*jm,ke_2)
+        tmp1(i,pv) = tmp1(i,pv) * GsqrtV(ij+(pv1-1)*im*jm,ke)
         tmp2(i,pv) = fac * nz(fp,ke)
       end do
       end do
@@ -1259,17 +1262,17 @@ contains
           do pv=1, elem%Nnode_v
           do i=1, im
             ! d ( Eqs. ) / d DENS
-            Lblk(i,DENS_VID_LC,pv,DENS_VID_LC) = - tmp1(i,pv)
+            Lblk(i,DENS_VID_LC,pv,DENS_VID_LC) = - tmp1_P(i,pv)
             Lblk(i,MOMZ_VID_LC,pv,DENS_VID_LC) = 0.0_RP
             Lblk(i,RHOT_VID_LC,pv,DENS_VID_LC) = - tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2) * WT(i,pv2,j,ke2D,ke_z2)
             ! d ( Eqs. ) / d MOMZ
             Lblk(i,DENS_VID_LC,pv,MOMZ_VID_LC) = + tmp2(i,pv)
-            Lblk(i,MOMZ_VID_LC,pv,MOMZ_VID_LC) = - tmp1(i,pv)            
+            Lblk(i,MOMZ_VID_LC,pv,MOMZ_VID_LC) = - tmp1_P(i,pv)            
             Lblk(i,RHOT_VID_LC,pv,MOMZ_VID_LC) = + tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2)
             ! d ( Eqs. ) / d RHOT
             Lblk(i,DENS_VID_LC,pv,RHOT_VID_LC) = 0.0_RP  
             Lblk(i,MOMZ_VID_LC,pv,RHOT_VID_LC) = + tmp2(i,pv) * DPDRHOT(i,pv2,j,ke2D,ke_z2)
-            Lblk(i,RHOT_VID_LC,pv,RHOT_VID_LC) = - tmp1(i,pv) &
+            Lblk(i,RHOT_VID_LC,pv,RHOT_VID_LC) = - tmp1_P(i,pv) &
                                                            + tmp2(i,pv) * WT(i,pv2,j,ke2D,ke_z2)
           end do
           end do            
@@ -1277,17 +1280,17 @@ contains
           do pv=1, elem%Nnode_v
           do i=1, im
             ! d ( Eqs. ) / d DENS
-            Ublk(i,DENS_VID_LC,pv,DENS_VID_LC) = - tmp1(i,pv)
+            Ublk(i,DENS_VID_LC,pv,DENS_VID_LC) = - tmp1_P(i,pv)
             Ublk(i,MOMZ_VID_LC,pv,DENS_VID_LC) = 0.0_RP
             Ublk(i,RHOT_VID_LC,pv,DENS_VID_LC) = - tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2) * WT(i,pv2,j,ke2D,ke_z2)
             ! d ( Eqs. ) / d MOMZ
             Ublk(i,DENS_VID_LC,pv,MOMZ_VID_LC) = + tmp2(i,pv)
-            Ublk(i,MOMZ_VID_LC,pv,MOMZ_VID_LC) = - tmp1(i,pv)            
+            Ublk(i,MOMZ_VID_LC,pv,MOMZ_VID_LC) = - tmp1_P(i,pv)            
             Ublk(i,RHOT_VID_LC,pv,MOMZ_VID_LC) = + tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2)
             ! d ( Eqs. ) / d RHOT
             Ublk(i,DENS_VID_LC,pv,RHOT_VID_LC) = 0.0_RP  
             Ublk(i,MOMZ_VID_LC,pv,RHOT_VID_LC) = + tmp2(i,pv) * DPDRHOT(i,pv2,j,ke2D,ke_z2)
-            Ublk(i,RHOT_VID_LC,pv,RHOT_VID_LC) = - tmp1(i,pv) &
+            Ublk(i,RHOT_VID_LC,pv,RHOT_VID_LC) = - tmp1_P(i,pv) &
                                                            + tmp2(i,pv) * WT(i,pv2,j,ke2D,ke_z2)
           end do
           end do            
@@ -1323,10 +1326,12 @@ contains
     integer, intent(in) :: ke2D, j, ke_z
 
     real(RP) :: pen_b(im), pen_t(im)  ! Fscale * max(alpha-, alpha+) at the bottom and top faces
+    real(RP) :: gvM_b(im), gvP_b(im)  ! GsqrtV at the inner and outer nodes of the bottom face
+    real(RP) :: gvM_t(im), gvP_t(im)  ! GsqrtV at the inner and outer nodes of the top face
     real(RP) :: fac
     integer :: ke
     integer :: i, pv
-    integer :: p, ij0
+    integer :: p, ij0, p_t
     integer :: fp_b, fp_t
     !---------------------------------------------------------------------------
 
@@ -1334,30 +1339,39 @@ contains
     ij0 = (j-1)*im
     fp_b = elem%Nfp_h * elem%Nfaces_h + ij0
     fp_t = fp_b + elem%Nfp_v
+    p_t = ij0 + (elem%Nnode_v-1)*im*jm
 
+    do i=1, im
+      gvM_b(i) = GsqrtV(ij0+i,ke)
+      gvM_t(i) = GsqrtV(p_t+i,ke)
+    end do
     if ( ke_z > 1 ) then
       do i=1, im
         pen_b(i) = lmesh%Fscale(fp_b+i,ke) * max( alph(fp_b+i,ke), alph(fp_t+i,ke-lmesh%Ne2D) )
+        gvP_b(i) = GsqrtV(p_t+i,ke-lmesh%Ne2D)
       end do
     else
       pen_b(:) = 0.0_RP
+      gvP_b(:) = gvM_b(:)
     end if
     if ( ke_z < lmesh%NeZ ) then
       do i=1, im
         pen_t(i) = lmesh%Fscale(fp_t+i,ke) * max( alph(fp_t+i,ke), alph(fp_b+i,ke+lmesh%Ne2D) )
+        gvP_t(i) = GsqrtV(ij0+i,ke+lmesh%Ne2D)
       end do
     else
       pen_t(:) = 0.0_RP
+      gvP_t(:) = gvM_t(:)
     end if
 
     do pv=1, elem%Nnode_v
     do i=1, im
       p = i + ij0 + (pv-1)*im*jm
       fac = 0.5_RP * impl_fac / GsqrtV(p,ke)
-      D(i,pv,1) = fac * elem%Lift(p,fp_b+i) * pen_b(i)
-      D(i,pv,2) = fac * elem%Lift(p,fp_t+i) * pen_t(i)
-      Lblk(i,pv) = - D(i,pv,1)
-      Ublk(i,pv) = - D(i,pv,2)
+      D(i,pv,1) = fac * elem%Lift(p,fp_b+i) * pen_b(i) * gvM_b(i)
+      D(i,pv,2) = fac * elem%Lift(p,fp_t+i) * pen_t(i) * gvM_t(i)
+      Lblk(i,pv) = - fac * elem%Lift(p,fp_b+i) * pen_b(i) * gvP_b(i)
+      Ublk(i,pv) = - fac * elem%Lift(p,fp_t+i) * pen_t(i) * gvP_t(i)
     end do
     end do
 
@@ -1365,6 +1379,7 @@ contains
   end subroutine construct_block_uv
 
   !> Calculate element boundary fluxes for the uv system
+  !! The penalty terms are proportional to the jump of GsqrtV * q, as in the numerical flux of HEVE.
 !OCL SERIAL  
   subroutine vi_cal_del_flux_dyn_uv( del_flux, alph,          & ! (out), (inout)
     cal_alph,                                                 & ! (in)
@@ -1515,8 +1530,8 @@ contains
       !---- 
       do fp=fs, fe
         tmp1 = - 0.5_RP * lmesh%Fscale(fp,ke) * alph(fp,ke)
-        del_flux(fp,1,ke) = tmp1 * ( PVARS_(iP(fp),MOMX_VID) - PVARS_(iM(fp),MOMX_VID) )
-        del_flux(fp,2,ke) = tmp1 * ( PVARS_(iP(fp),MOMY_VID) - PVARS_(iM(fp),MOMY_VID) )                       
+        del_flux(fp,1,ke) = tmp1 * ( GsqrtV(iP(fp)) * PVARS_(iP(fp),MOMX_VID) - GsqrtV(iM(fp)) * PVARS_(iM(fp),MOMX_VID) )
+        del_flux(fp,2,ke) = tmp1 * ( GsqrtV(iP(fp)) * PVARS_(iP(fp),MOMY_VID) - GsqrtV(iM(fp)) * PVARS_(iM(fp),MOMY_VID) )
       end do
     end do
     !$omp end do
@@ -1526,6 +1541,9 @@ contains
   end subroutine vi_cal_del_flux_dyn_uv
 
   !> Calculate element boundary fluxes for the (RHO,RHOW,RHOT) system
+  !! The penalty terms are proportional to the jump of GsqrtV * q, as in the numerical flux of HEVE.
+  !! At the bottom and top boundaries, only MOMZ is reflected so that the vertical mass flux vanishes, because
+  !! MOMX and MOMY are solved separately. With HEVE, the momentum in the halo is given by the boundary condition.
 !OCL SERIAL  
   subroutine vi_cal_del_flux_dyn( del_flux, alph,            & ! (out)
     PVARS_,                                                  & ! (in)
@@ -1658,16 +1676,16 @@ contains
 
         del_flux(fp,DENS_VID,ke) = tmp1 * ( &
                   + ( MOMW(fp,EX) - MOMW(fp,IN) ) * nz(fp,ke)    &
-                  - alph(fp,ke) * ( DDENS(fp,EX) - DDENS(fp,IN) ) )
+                  - alph(fp,ke) * ( GsqrtV_(fp,EX) * DDENS(fp,EX) - GsqrtV_(fp,IN) * DDENS(fp,IN) ) )
         
         
         del_flux(fp,MOMZ_VID,ke) = tmp1 * ( &
                   + ( dpres(fp,EX) - dpres(fp,IN) ) * nz(fp,ke) &                    
-                  - alph(fp,ke) * ( MOMZ(fp,EX) - MOMZ(fp,IN) ) )
+                  - alph(fp,ke) * ( GsqrtV_(fp,EX) * MOMZ(fp,EX) - GsqrtV_(fp,IN) * MOMZ(fp,IN) ) )
         
         del_flux(fp,RHOT_VID,ke) = tmp1 * ( &
                   + ( pott(fp,EX) * MOMW(fp,EX)  - pott(fp,IN) * MOMW(fp,IN) ) * nz(fp,ke) &
-                  - alph(fp,ke) * ( DRHOT(fp,EX) - DRHOT(fp,IN) ) )
+                  - alph(fp,ke) * ( GsqrtV_(fp,EX) * DRHOT(fp,EX) - GsqrtV_(fp,IN) * DRHOT(fp,IN) ) )
       end do
     end do
     end do

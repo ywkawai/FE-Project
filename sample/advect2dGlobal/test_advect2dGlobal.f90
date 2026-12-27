@@ -545,8 +545,8 @@ contains
     call FILE_HISTORY_reg( U%varname, "U", U%unit, HST_ID(3), dim_type='XY')
     call FILE_HISTORY_reg( V%varname, "V", V%unit, HST_ID(4), dim_type='XY')
 
-    call FILE_HISTORY_reg( lon%varname, "lon", U%unit, HST_ID(5), dim_type='XY')
-    call FILE_HISTORY_reg( lat%varname, "lat", V%unit, HST_ID(6), dim_type='XY')
+    call FILE_HISTORY_reg( lon%varname, "lon", lon%unit, HST_ID(5), dim_type='XY')
+    call FILE_HISTORY_reg( lat%varname, "lat", lat%unit, HST_ID(6), dim_type='XY')
     call FILE_HISTORY_reg( Gsqrt%varname, "Gsqrt", Gsqrt%unit, HST_ID(7), dim_type='XY')
 
     allocate( IntrpMat(PolyOrderErrorCheck**2,(PolyOrder+1)**2) )

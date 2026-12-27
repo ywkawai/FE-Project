@@ -40,15 +40,12 @@ module compare_bnd_modalfilter_f
   private
 
   type(HexahedralElement), target, save :: elem
-  ! allocatable: deallocated after Final, because MeshCubeDom3D_Final keeps FZ once the
-  ! mesh is generated (Init again would fail)
-  type(MeshCubeDom3D), allocatable, target, save :: mesh
+  type(MeshCubeDom3D), target, save :: mesh
   type(SparseMat), target, save :: Dx, Dy, Dz, Lift
   class(ElementOperationTensorProd3D), allocatable, target, save :: optr_tp
   type(ElementOperationGeneral), target, save :: optr_g
   class(ElementOperationBase3D), pointer, save :: optr => null()
-  ! allocatable for the same reason: ATMOS_dyn_bnd_finalize keeps thermal_fixval
-  type(AtmDynBnd), allocatable, save :: bnd
+  type(AtmDynBnd), save :: bnd
   logical, save :: initialized = .false.
 
 contains
@@ -82,12 +79,10 @@ contains
     end if
     call optr%Setup_ModalFilter( etac_h, alpha_h, ord_h, etac_v, alpha_v, ord_v )
 
-    allocate( mesh )
     call mesh%Init( NeGX, NeGY, NeGZ, xmin, xmax, ymin, ymax, zmin, zmax, &
       perx /= 0, pery /= 0, perz /= 0, elem, nlocal, nlocal, 1, nproc=1, myrank=0 )
     call mesh%Generate()
 
-    allocate( bnd )
     call bnd%Init()
     call bnd%SetBCInfo( mesh )
 
@@ -99,12 +94,10 @@ contains
   subroutine felib_cmp_bnd_f_final() bind(C, name="felib_cmp_bnd_f_final")
     if ( .not. initialized ) return
     call bnd%Final()
-    deallocate( bnd )
     call optr%Final()
     if ( allocated(optr_tp) ) deallocate( optr_tp )
     nullify( optr )
     call mesh%Final()
-    deallocate( mesh )
     call Dx%Final(); call Dy%Final(); call Dz%Final(); call Lift%Final()
     call elem%Final()
     initialized = .false.

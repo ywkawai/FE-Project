@@ -185,7 +185,7 @@ contains
     if ( fill_zero_ ) then
       do domID=1, mesh%LOCAL_MESH_NUM
         !$omp parallel do
-        do ke=mesh%lcmesh_list(domID)%NeS, mesh%lcmesh_list(domID)%NeE
+        do ke=1, mesh%lcmesh_list(domID)%NeA ! including the halo
           field%local(domID)%val(:,ke) = 0.0_RP
         end do
       end do
@@ -240,7 +240,7 @@ contains
     if ( fill_zero_ ) then
       do domID=1, mesh%LOCAL_MESH_NUM
         !$omp parallel do
-        do ke=mesh%lcmesh_list(domID)%NeS, mesh%lcmesh_list(domID)%NeE
+        do ke=1, mesh%lcmesh_list(domID)%NeA ! including the halo
           field%local(domID)%val(:,ke) = 0.0_RP
         end do
       end do
@@ -296,7 +296,7 @@ contains
     if ( fill_zero_ ) then
       do domID=1, mesh%LOCAL_MESH_NUM
         !$omp parallel do
-        do ke=mesh%lcmesh_list(domID)%NeS, mesh%lcmesh_list(domID)%NeE
+        do ke=1, mesh%lcmesh_list(domID)%NeA ! including the halo
           field%local(domID)%val(:,ke) = 0.0_RP
         end do
       end do

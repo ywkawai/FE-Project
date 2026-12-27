@@ -54,6 +54,16 @@ contains
     return
   end subroutine felib_cmp_cnv_f_panel
 
+  !> out(:,1:2) LonLat2CSPos
+  subroutine felib_cmp_cnv_f_lonlat2cspos( panelID, Np, lon, lat, out ) bind(C, name="felib_cmp_cnv_f_lonlat2cspos")
+    integer(c_int), value :: panelID, Np
+    real(c_double), intent(in) :: lon(Np), lat(Np)
+    real(c_double), intent(out) :: out(Np,2)
+    !-------------------------------------------------------
+    call CubedSphereCoordCnv_LonLat2CSPos( panelID, lon, lat, Np, out(:,1), out(:,2) )
+    return
+  end subroutine felib_cmp_cnv_f_lonlat2cspos
+
   !> out(:,1:3) orth_to_geo_pos, (4:6) geo_to_orth_pos of it, (7:9) orth_to_geo_vec, (10:12) geo_to_orth_vec,
   !! (13:15), (16:18), (19:21) rotateX, Y, Z, (22), (23), (24) Coriolis parameter: PLANE, SPHERE, NONE
   subroutine felib_cmp_cnv_f_geo( Np, orth_p, vec, angle, f0, beta, y0, out ) bind(C, name="felib_cmp_cnv_f_geo")

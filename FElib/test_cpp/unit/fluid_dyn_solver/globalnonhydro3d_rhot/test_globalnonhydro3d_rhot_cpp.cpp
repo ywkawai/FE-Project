@@ -8,7 +8,8 @@
  *    Coriolis force and the metric terms, is an exact steady solution of the shallow-atmosphere
  *    equations: the tendencies converge to zero on each of the panels;
  *  - HEVI: the explicit tendencies plus the implicit ones with impl_fac = 0 are those of HEVE
- *    (with G13 and G23; except for the penalty terms of the momentum at the walls);
+ *    (with G13 and G23, and with GsqrtV /= 1 that jumps between the elements; except for the
+ *    penalty terms of the momentum at the walls);
  *  - the driver: the steady state is kept, Gsqrt DDENS and Gsqrt DRHOT are conserved,
  *    and the division into tiles and processes does not change the results;
  *  - the argument checks.
@@ -76,8 +77,10 @@ struct Setup {
     int nlocal = 6;
     bool topo = false;
     bool perturb = false;  //< a warm bubble and a vertical motion
-    //! > 0: GsqrtV = 1, and G13 and G23 are multiplied by it (artificial metrics)
+    //! > 0: G13 and G23 are multiplied by it, and GsqrtV = 1 + gsqrtv_amp * (variation in the
+    //! elements and jumps between them) (artificial metrics)
     Real slope_fac = 0.0;
+    Real gsqrtv_amp = 0.0;
 };
 
 //! The mesh and the fields, with the solid-body rotation.
@@ -101,7 +104,7 @@ struct Case {
         for (int i = 0; i < kNumPrg; ++i) prg.emplace_back(kPrgName[i], "1", mesh);
         for (int i = 0; i < kNumAux; ++i) aux.emplace_back(an[i], "1", mesh);
         for (int i = 0; i < 6; ++i) tp.emplace_back("tp" + std::to_string(i), "1", mesh);
-        if (s.topo) SetTopography(s.slope_fac);
+        if (s.topo) SetTopography(s.slope_fac, s.gsqrtv_amp);
         Init(s.perturb);
     }
 
@@ -113,7 +116,7 @@ struct Case {
     }
     fd::PhyTends Tp() const { return {tp[0], tp[1], tp[2], tp[3], tp[4], tp[5]}; }
 
-    void SetTopography(Real slope_fac)
+    void SetTopography(Real slope_fac, Real gsqrtv_amp)
     {
         const auto& mesh2 = mesh.MeshCubedSphere2D();
         MeshField2D topo("topo", "m", mesh2);
@@ -140,7 +143,8 @@ struct Case {
             for (size_t i = 0; slope_fac > 0.0 && i < v.size(); ++i) {
                 v13.data()[i] *= slope_fac;
                 v23.data()[i] *= slope_fac;
-                v.data()[i] = 1.0;
+                const Real q = static_cast<Real>(i % v.extent(0)), ke = static_cast<Real>(i / v.extent(0));
+                v.data()[i] = 1.0 + gsqrtv_amp * (std::sin(2.3 * ke + n) + 0.3 * std::sin(0.7 * q));
             }
         }
         // G13 and G23 in the lateral halo are not used by the dynamical core (nz = 0)
@@ -340,14 +344,13 @@ void TestSteadyState()
     }
 }
 
-void TestHeviSplit()
+void TestHeviSplit(Real gsqrtv_amp)
 {
-    std::cout << "TestHeviSplit\n";
+    std::cout << "TestHeviSplit, amplitude of GsqrtV - 1: " << gsqrtv_amp << "\n";
     const ProcContext self = ProcContext::FromComm(MPI_COMM_SELF);
-    // The equality is algebraic: it holds for any G13 and G23, whose slopes of the order of 1.0e-4
-    // over the globe are enlarged. It needs GsqrtV = 1, because the penalty terms are those of the
-    // jump of q divided by GsqrtV in HEVI and of Gsqrt q divided by Gsqrt in HEVE (as in Fortran).
-    Case c(Setup{3, 2, 4, 6, true, true, 3000.0}, self);
+    // The equality is algebraic: it holds for any G13, G23 and GsqrtV. The slopes of the order of
+    // 1.0e-4 over the globe are enlarged.
+    Case c(Setup{3, 2, 4, 6, true, true, 3000.0, gsqrtv_amp}, self);
     // jumps at the element boundaries, so that the penalty terms are not zero
     const Real amp[kNumPrg] = {1.0e-2, 5.0 / Const().RADIUS, 5.0 / Const().RADIUS, 1.0, 1.0};
     for (size_t v = 0; v < kNumPrg; ++v) {
@@ -520,7 +523,8 @@ int main(int argc, char** argv)
         MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
         if (nprocs == 1) {
             TestSteadyState();
-            TestHeviSplit();
+            TestHeviSplit(0.0);
+            TestHeviSplit(0.2);
             TestDriver();
             TestArgs();
         }

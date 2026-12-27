@@ -271,7 +271,7 @@ contains
     logical, intent(in), optional :: destroy_on_delete
 
     type(node), pointer :: pNode
-    logical :: destroy_on_delete_ = .false.
+    logical :: destroy_on_delete_
     !---------------------------------------------
 
     select type (key)
@@ -288,6 +288,8 @@ contains
     allocate( pNode )
     if (present(destroy_on_delete)) then
       destroy_on_delete_ = destroy_on_delete
+    else
+      destroy_on_delete_ = .false.
     end if
     call pNode%Init( key, value, this%tail, destroy_on_delete_ )
 

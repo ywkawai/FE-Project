@@ -57,9 +57,10 @@ public:
     virtual void UpdatePre(AtmosComponent&) {}
     //! Each step, after the update of the atmosphere.
     virtual void Update(AtmosComponent&) {}
-    //! Each step (and after the restart data are read), before the history of the atmosphere. The
-    //! tendencies of the physics (AtmosVars::PhyTends, TracerTends) are zero; those added here are
-    //! used in the next step.
+    //! Each step in which the atmosphere is updated (and after the restart data are read), before the
+    //! history of the atmosphere. The tendencies of the physics (AtmosVars::PhyTends, TracerTends) are
+    //! zero; those added here are used until the next call. The output interval of the history items put
+    //! here must be a multiple of the time step of the atmosphere.
     virtual void CalcTendency(AtmosComponent&) {}
 
 protected:

@@ -14,7 +14,9 @@ module scale_mesh_linedom1d
   !
   !++ used modules
   !
+  use scale_io
   use scale_precision
+  use scale_prc, only: PRC_abort
 
   use scale_mesh_base1d, only: &
     MeshBase1D, MeshBase1D_Init, MeshBase1D_Final, &
@@ -112,14 +114,15 @@ contains
     integer :: panelID_table(this%LOCAL_MESH_NUM*this%PRC_NUM)
     integer :: pi_table(this%LOCAL_MESH_NUM*this%PRC_NUM)
 
-    !integer :: TILE_NUM_PER_PANEL
     integer :: tileID
     
     !-----------------------------------------------------------------------------
 
-   ! TILE_NUM_PER_PANEL = this%LOCAL_MESH_NUM_global / 1
-    
-    
+    if ( mod(this%NeG, this%LOCAL_MESH_NUM_global) /= 0 ) then
+      LOG_ERROR("MeshLineDom1D_generate",*) "NeG must be divisible by the total number of local meshes. Check!", this%NeG, this%LOCAL_MESH_NUM_global
+      call PRC_abort
+    end if
+
     !--- Construct the connectivity of patches  (only master node)
 
     call MeshBase1D_assignDomID( this,    & ! (in)
@@ -133,9 +136,9 @@ contains
       tileID = tileID_table(n, mesh%PRC_myrank+1)
       call MeshBase1D_setupLocalDom( mesh,              & ! (inout)
          tileID,  panelID_table(tileID),                & ! (in)
-         pi_table(tileID), this%Nprc,                   & ! (in)
+         pi_table(tileID), this%LOCAL_MESH_NUM_global,  & ! (in)
          this%xmin_gl, this%xmax_gl,                    & ! (in)
-         this%NeG / this%Nprc, this%FX(:) )               ! (in)
+         this%NeG / this%LOCAL_MESH_NUM_global, this%FX(:) ) ! (in)
 
       !---
       ! write(*,*) "** my_rank=", mesh%PRC_myrank

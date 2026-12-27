@@ -56,14 +56,14 @@ contains
   !> Set up a 1D mesh, the fields and the history output.
   !! The fields are "q" (dimension type X) and "qx" (dimension type XT); q is
   !! also put as "qs" (X), the item of the field of the horizontal plane in 3D.
-  subroutine felib_cmp_hist_f_init1d( NeG, PolyOrder ) bind(C, name="felib_cmp_hist_f_init1d")
+  subroutine felib_cmp_hist_f_init1d( NeG, PolyOrder, NLocalMeshPerPrc ) bind(C, name="felib_cmp_hist_f_init1d")
     use scale_file_history_meshfield, only: FILE_HISTORY_meshfield_setup
     use scale_file_history, only: FILE_HISTORY_reg
-    integer(c_int), value :: NeG, PolyOrder
+    integer(c_int), value :: NeG, PolyOrder, NLocalMeshPerPrc
 
     ndim = 1
     call elem1D%Init( int(PolyOrder), .false. )
-    call mesh1D%Init( int(NeG), 0.0_RP, 1.0_RP, elem1D, 1 )
+    call mesh1D%Init( int(NeG), 0.0_RP, 1.0_RP, elem1D, int(NLocalMeshPerPrc) )
     call mesh1D%Generate()
     call fields1D(1)%Init( "q", "1", mesh1D )
     call fields1D(2)%Init( "qx", "m", mesh1D )

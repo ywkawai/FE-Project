@@ -247,6 +247,8 @@ contains
     !---
 
     allocate( THETA_purtub(elem%Np,lcmesh%NeA) )
+    !$acc data create( THETA_purtub )
+
     call mkinitutil_calc_cosinebell( &
       THETA_purtub,                          &
       DTHETA, r_x, r_y, r_z, x_c, y_c, z_c,  &
@@ -257,7 +259,9 @@ contains
       SFC_THETA, SFC_PRES, lcmesh%pos_en(:,:,1), lcmesh%pos_en(:,:,2), lcmesh%pos_en(:,:,3), &
       lcmesh, elem )
 
-    
+    ! The following calculation is performed on the host.
+    !$acc update host( THETA_purtub, DENS_hyd, PRES_hyd )
+
     allocate( bnd_SFC_PRES(elem%Nfp_v,lcmesh%Ne2DA) )
 
     !$omp parallel do collapse(3) private( ke, ke2D, ke_x, ke_y, ke_z, sfc_rhot )
@@ -305,6 +309,7 @@ contains
     !---
     call TRACER_inq_id( "QV", iq_QV )
     call TRACER_inq_id( "QC", iq_QC )
+    !$acc update host( tracer_field_list(iq_QV)%ptr%val, tracer_field_list(iq_QC)%ptr%val )
 
     ! calc QV from RH
 
@@ -381,6 +386,8 @@ contains
     end do
     end do
 
+    !$acc update device( DENS_hyd, PRES_hyd, DDENS, DRHOT, tracer_field_list(iq_QV)%ptr%val )
+    !$acc end data
     return
   end subroutine exp_SetInitCond_rising_therm_bubble
 

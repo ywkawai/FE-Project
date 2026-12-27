@@ -557,8 +557,6 @@ contains
       FILE_HISTORY_meshfield_in
     use scale_atm_dyn_dgm_driver_nonhydro3d, only: AtmDynDGMDriver_nonhydro3d
 
-    use scale_atmos_hydrometeor, only: &
-      QLA, QIA
     use scale_atm_phy_cloud_dgm_common, only: &
       atm_phy_cloud_dgm_common_negative_fixer
     implicit none
@@ -606,7 +604,7 @@ contains
         this%AUX_VARS(AUXVAR_CVtot_ID)%local(n)%val, this%AUX_VARS(AUXVAR_CPtot_ID)%local(n)%val, &
         this%AUX_VARS(AUXVAR_Rtot_ID)%local(n)%val, &        
         this%AUX_VARS(AUXVAR_DENSHYDRO_ID)%local(n)%val, this%AUX_VARS(AUXVAR_PRESHYDRO_ID)%local(n)%val, &
-        1.0_RP, lcmesh3D, lcmesh3D%refElem3D, QA, QLA, QIA )
+        1.0_RP, lcmesh3D, lcmesh3D%refElem3D, QA )
     end do
 
     !-

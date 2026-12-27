@@ -122,7 +122,7 @@ contains
     real(RP) :: cos_geo_p2    
     !---------------------------------------------------------  
 
-    !$omp parallel do private(p, cos_geo_p2)
+    !$omp parallel do private(p, sin_geo_p1, cos_geo_p1, sin_geo_p2, cos_geo_p2)
     do p=1, Np
       sin_geo_p1 = sin(geo_p(p,1))
       cos_geo_p1 = cos(geo_p(p,1))

@@ -443,7 +443,7 @@ contains
       GsqrtV_z(:,ke_z,ke_xy) = lmesh%Gsqrt(:,ke) / lmesh%GsqrtH(elem%IndexH2Dto3D,ke2D)
 
       GnnM_z(:,ke_z,ke_xy) = ( 1.0_RP / GsqrtV_z(:,ke_z,ke_xy)**2          &
-                           + G13_z(:,ke_z,ke_xy)**2 + G23_z(:,ke_z,ke_xy)  )
+                           + G13_z(:,ke_z,ke_xy)**2 + G23_z(:,ke_z,ke_xy)**2 )
     end do
     end do
     !$omp end do

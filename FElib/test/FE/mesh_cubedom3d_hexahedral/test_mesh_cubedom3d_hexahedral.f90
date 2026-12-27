@@ -39,6 +39,8 @@ program test_mesh_cubedom3d_hexahedral
   do lmeshID=1, mesh%LOCAL_MESH_NUM
     call check_connectivity( mesh%lcmesh_list(lmeshID), refElem )
   end do  
+  call check_connectivity_large( 63, 15, 7 )
+  call check_connectivity_large( 63, 63, 31 )
   call final()
 
 contains
@@ -79,6 +81,47 @@ contains
     call UNITTEST_final()
     return
   end subroutine final
+
+  !> The faces must be matched correctly also with many vertices
+  !! (the integers identifying the faces must not overflow)
+  subroutine check_connectivity_large( NeX, NeY, NeZ )
+    use scale_meshutil_3d, only: &
+      MeshUtil3D_genCubeDomain, MeshUtil3D_genConnectivity
+    implicit none
+    integer, intent(in) :: NeX, NeY, NeZ
+
+    real(RP), allocatable :: pos_ev(:,:)
+    integer, allocatable :: EToV(:,:), EToE(:,:), EToF(:,:)
+    integer :: EToE_ans(6), EToF_ans(6)
+    integer, parameter :: f_neigh(6) = (/ 3, 4, 1, 2, 6, 5 /)
+    logical :: is_bnd(6)
+    integer :: i, j, k, f, ke, err_num
+    !---------------------------
+
+    allocate( pos_ev((NeX+1)*(NeY+1)*(NeZ+1),3), EToV(NeX*NeY*NeZ,8), EToE(NeX*NeY*NeZ,6), EToF(NeX*NeY*NeZ,6) )
+    call MeshUtil3D_genCubeDomain( pos_ev, EToV, &
+      NeX, 0.0_RP, 1.0_RP, NeY, 0.0_RP, 1.0_RP, NeZ, 0.0_RP, 1.0_RP )
+    call MeshUtil3D_genConnectivity( EToE, EToF, EToV, NeX*NeY*NeZ, 6 )
+
+    err_num = 0
+    do k=1, NeZ
+    do j=1, NeY
+    do i=1, NeX
+      ke = i + (j-1)*NeX + (k-1)*NeX*NeY
+      EToE_ans(:) = ke + (/ -NeX, 1, NeX, -1, -NeX*NeY, NeX*NeY /)
+      is_bnd(:) = (/ j==1, i==NeX, j==NeY, i==1, k==1, k==NeZ /)
+      do f=1, 6
+        EToF_ans(f) = merge( f, f_neigh(f), is_bnd(f) )
+        if ( is_bnd(f) ) EToE_ans(f) = ke
+      end do
+      if ( any(EToE(ke,:) /= EToE_ans(:)) .or. any(EToF(ke,:) /= EToF_ans(:)) ) err_num = err_num + 1
+    end do
+    end do
+    end do
+    call UNITTEST_assert_equal( (/ err_num /), (/ 0 /), "Number of elements with wrong EToE or EToF", idx=NeX*NeY*NeZ )
+
+    return
+  end subroutine check_connectivity_large
 
   subroutine check_connectivity( lcmesh, elem )
     type(LocalMesh3D), intent(in) :: lcmesh

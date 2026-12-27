@@ -25,6 +25,7 @@ extern "C" {
 void felib_cmp_cnv_f_panel(int panelID, int Np, const double* alpha, const double* beta, const double* gam,
                            const double* radius, const double* vcs, const double* vll, const double* vcart, double* out,
                            int* ok);
+void felib_cmp_cnv_f_lonlat2cspos(int panelID, int Np, const double* lon, const double* lat, double* out);
 void felib_cmp_cnv_f_geo(int Np, const double* orth_p, const double* vec, double angle, double f0, double beta,
                          double y0, double* out);
 }
@@ -96,12 +97,6 @@ void ComparePanel(int panel)
         for (int j = 0; j < 2; ++j) put(m.GIJ[0][j]), put(m.GIJ[1][j]);
         put(m.Gsqrt);
     }
-    // The pole: the conversion from (lon, lat) is not defined there (division by cos(lat) = 0), and is left out
-    // so that its huge values do not hide the differences at the other nodes.
-    if (panel >= 4) {
-        const std::size_t p = np / 2;
-        for (std::size_t col = 8; col < 12; ++col) f[p + np * col] = c[p + np * col] = 0.0;
-    }
     const std::string s = "panel " + std::to_string(panel) + ": ";
     CheckColumns(f, c, np, 0, 2, s + "CS2LonLatPos");
     CheckColumns(f, c, np, 2, 4, s + "LonLat2CSPos");
@@ -116,6 +111,22 @@ void ComparePanel(int panel)
     CheckColumns(f, c, np, 21, 25, s + "G_ij");
     CheckColumns(f, c, np, 25, 29, s + "GIJ");
     CheckColumns(f, c, np, 29, 30, s + "Gsqrt");
+}
+
+//! Longitudes around 7PI/4 (one rounding error below, equal and above): alpha is around -PI/4 on panel 0.
+void CompareWesternBoundary()
+{
+    const double PI = Const().PI, w = 1.75 * PI;
+    const std::vector<double> lon{std::nextafter(w, 0.0), w, std::nextafter(w, 7.0)}, lat(3, 0.1);
+    Columns f(6), c(6);
+    felib_cmp_cnv_f_lonlat2cspos(1, 3, lon.data(), lat.data(), f.data());
+    const CubedSphereCoordCnv cnv(0);
+    for (std::size_t p = 0; p < 3; ++p) {
+        const Vec2 r = cnv.LonLat2CSPos(lon[p], lat[p]);
+        c[p] = r.v1, c[p + 3] = r.v2;
+        Check(std::abs(f[p] + 0.25 * PI) < kTol, "panel 0: alpha of Fortran is -PI/4 for a longitude around 7PI/4");
+    }
+    CheckColumns(f, c, 3, 0, 2, "panel 0: LonLat2CSPos around 7PI/4");
 }
 
 void CompareGeographic()
@@ -170,6 +181,7 @@ int main()
     ConstSyncFromFortran();
     const int ret = RunTestMain("compare_coord_cnv", [] {
         for (int panel = 0; panel < 6; ++panel) ComparePanel(panel);
+        CompareWesternBoundary();
         CompareGeographic();
     });
     ScaleFinalize();

@@ -200,10 +200,10 @@ contains
     real(RP), allocatable :: THETA_purtub(:,:)
     
     real(RP) :: RovCp
-    real(RP) :: PT  (elem%Np)
-    real(RP) :: DENS(elem%Np)
+    real(RP) :: PT
+    real(RP) :: DENS
 
-    integer :: ke
+    integer :: ke, p
     integer :: ierr
     !-----------------------------------------------------------------------------
 
@@ -228,6 +228,8 @@ contains
     !---
 
     allocate( THETA_purtub(elem%Np,lcmesh%NeA) )
+    !$acc data create( THETA_purtub )
+
     call mkinitutil_calc_cosinebell( &
       THETA_purtub,                          &
       DTHETA, r_x, r_y, r_z, x_c, y_c, z_c,  &
@@ -242,13 +244,18 @@ contains
     RovCp = Rdry / CpDry
 
     !$omp parallel do private(PT, DENS)
+    !$acc parallel loop gang present(DDENS, DRHOT, DENS_hyd, PRES_hyd, THETA_purtub, lcmesh, elem)
     do ke=1, lcmesh%Ne
-      PT(:) = THETA0 + THETA_purtub(:,ke)
-      DENS(:) = PRES_hyd(:,ke) / ( Rdry * PT(:) * (PRES_hyd(:,ke)/PRES00)**(RovCp) )
-      DDENS(:,ke) = DENS(:) - DENS_hyd(:,ke)
-      DRHOT(:,ke) = DENS(:) * PT(:) - DENS_hyd(:,ke)*THETA0
+      !$acc loop vector
+      do p=1, elem%Np
+        PT = THETA0 + THETA_purtub(p,ke)
+        DENS = PRES_hyd(p,ke) / ( Rdry * PT * (PRES_hyd(p,ke)/PRES00)**(RovCp) )
+        DDENS(p,ke) = DENS - DENS_hyd(p,ke)
+        DRHOT(p,ke) = DENS * PT - DENS_hyd(p,ke)*THETA0
+      end do
     end do
 
+    !$acc end data
     return
   end subroutine exp_SetInitCond_density_current
 

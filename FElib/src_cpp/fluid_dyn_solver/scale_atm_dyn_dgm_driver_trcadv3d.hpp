@@ -32,14 +32,14 @@
  *  - The negative values that remain in an element are removed with TMAR also when the tracers
  *    are coupled with the dynamical core. Fortran uses TMAR only with ONLY_TRACERADV_FLAG and
  *    otherwise the negative fixer of the cloud microphysics
- *    (atm_phy_cloud_dgm_common_negative_fixer), which assumes water species.
+ *    (atm_phy_cloud_dgm_common_negative_fixer), which also changes the density and the pressure for
+ *    the tracers with mass. The two agree for the passive tracers.
  *    TODO: port it together with the moist processes.
  *  - Only passive tracers: a tracer with mass throws std::invalid_argument, so Rtot, CVtot, CPtot
  *    and PRES do not depend on the tracers and are not updated (Fortran
  *    update_pressure_specific_heat).
- *  - With only_traceradv, the coefficients of the stabilization term use the halo of the present
- *    flow. Fortran computes them before the exchange, from the halo of MOMX, MOMY and MOMZ filled by
- *    the model, which is that of the previous step if the user part of the model updates the flow.
+ *  - With only_traceradv, the coefficients of the stabilization term are computed from the copy of
+ *    the flow in the mass flux after its exchange. Fortran exchanges the prognostic variables for it.
  *  - The list of the tracers is given to the constructor, so the tracers must be registered
  *    before (Fortran reads scale_tracer at the first call of update). The model passes that of the
  *    SCALE library (common::TracerGet); this driver does not depend on it.

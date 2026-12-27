@@ -415,7 +415,7 @@ contains
         profile(:) = (1.0_RP + cos(PI*dist(:)/params(4)))*0.5_RP
       end where
     case ('top-hat')
-      where( abs(x-params(1)) <= params(4) .and. abs(y-params(2)) <= params(5) .and. abs(y-params(3)) <= params(6))
+      where( abs(x-params(1)) <= params(4) .and. abs(y-params(2)) <= params(5) .and. abs(z-params(3)) <= params(6))
         profile(:) = 1.0_RP
       end where
     case default

@@ -16,12 +16,9 @@
  *  - 2D rectangular mesh: the dimensions cover the local meshes of the process
  *    only (sum of NeX * Nfp over the columns of local meshes, likewise in y).
  *    The local meshes of a process must form a rectangle of tiles (always
- *    the case with one local mesh per process); FElib Fortran
- *    (rcdomIJ2LCMeshID) assumes it without checking it, and its put of the
- *    fields of more than one row of local meshes writes at wrong places.
+ *    the case with one local mesh per process); FElib Fortran only writes a
+ *    warning when the mesh is generated.
  *  - 3D box mesh: likewise in x and y, and the whole column in z.
- *    FElib Fortran (File_common_meshfield_get_axis3D) writes the axes beyond
- *    their ends with more than one local mesh per process.
  *  - Cubed sphere: likewise on each panel; the panels of the process are stacked
  *    in y in 2D and in z in 3D, and the axis is shifted by the extent of a
  *    panel (PI/2; the depth of the domain) times the panel ID. In 3D, the

@@ -30,6 +30,7 @@ program test_mesh_linedom1d
   do n=1, mesh%LOCAL_MESH_NUM
     call check_connectivity( mesh%lcmesh_list(n) )
   end do
+  call check_reinit()
   call final()
 
 contains
@@ -60,6 +61,26 @@ contains
     call UNITTEST_final()
 
   end subroutine final
+
+  !> Init again after Final, with several local meshes: they must cover the domain in order
+  subroutine check_reinit()
+    use scale_unittest_assert, only: UNITTEST_assert_close
+    integer, parameter :: NLocalMesh = 2
+    real(RP) :: FX(NeGX+1)
+    integer :: m, Ne
+    !---------------------------
+
+    FX(:) = (/ -1.0_RP, -0.7_RP, -0.1_RP, 0.4_RP, 1.0_RP /)
+    call mesh%Final()
+    call mesh%Init( NeGX, dom_xmin, dom_xmax, refElem, NLocalMesh, FX=FX )
+    call mesh%Generate()
+    Ne = NeGX / NLocalMesh
+    do m=1, NLocalMesh
+      call UNITTEST_assert_equal( (/ mesh%lcmesh_list(m)%Ne /), (/ Ne /), "Ne of a local mesh", idx=m )
+      call UNITTEST_assert_close( mesh%lcmesh_list(m)%pos_ev(:,1), FX((m-1)*Ne+1:m*Ne+1), "pos_ev of a local mesh", rtol=0.0_RP, atol=0.0_RP )
+    end do
+    return
+  end subroutine check_reinit
 
   subroutine check_connectivity( lcmesh )
     type(LocalMesh1D), intent(in) :: lcmesh

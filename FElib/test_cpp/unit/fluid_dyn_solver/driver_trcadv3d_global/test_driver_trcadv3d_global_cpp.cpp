@@ -7,10 +7,10 @@
  *    panels, carries a smooth tracer, and the error converges with the resolution;
  *  - over a topography, the tracer mass is conserved and, with the limiter, no value is negative
  *    (with a discontinuous tracer, which becomes negative without the limiter);
- *  - a uniform tracer stays uniform with the dynamical core: to rounding with HEVE without a
- *    topography, and otherwise approximately, because the stabilization terms of the density and
- *    the tracers differ in the vertical direction, as in Fortran (HEVI: the sound speed is not
- *    included in that of the tracers; topography: it is not multiplied by the metrics there);
+ *  - a uniform tracer stays uniform with the dynamical core: to rounding with HEVE, also over a
+ *    topography, and approximately with HEVI, because the stabilization terms of the density and
+ *    the tracers differ in the vertical direction, as in Fortran (the sound speed is not included
+ *    in that of the tracers);
  *  - the division into tiles and processes does not change the results;
  *  - the argument checks.
  *
@@ -185,13 +185,10 @@ struct Case {
                 v(aux, 5)(p, ke) = c.Rdry;
                 v(aux, 6)(p, ke) = c.CVdry;
                 v(aux, 7)(p, ke) = c.CPdry;
-                // the components in (lon, lat) are not defined at the poles: there, those of a point nearby
-                const Real alp = pos(p, ke, 0) + (std::cos(lat) < 1.0e-6 ? 1.0e-5 : 0.0), bet = pos(p, ke, 1);
-                const auto ll = cnv.CS2LonLatPos(alp, bet, 1.0);
-                const Real u = kU0 * (std::cos(kTilt) * std::cos(ll.v2) +
-                                      std::sin(kTilt) * std::cos(ll.v1) * std::sin(ll.v2));
-                const Real vv = -kU0 * std::sin(kTilt) * std::sin(ll.v1);
-                const auto uv = cnv.LonLat2CSVec(alp, bet, 1.0, {u, vv}, ll.v2);
+                const Real u = kU0 * (std::cos(kTilt) * std::cos(lat) +
+                                      std::sin(kTilt) * std::cos(lon) * std::sin(lat));
+                const Real vv = -kU0 * std::sin(kTilt) * std::sin(lon);
+                const auto uv = cnv.LonLat2CSVec(pos(p, ke, 0), pos(p, ke, 1), 1.0, {u, vv}, lat);
                 v(prg, 1)(p, ke) = d0 * uv.v1;
                 v(prg, 2)(p, ke) = d0 * uv.v2;
                 const Real s = Smooth(lon, lat, pos(p, ke, 2), 0.0);
@@ -344,7 +341,7 @@ void TestConservation()
             }
             if (!opt.scheme.empty()) {
                 const Real d1 = c.MaxDiff(2, [](Real, Real, Real) { return 1.0; });
-                Check(d1 <= 1e-5, Str(s + ": the uniform tracer stays nearly uniform", d1));
+                Check(d1 <= (opt.scheme == "HEVI" ? 1e-5 : 1e-12), Str(s + ": the uniform tracer stays uniform", d1));
             }
         }
     }

@@ -341,6 +341,7 @@ contains
     real(RP) :: y(m)
     real(RP) :: tmp, tmp1, tmp2
     integer :: i, j
+    integer :: jmax
     integer :: restart_i
 
     type(SparseMat) :: M_PC
@@ -356,6 +357,7 @@ contains
        call SparseMat_matmul(A, x, Av)
        v(:,1) = b - Av
        r0_l2 = sqrt(sum(v(:,1)**2))
+       if (r0_l2 <= CONV_CRIT) exit
       end if
       v(:,1) = v(:,1)/r0_l2
       g(1) = r0_l2
@@ -371,7 +373,6 @@ contains
           w(:) = w - h(i,j)*v(:,i)
         end do
         h(j+1,j) = sqrt(sum(w**2))
-        v(:,j+1) = w(:)/h(j+1,j)
 
         r(1,j) = h(1,j)
         do i=1, j-1
@@ -388,14 +389,18 @@ contains
         g(j+1) = -s(j)*g(j)
         g(j) = c(j)*g(j)
         r(j,j) = c(j)*r(j,j) + s(j)*h(j+1,j)
+
+        ! abs(g(j+1)) is the norm of the residual. If it is small, h(j+1,j) can be zero.
+        jmax = j
+        if ( abs(g(j+1)) <= CONV_CRIT ) exit
+        v(:,j+1) = w(:)/h(j+1,j)
       end do
 
-      y(m) = g(m)/r(m,m)
-      do i=m-1,1,-1
-        y(i) = (g(i) - sum(r(i,i+1:m)*y(i+1:m)))/r(i,i)
+      do i=jmax,1,-1
+        y(i) = (g(i) - sum(r(i,i+1:jmax)*y(i+1:jmax)))/r(i,i)
       end do
 
-      x(:) = x + matmul(Z(:,1:m),y)
+      x(:) = x + matmul(z(:,1:jmax),y(1:jmax))
 
       !write(*,*) "x:", x
       !write(*,*) "x0:", x0
@@ -534,35 +539,49 @@ contains
 !OCL SERIAL
   subroutine PreCondStep_ILU0_constructmat(A, M)
     use scale_const, only: &
-      EPS => CONST_EPS
+      UNDEF8 => CONST_UNDEF8
+    use scale_sparsemat, only: &
+      SPARSEMAT_STORAGE_TYPEID_CSR
     implicit none
 
     type(SparseMat), intent(in) :: A
     type(SparseMat), intent(inout) :: M
 
     integer :: i, j, k, n
-    real(RP) :: Mij, M_ik, M_kk
+    real(RP) :: M_ij, M_ik, M_kk, M_kj
     !--------------------------------------------------------------------------- 
+
+    if ( A%GetStorageFormatId() /= SPARSEMAT_STORAGE_TYPEID_CSR ) then
+      LOG_ERROR("linalgebra_PreCondStep_ILU0_constructmat",*)  "The storage type of specified sparse matrix is not supported. Check!"
+      call PRC_abort
+    end if
 
     n = A%rowPtrSize-1
 
+    ! Note that GetVal returns UNDEF8 for the elements which are not stored
     M = A
-    do i=2, n
+    do i=1, n
       do k=1, i-1
         M_ik = M%GetVal(i,k)
-        M_kk = M%GetVal(k,k)
-        if ( abs(M_ik) < EPS .and. abs(M_kk) < EPS ) then
-          M_ik = M_ik / M_kk
-          call M%ReplaceVal( i, k,  M_ik )
+        if ( M_ik == UNDEF8 ) cycle
 
-          do j=k+1, n
-            Mij = M%GetVal(i,j)
-            if ( abs(Mij) < EPS ) then
-              call M%ReplaceVal( i, j, Mij - M%GetVal(i,k) * M%GetVal(k,j) )
-            end if
-          end do
-        end if
+        M_kk = M%GetVal(k,k)
+        M_ik = M_ik / M_kk
+        call M%ReplaceVal( i, k, M_ik )
+
+        do j=k+1, n
+          M_ij = M%GetVal(i,j)
+          M_kj = M%GetVal(k,j)
+          if ( M_ij /= UNDEF8 .and. M_kj /= UNDEF8 ) &
+            call M%ReplaceVal( i, j, M_ij - M_ik * M_kj )
+        end do
       end do
+
+      M_kk = M%GetVal(i,i)
+      if ( M_kk == UNDEF8 .or. M_kk == 0.0_RP ) then
+        LOG_ERROR("linalgebra_PreCondStep_ILU0_constructmat",*)  "The diagonal element is zero. Check! row=", i
+        call PRC_abort
+      end if
     end do
 
     return

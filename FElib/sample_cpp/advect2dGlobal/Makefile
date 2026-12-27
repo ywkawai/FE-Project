@@ -11,7 +11,7 @@
 #   make compare     compare the history files with those of the Fortran version (FORTRAN_DIR,
 #                    default ../../../sample/advect2dGlobal, which must have been run with the
 #                    same test.conf and number of processes). The values agree to
-#                    rounding errors (COMPARE_OPTS), and the unit of lon and lat differs
+#                    rounding errors (COMPARE_OPTS)
 #
 ################################################################################
 
@@ -26,7 +26,7 @@ SRCS    = test_advect2dGlobal.cpp advect2dGlobal_kernel.cpp
 RUNCONF = test.conf
 TPROC   = 2
 FORTRAN_DIR = $(TOPDIR)/sample/advect2dGlobal
-COMPARE_OPTS = -t 1.0e-6 -x units
+COMPARE_OPTS = -t 1.0e-6
 
 include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
 include $(TOPDIR)/Mkinclude

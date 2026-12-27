@@ -27,9 +27,7 @@ module compare_trcadvect_tend_f
   private
 
   type(HexahedralElement), target, save :: elem
-  ! allocatable: deallocated after Final, because MeshCubeDom3D_Final keeps FZ once the
-  ! mesh is generated (Init again would fail)
-  type(MeshCubeDom3D), allocatable, target, save :: mesh
+  type(MeshCubeDom3D), target, save :: mesh
   type(SparseMat), target, save :: Dx, Dy, Dz, Lift
   type(SparseMat), save :: FaceIntMat
   class(ElementOperationTensorProd3D), allocatable, target, save :: optr_tp
@@ -67,7 +65,6 @@ contains
     end if
     call optr%Setup_ModalFilter_tracer( etac, alpha, ord, etac, alpha, ord )
 
-    allocate( mesh )
     call mesh%Init( NeGX, NeGY, NeGZ, 0.0_RP, xmax, 0.0_RP, ymax, 0.0_RP, zmax, &
       .true., .true., .true., elem, 1, 1, 1, nproc=1, myrank=0 )
     call mesh%Generate()
@@ -90,7 +87,6 @@ contains
     if ( allocated(optr_tp) ) deallocate( optr_tp )
     nullify( optr )
     call mesh%Final()
-    deallocate( mesh )
     call Dx%Final(); call Dy%Final(); call Dz%Final(); call Lift%Final()
     call elem%Final()
     initialized = .false.

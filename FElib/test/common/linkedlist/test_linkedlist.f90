@@ -39,6 +39,14 @@ program test_linkedlist
   call list%AddByClone(11, item_s2)
   call list%Traverse( print_items )
 
+  ! The list must not deallocate item_s1, although the items before were added by clone
+  write(*,*) "Add item by pointer after clone (key=12), and remove it"
+  item_s1 = gen_item(12)
+  ptr_item => item_s1
+  call list%AddByPointer( 12, ptr_item )
+  call list%Remove(12)
+  if ( item_s1 /= gen_item(12) ) error stop "The item added by pointer is changed"
+
   call list%Final()
   write(*,*) "test_linkedlist has been succeeded!"
 

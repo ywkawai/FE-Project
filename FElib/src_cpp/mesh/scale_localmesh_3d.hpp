@@ -124,7 +124,7 @@ public:
     //! Sets the metrics of the vertical general coordinate (Fortran
     //! Mesh*Dom3D_set_geometric_with_vcoord): zlev over the interior elements, GI3 and
     //! Gsqrt = GsqrtV * gam^2 * GsqrtH over all NeA elements; copies them to the device.
-    //! It can be called again (Fortran multiplies the current Gsqrt on the cubed sphere).
+    //! It can be called again.
     //! @param GsqrtV, zlev, G13, G23 (Np, NeA).
     //! @throws std::invalid_argument on a size mismatch.
     void SetVCoordMetrics(HostView<const Real, 2> GsqrtV, HostView<const Real, 2> zlev, HostView<const Real, 2> G13,

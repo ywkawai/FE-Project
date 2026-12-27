@@ -260,6 +260,8 @@ contains
       MOMX(:,ke) = matmul( GPMat, DENS_ip(:) * ( U_balance(:,ke) + U_dash(:,ke) ) )
       MOMY(:,ke) = matmul( GPMat, DENS_ip(:) * ( V_balance(:,ke) + V_dash(:,ke) ) )
     end do
+    !$acc update device( DENS_hyd(:,lcmesh%NeS:lcmesh%NeE), PRES_hyd(:,lcmesh%NeS:lcmesh%NeE) )
+    !$acc update device( MOMX(:,lcmesh%NeS:lcmesh%NeE), MOMY(:,lcmesh%NeS:lcmesh%NeE) )
 
     !------
     call elem_intrp%Final()
@@ -331,8 +333,11 @@ contains
       gam  (:,ke) = 1.0_RP
     end do
 
+    ! The fields are calculated on the host except for the coordinate conversions.
+    !$acc data copyin( alpha, beta, gam ) copyout( lon, lat )
     call CubedSphereCoordCnv_CS2LonLatPos( lcmesh3D%panelID, alpha, beta, gam, Np * lcmesh3D%Ne, &
       lon(:,:), lat(:,:) )
+    !$acc end data
     
     if ( present(lat_) ) then
       do ke=lcmesh3D%NeS, lcmesh3D%NeE
@@ -390,6 +395,9 @@ contains
     end do
     end do
 
+    !$acc data copyin( alpha, beta, gam, VelLon, VelLat, VelLon_dash, VelLat_dash ) &
+    !$acc      copyout( U(:,lcmesh3D%NeS:lcmesh3D%NeE), V(:,lcmesh3D%NeS:lcmesh3D%NeE) ) &
+    !$acc      copyout( U_dash(:,lcmesh3D%NeS:lcmesh3D%NeE), V_dash(:,lcmesh3D%NeS:lcmesh3D%NeE) )
     call CubedSphereCoordCnv_LonLat2CSVec( &
       lcmesh3D%panelID, alpha, beta, gam, Np * lcmesh3D%Ne,             & ! (in)
       VelLon(:,:), VelLat(:,:),                                         & ! (in)
@@ -399,6 +407,7 @@ contains
       lcmesh3D%panelID, alpha, beta, gam, Np * lcmesh3D%Ne,                    & ! (in)
       VelLon_dash(:,:), VelLat_dash(:,:),                                      & ! (in)
       U_dash(:,lcmesh3D%NeS:lcmesh3D%NeE), V_dash(:,lcmesh3D%NeS:lcmesh3D%NeE) ) ! (out)
+    !$acc end data
 
     return
   end subroutine calc_balanced_field 

@@ -111,14 +111,14 @@ module scale_element_base
   type, public, extends(ElementBase) :: ElementBase3D    
     integer :: PolyOrder_h               !< Polynomial order with the horizontal direction
     integer :: Nnode_h1D                 !< Number of nodes along the horizontal coordinate
-    integer :: Nfaces_h                  !< Number of nodes on an horizontal face of the reference element
-    integer :: Nfp_h                     !< Number of horizontal faces of the reference element
+    integer :: Nfaces_h                  !< Number of horizontal faces of the reference element
+    integer :: Nfp_h                     !< Number of nodes on a horizontal face of the reference element
     integer, allocatable :: Fmask_h(:,:) !< Array saving indices to extract nodal values on the horizontal faces
 
     integer :: PolyOrder_v               !< Polynomial order with the vertical direction
     integer :: Nnode_v                   !< Number of nodes along the vertical coordinate
-    integer :: Nfaces_v                  !< Number of nodes on an vertical face of the reference element
-    integer :: Nfp_v                     !< Number of vertical faces of the reference element
+    integer :: Nfaces_v                  !< Number of vertical faces of the reference element
+    integer :: Nfp_v                     !< Number of nodes on a vertical face of the reference element
     integer, allocatable :: Fmask_v(:,:) !< Array saving indices to extract nodal values on the vertical faces
 
     integer, allocatable :: Colmask(:,:)        !< Array saving indices to extract nodal values on the vertical columns

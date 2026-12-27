@@ -25,8 +25,8 @@ module compare_mesh_cubedsphere_f
   implicit none
   private
 
-  type(HexahedralElement), allocatable, target, save :: elem
-  type(MeshCubedSphereDom3D), allocatable, target, save :: mesh
+  type(HexahedralElement), target, save :: elem
+  type(MeshCubedSphereDom3D), target, save :: mesh
 
 contains
 
@@ -41,7 +41,6 @@ contains
     ok = 0
     if ( RP /= c_double ) return
     ok = 1
-    allocate( elem, mesh )
     call elem%Init( porder_h, porder_v, .false. )
     call mesh%Init( NeG, NeG, NeGZ, RPlanet, zmin, zmax, elem, nlocal, nproc=nprocs, myrank=myrank, FZ=FZ, &
       shallow_approx=.true. )
@@ -55,7 +54,6 @@ contains
     !-------------------------------------------------------
     call mesh%Final()
     call elem%Final()
-    deallocate( mesh, elem )
     return
   end subroutine felib_cmp_csmesh_f_final
 

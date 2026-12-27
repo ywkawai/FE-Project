@@ -738,6 +738,12 @@ contains
             ND_lapla_h%local(n)%val, this%bnd(n)%is_bound_even, tg%bc_varid, n,                     &
             lcmesh%normal_fn(:,:,1), lcmesh%normal_fn(:,:,2), lcmesh%normal_fn(:,:,3),              &
             lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, lcmesh%refElem3D, this%bnd(n)%fp_list )
+          if ( this%calc_v ) then
+            call boundary_cond%ApplyBC_numdiff_even_lc( &
+              ND_lapla_v%local(n)%val, this%bnd(n)%is_bound_even, tg%bc_varid, n,                     &
+              lcmesh%normal_fn(:,:,1), lcmesh%normal_fn(:,:,2), lcmesh%normal_fn(:,:,3),              &
+              lcmesh%vmapM, lcmesh%vmapP, lcmesh%vmapB, lcmesh, lcmesh%refElem3D, this%bnd(n)%fp_list )
+          end if
           if ( tg%wall_copy ) then
             call set_wall_val_even( ND_lapla_h%local(n)%val, this%bnd(n)%is_bound_even, this%bnd(n)%fp_list, &
               lcmesh%vmapM, lcmesh%vmapP, lcmesh, lcmesh%refElem3D )

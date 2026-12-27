@@ -59,8 +59,7 @@ $(LIBFE):
 # The launcher is $(MPIEXEC) of sysdep/Makedef.* (written there with quotes for
 # the job scripts).
 # The case 1d is run with one process: the 1D history of FElib Fortran is for one process only (each
-# process has the whole NeG*Np buffer, File_common_meshfield_get_axis1D reads
-# pos_en beyond the local elements and the buffer of put1D is not initialized).
+# process has the whole NeG*Np buffer, and its rest is not initialized).
 # TEST_MPIEXEC overrides the launcher, as in the unit tests (e.g. with
 # --oversubscribe where there are fewer cores than processes).
 TEST_MPIEXEC ?= $(subst ",,$(MPIEXEC))
@@ -68,17 +67,20 @@ MPIRUN = $(TEST_MPIEXEC)
 
 # The 2D and 3D cases (see compare_file_history.cpp) are run with 1 and 4
 # processes: each process writes its own part of the domain into its own file.
-# The case 3d_lm2 is run with one process and compared with the case 3d of
-# Fortran (FCASE).
+# _lm2 and _lm4: 2 and 4 (2 x 2) local meshes per process.
 run: $(BINNAME)
 	$(MAKE) run_case CASE=1d NPROCS=1
+	$(MAKE) run_case CASE=1d_lm2 NPROCS=1
 	$(MAKE) run_case CASE=2d NPROCS=1
 	$(MAKE) run_case CASE=2d_lm2 NPROCS=1
+	$(MAKE) run_case CASE=2d_lm4 NPROCS=1
 	$(MAKE) run_case CASE=2d NPROCS=4
 	$(MAKE) run_case CASE=2d_lm2 NPROCS=4
 	$(MAKE) run_case CASE=3d NPROCS=1
 	$(MAKE) run_case CASE=3d NPROCS=4
-	$(MAKE) run_case CASE=3d_lm2 FCASE=3d NPROCS=1
+	$(MAKE) run_case CASE=3d_lm2 NPROCS=1
+	$(MAKE) run_case CASE=3d_lm4 NPROCS=1
+	$(MAKE) run_case CASE=3d_lm2 NPROCS=4
 
 # One case: each version writes the files, then they are compared.
 CASE   = 1d

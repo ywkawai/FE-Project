@@ -15,6 +15,7 @@ module scale_meshutil_3d
   !
   use scale_precision
   use scale_io
+  use scale_prc, only: PRC_abort
 
   !-----------------------------------------------------------------------------
   implicit none
@@ -30,6 +31,7 @@ module scale_meshutil_3d
   public :: MeshUtil3D_genPatchBoundaryMap
   public :: MeshUtil3D_genPatchBoundaryMap_wide
   public :: MeshUtil3D_buildGlobalMap
+  public :: MeshUtil3D_is_FZ_specified
 
 contains
 
@@ -137,6 +139,7 @@ contains
     integer :: n
     integer :: Nnodes
     integer :: Nnodes_row
+    integer :: rank
     integer :: matchL(2,3), matchR(2,3)
 
     real(RP) :: EToE_1d(Ne*Nfaces)
@@ -179,8 +182,24 @@ contains
        EToF(ke,:) = (/ 1, 2, 3, 4, 5, 6 /)
     end do
 
-    face_ids(:) = nodes(:,1) * Nnodes**3 + nodes(:,2) * Nnodes**2 &
-                + nodes(:,3) * Nnodes    + nodes(:,4) + 1
+    !- Set the unique ID of each face, whose order is the lexicographical order of the four sorted vertices.
+    !  The first two vertices are replaced by their rank (<= Ne*Nfaces), because Nnodes**4 can exceed the range of 8-byte integers.
+    do n=1, Nnodes_row
+      sorted_faceid(n) = int(nodes(n,1), kind=8) * Nnodes + nodes(n,2)
+      sort_indx(n)     = n
+    end do
+    call QUICKSORT_exec_with_idx( Ne*Nfaces, sorted_faceid, sort_indx )
+
+    rank = 0
+    do n=1, Nnodes_row
+      if ( n > 1 ) then
+        if ( sorted_faceid(n) /= sorted_faceid(n-1) ) rank = rank + 1
+      end if
+      face_ids(sort_indx(n)) = rank
+    end do
+    do n=1, Nnodes_row
+      face_ids(n) = ( face_ids(n) * Nnodes + nodes(n,3) ) * Nnodes + nodes(n,4) + 1
+    end do
 
     do f=1, Nfaces
     do ke=1, Ne
@@ -893,5 +912,33 @@ contains
     ! end if
     
   end subroutine MeshUtil3D_buildGlobalMap
+
+  !> Check whether the vertical positions of element boundaries are specified in a namelist
+  !!
+  !! The elements of FZ need to be set to CONST_UNDEF before reading the namelist.
+  !! The program is aborted if some values are given but the first Ke_z+1 values are not complete.
+!OCL SERIAL
+  function MeshUtil3D_is_FZ_specified( FZ, Ke_z ) result(is_specified)
+    use scale_const, only: UNDEF => CONST_UNDEF
+    implicit none
+    real(RP), intent(in) :: FZ(:) !< Vertical positions of element boundaries read from a namelist
+    integer, intent(in) :: Ke_z   !< Number of finite elements in the vertical direction
+    logical :: is_specified       !< .false. if no value is given
+    !-----------------------------------------------------------------------------
+
+    is_specified = any( FZ(:) /= UNDEF )
+    if ( .not. is_specified ) return
+
+    if ( Ke_z+1 > size(FZ) ) then
+      LOG_ERROR("MeshUtil3D_is_FZ_specified",*) 'The number of vertical elements is too large to specify FZ. Check!', Ke_z, size(FZ)
+      call PRC_abort
+    end if
+    if ( any( FZ(1:Ke_z+1) == UNDEF ) ) then
+      LOG_ERROR("MeshUtil3D_is_FZ_specified",*) 'FZ must have NeZ+1 values. Check! NeZ+1=', Ke_z+1, ', given:', count( FZ(1:Ke_z+1) /= UNDEF )
+      call PRC_abort
+    end if
+
+    return
+  end function MeshUtil3D_is_FZ_specified
 
 end module scale_meshutil_3d

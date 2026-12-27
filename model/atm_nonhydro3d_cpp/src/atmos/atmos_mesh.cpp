@@ -37,7 +37,6 @@ common::NamelistVars AtmosMesh::NamelistVarsOf(MeshParams& p)
 void AtmosMesh::CheckParams(MeshParams& p)
 {
     if (!p.FZ.empty()) {
-        // Fortran uses the uniform levels, without a message, if the values are not enough.
         if (p.FZ.size() < static_cast<std::size_t>(p.NeZ) + 1) {
             throw std::invalid_argument("PARAM_ATMOS_MESH: FZ must have NeZ+1 values");
         }

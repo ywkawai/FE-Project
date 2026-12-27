@@ -113,6 +113,15 @@ struct ViKernel {
         return l + vl * (k + Nv * (kz + nez * v));
     }
     FELIB_VI_INLINE Real RGsqrtV(size_t l, size_t n) const { return f.gsqrth[l] / f.gsqrt[n]; }
+    //! GsqrtV at the inner and outer nodes of the face fv of the layer kz.
+    FELIB_VI_INLINE Real GsqrtVIn(size_t l, size_t fv, size_t kz) const
+    {
+        return f.gsqrt[ix.Node(l, fv * (Nv - 1), kz)] / f.gsqrth[l];
+    }
+    FELIB_VI_INLINE Real GsqrtVEx(size_t l, size_t fv, size_t kz) const
+    {
+        return f.gsqrt[ix.Node(l, NbK(fv, kz), NbKz(fv, kz))] / f.gsqrth[l];
+    }
 
     //! |w| + the speed of the sound waves in the vertical direction of the general coordinate, of q.
     FELIB_VI_INLINE Real WaveSpeed(size_t l, size_t k, size_t kz) const
@@ -150,14 +159,17 @@ struct ViKernel {
 
     // --- MOMX, MOMY ---------------------------------------------------------------
 
-    //! The tendency of MOMX (r = 0) and MOMY (r = 1): only the penalty terms (Fortran eval_Ax_uv).
+    //! The tendency of MOMX (r = 0) and MOMY (r = 1): only the penalty terms (Fortran eval_Ax_uv),
+    //! which are proportional to the jump of GsqrtV q, as in HEVE.
     FELIB_VI_INLINE Real TendUv(size_t l, size_t k, size_t kz, size_t r) const
     {
         const Real* const m = q + vl * Nv * nez * (kPrgVarMOMX + r);
         const Real c0 = -0.5 * f.fscale[ix.Face(l, 0, kz)] * alph[l + vl * kz];
         const Real c1 = -0.5 * f.fscale[ix.Face(l, 1, kz)] * alph[l + vl * (kz + 1)];
-        const Real d0 = c0 * (m[Pos(l, NbK(0, kz), NbKz(0, kz))] - m[Pos(l, 0, kz)]);
-        const Real d1 = c1 * (m[Pos(l, NbK(1, kz), NbKz(1, kz))] - m[Pos(l, Nv - 1, kz)]);
+        const Real d0 = c0 * (GsqrtVEx(l, 0, kz) * m[Pos(l, NbK(0, kz), NbKz(0, kz))] -
+                              GsqrtVIn(l, 0, kz) * m[Pos(l, 0, kz)]);
+        const Real d1 = c1 * (GsqrtVEx(l, 1, kz) * m[Pos(l, NbK(1, kz), NbKz(1, kz))] -
+                              GsqrtVIn(l, 1, kz) * m[Pos(l, Nv - 1, kz)]);
         return -(lift[k] * d0 + lift[k + Nv] * d1) * RGsqrtV(l, ix.Node(l, k, kz));
     }
 
@@ -177,10 +189,10 @@ struct ViKernel {
         const Real d0 = s0 * fac * lift[k] * f.fscale[ix.Face(l, 0, kz)] * alph[l + vl * kz];
         const Real d1 = s1 * fac * lift[k + Nv] * f.fscale[ix.Face(l, 1, kz)] * alph[l + vl * (kz + 1)];
         const size_t p = l + vl * (k + Nv * kz);
-        D_uv[p + vl * Nv * kz] = d0;
-        D_uv[p + vl * Nv * (kz + 1)] = d1;
-        L_uv[p] = -d0;
-        G_uv[p] = -d1;
+        D_uv[p + vl * Nv * kz] = d0 * GsqrtVIn(l, 0, kz);
+        D_uv[p + vl * Nv * (kz + 1)] = d1 * GsqrtVIn(l, 1, kz);
+        L_uv[p] = -d0 * GsqrtVEx(l, 0, kz);
+        G_uv[p] = -d1 * GsqrtVEx(l, 1, kz);
     }
 
     FELIB_VI_INLINE void AddUv(size_t l, size_t k, size_t kz) const
@@ -213,7 +225,9 @@ struct ViKernel {
     }
 
     //! The jumps of the numerical flux at the face fv (Fortran vi_cal_del_flux_dyn). At the
-    //! bottom and top boundaries, the mass flux is reflected.
+    //! bottom and top boundaries, the mass flux is reflected by changing MOMZ only, because MOMX
+    //! and MOMY are solved separately (HEVE: the momentum in the halo is given by the boundary
+    //! condition). The penalty terms are proportional to the jump of GsqrtV q, as in HEVE.
     FELIB_VI_INLINE void FaceFlux(size_t l, size_t fv, size_t kz) const
     {
         const size_t nw = vl * Nv * nez;
@@ -224,11 +238,12 @@ struct ViKernel {
         const Real *dd = q + nw * kPrgVarDDENS, *mz = q + nw * kPrgVarMOMZ, *dt_ = q + nw * kPrgVarDRHOT;
         const Real mwM = w[pM + nw * kFD], mwP = (1.0 - 2.0 * refl) * w[pP + nw * kFD];
         const Real mzP = mz[pP] - 2.0 * refl * mwM;  // = -MOMZ - 2 GsqrtV (G13 MOMX + G23 MOMY)
+        const Real gvM = GsqrtVIn(l, fv, kz), gvP = GsqrtVEx(l, fv, kz);
         const size_t p = l + vl * (fv + 2 * kz), nd = vl * 2 * nez;
-        df[p + nd * kD] = hf * ((mwP - mwM) * nz - a * (dd[pP] - dd[pM]));
-        df[p + nd * kW] = hf * ((w[pP + nw * kDP] - w[pM + nw * kDP]) * nz - a * (mzP - mz[pM]));
+        df[p + nd * kD] = hf * ((mwP - mwM) * nz - a * (gvP * dd[pP] - gvM * dd[pM]));
+        df[p + nd * kW] = hf * ((w[pP + nw * kDP] - w[pM + nw * kDP]) * nz - a * (gvP * mzP - gvM * mz[pM]));
         df[p + nd * kT] =
-            hf * ((w[pP + nw * kPOT] * mwP - w[pM + nw * kPOT] * mwM) * nz - a * (dt_[pP] - dt_[pM]));
+            hf * ((w[pP + nw * kPOT] * mwP - w[pM + nw * kPOT] * mwM) * nz - a * (gvP * dt_[pP] - gvM * dt_[pM]));
     }
 
     //! The tendencies t of DENS, MOMZ and RHOT (Fortran eval_Ax).
@@ -288,7 +303,8 @@ struct ViKernel {
         const Real m = 2.0 - s;                    // the terms of the mass flux are doubled
         const Real fac =
             0.5 * impl_fac * RGsqrtV(l, ix.Node(l, k, kz)) * lift[k + Nv * fv] * f.fscale[ix.Face(l, fv, kz)];
-        const Real t1 = fac * alph[l + vl * (kz + fv)];
+        const Real pen = fac * alph[l + vl * (kz + fv)];
+        const Real t1 = pen * GsqrtVIn(l, fv, kz);
         const Real t2 = fv == 0 ? -fac : fac;
         const Real potM = w[pM + nw * kPOT], wtM = w[pM + nw * kWT], dpM = w[pM + nw * kDPDT];
         const Real potP = w[pP + nw * kPOT], wtP = w[pP + nw * kWT], dpP = w[pP + nw * kDPDT];
@@ -304,7 +320,7 @@ struct ViKernel {
         a[vl * kT + c * kT] += s * t1 - m * t2 * wtM;
 
         Real* const o = (fv == 0 ? L : G) + l + vl * 3 * k + c * 3 * kz;
-        const Real o1 = s * t1, o2 = s * t2;
+        const Real o1 = s * pen * GsqrtVEx(l, fv, kz), o2 = s * t2;
         o[vl * kD + c * kD] = -o1;
         o[vl * kW + c * kD] = 0.0;
         o[vl * kT + c * kD] = -o2 * potP * wtP;

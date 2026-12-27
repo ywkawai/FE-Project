@@ -199,9 +199,8 @@ contains
         !$acc exit data delete( this%rcdomIJKP2LCMeshID )
         deallocate( this%rcdomIJKP2LCMeshID )
       end if
-    else
-      if ( allocated( this%FZ ) ) deallocate( this%FZ )
     end if
+    if ( allocated( this%FZ ) ) deallocate( this%FZ )
 
     call this%mesh2D%Final()
     call this%refElem2D%Final()
@@ -332,6 +331,9 @@ contains
     else
       s = 1.0_RP / this%RPlanet
     end if
+
+    ! Reset Gsqrt to its horizontal part, because this subroutine can be called more than once for the same mesh
+    call set_Gsqrt_horizontal( lcmesh, lcmesh%refElem3D )
 
     !$omp parallel
     !$omp do
@@ -523,11 +525,9 @@ contains
     integer :: n
     integer :: prc
     integer :: tileID
-    integer :: is_lc, js_lc, ks_lc, ps_lc
+    integer :: ts_lc, te_lc
     integer :: ilc_count, jlc_count, klc_count, plc_count
     integer :: ilc, jlc, klc, plc
-    
-    type(LocalMesh3D), pointer :: lcmesh
     !-----------------------------------------------------------------------------
 
     call MeshUtilCubedSphere3D_buildGlobalMap( &
@@ -541,29 +541,23 @@ contains
     do prc=1, this%PRC_NUM
     do n=1, this%LOCAL_MESH_NUM
       tileID = n + (prc-1)*this%LOCAL_MESH_NUM
-      lcmesh => this%lcmesh_list(n)
-      
-      !-
       tileID_table(n,prc)                 = tileID
       this%tileID_global2localMap(tileID) = n
       this%PRCRank_globalMap(tileID)      = prc - 1
-
-      !-
-      if ( this%PRCRank_globalMap(tileID) == lcmesh%PRC_myrank ) then
-        if (n==1) then
-          is_lc = pi_table(tileID); ilc_count = 1
-          js_lc = pj_table(tileID); jlc_count = 1
-          ks_lc = pk_table(tileID); klc_count = 1
-          ps_lc = panelID_table(tileID); plc_count = 1
-        end if
-        if(is_lc < pi_table(tileID)) ilc_count = ilc_count + 1
-        if(js_lc < pj_table(tileID)) jlc_count = jlc_count + 1
-        if(ks_lc < pk_table(tileID)) klc_count = klc_count + 1
-        if(ps_lc < panelID_table(tileID)) plc_count = plc_count + 1
-      end if 
     end do
     end do
     !$acc update device(this%tileID_global2localMap, this%PRCRank_globalMap)
+
+    !- Arrangement of the local meshes of this process
+    ts_lc = this%lcmesh_list(1)%PRC_myrank * this%LOCAL_MESH_NUM + 1
+    te_lc = ts_lc + this%LOCAL_MESH_NUM - 1
+    ilc_count = maxval(pi_table(ts_lc:te_lc)) - minval(pi_table(ts_lc:te_lc)) + 1
+    jlc_count = maxval(pj_table(ts_lc:te_lc)) - minval(pj_table(ts_lc:te_lc)) + 1
+    klc_count = maxval(pk_table(ts_lc:te_lc)) - minval(pk_table(ts_lc:te_lc)) + 1
+    plc_count = maxval(panelID_table(ts_lc:te_lc)) - minval(panelID_table(ts_lc:te_lc)) + 1
+    if ( ilc_count * jlc_count * klc_count * plc_count /= this%LOCAL_MESH_NUM ) then
+      LOG_WARN("MeshCubedSphereDom3D_assignDomID",*) "The local meshes of a process are not arranged in a rectangle. File I/O is not supported."
+    end if
 
     allocate( this%rcdomIJKP2LCMeshID(ilc_count,jlc_count,klc_count,plc_count) )
     do plc=1, plc_count
@@ -653,7 +647,7 @@ contains
     class(MeshCubedSphereDom3D), intent(inout), target :: this
 
     integer :: n
-    integer :: ke, ke2D, p
+    integer :: ke, p
     integer :: Np
 
     class(LocalMesh3D), pointer :: lcmesh
@@ -662,7 +656,6 @@ contains
     class(ElementBase2D), pointer :: elem2D
 
     real(RP), allocatable :: gam2D(:,:)
-    integer, allocatable :: IndexH2Dto3D(:)
     real(RP) :: s
     !----------------------------------------------------
 
@@ -680,11 +673,9 @@ contains
       Np = elem%Np
 
       allocate( gam2D(elem2D%Np,lcmesh2D%Ne) )
-      allocate( IndexH2Dto3D(elem%Np) )
       gam2D(:,:) = 1.0_RP
-      IndexH2Dto3D(:) = elem%IndexH2Dto3D(:)
 
-      !$acc data copyin( gam2D, IndexH2Dto3D )
+      !$acc data copyin( gam2D )
 
       call CubedSphereCoordCnv_CS2LonLatPos( &
         lcmesh2D%panelID, lcmesh2D%pos_en(:,:,1), lcmesh2D%pos_en(:,:,2), gam2D(:,:), & ! (in)
@@ -697,37 +688,73 @@ contains
         lcmesh%G_ij, lcmesh%GIJ, lcmesh%GsqrtH                                                 ) ! (out)
       !$acc update host(lcmesh%G_ij, lcmesh%GIJ, lcmesh%GsqrtH)
       
-      !$omp parallel do private(ke2D)
-      !$acc parallel loop gang present(lcmesh%GsqrtH, lcmesh%GIJ, lcmesh%G_ij, lcmesh%pos_en, lcmesh%gam, lcmesh%EMap3Dto2D)
+      !$omp parallel do
+      !$acc parallel loop gang present(lcmesh%pos_en, lcmesh%gam)
       do ke=lcmesh%NeS, lcmesh%NeE
-        ke2D = lcmesh%EMap3Dto2D(ke)
         !$acc loop vector
         do p=1, Np
           lcmesh%gam(p,ke) = 1.0_RP + s * lcmesh%pos_en(p,ke,3)
-          lcmesh%Gsqrt(p,ke) = lcmesh%GsqrtH(IndexH2Dto3D(p),ke2D)        
         end do
       end do
-      
-      call fill_halo_metric( lcmesh%Gsqrt, lcmesh%gam, lcmesh%VMapM, lcmesh%VMapP, lcmesh, lcmesh%refElem3D )
+      call fill_halo_metric( lcmesh%gam, lcmesh%VMapM, lcmesh%VMapP, lcmesh, lcmesh%refElem3D )
+
+      call set_Gsqrt_horizontal( lcmesh, lcmesh%refElem3D )
       !$acc update host(lcmesh%gam, lcmesh%Gsqrt)
 
       !$acc end data
-      deallocate( gam2D, IndexH2Dto3D )
+      deallocate( gam2D )
       !--
     end do
 
     return
   end subroutine MeshCubedSphereDom3D_set_metric
 
+  !> Set Gsqrt to the Jacobian of horizontal transformation (GsqrtH), including the halo
 !OCL SERIAL
-  subroutine fill_halo_metric( Gsqrt, gam, vmapM, vmapP, lmesh, elem )
+  subroutine set_Gsqrt_horizontal( lcmesh, elem )
+    implicit none
+    class(LocalMesh3D), intent(inout) :: lcmesh
+    class(ElementBase3D), intent(in) :: elem
+
+    integer :: ke, ke2D, p
+    integer :: Np
+    integer :: IndexH2Dto3D(elem%Np)
+    !------------------------------------------------
+
+    Np = elem%Np
+    IndexH2Dto3D(:) = elem%IndexH2Dto3D(:)
+
+    !$omp parallel do private(ke2D)
+    !$acc parallel loop gang present(lcmesh%Gsqrt, lcmesh%GsqrtH, lcmesh%EMap3Dto2D) copyin(IndexH2Dto3D)
+    do ke=lcmesh%NeS, lcmesh%NeE
+      ke2D = lcmesh%EMap3Dto2D(ke)
+      !$acc loop vector
+      do p=1, Np
+        lcmesh%Gsqrt(p,ke) = lcmesh%GsqrtH(IndexH2Dto3D(p),ke2D)
+      end do
+    end do
+    !$omp parallel do
+    !$acc parallel loop gang present(lcmesh%Gsqrt)
+    do ke=lcmesh%NeE+1, lcmesh%NeA
+      !$acc loop vector
+      do p=1, Np
+        lcmesh%Gsqrt(p,ke) = 1.0_RP
+      end do
+    end do
+
+    call fill_halo_metric( lcmesh%Gsqrt, lcmesh%VMapM, lcmesh%VMapP, lcmesh, elem )
+
+    return
+  end subroutine set_Gsqrt_horizontal
+
+!OCL SERIAL
+  subroutine fill_halo_metric( var, vmapM, vmapP, lmesh, elem )
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
     integer, intent(in) :: vmapM(elem%NfpTot*lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot*lmesh%Ne)
-    real(RP), intent(inout) :: Gsqrt(elem%Np*lmesh%NeA)
-    real(RP), intent(inout) :: gam(elem%Np*lmesh%NeA)
+    real(RP), intent(inout) :: var(elem%Np*lmesh%NeA)
 
     integer :: i, iM, iP
     integer :: NpxNe
@@ -736,12 +763,11 @@ contains
     NpxNe = elem%Np * lmesh%Ne
 
     !$omp parallel do private(i, iM, iP)
-    !$acc parallel loop present(Gsqrt, gam, vmapM, vmapP)
+    !$acc parallel loop present(var, vmapM, vmapP)
     do i=1, elem%NfpTot*lmesh%Ne
       iM = vmapM(i); iP = vmapP(i)
       if ( iP > NpxNe ) then
-        Gsqrt(iP) = Gsqrt(iM)
-        gam(iP) = gam(iM)
+        var(iP) = var(iM)
       end if
     end do  
     return

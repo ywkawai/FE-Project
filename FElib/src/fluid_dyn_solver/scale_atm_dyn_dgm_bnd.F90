@@ -216,13 +216,15 @@ contains
         call this%VelBC_list(n)%Final()
         call this%ThermalBC_list(n)%Final()
       end do
-      deallocate( this%VelBC_list, this%ThermalBC_list )
       !$acc exit data delete( this%VelBC_list, this%ThermalBC_list )
-
-      deallocate( this%velBC_ids, this%thermalBC_ids )
-      !$acc exit data delete( this%velBC_ids, this%thermalBC_ids )
+      deallocate( this%VelBC_list, this%ThermalBC_list )
     end if
-    !$acc exit data delete( this )
+
+    if ( allocated(this%velBC_ids) ) then
+      !$acc exit data delete( this%velBC_ids, this%thermalBC_ids, this%thermal_fixval )
+      deallocate( this%velBC_ids, this%thermalBC_ids, this%thermal_fixval )
+      !$acc exit data delete( this )
+    end if
     return
   end subroutine ATMOS_dyn_bnd_finalize  
 

@@ -401,6 +401,12 @@ contains
       call PROG_VARS%Get3D(MOMX_VID , MOMX)
       call PROG_VARS%Get3D(MOMY_VID , MOMY)
 
+      !* Exchange halo data of the prognostic variables, because the prescribed flow may have been updated after the last exchange
+      !  (e.g., in the user part of the model) and the coefficients of the stabilization terms below use the halo data.
+      call PROF_rapstart( 'ATM_DYN_exchange_prgv', 3)
+      call PROG_VARS%MeshFieldComm_Exchange()
+      call PROF_rapend( 'ATM_DYN_exchange_prgv', 3)
+
       do n=1, mesh3D%LOCAL_MESH_NUM
         lcmesh3D => mesh3D%lcmesh_list(n)
 
@@ -802,8 +808,6 @@ contains
   subroutine fix_negative_val( &
     TRC_VARS, DDENS, THERM, PRES, CVtot, CPtot, Rtot, & ! (inout)
     DENS_hyd, PRES_hyd, dt, mesh3D, IS_THERMVAR_RHOT  ) ! (in)
-    use scale_atmos_hydrometeor, only: &
-      QLA, QIA
     use scale_atm_phy_cloud_dgm_common, only: &
       atm_phy_cloud_dgm_common_negative_fixer
     implicit none
@@ -842,14 +846,14 @@ contains
           lc_qtrc, DDENS%local(n)%val, PRES%local(n)%val,            & ! (inout)
           CVtot%local(n)%val, CPtot%local(n)%val, Rtot%local(n)%val, & ! (inout)
           DENS_hyd%local(n)%val, PRES_hyd%local(n)%val,              & ! (in)
-          dt, lcmesh3D, lcmesh3D%refElem3D, QA, QLA, QIA,            & ! (in)
+          dt, lcmesh3D, lcmesh3D%refElem3D, QA,                      & ! (in)
           DRHOT=THERM%local(n)%val                                   ) ! (inout)
       else
         call atm_phy_cloud_dgm_common_negative_fixer( &
           lc_qtrc, DDENS%local(n)%val, PRES%local(n)%val,            & ! (inout)
           CVtot%local(n)%val, CPtot%local(n)%val, Rtot%local(n)%val, & ! (inout)
           DENS_hyd%local(n)%val, PRES_hyd%local(n)%val,              & ! (in)
-          dt, lcmesh3D, lcmesh3D%refElem3D, QA, QLA, QIA             ) ! (in)
+          dt, lcmesh3D, lcmesh3D%refElem3D, QA                       ) ! (in)
       end if     
     end do
 

@@ -98,9 +98,71 @@ program test_field3d
   end do
   !----
   
+  write(*,*) "* Check the output with several local meshes.."
+  call check_output_several_localmeshes()
+
   call final()
 
 contains
+
+  !> The output buffers and the axes with 2 x 2 local meshes must be the same as those with one local mesh
+  subroutine check_output_several_localmeshes()
+    use scale_mesh_base3d, only: &
+      MESHBASE3D_DIMTYPE_NUM, MESHBASE3D_DIMTYPEID_X, MESHBASE3D_DIMTYPEID_Y, MESHBASE3D_DIMTYPEID_Z
+    use scale_file_common_meshfield, only: &
+      FILE_common_meshfield_diminfo,       &
+      File_common_meshfield_get_dims3D,    &
+      File_common_meshfield_get_axis3D,    &
+      File_common_meshfield_put_field3D_cartesbuf
+    use scale_unittest_assert, only: UNITTEST_assert_close
+    implicit none
+
+    type(HexahedralElement) :: elem
+    type(MeshCubeDom3D), target :: mesh_
+    type(MeshField3D) :: f
+    type(LocalMesh3D), pointer :: lc
+    type(FILE_common_meshfield_diminfo) :: dims(MESHBASE3D_DIMTYPE_NUM)
+    real(RP), allocatable :: x(:), y(:), z(:), buf(:,:,:)
+    real(RP), allocatable :: ans(:)
+    integer :: i, ldom, ke
+    logical :: uniform_grid
+    character(len=H_SHORT) :: postfix
+    !---------------------------
+
+    call elem%Init( 3, 2, .true. )
+    postfix = ""
+    do i=0, 3
+      uniform_grid = ( i >= 2 )
+      call mesh_%Init( 4, 4, 2, 0.0_RP, 1.0_RP, 0.0_RP, 2.0_RP, 0.0_RP, 3.0_RP, .true., .true., .false., &
+        elem, merge(1, 4, mod(i,2)==0), merge(1, 2, mod(i,2)==0), merge(1, 2, mod(i,2)==0), 1, 0 )
+      call mesh_%Generate()
+      call f%Init( "f", "1", mesh_ )
+      do ldom=1, mesh_%LOCAL_MESH_NUM
+        lc => mesh_%lcmesh_list(ldom)
+        do ke=lc%NeS, lc%NeE
+          f%local(ldom)%val(:,ke) = lc%pos_en(:,ke,1)**3 + 10.0_RP * lc%pos_en(:,ke,2)**2 + 100.0_RP * lc%pos_en(:,ke,3)
+        end do
+      end do
+
+      call File_common_meshfield_get_dims3D( mesh_, postfix, dims )
+      allocate( x(dims(MESHBASE3D_DIMTYPEID_X)%size), y(dims(MESHBASE3D_DIMTYPEID_Y)%size), z(dims(MESHBASE3D_DIMTYPEID_Z)%size) )
+      allocate( buf(size(x),size(y),size(z)) )
+      call File_common_meshfield_get_axis3D( mesh_, dims, x, y, z, force_uniform_grid=uniform_grid )
+      call File_common_meshfield_put_field3D_cartesbuf( mesh_, f, buf, force_uniform_grid=uniform_grid )
+      if ( mod(i,2) == 0 ) then
+        ans = (/ x, y, z, buf /)
+      else
+        call UNITTEST_assert_close( (/ x, y, z, buf /), ans, 'output with several local meshes', rtol=0.0_RP, atol=1.0E-10_RP )
+      end if
+
+      deallocate( x, y, z, buf )
+      call f%Final()
+      call mesh_%Final()
+    end do
+    call elem%Final()
+
+    return
+  end subroutine check_output_several_localmeshes
 
   subroutine get_field_val(val, lmesh, elem)
     class(LocalMesh3D), intent(in) :: lmesh

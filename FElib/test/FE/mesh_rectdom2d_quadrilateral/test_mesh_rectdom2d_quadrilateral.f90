@@ -33,6 +33,7 @@ program test_mesh_rectdom2d_quadrial
   do n=1, mesh%LOCAL_MESH_NUM
     call check_connectivity( mesh%lcmesh_list(n), refElem )
   end do  
+  call check_connectivity_large( 256, 255 )
   call final()
 
 contains
@@ -64,6 +65,45 @@ contains
     call UNITTEST_final()
 
   end subroutine final
+
+  !> The faces must be matched correctly also with many vertices
+  !! (the integers identifying the faces must not overflow)
+  subroutine check_connectivity_large( NeX, NeY )
+    use scale_meshutil_2d, only: &
+      MeshUtil2D_genRectDomain, MeshUtil2D_genConnectivity
+    implicit none
+    integer, intent(in) :: NeX, NeY
+
+    real(RP), allocatable :: pos_ev(:,:)
+    integer, allocatable :: EToV(:,:), EToE(:,:), EToF(:,:)
+    integer :: EToE_ans(4), EToF_ans(4)
+    integer, parameter :: f_neigh(4) = (/ 3, 4, 1, 2 /)
+    logical :: is_bnd(4)
+    integer :: i, j, f, ke, err_num
+    !---------------------------
+
+    allocate( pos_ev((NeX+1)*(NeY+1),2), EToV(NeX*NeY,4), EToE(NeX*NeY,4), EToF(NeX*NeY,4) )
+    call MeshUtil2D_genRectDomain( pos_ev, EToV, &
+      NeX, 0.0_RP, 1.0_RP, NeY, 0.0_RP, 1.0_RP )
+    call MeshUtil2D_genConnectivity( EToE, EToF, EToV, NeX*NeY, 4 )
+
+    err_num = 0
+    do j=1, NeY
+    do i=1, NeX
+      ke = i + (j-1)*NeX
+      EToE_ans(:) = ke + (/ -NeX, 1, NeX, -1 /)
+      is_bnd(:) = (/ j==1, i==NeX, j==NeY, i==1 /)
+      do f=1, 4
+        EToF_ans(f) = merge( f, f_neigh(f), is_bnd(f) )
+        if ( is_bnd(f) ) EToE_ans(f) = ke
+      end do
+      if ( any(EToE(ke,:) /= EToE_ans(:)) .or. any(EToF(ke,:) /= EToF_ans(:)) ) err_num = err_num + 1
+    end do
+    end do
+    call UNITTEST_assert_equal( (/ err_num /), (/ 0 /), "Number of elements with wrong EToE or EToF", idx=NeX*NeY )
+
+    return
+  end subroutine check_connectivity_large
 
   subroutine check_connectivity( lcmesh, elem )
     type(LocalMesh2D), intent(in) :: lcmesh

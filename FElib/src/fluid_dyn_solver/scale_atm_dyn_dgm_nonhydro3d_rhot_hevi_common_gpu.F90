@@ -453,8 +453,8 @@ contains
         end if
 
         tmp1 = - 0.5_RP * Fscale(fp,ke) * alph(fp,ke)
-        del_flux(fpv,1,ke) = tmp1 * ( PVARS_(iP,MOMX_VID) - PVARS_(iM,MOMX_VID) )
-        del_flux(fpv,2,ke) = tmp1 * ( PVARS_(iP,MOMY_VID) - PVARS_(iM,MOMY_VID) )
+        del_flux(fpv,1,ke) = tmp1 * ( GsqrtV(iP) * PVARS_(iP,MOMX_VID) - GsqrtV(iM) * PVARS_(iM,MOMX_VID) )
+        del_flux(fpv,2,ke) = tmp1 * ( GsqrtV(iP) * PVARS_(iP,MOMY_VID) - GsqrtV(iM) * PVARS_(iM,MOMY_VID) )
       end do
     end do
 
@@ -779,13 +779,13 @@ contains
 
         del_flux(fpv,IVAR_DENS,ke) = tmp1 * ( &
                   + ( MOMW_P - MOMW_M ) * nz_    &
-                  - alph_ * ( DDENS_P - DDENS_M ) )
+                  - alph_ * ( GsqrtV_P * DDENS_P - GsqrtV_M * DDENS_M ) )
         del_flux(fpv,IVAR_MOMZ,ke) = tmp1 * ( &
                   + ( dpres_P - dpres_M ) * nz_  &
-                  - alph_ * ( MOMZ_P - MOMZ_M ) )
+                  - alph_ * ( GsqrtV_P * MOMZ_P - GsqrtV_M * MOMZ_M ) )
         del_flux(fpv,IVAR_RHOT,ke) = tmp1 * ( &
                   + ( pott_P * MOMW_P - pott_M * MOMW_M ) * nz_ &
-                  - alph_ * ( DRHOT_P - DRHOT_M ) )
+                  - alph_ * ( GsqrtV_P * DRHOT_P - GsqrtV_M * DRHOT_M ) )
       end do
     end do
 
@@ -860,7 +860,9 @@ contains
 
     integer :: ke_xy, ij, pv, ke_z, ke
     integer :: p, fp_b, fp_t
+    integer :: p_b, p_t
     real(RP) :: fac, tmp_b, tmp_t
+    real(RP) :: gvP_b, gvP_t  ! GsqrtV at the outer nodes of the faces
     !-----------------------------------------------------
 
     !$acc parallel loop gang vector collapse(4) present(D, L, G, alph, GsqrtV, Lift, Fscale) async(1)
@@ -876,13 +878,22 @@ contains
 
       ! There is no term at the bottom and top of the domain.
       tmp_b = 0.0_RP; tmp_t = 0.0_RP
-      if ( ke_z > 1   ) tmp_b = fac * Lift(p,fp_b) * Fscale(fp_b,ke) * max( alph(fp_b,ke), alph(fp_t,ke-Ne2D) )
-      if ( ke_z < NeZ ) tmp_t = fac * Lift(p,fp_t) * Fscale(fp_t,ke) * max( alph(fp_t,ke), alph(fp_b,ke+Ne2D) )
+      gvP_b = 0.0_RP; gvP_t = 0.0_RP
+      p_b = ij               ! node of the element at the bottom face
+      p_t = ij + (Nv-1)*Nh2  ! node of the element at the top face
+      if ( ke_z > 1 ) then
+        tmp_b = fac * Lift(p,fp_b) * Fscale(fp_b,ke) * max( alph(fp_b,ke), alph(fp_t,ke-Ne2D) )
+        gvP_b = GsqrtV(p_t,ke-Ne2D)
+      end if
+      if ( ke_z < NeZ ) then
+        tmp_t = fac * Lift(p,fp_t) * Fscale(fp_t,ke) * max( alph(fp_t,ke), alph(fp_b,ke+Ne2D) )
+        gvP_t = GsqrtV(p_b,ke+Ne2D)
+      end if
 
-      D(ij,ke_xy,pv,1,ke_z) = tmp_b
-      D(ij,ke_xy,pv,2,ke_z) = tmp_t
-      L(ij,ke_xy,pv,ke_z) = - tmp_b
-      G(ij,ke_xy,pv,ke_z) = - tmp_t
+      D(ij,ke_xy,pv,1,ke_z) = tmp_b * GsqrtV(p_b,ke)
+      D(ij,ke_xy,pv,2,ke_z) = tmp_t * GsqrtV(p_t,ke)
+      L(ij,ke_xy,pv,ke_z) = - tmp_b * gvP_b
+      G(ij,ke_xy,pv,ke_z) = - tmp_t * gvP_t
     end do
     end do
     end do
@@ -997,7 +1008,7 @@ contains
     integer :: pv, pv2, pv1, pvn, f1, f2, fp, fp2
     integer :: p, q, q1, q2
     integer :: r0, c0
-    real(RP) :: rdz, fac_dz, id_, fac, tmp1, tmp2
+    real(RP) :: rdz, fac_dz, id_, fac, tmp1, tmp1_P, tmp2
     logical :: bc_flag
     !-----------------------------------------------------
 
@@ -1067,6 +1078,8 @@ contains
           r0 = 3*(pv-1)
           fac  = 0.5_RP * impl_fac / GsqrtV(p,ke) * Lift(p,fp) * Fscale(fp,ke)
           tmp1 = fac * max( alph(fp,ke), alph(fp2,ke_2) )
+          tmp1_P = tmp1 * GsqrtV(q2,ke_2) ! penalty term, for q in the neighboring element
+          tmp1   = tmp1 * GsqrtV(q1,ke)   ! penalty term, for q in this element
           tmp2 = fac * nz(fp,ke)
 
           if ( bc_flag ) then
@@ -1085,26 +1098,26 @@ contains
             A(icol,r0+IVAR_RHOT,c0+IVAR_RHOT,ke_z) = A(icol,r0+IVAR_RHOT,c0+IVAR_RHOT,ke_z) + tmp1 &
                                                    - tmp2 * WT(q1,ke)
             if ( f1 == 1 ) then
-              L(icol,r0+IVAR_DENS,IVAR_DENS,ke_z) = - tmp1
+              L(icol,r0+IVAR_DENS,IVAR_DENS,ke_z) = - tmp1_P
               L(icol,r0+IVAR_MOMZ,IVAR_DENS,ke_z) = 0.0_RP
               L(icol,r0+IVAR_RHOT,IVAR_DENS,ke_z) = - tmp2 * POT(q2,ke_2) * WT(q2,ke_2)
               L(icol,r0+IVAR_DENS,IVAR_MOMZ,ke_z) = + tmp2
-              L(icol,r0+IVAR_MOMZ,IVAR_MOMZ,ke_z) = - tmp1
+              L(icol,r0+IVAR_MOMZ,IVAR_MOMZ,ke_z) = - tmp1_P
               L(icol,r0+IVAR_RHOT,IVAR_MOMZ,ke_z) = + tmp2 * POT(q2,ke_2)
               L(icol,r0+IVAR_DENS,IVAR_RHOT,ke_z) = 0.0_RP
               L(icol,r0+IVAR_MOMZ,IVAR_RHOT,ke_z) = + tmp2 * DPDRHOT(q2,ke_2)
-              L(icol,r0+IVAR_RHOT,IVAR_RHOT,ke_z) = - tmp1 &
+              L(icol,r0+IVAR_RHOT,IVAR_RHOT,ke_z) = - tmp1_P &
                                                     + tmp2 * WT(q2,ke_2)
             else
-              G(icol,r0+IVAR_DENS,IVAR_DENS,ke_z) = - tmp1
+              G(icol,r0+IVAR_DENS,IVAR_DENS,ke_z) = - tmp1_P
               G(icol,r0+IVAR_MOMZ,IVAR_DENS,ke_z) = 0.0_RP
               G(icol,r0+IVAR_RHOT,IVAR_DENS,ke_z) = - tmp2 * POT(q2,ke_2) * WT(q2,ke_2)
               G(icol,r0+IVAR_DENS,IVAR_MOMZ,ke_z) = + tmp2
-              G(icol,r0+IVAR_MOMZ,IVAR_MOMZ,ke_z) = - tmp1
+              G(icol,r0+IVAR_MOMZ,IVAR_MOMZ,ke_z) = - tmp1_P
               G(icol,r0+IVAR_RHOT,IVAR_MOMZ,ke_z) = + tmp2 * POT(q2,ke_2)
               G(icol,r0+IVAR_DENS,IVAR_RHOT,ke_z) = 0.0_RP
               G(icol,r0+IVAR_MOMZ,IVAR_RHOT,ke_z) = + tmp2 * DPDRHOT(q2,ke_2)
-              G(icol,r0+IVAR_RHOT,IVAR_RHOT,ke_z) = - tmp1 &
+              G(icol,r0+IVAR_RHOT,IVAR_RHOT,ke_z) = - tmp1_P &
                                                     + tmp2 * WT(q2,ke_2)
             end if
           end if

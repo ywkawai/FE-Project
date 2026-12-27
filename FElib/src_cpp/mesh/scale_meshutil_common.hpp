@@ -4,10 +4,9 @@
  *
  * GenConnectivityFromFaces replaces the face matching of the Fortran
  * MeshUtil*D_genConnectivity. The Fortran version packs the sorted vertex IDs
- * of a face into one integer key (in 3D: n1*Nnodes**3 + n2*Nnodes**2 + ...,
- * evaluated in default 32-bit integers, which overflows once a local mesh has
- * more than ~1290 vertices; a 64-bit key would still overflow beyond ~55000).
- * Here the sorted vertex IDs are compared as a tuple, so there is no overflow,
+ * of a face into one 64-bit integer key (in 3D, with the rank of the first two
+ * vertices in place of them, so that the key does not overflow).
+ * Here the sorted vertex IDs are compared as a tuple,
  * and the matching is otherwise the same (faces with equal vertex sets are
  * neighbors; the other faces keep EToE = ke, EToF = f).
  *

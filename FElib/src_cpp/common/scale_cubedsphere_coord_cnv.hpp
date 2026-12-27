@@ -92,8 +92,7 @@ public:
         if (IsEquatorial()) {
             Real lon_ = lon;
             if (panelID_ == 0) {
-                // Fortran: only if lon >= 7PI/4, so a point outside of the panel edge
-                // by a rounding error gave alpha near 7PI/4
+                // PI, not 7PI/4: lon on the western boundary can be below 7PI/4 by a rounding error
                 if (lon >= PI_) lon_ = lon - 2.0 * PI_;
             } else if (lon < 0.0) {
                 lon_ = lon + 2.0 * PI_;
@@ -120,7 +119,7 @@ public:
     }
 
     //! Vector: components in (lon, lat) [m/s] to those in (alpha, beta) [rad/s].
-    //! At the poles, the components in (lon, lat) are not defined, nor is the result.
+    //! At a pole, the components must be those for lon = 0, which CS2LonLatPos gives there.
     Vec2 LonLat2CSVec(Real alpha, Real beta, Real gam, const Vec2& vec, Real lat) const
     {
         return LonLat2CSVecImpl(std::tan(alpha), std::tan(beta), gam, vec, std::cos(lat));
@@ -195,12 +194,19 @@ private:
     Vec2 LonLat2CSVecImpl(Real X, Real Y, Real gam, const Vec2& vec, Real cos_lat) const
     {
         const Real del2 = 1.0 + X * X + Y * Y;
-        const Real u = vec.v1 / cos_lat;
         if (IsEquatorial()) {
             const Real radius = RPlanet_ * gam;
+            const Real u = vec.v1 / cos_lat;
             return {u / radius, (X * Y * u + del2 / std::sqrt(1.0 + X * X) * vec.v2) / (radius * (1.0 + Y * Y))};
         }
         const Real radius = PoleSign() * RPlanet_ * gam;
+        const Real r = std::sqrt(X * X + Y * Y);
+        if (r * r < EPS_) {
+            // (ex, ey) is the direction from the pole to the point; at the pole, that of lon = 0
+            const Real ex = r > 0.0 ? X / r : 0.0, ey = r > 0.0 ? Y / r : -PoleSign();
+            return {(-ey * vec.v1 - ex * vec.v2) / radius, (ex * vec.v1 - ey * vec.v2) / radius};
+        }
+        const Real u = vec.v1 / cos_lat;
         const Real rho = std::sqrt(std::max(del2 - 1.0, EPS_));
         return {(-Y * u - del2 * X / rho * vec.v2) / (radius * (1.0 + X * X)),
                 (X * u - del2 * Y / rho * vec.v2) / (radius * (1.0 + Y * Y))};

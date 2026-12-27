@@ -92,7 +92,7 @@ contains
     allocate( FaceIntWeight(elem%Nfaces,elem%NfpTot) )
     call elem%Generate_FaceIntweight( FaceIntWeight ) ! (out)
 
-    call FaceIntMat%Init( FaceIntWeight )
+    call FaceIntMat%Init( FaceIntWeight, storage_format='ELL' )
     return
   end subroutine atm_dyn_dgm_trcadvect3d_heve_Init
   
@@ -405,6 +405,7 @@ contains
       DDENS, MOMX, MOMY, MOMZ, DPRES, DENS_hyd, PRES_hyd,                      & ! (in)
       Rtot, CVtot, CPtot,                                                      & ! (in)
       lmesh%Gsqrt, lmesh%GIJ(:,:,1,1), lmesh%GIJ(:,:,1,2), lmesh%GIJ(:,:,2,2), & ! (in)
+      lmesh%GsqrtH, lmesh%gam, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),             & ! (in)
       lmesh%normal_fn(:,:,1), lmesh%normal_fn(:,:,2), lmesh%normal_fn(:,:,3),  & ! (in)
       lmesh%vmapM, lmesh%vmapP, elem%IndexH2Dto3D_bnd,                         & ! (in)
       lmesh, lmesh%lcmesh2D, lmesh%refElem3D, lmesh%lcmesh2D%refElem2D,        & ! (in)
@@ -470,10 +471,15 @@ contains
 !-- private ---
 
 !OCL SERIAL
+!> Add the contribution of an RK stage of the dynamical core to the coefficients of the stabilization terms
+!!
+!! With HEVE, the wave speed (alpha) must be the same as that in the numerical flux of the density,
+!! so that a uniform tracer remains uniform. With HEVI, the sound speed is not included in the vertical direction.
   subroutine atm_dyn_dgm_trcadvect3d_heve_cal_alphdens_dyn( alph_dens_M, alph_dens_P, &
     DDENS_, MOMX_, MOMY_, MOMZ_, DPRES_, DENS_hyd, PRES_hyd,    &
     Rtot, CVtot, CPtot,                                         &
-    Gsqrt, G11, G12, G22, nx, ny, nz, vmapM, vmapP, iM2Dto3D,   &
+    Gsqrt, G11, G12, G22, GsqrtH, gam, G13, G23,                &
+    nx, ny, nz, vmapM, vmapP, iM2Dto3D,                         &
     lmesh, lmesh2D, elem, elem2D,                               &
     tavg_weight_h, tavg_weight_v, is_hevi )
  
@@ -506,6 +512,10 @@ contains
     real(RP), intent(in) ::  G11(elem2D%Np,lmesh2D%Ne)
     real(RP), intent(in) ::  G12(elem2D%Np,lmesh2D%Ne)
     real(RP), intent(in) ::  G22(elem2D%Np,lmesh2D%Ne)
+    real(RP), intent(in) ::  GsqrtH(elem2D%Np,lmesh2D%Ne)
+    real(RP), intent(in) ::  gam(elem%Np*lmesh%NeA)
+    real(RP), intent(in) ::  G13(elem%Np*lmesh%NeA)
+    real(RP), intent(in) ::  G23(elem%Np*lmesh%NeA)
     real(RP), intent(in) :: nx(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) :: ny(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) :: nz(elem%NfpTot,lmesh%Ne)
@@ -524,6 +534,11 @@ contains
     real(RP) :: tavg_weight(elem%NfpTot) 
 
     real(RP) :: Gnn_M(elem%NfpTot), Gnn_P(elem%NfpTot)
+    real(RP) :: G11_(elem%NfpTot), G12_(elem%NfpTot), G22_(elem%NfpTot)
+    real(RP) :: G13_M(elem%NfpTot), G13_P(elem%NfpTot)
+    real(RP) :: G23_M(elem%NfpTot), G23_P(elem%NfpTot)
+    real(RP) :: rgam2_M(elem%NfpTot), rgam2_P(elem%NfpTot)
+    real(RP) :: RGsqrtV_M(elem%NfpTot), RGsqrtV_P(elem%NfpTot)
     !------------------------------------------------------------------------
  
     gamm = CpDry/CvDry
@@ -531,7 +546,8 @@ contains
  
     !$omp parallel do private( &
     !$omp ke, iM, iP, ke2D, VelP, VelM, alpha, densM, densP, tavg_weight, &
-    !$omp Gnn_M, Gnn_P )
+    !$omp Gnn_M, Gnn_P, G11_, G12_, G22_, G13_M, G13_P, G23_M, G23_P,         &
+    !$omp rgam2_M, rgam2_P, RGsqrtV_M, RGsqrtV_P )
     do ke=lmesh%NeS, lmesh%NeE
       iM(:) = vmapM(:,ke); iP(:) = vmapP(:,ke)
       ke2D = lmesh%EMap3Dto2D(ke)
@@ -539,18 +555,36 @@ contains
       densM(:) = DDENS_(iM) + DENS_hyd(iM)
       densP(:) = DDENS_(iP) + DENS_hyd(iP)
 
-      if ( is_hevi ) then
-        Gnn_M(:) = G11(iM2Dto3D(:),ke2D) * abs( nx(:,ke) ) + G22(iM2Dto3D(:),ke2D) * abs( ny(:,ke) )
-        Gnn_P(:) = G11(iM2Dto3D(:),ke2D) * abs( nx(:,ke) ) + G22(iM2Dto3D(:),ke2D) * abs( ny(:,ke) )
-      else
-        Gnn_M(:) = G11(iM2Dto3D(:),ke2D) * abs( nx(:,ke) ) + G22(iM2Dto3D(:),ke2D) * abs( ny(:,ke) ) &
-                 + abs(nz(:,ke))
-        Gnn_P(:) = G11(iM2Dto3D(:),ke2D) * abs( nx(:,ke) ) + G22(iM2Dto3D(:),ke2D) * abs( ny(:,ke) ) &
-                 + abs(nz(:,ke))
+      G11_(:) = G11(iM2Dto3D(:),ke2D)
+      G12_(:) = G12(iM2Dto3D(:),ke2D)
+      G22_(:) = G22(iM2Dto3D(:),ke2D)
+      G13_M(:) = G13(iM); G13_P(:) = G13(iP)
+      G23_M(:) = G23(iM); G23_P(:) = G23(iP)
+
+      rgam2_M(:) = 1.0_RP / gam(iM)**2
+      rgam2_P(:) = 1.0_RP / gam(iP)**2
+      RGsqrtV_M(:) = GsqrtH(iM2Dto3D(:),ke2D) / ( Gsqrt(iM) * rgam2_M(:) )
+      RGsqrtV_P(:) = GsqrtH(iM2Dto3D(:),ke2D) / ( Gsqrt(iP) * rgam2_P(:) )
+
+      Gnn_M(:) = rgam2_M(:) * ( G11_(:) * abs( nx(:,ke) ) + G22_(:) * abs( ny(:,ke) ) )
+      Gnn_P(:) = rgam2_P(:) * ( G11_(:) * abs( nx(:,ke) ) + G22_(:) * abs( ny(:,ke) ) )
+      if ( .not. is_hevi ) then
+        Gnn_M(:) = Gnn_M(:) &
+                 + ( RGsqrtV_M(:)**2                                                                &
+                   + rgam2_M(:) * ( G13_M(:) * ( G11_(:) * G13_M(:) + G12_(:) * G23_M(:) )          &
+                                  + G23_M(:) * ( G12_(:) * G13_M(:) + G22_(:) * G23_M(:) ) )        &
+                   ) * abs( nz(:,ke) )
+        Gnn_P(:) = Gnn_P(:) &
+                 + ( RGsqrtV_P(:)**2                                                                &
+                   + rgam2_P(:) * ( G13_P(:) * ( G11_(:) * G13_P(:) + G12_(:) * G23_P(:) )          &
+                                  + G23_P(:) * ( G12_(:) * G13_P(:) + G22_(:) * G23_P(:) ) )        &
+                   ) * abs( nz(:,ke) )
       end if
 
-      VelM(:) = ( MOMX_(iM)*nx(:,ke) + MOMY_(iM)*ny(:,ke) + MOMZ_(iM)*nz(:,ke) ) / densM(:)
-      VelP(:) = ( MOMX_(iP)*nx(:,ke) + MOMY_(iP)*ny(:,ke) + MOMZ_(iP)*nz(:,ke) ) / densP(:)
+      VelM(:) = ( MOMX_(iM) * nx(:,ke) + MOMY_(iM) * ny(:,ke)                                                  &
+                + ( MOMZ_(iM) * RGsqrtV_M(:) + G13_M(:) * MOMX_(iM) + G23_M(:) * MOMY_(iM) ) * nz(:,ke) ) / densM(:)
+      VelP(:) = ( MOMX_(iP) * nx(:,ke) + MOMY_(iP) * ny(:,ke)                                                  &
+                + ( MOMZ_(iP) * RGsqrtV_P(:) + G13_P(:) * MOMX_(iP) + G23_P(:) * MOMY_(iP) ) * nz(:,ke) ) / densP(:)
  
       alpha(:) = max( sqrt(  Gnn_M(:) * gamm * ( PRES_hyd(iM) + DPRES_(iM) ) / densM(:) ) + abs(VelM(:)), &
                       sqrt(  Gnn_P(:) * gamm * ( PRES_hyd(iP) + DPRES_(iP) ) / densP(:) ) + abs(VelP(:))  )

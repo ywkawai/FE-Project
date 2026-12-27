@@ -16,9 +16,7 @@
  *     with val = 0 and colIdx = the row's last stored column (0 for an empty
  *     row). Kernels therefore need no branch and never read out of range, and
  *     a padding slot multiplies a value the row already uses (except in an
- *     empty row). The Fortran version borrows the previous slot's column
- *     instead, which belongs to the previous row (and leaves -1 when row 1 is
- *     empty).
+ *     empty row), as in the Fortran version.
  *
  * @author Yuta Kawai, Xuanzhengbo Ren, and Team SCALE
  */
