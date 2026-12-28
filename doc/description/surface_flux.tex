@@ -32,7 +32,9 @@ When the friction velocity is prescribed, $C_m$ is diagnosed as
 
 
 In SCALE-DG, the constant-flux scheme is calculated using the SCALE library module {\tt scale\_atmos\_phy\_sf\_const.F90}. 
-The minimum values of the wind speed and $C_m$ can be modified from the default values (i.e., zero) to avoid numerical instability.
+The minimum value of the wind speed can be modified from the default value (i.e., zero) to avoid numerical instability.
+When $u_*$ is prescribed, the diagnosed $C_m$ is limited to the range between a minimum value, which is $10^{-5}$ by default and can be modified, and a fixed maximum value of $2.5\times 10^{-3}$. 
+Therefore, the momentum flux becomes smaller than that expected from the prescribed $u_*$ if $|\tilde{\bm{u}}| < 20 u_*$.
 
 
 \subsection{Simple bulk flux scheme}\label{ssec:simple_sfcflux_bulk}
@@ -43,19 +45,47 @@ The surface momentum, sensible heat, and latent heat fluxes are calculated as
 %%
 \begin{align}
   F_{\rho \bm{u},{\rm sfc}} &= -C_m |\tilde{\bm{u}}| \widetilde{\rho \bm{u}},\\
-  F_{{\rm SH, sfc}} &= C_h |\tilde{\bm{u}}| \tilde{\rho} (T_{\rm sfc} - \tilde{T}),\\
+  F_{{\rm SH, sfc}} &= C_{p,d} C_h |\tilde{\bm{u}}| \tilde{\rho} (T_{\rm sfc} - \tilde{T}),\\
   F_{{\rm LH, sfc}} &= L C_e |\tilde{\bm{u}}| \tilde{\rho} (q_{\rm sfc} - \tilde{q}).
 \end{align}
 %%
 where the tildes denote the values at the lowest model level of the atmosphere, 
 and $T_{\rm sfc}$ and $q_{\rm sfc}$ are the surface temperature and surface specific humidity, respectively.
-The surface specific humidity is calculated from the surface temperature and the surface pressure using the Clausius-Clapeyron equation as
+The surface specific humidity is given by 
 %%
 \begin{align}
-  q_{\rm sfc} = \dfrac{\epsilon p_{\rm sat,sfc}}{p_{\rm sfc} - (1-\epsilon) p_{\rm sat,sfc}},
+  q_{\rm sfc} = (1-\beta) \tilde{q} + \beta q_{\rm sat,sfc}, 
+\end{align}
+%%
+where $\beta$ ($0 \le \beta \le 1$) is the evaporation efficiency. 
+The saturation specific humidity at the surface, $q_{\rm sat,sfc}$, is calculated from the surface temperature and the surface pressure using the Clausius-Clapeyron equation as
+%%
+\begin{align}
+  q_{\rm sat,sfc} = \dfrac{\epsilon p_{\rm sat,sfc}}{p_{\rm sfc} - (1-\epsilon) p_{\rm sat,sfc}},
 \end{align}
 %%
 where $\epsilon$ is the ratio of the molecular weight of water vapor to that of dry air,
 and $p_{\rm sat,sfc}$ is the saturation vapor pressure at $T_{\rm sfc}$.
 
 The minimum values of the wind speed can be modified from the default values (i.e., zero) to avoid numerical instability.
+
+\subsection{Effects of the water vapor flux on density and heat}
+\label{ssec:sfcflux_qv_effect}
+%%
+In both schemes, the surface water vapor flux is obtained from the latent heat flux as
+%%
+\begin{align}
+  F_{\rho q_v,{\rm sfc}} = \dfrac{F_{{\rm LH, sfc}}}{L}. 
+\end{align}
+%%
+In a moist atmosphere, 
+this flux is added not only to the water vapor mass but also to the total density. 
+It also carries the internal energy of water vapor at the surface temperature. 
+The surface heat flux given to the atmosphere is therefore
+%%
+\begin{align}
+  F_{Q,{\rm sfc}} = F_{{\rm SH, sfc}} + C_{v,v} T_{\rm sfc} F_{\rho q_v,{\rm sfc}}.  
+\end{align}
+%%
+The latent heat is not included in $F_{Q,{\rm sfc}}$, because it is released when the water vapor condenses. 
+The change in the specific heats due to the added water vapor is considered through the second term in the braces of Eq.\,\eqref{eq:diabatic_heating}. 
