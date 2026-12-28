@@ -218,7 +218,8 @@ OBJS_NAME_FLUID_DYN_SOLVER += \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux_gpu.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_gpu.o  \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_gpu.o         \
-	scale_atm_dyn_dgm_globalnonhydro3d_rhot_heve_gpu.o
+	scale_atm_dyn_dgm_globalnonhydro3d_rhot_heve_gpu.o   \
+	scale_atm_dyn_dgm_globalnonhydro3d_rhot_hevi_gpu.o
 endif
 
 OBJS_NAME = \
