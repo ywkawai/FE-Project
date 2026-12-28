@@ -19,6 +19,7 @@ For more animations, see the [FE-project gallery](https://www.youtube.com/channe
   - Coupled with physical parameterizations
     - Turbulence: Smagorinsky-Lilly-type SGS model, MYNN level 2.0 boundary layer scheme
     - Cloud microphysics: Kessler-type warm rain scheme, 6-class single-moment bulk scheme (Tomita, 2008), large-scale condensation
+    - Cloud macrophysics: Sundqvist-type cloud scheme (experimental)
     - Cumulus convection: moist convective adjustment
     - Radiation: simplified (gray / two-band) radiation schemes for idealized experiments
     - Surface: simplified bulk surface flux, slab ocean or fixed SST
@@ -50,6 +51,11 @@ For more animations, see the [FE-project gallery](https://www.youtube.com/channe
   - Sound wave propagation test with HEVI time integration schemes
 - Poisson equation in a cubic domain with a multigrid method
 - Poisson equation in a cubed-sphere domain with a multigrid method
+
+## C++ version (experimental)
+An experimental C++17 version of the FE library and SCALE-DG, which also runs on GPUs with OpenACC, is under development.
+It supports only a part of the functions of the Fortran version.
+See [FElib/src_cpp/README.md](FElib/src_cpp/README.md) for details.
 
 ## Building the FE library and models
 See [INSTALL.md](INSTALL.md).
