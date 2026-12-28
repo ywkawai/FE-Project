@@ -5,13 +5,13 @@ In this chapter,
 the basic operations of \scaledg are explained by conducting a test case of mountain wave. 
 It is recommended that the users perform this tutorial 
 because it includes a check for whether the compilation of SCALE in Part \ref{part:install} has been completed. 
-This chapter assumes that the following file has been already generated:
+This chapter assumes that \verb|scale-dg|, \verb|scale-dg_init|, and \verb|scale-dg_pp|
+have already been generated in the directory of the test case,
 \begin{alltt}
-  FE-Project-{\version}/model/atm_nonhydro3d/test/case/mountain_wave/scale-rm
-  FE-Project-{\version}/model/atm_nonhydro3d/test/case/mountain_wave/scale-rm_init
-  FE-Project-{\version}/model/atm_nonhydro3d/test/case/mountain_wave/scale-rm_pp
-  FE-Project-{\version}/bin/regrid_tool
+  FE-Project-{\version}/model/atm_nonhydro3d/test/case/
+    mountain_wave/linear_hydrostatic_case/
 \end{alltt}
+and that the post-processing tool \verb|regrid_tool| has been generated in \texttt{FE-Project-{\version}/bin/}.
 Furthermore, 
 python scripts are used as a visualization tool. 
 
