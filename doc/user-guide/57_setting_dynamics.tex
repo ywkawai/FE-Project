@@ -200,6 +200,8 @@ The following points should be noted:
  \item Both diffusion coefficients are zero by default. Setting only \nmitem{NUMDIFF_FLAG} therefore has no effect.
  \item The unit of the coefficients depends on \nmitem{ND_LAPLACIAN_NUM}. When it is changed, the coefficients must also be changed.
  \item Diffusion is integrated explicitly with the forward Euler method. The calculation becomes unstable if the coefficients or the time step are too large, and the restriction becomes severer for higher spatial resolution, higher polynomial order, and larger \nmitem{ND_LAPLACIAN_NUM}. In that case, increase \nmitem{ND_NSUBSTEP} or reduce the coefficients.
+ \item The metric terms associated with topography are not considered. With topography, the diffusion acts along the terrain-following coordinate surfaces.
+ \item When the density is diffused (\nmitem{ND_DIFFUSE_DENS} is \verb|.true.|, the default), the tracer mass is not strictly conserved.
 \end{itemize}
 The appropriate coefficients depend on the problem and the resolution. 
 Users should adjust them carefully for their own experiments.
