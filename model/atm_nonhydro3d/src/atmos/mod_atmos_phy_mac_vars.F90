@@ -100,7 +100,7 @@ module mod_atmos_phy_mac_vars
     VariableInfo( ATMOS_PHY_MAC_RHOT_t_ID, 'MAC_RHOT_t', 'tendency of rho*PT in MAC process',              &
                   'kg/m3.K/s', 3, 'XYZ',  ''                                                          ),   &
     VariableInfo( ATMOS_PHY_MAC_RHOH_ID  , 'MAC_RHOH', 'diabatic heating rate in MAC process',             &
-                  'J/kg/s',   3, 'XYZ',  ''                                                           ),   & 
+                  'J/m3/s',   3, 'XYZ',  ''                                                           ),   & 
     VariableInfo( ATMOS_PHY_MAC_EVAPORATE_ID, 'MAC_EVAPORATE', 'number concentration of evaporated cloud in MAC process', &
                   'num/m3/s'   ,   3, 'XYZ',  ''                                                      )    /                   
 

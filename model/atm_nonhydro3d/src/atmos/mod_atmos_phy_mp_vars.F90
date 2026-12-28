@@ -103,7 +103,7 @@ module mod_atmos_phy_mp_vars
     VariableInfo( ATMOS_PHY_MP_RHOT_t_ID, 'MP_RHOT_t', 'tendency of rho*PT in MP process',               &
                   'kg/m3.K/s', 3, 'XYZ',  ''                                                          ), &
     VariableInfo( ATMOS_PHY_MP_RHOH_ID  , 'MP_RHOH', 'diabatic heating rate in MP process',              &
-                  'J/kg/s',   3, 'XYZ',  ''                                                           ), & 
+                  'J/m3/s',   3, 'XYZ',  ''                                                           ), & 
     VariableInfo( ATMOS_PHY_MP_EVAPORATE_ID, 'mp_EVAPORATE', 'number concentration of evaporated cloud', &
                   'num/m3/s'   ,   3, 'XYZ',  ''                                                      )  /                   
 
