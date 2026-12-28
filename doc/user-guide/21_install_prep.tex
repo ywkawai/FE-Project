@@ -49,7 +49,9 @@ Refer to Table \ref{tab:compatible_compiler} for compilers already confirmed as 
 With the NVIDIA HPC SDK, \scaledg and some of the sample programs can be built with OpenACC for GPU execution.
 This support is experimental.
 The dynamical core using density-weighted potential temperature can run on GPUs with the HEVE scheme (regional and global models) and the HEVI scheme (regional model only).
-Other components of \scaledg, such as tracer advection, numerical diffusion, and physical processes, are still executed on CPUs.
+Other components of \scaledg, such as tracer advection, numerical diffusion, and physical processes, do not support GPU execution yet.
+Do not use them in a build with OpenACC. In particular, runs with tracer advection or numerical diffusion abort.
+For test cases that do not support OpenACC yet, make the initial data with a CPU build and read them in the GPU run.
 Among the sample programs, the linear advection tests in one-, two-, and three-dimensional Cartesian domains and the one-dimensional advection-diffusion test support GPU execution.
 
 
