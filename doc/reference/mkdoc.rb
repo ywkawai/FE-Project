@@ -119,6 +119,12 @@ files.each do |fname|
         comments = Array.new
         line_new = ""
         while cont
+          # skip preprocessor directives, and comment lines between continuation lines
+          if /^\s*#/ =~ line || ( !line_new.empty? && /^\s*!/ =~ line )
+            line = file.gets
+            break unless line
+            next
+          end
           com, cont, li = parse_line(line)
           line_new << li
           comments.push(com) if com
@@ -430,17 +436,16 @@ EOL
     file.print <<EOL
 !>    </table>
 EOL
-    if title == "FE-Project"
+    if title == "atm_nonhydro3d"
     file.print <<EOL
 !> <p>
 !> @section tracer_name TRACER_NAME
 !> <table>
 !>  <tr><th>Category</th><th>Scheme name</th><th>Tracers</th><th>File</th></tr>
-!>  <tr><td rowspan="3">Cloud microphysics</td><td>Kessler</td><td>QV,QC,QR</td><td>scale_atmos_phy_mp_kessler</td></tr>
-!>  <tr><td>Tomita08</td><td>QV,QC,QR,QI,QS,QG</td><td>scale_atmos_phy_mp_tomita08</td></tr>
-!>  <tr><td>SN14</td><td>QV,QC,QR,QI,QS,QG,NC,NR,NI,NS,NG</td><td>scale_atmos_phy_mp_sn14</td></tr>
-!>  <tr><td rowspan="1">PBL</td><td>MYNN</td><td>TKE_MYNN</td><td>scale_atmos_phy_bl_mynn</td></tr>
-!>  <tr><td rowspan="1">SGS trublence</td><td>D1980</td><td>TKE_D1980</td><td>scale_atmos_phy_tb_d1980</td></tr>
+!>  <tr><td rowspan="3">Cloud microphysics</td><td>KESSLER</td><td>QV,QC,QR</td><td>scale_atmos_phy_mp_kessler (SCALE library)</td></tr>
+!>  <tr><td>TOMITA08</td><td>QV,QC,QR,QI,QS,QG</td><td>scale_atmos_phy_mp_tomita08 (SCALE library)</td></tr>
+!>  <tr><td>LSCOND</td><td>QV,QC</td><td>scale_atm_phy_mp_lscond</td></tr>
+!>  <tr><td rowspan="1">Cloud macrophysics</td><td>SUNDQVIST</td><td>QV,QC,QR</td><td>scale_atm_phy_mac_sundqvist</td></tr>
 !> </table>
 !> </p>
 EOL
