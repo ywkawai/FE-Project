@@ -722,7 +722,7 @@ contains
                           - Gsqrt(ph,pz,ke) * ( G12 * cor1 - G22 * cor2 )                      !-> Coriolis term
 
         MOMZ_dt(ph,pz,ke) = - tend_tmp(ph,MOMZ_VID,pz,ke)                                    &
-                          - 0.25_RP * R * twoOVdel2**2 * ( 1.0_RP * X**2 ) * ( 1.0_RP * Y**2 ) & !-> metric terms
+                          - 0.25_RP * R * twoOVdel2**2 * ( 1.0_RP + X**2 ) * ( 1.0_RP + Y**2 ) & !-> metric terms
                             * ( - ( 1.0_RP + X**2 ) * momx * u_                              & !
                                 + 2.0_RP * X * Y * momx * v_                                 & !
                                 - ( 1.0_RP + Y**2 ) * momy * v_ )                            & !<-
