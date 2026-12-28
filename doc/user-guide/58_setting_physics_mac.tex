@@ -42,6 +42,8 @@ The values of \nmitem{do_precipitation}, \nmitem{evap_precip}, and \nmitem{tau_e
 \end{center}
 \end{table}
 
+The large-scale condensation scheme is currently configured as a cloud microphysics scheme (Section \ref{subsec:physics_mp_lscond}).
+
 Cloud macrophysics cannot be used together with cloud microphysics (Section \ref{sec:basic_usel_microphys}),
 because both components register the water substances.
 The model stops with an error if both \nmitem{ATMOS_PHY_MAC_DO} and \nmitem{ATMOS_PHY_MP_DO} are \verb|.true.|.
