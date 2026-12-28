@@ -1,0 +1,139 @@
+\section{Cloud macrophysics}\label{sec:macrophys}
+{\bf \Large
+\begin{tabular}{ccc}
+\hline
+  Corresponding author & : & Yuta Kawai\\
+\hline
+\end{tabular}
+}
+
+Cloud macrophysics represents condensation and cloud formation on the scale of a grid cell
+without calculating the detailed microphysical conversions among hydrometeor categories.
+It is intended for simulations in which individual clouds are not resolved
+and clouds may cover only a part of a grid cell.
+In SCALE-DG, a Sundqvist-type cloud scheme is available as an experimental option.
+
+
+\subsection{Sundqvist-type cloud scheme}
+\label{subsec:sundqvist_cloud}
+%%
+The scheme is based on the concept of \citet{sundqvist1978} and \citet{sundqvist1989}:
+the cloud fraction is diagnosed from the grid-mean relative humidity,
+cloud water is a prognostic variable, 
+and precipitation is formed at a rate that depends on the in-cloud water content.
+The treatment of condensation and evaporation described below is, however, 
+a simplified closure specific to SCALE-DG and is not identical to that in the original papers, 
+to which the reader is referred for the original formulation.
+Only liquid water is considered.
+
+
+The cloud fraction $C$ is given by
+%%
+\begin{align}
+ C = 
+ \begin{cases}
+   0 & ({\rm RH} \le {\rm RH}_{\rm crit}), \\
+   1 - \sqrt{\dfrac{1-{\rm RH}}{1-{\rm RH}_{\rm crit}}} & ({\rm RH}_{\rm crit} < {\rm RH} < 1), \\
+   1 & ({\rm RH} \ge 1),
+ \end{cases}
+\label{eq:sundqvist_cloud_fraction}
+\end{align}
+%%
+where ${\rm RH}=q_v^*/q_{v,s}(T^*)$ is the relative humidity, 
+${\rm RH}_{\rm crit}$ is its critical value for cloud formation, 
+and the asterisks denote the state before the adjustment.
+The saturation specific humidity $q_{v,s}$ is evaluated for liquid water at a fixed density.
+
+
+\subsubsection{Condensation and evaporation of cloud water}
+%%
+The cloudy part of a grid cell is assumed to be saturated, 
+while the relative humidity in the clear part is assumed to be ${\rm RH}_{\rm crit}$. 
+The corresponding grid-mean specific humidity is
+%%
+\begin{align}
+ \widehat{q}_v = \left[ C + (1-C) \, {\rm RH}_{\rm crit} \right] q_{v,s}(T^*),
+\label{eq:sundqvist_target}
+\end{align}
+%%
+toward which $q_v$ is relaxed through the condensation rate $C_{\rm cnd}$ and the evaporation rate of cloud water $E_{\rm cld}$:
+%%
+\begin{align}
+ C_{\rm cnd} = \dfrac{\max(q_v^* - \widehat{q}_v, 0)}{\tau_{\rm cnd}}, 
+ \qquad
+ E_{\rm cld} = \min\left[ \dfrac{\max(\widehat{q}_v - q_v^*, 0)}{\tau_{\rm evp}}, \; \dfrac{q_c^*}{\Delta t} \right],
+\label{eq:sundqvist_cond_evap}
+\end{align}
+%%
+where $\tau_{\rm cnd}$ and $\tau_{\rm evp}$ are the relaxation timescales 
+and $\Delta t$ is the time interval of the scheme.
+From Eqs.~\eqref{eq:sundqvist_cloud_fraction} and \eqref{eq:sundqvist_target}, 
+condensation occurs for ${\rm RH} > {\rm RH}_{\rm crit}$ 
+and evaporation for ${\rm RH} < {\rm RH}_{\rm crit}$.
+
+The temperature is updated such that the moist internal energy is conserved, 
+as in the large-scale condensation scheme in Section~\ref{sec:microphys}.
+If supersaturation remains after this relaxation, 
+the excess water vapor $\delta q_{\rm sat}$ is immediately converted to cloud water:
+%%
+\begin{align}
+ q_v^{**} - \delta q_{\rm sat} = q_{v,s}(T^{**} + \delta T), 
+ \qquad
+ \delta T = \dfrac{\left[ L + (C_{v,v} - C_{v,l}) T^{**} \right] \delta q_{\rm sat}}{C_{v,{\rm tot}}^{**} + (C_{v,l} - C_{v,v}) \, \delta q_{\rm sat}}, 
+\label{eq:sundqvist_supersaturation}
+\end{align}
+%%
+where the double asterisks denote the state after the relaxation.
+This nonlinear equation is solved by Newton iteration.
+The conversion is one-sided, i.e., cloud water is not evaporated in this step.
+
+\subsubsection{Formation and evaporation of precipitation}
+%%
+Cloud water is converted to precipitation at the rate
+%%
+\begin{align}
+ P_{\rm cld} = \dfrac{q_c}{\tau_{\rm prc}}
+   \left\{ 1 - \exp\left[ - \left( \dfrac{q_c/C}{q_{c,{\rm crit}}} \right)^2 \right] \right\},
+\label{eq:sundqvist_precip}
+\end{align}
+%%
+where $q_c$ is the cloud water after the condensation and evaporation above, 
+$\tau_{\rm prc}$ is the conversion timescale, 
+and $q_{c,{\rm crit}}$ is the characteristic in-cloud water content above which the conversion becomes efficient.
+No precipitation is formed for $C=0$.
+
+Precipitation is not retained as a prognostic variable. 
+It is assumed to reach the surface within $\Delta t$, 
+and a part of it evaporates in the subsaturated layers below.
+The downward precipitation flux at height $z$ is
+%%
+\begin{align}
+ F_{\rm prc}(z) = \int_z^{z_{\rm top}} \rho \left( P_{\rm cld} - E_{\rm prc} \right) dz', 
+ \qquad
+ E_{\rm prc} = \dfrac{1 - e^{-\Delta t/\tau_{\rm evp,prc}}}{\Delta t} \, \max( q_{v,s} - q_v, 0 ),
+\label{eq:sundqvist_precip_flux}
+\end{align}
+%%
+where $\tau_{\rm evp,prc}$ is the evaporation timescale. 
+$E_{\rm prc}$ is limited such that $F_{\rm prc}$ does not become negative.
+The surface precipitation flux is $F_{\rm prc}$ at the surface.
+
+\subsubsection{Tendencies}
+%%
+With the total condensation rate $C_{\rm net} = C_{\rm cnd} - E_{\rm cld} + \delta q_{\rm sat}/\Delta t$, 
+the source terms of the mass equations are
+%%
+\begin{align}
+  S_{\rho q_v,{\rm MAC}} &= - \rho \left( C_{\rm net} - E_{\rm prc} \right), \\
+  S_{\rho q_c,{\rm MAC}} &= \rho \left( C_{\rm net} - P_{\rm cld} \right), \\
+  S_{\rho,{\rm MAC}} &= - \rho \left( P_{\rm cld} - E_{\rm prc} \right),
+\end{align}
+%%
+and the diabatic heating in Eq.\,\eqref{eq:diabatic_heating} is
+%%
+\begin{align}
+  Q_{\rm MAC} = \rho L \left( C_{\rm net} - E_{\rm prc} \right) + Q_{\rm prc}, 
+\end{align}
+%%
+where $Q_{\rm prc}$ represents the change of the internal energy associated with the removal of precipitating water and its return by evaporation.
+The momentum is changed in proportion to the density such that the velocity is unchanged by the removal of precipitation.
