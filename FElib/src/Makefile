@@ -349,7 +349,12 @@ MODS = $(addprefix $(BUILD_DIR)/, \
 	$(shell echo $(patsubst $(BUILD_DIR)/%.o,%.mod, \
 	$(OBJS) ) | tr A-Z a-z) )
 
-MODS_SCALELIB = $(addprefix $(SCALE)/include$(POSTFIX)/, \
+# Directory of the module files of the SCALE library
+# (set SCALE_MODDIR to use, e.g., those of the normal build of SCALE in the debug build of FElib)
+ifeq ($(origin SCALE_MODDIR),undefined)
+   SCALE_MODDIR = $(SCALE)/include$(POSTFIX)
+endif
+MODS_SCALELIB = $(addprefix $(SCALE_MODDIR)/, \
 	$(shell echo $(patsubst %.o,%.mod, \
 	$(filter-out scale_sys_sigvars.o, \
 	$(filter-out scale_file_netcdf.o, \

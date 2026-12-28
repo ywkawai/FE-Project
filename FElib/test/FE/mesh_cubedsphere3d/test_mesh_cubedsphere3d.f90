@@ -43,6 +43,7 @@ program test_mesh_cubedsphere3d
   
 contains
   subroutine init()
+    use scale_const, only: CONST_setup
     implicit none
     integer :: comm, myrank, nprocs
     logical :: ismaster
@@ -50,6 +51,9 @@ contains
 
     call UNITTEST_init( "test_mesh_cubedsphere3d",          &
       comm=comm, myrank=myrank, nprocs=nprocs, ismaster=ismaster )
+
+    ! Set the planet radius (CONST_RADIUS) used in the conversion to longitude and latitude
+    call CONST_setup()
 
     !------
     call refElem%Init(PolyOrder_h, PolyOrder_v, .true.)

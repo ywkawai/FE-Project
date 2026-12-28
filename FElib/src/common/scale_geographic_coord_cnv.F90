@@ -58,7 +58,13 @@ contains
     do p=1, Np
       geo_p(p,3) = sqrt( orth_p(p,1)**2 + orth_p(p,2)**2 + orth_p(p,3)**2 )
       geo_p(p,2) = asin( orth_p(p,3) / geo_p(p,3) )
-      geo_p(p,1) = atan( orth_p(p,2) / orth_p(p,1) )
+      ! Avoid the division by zero when orth_p(p,1) = 0
+      ! (geo_p(p,1) is set in the next loop in this case)
+      if ( orth_p(p,1) /= 0.0_RP ) then
+        geo_p(p,1) = atan( orth_p(p,2) / orth_p(p,1) )
+      else
+        geo_p(p,1) = 0.0_RP
+      end if
     end do
     
     !$omp do

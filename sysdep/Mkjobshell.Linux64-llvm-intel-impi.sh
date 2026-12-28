@@ -78,6 +78,9 @@ cat << EOF1 > ./run.sh
 export FORT_FMT_RECL=400
 export OMP_NUM_THREADS=${OMP_NUM_THREADS}
 
+# ifx places automatic arrays and array temporaries on the stack (-no-heap-arrays with OpenMP)
+ulimit -s unlimited
+
 EOF1
 
 # link to file or directory
