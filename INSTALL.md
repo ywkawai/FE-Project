@@ -55,7 +55,7 @@ and on Miyabi-G (NVIDIA HPC SDK, GPU execution).
 
    - `SCALE_FE_SYS`: the name of the system-dependent settings.
      Available settings are listed as `Makedef.*` files in the [sysdep](sysdep/) directory
-     (e.g., `Linux64-gnu-ompi`, `Linux64-intel-impi`, `Linux64-nvidia`, `MacOSX-gnu-ompi`, `FUGAKU`, `Odyssey`, `Miyabi-g`).
+     (e.g., `Linux64-gnu-ompi`, `Linux64-llvm-intel-impi`, `Linux64-nvidia`, `MacOSX-gnu-ompi`, `FUGAKU`, `Odyssey`, `Miyabi-g`).
      ```sh
      export SCALE_FE_SYS=MacOSX-gnu-ompi
      ```
