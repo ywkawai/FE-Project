@@ -30,13 +30,13 @@ contains
   !> The state of scale_atmos_hydrometeor.
   subroutine get_state( dry, iqv, tbl ) bind(C, name="felib_cmp_moist_f_get_state")
     use scale_atmos_hydrometeor, only: &
-      ATMOS_HYDROMETEOR_dry, I_QV, CV_VAPOR, CP_VAPOR, CV_WATER, CP_WATER, LHV
+      ATMOS_HYDROMETEOR_dry, I_QV, CV_VAPOR, CP_VAPOR, CV_WATER, CP_WATER, CV_ICE, CP_ICE, LHV, LHF
     integer(c_int), intent(out) :: dry, iqv
-    real(c_double), intent(out) :: tbl(5)
+    real(c_double), intent(out) :: tbl(8)
     !--------------------------------------------------
     dry = merge( 1_c_int, 0_c_int, ATMOS_HYDROMETEOR_dry )
     iqv = int( I_QV, c_int )
-    tbl(:) = (/ CV_VAPOR, CP_VAPOR, CV_WATER, CP_WATER, LHV /)
+    tbl(:) = (/ CV_VAPOR, CP_VAPOR, CV_WATER, CP_WATER, LHV, CV_ICE, CP_ICE, LHF /)
   end subroutine get_state
 
   !> out: LHV, alpha, psat_liq, psat_ice, psat_all, qsat_all, qsat_all with qdry

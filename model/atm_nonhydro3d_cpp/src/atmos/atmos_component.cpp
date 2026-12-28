@@ -8,6 +8,8 @@
 
 #include <stdexcept>
 
+#include "cloud/scale_cbind_atm_phy_mp.hpp"
+
 namespace ScaleDG {
 
 using namespace FElib;
@@ -38,7 +40,9 @@ common::TimeManagerComponent ReadAtmosParams(const std::string& conf, AtmosCompo
                   NML(ATMOS_PHY_BL_DO), NML(ATMOS_USE_QV)},
                  "AtmosComponent_setup");
 #undef NML
-    if (!ACTIVATE_FLAG || !ATMOS_DYN_DO || ATMOS_PHY_MP_DO || ATMOS_PHY_MAC_DO || ATMOS_PHY_RD_DO ||
+    // The initial data can have the tracers of the microphysics (RegisterTracers).
+    const bool mp_process = ATMOS_PHY_MP_DO && mode == AtmosComponent::Mode::Integration;
+    if (!ACTIVATE_FLAG || !ATMOS_DYN_DO || mp_process || ATMOS_PHY_MAC_DO || ATMOS_PHY_RD_DO ||
         ATMOS_PHY_CP_DO || ATMOS_PHY_BL_DO) {
         throw std::invalid_argument(
             "PARAM_ATMOS: only the dynamics, the surface process and the turbulence are supported");
@@ -66,8 +70,14 @@ std::unique_ptr<AtmosMesh> MakeMesh(const std::string& type, const common::ProcC
 atmosphere::HydrometeorTable AtmosComponent::RegisterTracers(const std::string& conf)
 {
     const auto hydro = common::AtmosMoistSetup();
-    // The whole group is read, checked and written to the log by the constructor.
-    if (common::Namelist::FromFile(conf).Group("PARAM_ATMOS").Get("ATMOS_USE_QV", false)) {
+    // The whole groups are read, checked and written to the log by the constructors.
+    const auto nml = common::Namelist::FromFile(conf);
+    const auto& atmos = nml.Group("PARAM_ATMOS");
+    if (atmos.Get("ATMOS_PHY_MP_DO", false)) {
+        const std::string type = nml.Group("PARAM_ATMOS_PHY_MP").Get("MP_TYPE", "KESSLER");
+        common::LogInfo("ATMOS_setup", "Regist the tracers of " + type);
+        cloud::RegistMpTracers(cloud::MpTypeFromName(type));
+    } else if (atmos.Get("ATMOS_USE_QV", false)) {
         common::LogInfo("ATMOS_setup", "Regist QV");
         common::HydrometeorRegistQV();
     }

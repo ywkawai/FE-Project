@@ -68,17 +68,18 @@ at::HydrometeorTable CompareNode(bool exact)
     Check(h.Type() == t, type + "AtmosMoistSetup returns the type");
     const at::Saturation sat(t, {270.0, 240.0});
     int dry = 0, iqv = 0;
-    double tbl[5];
+    double tbl[8];
     felib_cmp_moist_f_get_state(&dry, &iqv, tbl);
     Check(h.CV_VAPOR == tbl[0] && h.CP_VAPOR == tbl[1] && h.CV_WATER == tbl[2] && h.CP_WATER == tbl[3] &&
-              h.LHV == tbl[4],
-          type + "specific heats and LHV are the same");
+              h.LHV == tbl[4] && h.CV_ICE == tbl[5] && h.CP_ICE == tbl[6] && h.LHF == tbl[7],
+          type + "specific heats and latent heats are the same");
 
     const char* const names[] = {"LHV", "alpha", "psat_liq", "psat_ice", "psat_all", "qsat_all", "qsat_all (qdry)"};
     if (exact) {
         const auto e = at::ExactHydrometeorTable();
         Check(h.CV_VAPOR == e.CV_VAPOR && h.CP_VAPOR == e.CP_VAPOR && h.CV_WATER == e.CV_WATER &&
-                  h.CP_WATER == e.CP_WATER && h.LHV == e.LHV && h.LHV0 == e.LHV0 && h.TEM00 == e.TEM00 &&
+                  h.CP_WATER == e.CP_WATER && h.CV_ICE == e.CV_ICE && h.CP_ICE == e.CP_ICE &&
+                  h.LHV == e.LHV && h.LHF == e.LHF && h.LHV0 == e.LHV0 && h.TEM00 == e.TEM00 &&
                   h.emask == e.emask,
               type + "ExactHydrometeorTable is the same");
     }
@@ -131,7 +132,7 @@ at::HydrometeorTable CompareNode(bool exact)
 void CompareSpecificHeat(const at::HydrometeorTable& h)
 {
     int dry = 0, iqv = 0;
-    double tbl[5];
+    double tbl[8];
     felib_cmp_moist_f_get_state(&dry, &iqv, tbl);
     Check(dry == 1, "the atmosphere is dry at first");
     Check(TracerRegist("PTracer", "passive", "1") == 0 && HydrometeorRegistQV() == 1, "QV is the second tracer");

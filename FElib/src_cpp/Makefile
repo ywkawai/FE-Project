@@ -77,6 +77,8 @@ OBJS_NAME_ATMOSPHERE = \
 	scale_atmos_thermodyn.o
 
 OBJS_NAME_CLOUD = \
+	scale_cbind_atm_phy_mp.o \
+	scale_atm_phy_mp_dgm_driver.o \
 	scale_atm_phy_cloud_dgm_common.o
 
 OBJS_NAME_FLUID_DYN_SOLVER = \

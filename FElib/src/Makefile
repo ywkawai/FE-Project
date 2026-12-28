@@ -184,6 +184,7 @@ OBJS_NAME_BL_TURBULENCE = \
 	scale_atm_phy_bl_dgm_common.o
 
 OBJS_NAME_MICROPHYS = \
+	scale_cbind_atm_phy_mp.o \
 	scale_atm_phy_mp_lscond.o
 OBJS_NAME_MACROPHYS = \
 	scale_atm_phy_mac_sundqvist.o

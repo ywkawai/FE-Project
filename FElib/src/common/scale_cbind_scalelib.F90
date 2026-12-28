@@ -88,12 +88,13 @@ module scale_cbind_scalelib
     integer(c_int) :: mass    !< 1 if the tracer has mass (TRACER_MASS)
   end type FElib_TracerAttr
 
-  !> Specific heats and latent heat of the water substances. The layout must match
+  !> Specific heats and latent heats of the water substances. The layout must match
   !! FElib::atmosphere::HydrometeorTable (src_cpp/atmosphere/scale_atmos_hydrometeor.hpp).
   type, public, bind(C) :: FElib_HydrometeorTable
     real(c_double) :: CV_VAPOR, CP_VAPOR
     real(c_double) :: CV_WATER, CP_WATER
-    real(c_double) :: LHV
+    real(c_double) :: CV_ICE, CP_ICE
+    real(c_double) :: LHV, LHF
     real(c_double) :: LHV0, TEM00
     real(c_double) :: emask  !< 1 if CONST_THERMODYN_TYPE is EXACT, 0 if it is SIMPLE
   end type FElib_HydrometeorTable
@@ -638,7 +639,7 @@ contains
       CONST_LHV0, CONST_TEM00, CONST_THERMODYN_TYPE
     use scale_atmos_hydrometeor, only: &
       ATMOS_HYDROMETEOR_setup, &
-      CV_VAPOR, CP_VAPOR, CV_WATER, CP_WATER, LHV
+      CV_VAPOR, CP_VAPOR, CV_WATER, CP_WATER, CV_ICE, CP_ICE, LHV, LHF
     use scale_atmos_thermodyn, only: ATMOS_THERMODYN_setup
     use scale_atmos_saturation, only: ATMOS_SATURATION_setup
     implicit none
@@ -651,7 +652,10 @@ contains
     tbl%CP_VAPOR = CP_VAPOR
     tbl%CV_WATER = CV_WATER
     tbl%CP_WATER = CP_WATER
+    tbl%CV_ICE   = CV_ICE
+    tbl%CP_ICE   = CP_ICE
     tbl%LHV      = LHV
+    tbl%LHF      = LHF
     tbl%LHV0     = CONST_LHV0
     tbl%TEM00    = CONST_TEM00
     tbl%emask    = merge( 1.0_c_double, 0.0_c_double, CONST_THERMODYN_TYPE == 'EXACT' )

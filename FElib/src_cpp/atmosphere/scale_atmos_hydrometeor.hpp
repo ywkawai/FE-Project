@@ -1,11 +1,11 @@
 /*
  * @par Description
- * The specific heats and the latent heat of the water substances (scale_atmos_hydrometeor of the
+ * The specific heats and the latent heats of the water substances (scale_atmos_hydrometeor of the
  * SCALE library), as a table that is trivially copyable: capture it by value in the kernels.
  *
  * The SCALE library cannot be called for each node in the kernels on the device, so that these
- * formulas are written in C++. The registration of the water vapor is that of the SCALE
- * library (common::HydrometeorRegistQV).
+ * formulas are written in C++. The registration of the water substances is that of the SCALE
+ * library (common::HydrometeorRegistQV and cloud::RegistMpTracers).
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -29,7 +29,9 @@ enum class ThermodynType {
 struct HydrometeorTable {
     Real CV_VAPOR, CP_VAPOR;  //!< specific heats of the water vapor [J/kg/K]
     Real CV_WATER, CP_WATER;  //!< specific heats of the liquid water [J/kg/K]
+    Real CV_ICE, CP_ICE;      //!< specific heats of the ice [J/kg/K]
     Real LHV;                 //!< latent heat of vaporization for the internal energy (the offset of the vapor) [J/kg]
+    Real LHF;                 //!< latent heat of fusion for the internal energy (minus the offset of the ice) [J/kg]
     Real LHV0, TEM00;         //!< latent heat of vaporization at the temperature TEM00
     Real emask;               //!< THERMODYN_EMASK: 1 for kExact, 0 for kSimple
 
@@ -42,7 +44,7 @@ struct HydrometeorTable {
 //! common::AtmosMoistSetup: the values for SIMPLE depend on the version of the SCALE library.
 inline HydrometeorTable ExactHydrometeorTable(const common::ConstTable& c = common::Const())
 {
-    return {c.CVvap, c.CPvap, c.CL, c.CL, c.LHV00, c.LHV0, c.TEM00, 1.0};
+    return {c.CVvap, c.CPvap, c.CL, c.CL, c.CI, c.CI, c.LHV00, c.LHF00, c.LHV0, c.TEM00, 1.0};
 }
 
 }  // namespace atmosphere

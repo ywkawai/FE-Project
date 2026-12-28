@@ -35,9 +35,10 @@ public:
         Integration  //!< the time integration (after TimeManagerInit(true) and FileMonitorMeshField::Setup)
     };
 
-    //! Registers the tracers of the atmosphere (Fortran: in setup): QV with ATMOS_USE_QV. Both programs
-    //! call it before UserBase::RegisterTracers, so that the order of the tracers is that of Fortran, and
-    //! before the component is made.
+    //! Registers the tracers of the atmosphere (Fortran: in setup): those of the scheme MP_TYPE with
+    //! ATMOS_PHY_MP_DO, otherwise QV with ATMOS_USE_QV. Both programs call it before
+    //! UserBase::RegisterTracers, so that the order of the tracers is that of Fortran, and before the
+    //! component is made.
     //! @return the table of the water substances, for the constructor.
     static FElib::atmosphere::HydrometeorTable RegisterTracers(const std::string& conf);
 

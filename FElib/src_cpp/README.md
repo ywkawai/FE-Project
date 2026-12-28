@@ -24,12 +24,13 @@ layout, how to build and test, and the conventions of the C++ code.
 | `turbulence/` | `turbulence/` | Regional sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky, with the modal filter of the coefficients. Not ported: the global Smagorinsky scheme and the quasi-global filters |
 | `surface/` | `surface/` | Regional surface fluxes of the momentum, the sensible and latent heat and the water vapor: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran) |
 | (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air. The moist processes are being ported |
-| `cloud/` | `cloud/` | Only the negative fixer of the tracers |
+| `cloud/` | `cloud/` | The negative fixer of the tracers, and the tendencies due to the phase changes of the cloud microphysics (`KESSLER`, a scheme of the SCALE library called through the C binding, also on GPUs). Not ported: the precipitation, `LSCOND` and the macrophysics |
 | other physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
-(`bind(C)` wrappers in `FElib/src/common/scale_cbind_scalelib.F90` and
-`FElib/src/file/scale_cbind_file{,_history,_monitor}.F90`, which are part of
+(`bind(C)` wrappers in `FElib/src/common/scale_cbind_scalelib.F90`,
+`FElib/src/file/scale_cbind_file{,_history,_monitor}.F90` and
+`FElib/src/cloud/microphysics/scale_cbind_atm_phy_mp.F90`, which are part of
 `libScaleFECore`). These functions are the setup of MPI and the I/O, the log,
 the profiler (PROF), constants, the registration of tracers and of the water
 vapor, the calendar, the time manager, the history
@@ -215,8 +216,9 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
 - On GPUs, the halo exchange between several GPUs has not been tested.
 - Of the physics, only the regional turbulence (`ATMOS_PHY_TB_DO`) and surface fluxes
   (`ATMOS_PHY_SF_DO`) are supported.
-- Of the moist processes, only the surface vapor flux is supported yet, not the clouds and the precipitation:
-  the water vapor does not condense.
+- Of the moist processes, the model supports only the surface vapor flux yet, not the clouds and the
+  precipitation: the water vapor does not condense. `ATMOS_PHY_MP_DO` is accepted only in making the
+  initial data (`scale-dg_init`).
 - If all the tracers are passive and coupled with the dynamical core with the limiter on, the negative
   values are removed in a different way from Fortran (which always uses the negative fixer of the
   cloud processes), but the results agree to rounding (`tracer_advection`).
