@@ -185,7 +185,7 @@ contains
 
   !-----------------------------------------------------------------------------
 
-  !> Calculate the vertical metric factor GsqrtV (= Gsqrt / GsqrtH) on the device
+  !> Calculate the vertical metric factor GsqrtV (= Gsqrt / (gam^2 * GsqrtH)) on the device
 !OCL SERIAL
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_cal_GsqrtV_gpu( GsqrtV, &
     lmesh, elem )
@@ -196,32 +196,33 @@ contains
     !-----------------------------------------------------
 
     call cal_GsqrtV_kernel( GsqrtV, &
-      lmesh%Gsqrt, lmesh%GsqrtH, elem%IndexH2Dto3D, lmesh%EMap3Dto2D, &
-      elem%Np, elem%Nnode_h1D**2, lmesh%Ne, lmesh%NeA, lmesh%Ne2D     )
+      lmesh%Gsqrt, lmesh%GsqrtH, lmesh%gam, elem%IndexH2Dto3D, lmesh%EMap3Dto2D, &
+      elem%Np, elem%Nnode_h1D**2, lmesh%Ne, lmesh%NeA, lmesh%Ne2D                )
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_cal_GsqrtV_gpu
 
 !OCL SERIAL
   subroutine cal_GsqrtV_kernel( GsqrtV, &
-    Gsqrt, GsqrtH, IndexH2Dto3D, EMap3Dto2D, Np, Nh2, Ne, NeA, Ne2D )
+    Gsqrt, GsqrtH, gam, IndexH2Dto3D, EMap3Dto2D, Np, Nh2, Ne, NeA, Ne2D )
     implicit none
     integer, intent(in) :: Np, Nh2, Ne, NeA, Ne2D
     real(RP), intent(out) :: GsqrtV(Np,Ne)
     real(RP), intent(in) :: Gsqrt(Np,NeA)
     real(RP), intent(in) :: GsqrtH(Nh2,Ne2D)
+    real(RP), intent(in) :: gam(Np,NeA)
     integer, intent(in) :: IndexH2Dto3D(Np)
     integer, intent(in) :: EMap3Dto2D(Ne)
 
     integer :: ke, ke2D, p
     !-----------------------------------------------------
 
-    !$acc parallel loop gang present(GsqrtV, Gsqrt, GsqrtH, IndexH2Dto3D, EMap3Dto2D) async(1)
+    !$acc parallel loop gang present(GsqrtV, Gsqrt, GsqrtH, gam, IndexH2Dto3D, EMap3Dto2D) async(1)
     do ke=1, Ne
       ke2D = EMap3Dto2D(ke)
       !$acc loop vector
       do p=1, Np
-        GsqrtV(p,ke) = Gsqrt(p,ke) / GsqrtH(IndexH2Dto3D(p),ke2D)
+        GsqrtV(p,ke) = Gsqrt(p,ke) / ( gam(p,ke)**2 * GsqrtH(IndexH2Dto3D(p),ke2D) )
       end do
     end do
     return

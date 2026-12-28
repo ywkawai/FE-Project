@@ -920,7 +920,7 @@ contains
                       + lmesh%Escale(:,ke,2,2) * Fy(:) &
                       + lmesh%Escale(:,ke,3,3) * Fz(:) &
                       + LiftDelFlx(:) ) / lmesh%Gsqrt(:,ke)                                                        &
-                    + shapro_coef * 0.25_RP * R(:) * twoOVdel2(:)**2 * ( 1.0_RP * X(:)**2 ) * ( 1.0_RP * Y(:)**2 ) & !-> metric terms
+                    + shapro_coef * 0.25_RP * R(:) * twoOVdel2(:)**2 * ( 1.0_RP + X(:)**2 ) * ( 1.0_RP + Y(:)**2 ) & !-> metric terms
                       * ( - ( 1.0_RP + X(:)**2 ) * T11(:,ke) + 2.0_RP * X(:) * Y(:) * T12(:,ke)                    & !
                           - ( 1.0_RP + Y(:)**2 ) * T22(:,ke) )                                                     
 

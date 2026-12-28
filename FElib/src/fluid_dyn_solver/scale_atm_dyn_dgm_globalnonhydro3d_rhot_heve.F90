@@ -869,7 +869,7 @@ contains
             + lmesh%Escale(:,ke,2,2) * Fy(:)                                                                    &
             + lmesh%Escale(:,ke,3,3) * Fz(:)                                                                    &
             + LiftDelFlx(:) ) / lmesh%Gsqrt(:,ke)                                                               &
-          - 0.25_RP * R(:) * twoOVdel2(:)**2 * ( 1.0_RP * X(:)**2 ) * ( 1.0_RP * Y(:)**2 )                      & !-> metric terms
+          - 0.25_RP * R(:) * twoOVdel2(:)**2 * ( 1.0_RP + X(:)**2 ) * ( 1.0_RP + Y(:)**2 )                      & !-> metric terms
             * ( - ( 1.0_RP + X(:)**2 ) * MOMX_(:,ke) * u_(:)                                                    & !
                 + 2.0_RP * X(:) * Y(:) * MOMX_(:,ke) * v_(:)                                                    & !
                 - ( 1.0_RP + Y(:)**2 ) * MOMY_(:,ke) * v_(:)  )                                                 & !<-

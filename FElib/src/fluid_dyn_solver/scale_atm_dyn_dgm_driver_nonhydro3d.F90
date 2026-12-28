@@ -150,6 +150,14 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     atm_dyn_dgm_globalnonhydro3d_rhot_hevi_cal_tend,       &
     atm_dyn_dgm_globalnonhydro3d_rhot_hevi_cal_vi
   
+#ifdef _OPENACC
+  !- GLOBAL / RHOT / HEVI GPU
+  use scale_atm_dyn_dgm_globalnonhydro3d_rhot_hevi_gpu, only: &
+    atm_dyn_dgm_globalnonhydro3d_rhot_hevi_gpu_Init,          &
+    atm_dyn_dgm_globalnonhydro3d_rhot_hevi_gpu_Final,         &
+    atm_dyn_dgm_globalnonhydro3d_rhot_hevi_cal_tend_gpu
+#endif
+
   !- GLOBAL / ETOT / HEVI
   use scale_atm_dyn_dgm_globalnonhydro3d_etot_hevi, only:  &
     atm_dyn_dgm_globalnonhydro3d_etot_hevi_Init,           &
@@ -580,6 +588,19 @@ contains
       this%cal_vi => atm_dyn_dgm_globalnonhydro3d_rhot_hevi_cal_vi
       this%dynsolver_final => atm_dyn_dgm_globalnonhydro3d_rhot_hevi_Final
       this%hevi_flag = .true.
+#ifdef _OPENACC
+    case("GLOBALNONHYDRO3D_HEVI_GPU", "GLOBALNONHYDRO3D_RHOT_HEVI_GPU")
+      this%EQS_TYPEID = EQS_TYPEID_GLOBALNONHYD3D_HEVI
+      call atm_dyn_dgm_globalnonhydro3d_rhot_hevi_gpu_Init( mesh3D )
+      if ( .not. gm_mesh3D%shallow_approx ) then
+        LOG_ERROR("AtmDynDGMDriver_nonhydro3d_Init",*) 'EQS Type:', eqs_type_name, 'Deep atmosphere is not supported. Check!'
+        call PRC_abort
+      end if
+      this%cal_tend_ex => atm_dyn_dgm_globalnonhydro3d_rhot_hevi_cal_tend_gpu
+      this%cal_vi => atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi_gpu ! common to the regional model
+      this%dynsolver_final => atm_dyn_dgm_globalnonhydro3d_rhot_hevi_gpu_Final
+      this%hevi_flag = .true.
+#endif
     case("GLOBALNONHYDRO3D_ETOT_HEVI")
       this%EQS_TYPEID = EQS_TYPEID_GLOBALNONHYD3D_HEVI_ENTOT
       call atm_dyn_dgm_globalnonhydro3d_etot_hevi_Init( mesh3D )
@@ -602,7 +623,8 @@ contains
 #ifndef _OPENACC
     case( "NONHYDRO3D_HEVE_GPU", "NONHYDRO3D_HEVE_GPU2",                 &
           "GLOBALNONHYDRO3D_HEVE_GPU", "GLOBALNONHYDRO3D_RHOT_HEVE_GPU", &
-          "NONHYDRO3D_HEVI_GPU", "NONHYDRO3D_RHOT_HEVI_GPU"              )
+          "NONHYDRO3D_HEVI_GPU", "NONHYDRO3D_RHOT_HEVI_GPU",             &
+          "GLOBALNONHYDRO3D_HEVI_GPU", "GLOBALNONHYDRO3D_RHOT_HEVI_GPU"  )
       LOG_ERROR("AtmDynDGMDriver_nonhydro3d_Init",*) 'EQS Type: ', trim(eqs_type_name), ' is available only with OpenACC.'
       LOG_ERROR_CONT(*) 'Please build with SCALE_ENABLE_OPENACC=T. Check!'
       call PRC_abort
