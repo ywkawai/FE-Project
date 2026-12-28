@@ -150,7 +150,8 @@ framework, dynamical core, and physical processes.
     \begin{itemize}
       \item Polynomial order associated with numerical accuracy can be arbitrarily chosen
       \item Numerical flux: Rusanov flux \citep{Rusanov1961}
-      \item Stabilization mechanisms: Inherent numerical dissipation with numerical fluxes and explicit modal filtering
+      \item Stabilization mechanisms: Inherent numerical dissipation with numerical fluxes and explicit modal filtering.
+        For the regional model, explicit numerical diffusion is also available as an option
     \end{itemize}
  \item Temporal discretization: various type of Runge--Kutta (RK) schemes
     \begin{itemize}
@@ -182,6 +183,10 @@ framework, dynamical core, and physical processes.
 % \item 6-class 2 moment bulk scheme \citep{sn_2014}
 %  \item spectral bin scheme \citep{suzuki_etal_2010}
    \item Large-scale condensation scheme
+  \end{itemize}
+\item Cloud macrophysics
+  \begin{itemize}
+  \item Sundqvist-type cloud scheme (experimental) \citep{sundqvist1978,sundqvist1989}
   \end{itemize}
 \item Cumulus process
   \begin{itemize}

@@ -143,6 +143,67 @@ while for the modal filtering of tracer variables, the parameters are set as
 We set the order $p_m$, and decay coefficient $\alpha_m$ such that 
 the filter is as weak as possible while maintaining numerical stability. 
 
+
+\section{Numerical diffusion} \label{sec:numerical_diffusion}
+
+In addition to the modal filter, explicit numerical diffusion can be applied to the prognostic variables.
+It is used when second-order (Laplacian) diffusion or higher-order hyperdiffusion with a prescribed coefficient is required,
+or as an additional stabilization mechanism.
+Numerical diffusion is available only for the regional dynamical core.
+
+
+Numerical diffusion is switched on in \namelist{PARAM_ATMOS_DYN}, 
+and its parameters are given in \namelist{PARAM_ATMOS_DYN_NUMDIFF}. 
+
+The following example is taken from the density current test case,
+where second-order diffusion with a coefficient of 75~m$^2$~s$^{-1}$ is applied.
+The configuration file is found in the directory below.
+\begin{verbatim}
+ model/atm_nonhydro3d/test/case/density_current
+\end{verbatim}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN  | & \\
+ \verb|NUMDIFF_FLAG     = .true.,|  & ; Flag to set whether numerical diffusion is used (default: \verb|.false.|) \\
+\verb|/             | & \\
+}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN_NUMDIFF  | & \\
+ \verb|ND_LAPLACIAN_NUM = 1,|       & ; Number of times the Laplacian is applied \\
+ \verb|ND_COEF_h        = 75.0D0,|  & ; Horizontal diffusion coefficient \\
+ \verb|ND_COEF_v        = 75.0D0,|  & ; Vertical diffusion coefficient \\
+\verb|/             | & \\
+}
+All the parameters and their default values are listed in Table \ref{tab:nml_atm_dyn_numdiff}.
+
+\begin{table}[htbp]
+\begin{center}
+  \caption{Parameters in PARAM\_ATMOS\_DYN\_NUMDIFF.}
+  \label{tab:nml_atm_dyn_numdiff}
+  \begin{tabularx}{150mm}{llX} \hline
+    \rowcolor[gray]{0.9} Parameter & Default & Description \\ \hline
+      \verb|ND_LAPLACIAN_NUM| & \verb|1| & Number of times the Laplacian is applied, $N$. The order of diffusion is $2N$ (1: Laplacian, 2: biharmonic). \\
+      \verb|ND_COEF_h| & \verb|0.D0| & Horizontal diffusion coefficient [m$^{2N}$ s$^{-1}$] \\
+      \verb|ND_COEF_v| & \verb|0.D0| & Vertical diffusion coefficient [m$^{2N}$ s$^{-1}$]. If it is zero, the calculation of vertical diffusion is skipped. \\
+      \verb|ND_DIFFUSE_DENS| & \verb|.true.| & Whether the density perturbation is diffused \\
+      \verb|ND_DIFFUSE_QTRC| & \verb|.false.| & Whether the advected tracers are diffused \\
+      \verb|ND_THERM_TYPE| & \verb|'DRHOT'| & Thermodynamic quantity to be diffused. \verb|'DRHOT'|: perturbation of the thermodynamic variable divided by density; \verb|'PT'|: deviation of potential temperature from the hydrostatic reference state. \verb|'PT'| is available only when the thermodynamic variable is $\rho\theta$. \\
+      \verb|ND_NSUBSTEP| & \verb|1| & Number of substeps in a dynamical time step \\
+      \verb|ND_BATCH_SIZE| & \verb|-1| & Number of variables processed together. If it is zero or negative, all variables are processed at once. A smaller value reduces the work memory. \\
+    \hline
+  \end{tabularx}
+\end{center}
+\end{table}
+
+
+The following points should be noted:
+\begin{itemize}
+ \item Both diffusion coefficients are zero by default. Setting only \nmitem{NUMDIFF_FLAG} therefore has no effect.
+ \item The unit of the coefficients depends on \nmitem{ND_LAPLACIAN_NUM}. When it is changed, the coefficients must also be changed.
+ \item Diffusion is integrated explicitly with the forward Euler method. The calculation becomes unstable if the coefficients or the time step are too large, and the restriction becomes severer for higher spatial resolution, higher polynomial order, and larger \nmitem{ND_LAPLACIAN_NUM}. In that case, increase \nmitem{ND_NSUBSTEP} or reduce the coefficients.
+\end{itemize}
+The appropriate coefficients depend on the problem and the resolution. 
+Users should adjust them carefully for their own experiments.
+
 \section{Setting for boundary condition} \label{sec:atm_dynamics_bc}
 
 Boundary conditions with atmospheric dynamical core are specified in \namelist{PARAM_ATMOS_DYN_BND}. 
