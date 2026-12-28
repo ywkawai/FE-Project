@@ -64,7 +64,8 @@ FElib/sample_cpp/
 model/atm_nonhydro3d_cpp/
                         C++ version of the model model/atm_nonhydro3d, regional and global
                         (scale-dg_cpp_init, scale-dg_cpp; dynamics of the atmosphere
-                        with passive tracers and water vapor)
+                        with passive tracers and water; for the regional mode also the cloud
+                        microphysics, the surface fluxes and the turbulence)
   src/                  the model; user/user_base.hpp: the interface of the user part
   test/case/            test cases, each with its user part (user.cpp)
 ```
@@ -141,7 +142,8 @@ make compare         # compare the init, topography, restart and history files w
                      # scale-dg in that directory (run with the same files)
 ```
 
-The other test cases are `rising_thermal_bubble/dry` (8 processes), `baroclinic_wave`
+The other test cases are `rising_thermal_bubble/dry` (8 processes), `rising_thermal_bubble/moist_mp_kessler`
+(10 processes; with the cloud microphysics and the Smagorinsky scheme), `baroclinic_wave`
 (8 processes; HEVI), `density_current` (4 processes; with the numerical diffusion),
 `tracer_advection` (4 processes; a passive tracer in a prescribed wind),
 `Kelvin_Helmholtz_wave` (8 processes; with the Smagorinsky scheme) and the three of
@@ -160,7 +162,11 @@ compare the two, set `RANDOM_U = 0` in both `init.conf`, or use the same initial
 
 A test case adds tracers by registering them to the SCALE library in
 `UserBase::RegisterTracers` (see `tracer_advection/user.cpp`). `ATMOS_USE_QV = .true.` in `PARAM_ATMOS`
-adds the water vapor QV, which changes the specific heats and the pressure of the air.
+adds the water vapor QV, which changes the specific heats and the pressure of the air. `ATMOS_PHY_MP_DO = .true.`
+adds the tracers of the cloud microphysics `MP_TYPE` in `PARAM_ATMOS_PHY_MP` (only `KESSLER`), in both `init.conf` and
+`run.conf`. The surface fluxes of the precipitation (`PREC`, `RAIN`, `MP_SFLX_RAIN`, ...) are negative for rain, as in
+Fortran. Choose `ntmax_sedimentation` so that the rain falls not more than about half the node spacing in each of
+the steps.
 
 The stabilization term of the tracer advection has the speed of sound, so `TINTEG_TYPE_TRACER` needs to be as
 stable for `TIME_DT` as an explicit `TINTEG_TYPE`. Its default `ERK_SSP_3s3o` can be unstable with a scheme of more

@@ -2,7 +2,8 @@
  * @par Description
  * The component of the atmosphere (mod_atmos_component of model/atm_nonhydro3d):
  * the settings of PARAM_ATMOS, the mesh, the variables and the processes: the
- * dynamics, the surface process and the sub-grid scale turbulence. The others are not supported.
+ * dynamics, the cloud microphysics, the surface process and the sub-grid scale turbulence. The others are not
+ * supported.
  *
  * There are no base classes of the components and the processes: a process is a
  * member (std::optional, empty if it is not used), and this class calls them in
@@ -19,6 +20,7 @@
 #include "atmos/atmos_dyn.hpp"
 #include "atmos/atmos_mesh_gm.hpp"
 #include "atmos/atmos_mesh_rm.hpp"
+#include "atmos/atmos_phy_mp.hpp"
 #include "atmos/atmos_phy_sfc.hpp"
 #include "atmos/atmos_phy_tb.hpp"
 #include "atmos/atmos_vars.hpp"
@@ -35,19 +37,24 @@ public:
         Integration  //!< the time integration (after TimeManagerInit(true) and FileMonitorMeshField::Setup)
     };
 
+    //! The water substances of the atmosphere.
+    struct Water {
+        FElib::atmosphere::HydrometeorTable hydro;
+        std::optional<FElib::cloud::MpTracers> mp_tracers;  //!< empty without ATMOS_PHY_MP_DO
+    };
+
     //! Registers the tracers of the atmosphere (Fortran: in setup): those of the scheme MP_TYPE with
     //! ATMOS_PHY_MP_DO, otherwise QV with ATMOS_USE_QV. Both programs call it before
     //! UserBase::RegisterTracers, so that the order of the tracers is that of Fortran, and before the
     //! component is made.
-    //! @return the table of the water substances, for the constructor.
-    static FElib::atmosphere::HydrometeorTable RegisterTracers(const std::string& conf);
+    //! @return the argument of the constructor.
+    static Water RegisterTracers(const std::string& conf);
 
     //! Fortran setup and setup_vars.
-    //! @param hydro the result of RegisterTracers.
+    //! @param water the result of RegisterTracers.
     //! @param restart the main restart file; must outlive the component.
     //! @throws std::invalid_argument for an unsupported setting.
-    AtmosComponent(const FElib::common::ProcContext& proc, const std::string& conf,
-                   const FElib::atmosphere::HydrometeorTable& hydro,
+    AtmosComponent(const FElib::common::ProcContext& proc, const std::string& conf, const Water& water,
                    FElib::file::FileRestartMeshField& restart, Mode mode);
     AtmosComponent(const AtmosComponent&) = delete;
     AtmosComponent& operator=(const AtmosComponent&) = delete;
@@ -90,8 +97,9 @@ private:
     AtmosVars vars_;
     std::optional<FElib::file::FileHistoryMeshField> hist_;
     std::optional<AtmosDyn> dyn_;
+    std::optional<AtmosPhyMp> phy_mp_;    // empty without ATMOS_PHY_MP_DO
     std::optional<AtmosPhySfc> phy_sfc_;  // empty without ATMOS_PHY_SF_DO
-    std::optional<AtmosPhyTb> phy_tb_;  // empty without ATMOS_PHY_TB_DO; refers to dyn_
+    std::optional<AtmosPhyTb> phy_tb_;    // empty without ATMOS_PHY_TB_DO; refers to dyn_
 };
 
 }  // namespace ScaleDG

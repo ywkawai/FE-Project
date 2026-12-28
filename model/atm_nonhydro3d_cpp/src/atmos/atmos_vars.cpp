@@ -71,6 +71,14 @@ std::vector<VariableInfo> TracerVarInfo()
     }
     return l;
 }
+//! The precipitation (ATMOS_AUXVARS2D_VINFO, and ATMOS_DIAGVARS2D_VINFO of mod_atmos_vars.F90)
+std::vector<VariableInfo> Aux2DInfo()
+{
+    return {{V::PREC, "PREC", "surface precipitaion flux", "kg/m2/s", 2, "XY", "precipitation_flux"},
+            {V::PREC_ENGI, "PREC_ENGI", "internal energy of precipitation", "J/m2", 2, "XY", ""},
+            {V::RAIN, "RAIN", "surface rain flux", "kg/m2/s", 2, "XY", "rainfall_flux"},
+            {V::SNOW, "SNOW", "surface snow flux", "kg/m2/s", 2, "XY", "snowfall_flux"}};
+}
 //! Their tendencies by the physics (atm_dyn_dgm_nonhydro3d_common_setup_variables).
 std::vector<VariableInfo> TracerTendInfo()
 {
@@ -125,6 +133,25 @@ std::vector<fd::TracerSpec> RegisteredTracers()
     return l;
 }
 
+atmosphere::SaturationParams ReadSaturationParams(const std::string& conf)
+{
+    atmosphere::SaturationParams p;
+    common::Namelist::FromFile(conf).ReadGroup(
+        "PARAM_ATMOS_SATURATION",
+        {{"ATMOS_SATURATION_ULIMIT_TEMP", p.ULIMIT_TEMP}, {"ATMOS_SATURATION_LLIMIT_TEMP", p.LLIMIT_TEMP}});
+    return p;
+}
+
+void AddTendency(MeshField3D& to, const MeshField3D& t)
+{
+    for (int n = 0; n < to.LocalMeshNum(); ++n) {
+        const auto d = to.Local(n).DeviceData().val;
+        const auto s = t.Local(n).DeviceData().val;
+        utility::ParallelFor(d.extent(0), Sz(to.Local(n).Mesh().Ne()),
+                             [=](size_t p, size_t ke) { d(p, ke) = d(p, ke) + s(p, ke); });
+    }
+}
+
 AtmosVars::AtmosVars(const AtmosMesh& mesh, const std::string& conf, const atmosphere::HydrometeorTable& hydro,
                      file::FileRestartMeshField& restart)
     : mesh_(&mesh),
@@ -133,8 +160,9 @@ AtmosVars::AtmosVars(const AtmosMesh& mesh, const std::string& conf, const atmos
       tp_(mesh.Mesh(), PhyTendInfo()),
       trc_(mesh.Mesh(), TracerVarInfo()),
       trc_tp_(mesh.Mesh(), TracerTendInfo()),
+      aux2d_(mesh.Mesh().Mesh2D(), Aux2DInfo()),
       iq_qv_(trc_.Find("QV")),
-      saturation_(hydro.Type()),
+      saturation_(hydro.Type(), ReadSaturationParams(conf)),
       work_("tmp_field", "", mesh.Mesh()),
       restart_(restart, "ATMOS", kPrgNum + kAuxNum + trc_.Num(), mesh.Mesh())
 {
@@ -166,6 +194,25 @@ fd::AuxVars AtmosVars::DynAux()
 fd::PhyTends AtmosVars::DynTends() const
 {
     return {tp_[DENS_tp], tp_[MOMX_tp], tp_[MOMY_tp], tp_[MOMZ_tp], tp_[RHOT_tp], tp_[RHOH_p]};
+}
+
+void AtmosVars::SetPrecipitation(const data::MeshField2D& rain, const data::MeshField2D& snow,
+                                 const data::MeshField2D& engi)
+{
+    for (int n = 0; n < rain.LocalMeshNum(); ++n) {
+        const auto r = rain.Local(n).DeviceData().val, s = snow.Local(n).DeviceData().val;
+        const auto e = engi.Local(n).DeviceData().val;
+        const auto prec = aux2d_[PREC].Local(n).DeviceData().val;
+        const auto prec_engi = aux2d_[PREC_ENGI].Local(n).DeviceData().val;
+        const auto vr = aux2d_[RAIN].Local(n).DeviceData().val, vs = aux2d_[SNOW].Local(n).DeviceData().val;
+        utility::ParallelFor(prec.extent(0), Sz(rain.Local(n).Mesh().Ne()), [=](size_t p, size_t ke) {
+            prec(p, ke) = r(p, ke) + s(p, ke);
+            prec_engi(p, ke) = e(p, ke);
+            vr(p, ke) = r(p, ke);
+            vs(p, ke) = s(p, ke);
+        });
+    }
+    utility::Fence();
 }
 
 void AtmosVars::SetupPhysics()
@@ -208,6 +255,7 @@ void AtmosVars::RegisterOutput()
         trc_.RegisterMonitor(iq, "ATM3D");
     }
     for (int i = 0; i < kAuxNum; ++i) aux_.RegisterHistory(i);
+    for (int i = 0; i < kAux2DNum; ++i) aux2d_.RegisterHistory(i);
     for (int i = 0; i < kPhyTendNum; ++i) tp_.RegisterHistory(i);
     for (int iq = 0; iq < trc_tp_.Num(); ++iq) trc_tp_.RegisterHistory(iq);
     // only the items requested in the configuration file have an ID > 0
@@ -230,6 +278,7 @@ void AtmosVars::History(const FileHistoryMeshField& hist)
     prg_.PutHistory(hist);
     trc_.PutHistory(hist);
     aux_.PutHistory(hist);
+    aux2d_.PutHistory(hist);
     tp_.PutHistory(hist);
     trc_tp_.PutHistory(hist);
     for (const auto& d : hist_diag_) {

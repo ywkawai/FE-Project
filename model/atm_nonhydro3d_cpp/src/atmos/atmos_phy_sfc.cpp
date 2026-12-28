@@ -29,10 +29,7 @@ sf::DriverSfParams ReadSfParams(const std::string& conf, const atmosphere::Hydro
 {
     sf::DriverSfParams p;
     p.hydro = hydro;
-    // the SCALE library checks the group and writes it to the log (AtmosMoistSetup)
-    common::Namelist::FromFile(conf).ReadGroup("PARAM_ATMOS_SATURATION",
-                                               {{"ATMOS_SATURATION_ULIMIT_TEMP", p.saturation.ULIMIT_TEMP},
-                                                {"ATMOS_SATURATION_LLIMIT_TEMP", p.saturation.LLIMIT_TEMP}});
+    p.saturation = ReadSaturationParams(conf);
     double TIME_DT = Const().UNDEF8, DEFAULT_SFC_TEMP = 300.0;
     std::string TIME_DT_UNIT = "SEC";
     int atm_var_container_typeid = 1;  // ATM_VARS_CONTAINER_PRIMARY_ID

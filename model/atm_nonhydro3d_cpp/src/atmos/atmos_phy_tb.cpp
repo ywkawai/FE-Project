@@ -112,22 +112,14 @@ void AtmosPhyTb::CalcTendency(AtmosVars& vars, bool is_update)
     }
 
     ProfScope prof_add("ATM_PHY_TB_add_tend", 2);
-    const auto add = [&](MeshField3D& to, const MeshField3D& t) {
-        for (int n = 0; n < to.LocalMeshNum(); ++n) {
-            const auto d = to.Local(n).DeviceData().val;
-            const auto s = t.Local(n).DeviceData().val;
-            utility::ParallelFor(d.extent(0), static_cast<size_t>(to.Local(n).Mesh().Ne()),
-                                 [=](size_t p, size_t ke) { d(p, ke) = d(p, ke) + s(p, ke); });
-        }
-    };
     auto& tp = vars.PhyTends();
-    add(tp[AtmosVars::MOMX_tp], tends_[tb::kMOMX_t]);
-    add(tp[AtmosVars::MOMY_tp], tends_[tb::kMOMY_t]);
-    add(tp[AtmosVars::MOMZ_tp], tends_[tb::kMOMZ_t]);
-    add(tp[AtmosVars::RHOT_tp], tends_[tb::kRHOT_t]);
+    AddTendency(tp[AtmosVars::MOMX_tp], tends_[tb::kMOMX_t]);
+    AddTendency(tp[AtmosVars::MOMY_tp], tends_[tb::kMOMY_t]);
+    AddTendency(tp[AtmosVars::MOMZ_tp], tends_[tb::kMOMZ_t]);
+    AddTendency(tp[AtmosVars::RHOT_tp], tends_[tb::kRHOT_t]);
     for (size_t iq = 0; iq < tracers_.size(); ++iq) {
         const int i = static_cast<int>(iq);
-        if (tracers_[iq].advc) add(vars.TracerTends()[i], tends_[tb::kTbTendNum1 + i]);
+        if (tracers_[iq].advc) AddTendency(vars.TracerTends()[i], tends_[tb::kTbTendNum1 + i]);
     }
     utility::Fence();
 }

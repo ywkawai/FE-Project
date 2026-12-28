@@ -17,7 +17,6 @@
  *  - The halos and PT are updated only if a process of the physics uses them (SetupPhysics;
  *    Fortran: always). If all the tracers are passive, the specific heats are calculated, and their halos
  *    exchanged, only after the restart data are read, because they do not change.
- *  - The history items RAIN, SNOW, PREC and PREC_ENGI are not supported.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -42,6 +41,12 @@ namespace ScaleDG {
 //! The tracers registered to the SCALE library, as the arguments of the dynamical core and the turbulence.
 std::vector<FElib::fluid_dyn_solver::TracerSpec> RegisteredTracers();
 
+//! PARAM_ATMOS_SATURATION. The SCALE library checks the group and writes it to the log (common::AtmosMoistSetup).
+FElib::atmosphere::SaturationParams ReadSaturationParams(const std::string& conf);
+
+//! to += t over the interior, without a fence.
+void AddTendency(FElib::data::MeshField3D& to, const FElib::data::MeshField3D& t);
+
 class AtmosVars {
 public:
     //! Prognostic variables, in the order of the Fortran IDs (PRGVAR_*_ID).
@@ -50,6 +55,8 @@ public:
     enum Aux { PRES_hyd, DENS_hyd, THERM_hyd, PRES, PT, Rtot, CVtot, CPtot, Qdry, PRES_hyd_REF, kAuxNum };
     //! Tendencies of the physics (PHYTEND_*_ID).
     enum PhyTend { DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, kPhyTendNum };
+    //! The precipitation at the surface, positive upward (ATMOS_AUXVARS2D_*_ID; RAIN and SNOW: ATMOS_DIAGVARS_*_ID).
+    enum Aux2D { PREC, PREC_ENGI, RAIN, SNOW, kAux2DNum };
 
     //! Reads PARAM_ATMOS_VARS and makes the variables (zero). The tracers are those
     //! registered to the SCALE library (common::TracerRegist) before.
@@ -68,6 +75,8 @@ public:
     FElib::model_framework::VarSet3D& Tracers() noexcept { return trc_; }
     //! The index of QV in the tracers; -1 without it.
     int IndexQV() const noexcept { return iq_qv_; }
+    //! The saturation vapor pressure with PARAM_ATMOS_SATURATION.
+    const FElib::atmosphere::Saturation& Saturation() const noexcept { return saturation_; }
     //! The tendencies of rho q by the physics, one for each tracer.
     FElib::model_framework::VarSet3D& TracerTends() noexcept { return trc_tp_; }
 
@@ -82,6 +91,11 @@ public:
 
     //! Sets the tendencies of the physics, with those of the tracers, to zero (interior).
     void ClearTendencies();
+
+    //! Sets the variables of the precipitation (Fortran Atmos_set_surface); they are zero until it is called.
+    //! @param rain, snow, engi the fluxes at the surface of the liquid water, the ice and the energy.
+    void SetPrecipitation(const FElib::data::MeshField2D& rain, const FElib::data::MeshField2D& snow,
+                          const FElib::data::MeshField2D& engi);
 
     //! Makes the halo exchange for the physics. Without it, no halo is exchanged here and
     //! PT is not calculated. Collective; call it before ReadRestart.
@@ -152,11 +166,12 @@ private:
     const AtmosMesh* mesh_;
     std::optional<PhysicsComm> phy_comm_;  //!< empty without the physics
     FElib::model_framework::VarSet3D prg_, aux_, tp_, trc_, trc_tp_;
+    FElib::model_framework::VarSet2D aux2d_;
     std::vector<FElib::common::TracerAttr> trc_attr_;        //!< one for each tracer
     std::vector<FElib::atmosphere::TracerThermo> trc_thermo_;
     bool moist_ = false;  //!< whether the specific heats depend on the tracers
     int iq_qv_ = -1;      //!< the index of QV; -1 without it
-    FElib::atmosphere::Saturation saturation_;  //!< only for RH, which does not depend on SaturationParams
+    FElib::atmosphere::Saturation saturation_;
     FElib::data::MeshField3D work_;
     FElib::file::FileRestartMeshFieldComponent restart_;
     std::vector<DiagItem> hist_diag_, monit_diag_;
