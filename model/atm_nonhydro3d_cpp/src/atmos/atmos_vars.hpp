@@ -1,7 +1,7 @@
 /*
  * @par Description
  * The variables of the atmosphere (mod_atmos_vars and mod_atmos_vars_container of
- * model/atm_nonhydro3d, for a dry atmosphere and the RHOT dynamical core):
+ * model/atm_nonhydro3d, for the RHOT dynamical core):
  * the prognostic and auxiliary variables, the tracers, the tendencies of the
  * physics, the restart data, the diagnostic variables, the history, the monitor and the range
  * check.
@@ -14,13 +14,10 @@
  *  - The range check (CHECK_RANGE) does not write the statistics of U, V, W to
  *    the log. CHECK_TOTAL and PARAM_ATMOS_VARS_RESTART (a restart file of the
  *    atmosphere of its own) are not supported (std::invalid_argument).
- *  - Only passive tracers are supported: a tracer with mass, specific heats, a gas
- *    constant or an internal energy offset throws std::invalid_argument.
  *  - The halos and PT are updated only if a process of the physics uses them (SetupPhysics;
- *    Fortran: always). The halos of the specific heats, which do not change in the dry
- *    atmosphere, are exchanged only after the restart data are read.
- *  - The history items RH, RAIN, SNOW, PREC and PREC_ENGI and the
- *    monitor item QTOT are not supported.
+ *    Fortran: always). If all the tracers are passive, the specific heats are calculated, and their halos
+ *    exchanged, only after the restart data are read, because they do not change.
+ *  - The history items RAIN, SNOW, PREC and PREC_ENGI are not supported.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -32,11 +29,18 @@
 #include <vector>
 
 #include "atmos/atmos_mesh.hpp"
+#include "atmosphere/scale_atmos_hydrometeor.hpp"
+#include "atmosphere/scale_atmos_saturation.hpp"
+#include "atmosphere/scale_atmos_thermodyn.hpp"
 #include "felib/file.hpp"
 #include "felib/meshfield.hpp"
 #include "felib/model_framework.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_trcadv3d.hpp"
 
 namespace ScaleDG {
+
+//! The tracers registered to the SCALE library, as the arguments of the dynamical core and the turbulence.
+std::vector<FElib::fluid_dyn_solver::TracerSpec> RegisteredTracers();
 
 class AtmosVars {
 public:
@@ -50,8 +54,10 @@ public:
     //! Reads PARAM_ATMOS_VARS and makes the variables (zero). The tracers are those
     //! registered to the SCALE library (common::TracerRegist) before.
     //! @param mesh mesh; must outlive the variables.
+    //! @param hydro the table of the water substances (common::AtmosMoistSetup).
     //! @param restart the main restart file, to which the component ATMOS is added; must outlive the variables.
-    AtmosVars(const AtmosMesh& mesh, const std::string& conf, FElib::file::FileRestartMeshField& restart);
+    AtmosVars(const AtmosMesh& mesh, const std::string& conf, const FElib::atmosphere::HydrometeorTable& hydro,
+              FElib::file::FileRestartMeshField& restart);
     AtmosVars(const AtmosVars&) = delete;
     AtmosVars& operator=(const AtmosVars&) = delete;
 
@@ -68,18 +74,19 @@ public:
     FElib::fluid_dyn_solver::AuxVars DynAux();
     FElib::fluid_dyn_solver::PhyTends DynTends() const;
 
-    //! The specific heats of the dry air (Fortran Calc_SpecificHeat without
-    //! tracers that have mass; MKINIT): Rtot = Rdry, CVtot = CVdry, CPtot = CPdry, Qdry = 1 (interior).
-    void SetDryAir();
+    //! Rtot, CVtot, CPtot and Qdry from the tracers (Fortran Calc_SpecificHeat; interior). They are exactly
+    //! those of the dry air if all the tracers are passive or zero.
+    void CalcSpecificHeat();
 
     //! Sets the tendencies of the physics, with those of the tracers, to zero (interior).
     void ClearTendencies();
 
-    //! Makes the halo exchange for the physics. Without it, UpdateDiagnostics and
-    //! ExchangeForPhysics do nothing. Collective; call it before ReadRestart.
+    //! Makes the halo exchange for the physics. Without it, no halo is exchanged here and
+    //! PT is not calculated. Collective; call it before ReadRestart.
     void SetupPhysics();
-    //! Calculates PT and exchanges the halos of PRES and PT (Fortran Calc_diagnostics and the
-    //! exchange of the auxiliary variables). ReadRestart does it, too.
+    //! Calculates the specific heats (if they depend on the tracers) and PT, and exchanges the halos of
+    //! them and PRES (Fortran Calc_diagnostics and the exchange of the auxiliary variables). ReadRestart
+    //! does it, too.
     void UpdateDiagnostics();
     //! Exchanges the halos of the prognostic variables and the tracers.
     void ExchangeForPhysics();
@@ -104,7 +111,7 @@ public:
 
     //! A diagnostic variable (Fortran vars_calc_diagnoseVar_lc) into out, over
     //! the interior: DENS, U, V, W, Umet, Vmet, T, PT, PT_diff (from the hydrostatic
-    //! state), PRES_diff, ENGK, ENGP, ENGI, ENGT.
+    //! state), PRES_diff, RH, ENGK, ENGP, ENGI, ENGT.
     //! @throws std::invalid_argument for another name.
     void CalcDiagVar(const std::string& name, FElib::data::MeshField3D& out) const;
 
@@ -119,6 +126,12 @@ private:
     //! @throws std::runtime_error with a value out of range or NaN.
     void CheckRange() const;
 
+    //! Adds the internal energy of the tracers to out, over the interior.
+    void AddTracerEnergy(FElib::data::MeshField3D& out) const;
+    //! The relative humidity to the liquid water [%]; 0 without QV (interior).
+    void CalcRH(FElib::data::MeshField3D& out) const;
+    //! The mass of the tracers with mass, rho (1 - Qdry), over the interior.
+    void CalcTotalWater(FElib::data::MeshField3D& out) const;
     //! rho q, over the interior.
     void CalcTracerDens(const FElib::data::MeshField3D& q, FElib::data::MeshField3D& out) const;
 
@@ -130,15 +143,22 @@ private:
 
     //! The halo exchange for the physics.
     struct PhysicsComm {
-        std::unique_ptr<FElib::data::MeshFieldCommBase> prg, trc, aux;  //!< trc: null without tracers; aux: 2 scalars
+        //! trc: null without tracers; aux: PRES and PT; heat: the specific heats and Qdry
+        std::unique_ptr<FElib::data::MeshFieldCommBase> prg, trc, aux, heat;
     };
 
     const AtmosMesh* mesh_;
     std::optional<PhysicsComm> phy_comm_;  //!< empty without the physics
     FElib::model_framework::VarSet3D prg_, aux_, tp_, trc_, trc_tp_;
+    std::vector<FElib::common::TracerAttr> trc_attr_;        //!< one for each tracer
+    std::vector<FElib::atmosphere::TracerThermo> trc_thermo_;
+    bool moist_ = false;  //!< whether the specific heats depend on the tracers
+    int iq_qv_ = -1;      //!< the index of QV; -1 without it
+    FElib::atmosphere::Saturation saturation_;  //!< only for RH, which does not depend on SaturationParams
     FElib::data::MeshField3D work_;
     FElib::file::FileRestartMeshFieldComponent restart_;
     std::vector<DiagItem> hist_diag_, monit_diag_;
+    int monit_qtot_ = 0;  //!< the ID of the monitor item QTOT; > 0 if it is requested
     bool check_range_ = false;
 };
 

@@ -63,22 +63,24 @@ std::unique_ptr<AtmosMesh> MakeMesh(const std::string& type, const common::ProcC
 
 }  // namespace
 
-void AtmosComponent::RegisterTracers(const std::string& conf)
+atmosphere::HydrometeorTable AtmosComponent::RegisterTracers(const std::string& conf)
 {
-    common::AtmosMoistSetup();
+    const auto hydro = common::AtmosMoistSetup();
     // The whole group is read, checked and written to the log by the constructor.
     if (common::Namelist::FromFile(conf).Group("PARAM_ATMOS").Get("ATMOS_USE_QV", false)) {
         common::LogInfo("ATMOS_setup", "Regist QV");
         common::HydrometeorRegistQV();
     }
+    return hydro;
 }
 
 AtmosComponent::AtmosComponent(const common::ProcContext& proc, const std::string& conf,
-                               file::FileRestartMeshField& restart, Mode mode)
+                               const atmosphere::HydrometeorTable& hydro, file::FileRestartMeshField& restart,
+                               Mode mode)
     : proc_(proc),
       tm_(ReadAtmosParams(conf, mode, mesh_type_, do_phy_sfc_, do_phy_tb_)),
       mesh_(MakeMesh(mesh_type_, proc, conf)),
-      vars_(*mesh_, conf, restart)
+      vars_(*mesh_, conf, hydro, restart)
 {
     if (mode == Mode::Preprocess) return;
     hist_.emplace(mesh_->Mesh());

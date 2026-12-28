@@ -62,16 +62,6 @@ tb::DriverTbParams ReadTbParams(const std::string& conf, common::TimeManagerComp
     return p;
 }
 
-std::vector<fluid_dyn_solver::TracerSpec> Tracers()
-{
-    std::vector<fluid_dyn_solver::TracerSpec> l;
-    for (int iq = 0; iq < common::TracerNum(); ++iq) {
-        const auto t = common::TracerGet(iq);
-        l.push_back({t.name, t.attr.advc != 0, t.attr.mass != 0});
-    }
-    return l;
-}
-
 std::vector<data::VariableInfo> TendInfo()
 {
     std::vector<data::VariableInfo> l;
@@ -93,7 +83,7 @@ const mesh::MeshCubeDom3D& RegionalMesh(const AtmosMesh& mesh)
 AtmosPhyTb::AtmosPhyTb(const common::ProcContext& proc, const AtmosMesh& mesh, const std::string& conf,
                        const fluid_dyn_solver::AtmDynBnd& bnd, common::TimeManagerComponent& tm)
     : tm_process_id_(-1),
-      tracers_(Tracers()),
+      tracers_(RegisteredTracers()),
       driver_(proc, RegionalMesh(mesh), mesh.Op(), bnd, ReadTbParams(conf, tm, tm_process_id_), tracers_),
       tends_(mesh.Mesh(), TendInfo()),
       aux_(mesh.Mesh(), tb::TbAuxInfo()),

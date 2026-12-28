@@ -1,5 +1,6 @@
 #include "scale_atm_dyn_dgm_driver_trcadv3d.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <stdexcept>
@@ -8,6 +9,7 @@
 #include "common/scale_prof.hpp"
 #include "data/scale_meshfieldcomm_cubedom3d.hpp"
 #include "data/scale_meshfieldcomm_cubedspheredom3d.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
 #include "utility/device.hpp"
 #include "utility/parallel_for.hpp"
 
@@ -125,8 +127,13 @@ AtmDynDGMDriverTrcAdv3D::AtmDynDGMDriverTrcAdv3D(const common::ProcContext& proc
         },
         op_);
     for (std::size_t iq = 0; iq < tracers_.size(); ++iq) {
-        if (tracers_[iq].mass) Invalid("tracer " + tracers_[iq].name + " has mass (only passive tracers are supported)");
         if (tracers_[iq].advc) adv_list_.push_back(static_cast<int>(iq));
+    }
+
+    std::vector<atmosphere::TracerThermo> thermo;
+    for (const auto& t : tracers_) thermo.push_back(t.thermo);
+    if (std::any_of(thermo.begin(), thermo.end(), [](const auto& t) { return !t.IsPassive(); })) {
+        moist_.emplace(Moist_t{thermo, {"QDRY", "kg/kg", mesh}, {"DPRES", "Pa", mesh}, {mesh, thermo}});
     }
 
     // The variable index of the RK schemes is that of the tracer, as in Fortran.
@@ -198,6 +205,12 @@ void AtmDynDGMDriverTrcAdv3D::Update(const std::vector<MeshField3D*>& qtrc,
     for (const auto* f : qtrc) CheckOnMesh(f);
     for (const auto* f : rhoq_tp) CheckOnMesh(f);
     for (const MeshField3D* f : {&prg.DDENS, &prg.MOMX, &prg.MOMY, &prg.MOMZ, &aux.DENS_hyd}) CheckOnMesh(f);
+    if (moist_) {
+        for (const MeshField3D* f : {&prg.THERM, &aux.PRES_hyd, &aux.THERM_hyd, &aux.PRES, &aux.Rtot, &aux.CVtot,
+                                     &aux.CPtot}) {
+            CheckOnMesh(f);
+        }
+    }
     if (!params_.only_traceradv && !dyn_mflx_given_) {
         throw std::logic_error(std::string(kWho) + "::Update: the mass flux of the dynamical core has not been set");
     }
@@ -211,6 +224,19 @@ void AtmDynDGMDriverTrcAdv3D::Update(const std::vector<MeshField3D*>& qtrc,
             UpdateImpl(*o, std::get_if<FilterOf<std::decay_t<decltype(*o)>>>(&filter_), qtrc, rhoq_tp, prg, aux);
         },
         op_);
+    if (moist_) UpdateMoist(qtrc, prg, aux);
+}
+
+void AtmDynDGMDriverTrcAdv3D::UpdateMoist(const std::vector<MeshField3D*>& qtrc, PrgVars& prg, AuxVars& aux)
+{
+    atmosphere::CalcSpecificHeat(moist_->qdry, aux.Rtot, aux.CVtot, aux.CPtot, {qtrc.begin(), qtrc.end()},
+                                 moist_->thermo);
+    nonhydro3d::CalcPressure(aux.PRES, moist_->dpres, prg.DDENS, prg.MOMX, prg.MOMY, prg.MOMZ, prg.THERM, aux.PRES_hyd,
+                             aux.DENS_hyd, aux.THERM_hyd, aux.Rtot, aux.CVtot, aux.CPtot, false);
+    if (params_.disable_limiter || params_.only_traceradv) return;
+    ProfScope prof("ATM_DYN_trc_negative_fixer");
+    moist_->fixer.Apply(qtrc, prg.DDENS, aux.PRES, aux.Rtot, aux.CVtot, aux.CPtot, moist_->qdry, &prg.THERM,
+                        aux.DENS_hyd, aux.THERM_hyd);
 }
 
 void AtmDynDGMDriverTrcAdv3D::PrepareMassFlux(PrgVars& prg, AuxVars& aux)
@@ -260,6 +286,7 @@ void AtmDynDGMDriverTrcAdv3D::UpdateImpl(const ElemOp& op, const Filter* filter,
     const int nstage = tint_.empty() ? 0 : tint_.front().Nstage();
     const std::size_t np = static_cast<std::size_t>(mesh_->RefElem3D().Np());
     const std::size_t qadv = adv_list_.size();
+    const bool tmar = !params_.disable_limiter && (params_.only_traceradv || !moist_);  // otherwise the negative fixer
 
     const auto advance = [&](int s, MeshField3D& q, int iq, int n) {
         ProfScope prof("ATM_DYN_update_advance_trc", 3);
@@ -326,7 +353,7 @@ void AtmDynDGMDriverTrcAdv3D::UpdateImpl(const ElemOp& op, const Filter* filter,
                 advance(s, qtrc_adv_[a], iq, n);
                 if (last) {
                     apply_filter(qtrc_adv_[a], n);
-                    if (!params_.disable_limiter) {
+                    if (tmar) {
                         ProfScope prof("ATM_DYN_update_trc_TMAR", 3);
                         trcadvect3d::Tmar(qtrc_adv_[a].Local(n), aux.DENS_hyd.Local(n), ddens_trc_.Local(n));
                     }

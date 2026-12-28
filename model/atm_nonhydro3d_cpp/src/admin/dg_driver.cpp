@@ -93,9 +93,9 @@ int DgDriver(const std::string& conf)
             TimeManagerInit(true, restart->Info().in_basename);
             FileMonitorMeshField::Setup(TimeManagerState().dtsec);
             user = MakeUser(conf);
-            AtmosComponent::RegisterTracers(conf);
+            const auto hydro = AtmosComponent::RegisterTracers(conf);
             user->RegisterTracers();  // before the variables are made
-            atmos.emplace(proc, conf, *restart, AtmosComponent::Mode::Integration);
+            atmos.emplace(proc, conf, hydro, *restart, AtmosComponent::Mode::Integration);
             user->RegisterOutput(*atmos);
             TimeManagerReportIntervals();
         }

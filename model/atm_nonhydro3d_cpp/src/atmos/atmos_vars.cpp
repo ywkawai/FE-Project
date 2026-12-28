@@ -62,16 +62,11 @@ std::vector<VariableInfo> PhyTendInfo()
 }
 
 //! The tracers registered to the SCALE library.
-//! @throws std::invalid_argument for a tracer that is not passive.
 std::vector<VariableInfo> TracerVarInfo()
 {
     std::vector<VariableInfo> l;
     for (int iq = 0; iq < common::TracerNum(); ++iq) {
         const auto t = common::TracerGet(iq);
-        const auto& a = t.attr;
-        if (a.mass != 0 || a.CV != 0.0 || a.CP != 0.0 || a.R != 0.0 || a.ENGI0 != 0.0) {
-            throw std::invalid_argument("AtmosVars: only passive tracers are supported, not " + t.name);
-        }
         l.push_back({iq, t.name, t.desc, t.unit, 3, "XYZ", ""});
     }
     return l;
@@ -102,14 +97,14 @@ struct DiagInfo {
     const char* desc;
     const char* unit;
 };
-// ATMOS_DIAGVARS3D_VINFO of mod_atmos_vars.F90, without RH and QDRY (QDRY is an auxiliary variable)
+// ATMOS_DIAGVARS3D_VINFO of mod_atmos_vars.F90, without QDRY (an auxiliary variable)
 const DiagInfo kHistDiag[] = {
     {"DENS", "density", "kg/m3"},          {"U", "velocity u", "m/s"},
     {"V", "velocity v", "m/s"},            {"W", "velocity w", "m/s"},
     {"T", "temperature", "K"},             {"Umet", "eastward velocity", "m/s"},
-    {"Vmet", "northward velocity", "m/s"}, {"ENGT", "total energy", "J/m3"},
-    {"ENGP", "potential energy", "J/m3"},  {"ENGK", "kinetic energy", "J/m3"},
-    {"ENGI", "internal energy", "J/m3"},
+    {"Vmet", "northward velocity", "m/s"}, {"RH", "relative humidity(liq)", "%"},
+    {"ENGT", "total energy", "J/m3"},      {"ENGP", "potential energy", "J/m3"},
+    {"ENGK", "kinetic energy", "J/m3"},    {"ENGI", "internal energy", "J/m3"},
 };
 const DiagInfo kMonitDiag[] = {
     {"ENGT", "total     energy", "J"},
@@ -120,13 +115,26 @@ const DiagInfo kMonitDiag[] = {
 
 }  // namespace
 
-AtmosVars::AtmosVars(const AtmosMesh& mesh, const std::string& conf, file::FileRestartMeshField& restart)
+std::vector<fd::TracerSpec> RegisteredTracers()
+{
+    std::vector<fd::TracerSpec> l;
+    for (int iq = 0; iq < common::TracerNum(); ++iq) {
+        const auto t = common::TracerGet(iq);
+        l.push_back({t.name, t.attr.advc != 0, {t.attr.mass != 0, t.attr.R, t.attr.CV, t.attr.CP}});
+    }
+    return l;
+}
+
+AtmosVars::AtmosVars(const AtmosMesh& mesh, const std::string& conf, const atmosphere::HydrometeorTable& hydro,
+                     file::FileRestartMeshField& restart)
     : mesh_(&mesh),
       prg_(mesh.Mesh(), PrgInfo()),
       aux_(mesh.Mesh(), AuxInfo()),
       tp_(mesh.Mesh(), PhyTendInfo()),
       trc_(mesh.Mesh(), TracerVarInfo()),
       trc_tp_(mesh.Mesh(), TracerTendInfo()),
+      iq_qv_(trc_.Find("QV")),
+      saturation_(hydro.Type()),
       work_("tmp_field", "", mesh.Mesh()),
       restart_(restart, "ATMOS", kPrgNum + kAuxNum + trc_.Num(), mesh.Mesh())
 {
@@ -142,6 +150,11 @@ AtmosVars::AtmosVars(const AtmosMesh& mesh, const std::string& conf, file::FileR
         throw std::invalid_argument("PARAM_ATMOS_VARS_RESTART is not supported (use PARAM_RESTART)");
     }
     check_range_ = CHECK_RANGE;
+    for (const auto& t : RegisteredTracers()) {
+        trc_thermo_.push_back(t.thermo);
+        moist_ = moist_ || !t.thermo.IsPassive();
+    }
+    for (int iq = 0; iq < trc_.Num(); ++iq) trc_attr_.push_back(common::TracerGet(iq).attr);
 }
 
 fd::PrgVars AtmosVars::DynPrg() { return {prg_[DDENS], prg_[MOMX], prg_[MOMY], prg_[MOMZ], prg_[THERM]}; }
@@ -161,13 +174,16 @@ void AtmosVars::SetupPhysics()
     phy_comm_->prg = mesh_->MakeComm(3, 1, 0);
     if (trc_.Num() > 0) phy_comm_->trc = mesh_->MakeComm(trc_.Num(), 0, 0);
     phy_comm_->aux = mesh_->MakeComm(2, 0, 0);
+    phy_comm_->heat = mesh_->MakeComm(4, 0, 0);
 }
 
 void AtmosVars::UpdateDiagnostics()
 {
+    if (moist_) CalcSpecificHeat();
     if (!phy_comm_) return;
     CalcDiagVar("PT", aux_[PT]);
     ExchangeHalo(*phy_comm_->aux, {&aux_[PRES], &aux_[PT]});
+    if (moist_) ExchangeHalo(*phy_comm_->heat, {&aux_[Rtot], &aux_[CVtot], &aux_[CPtot], &aux_[Qdry]});
 }
 
 void AtmosVars::ExchangeForPhysics()
@@ -199,6 +215,7 @@ void AtmosVars::RegisterOutput()
         const int id = FileHistoryMeshField::Reg(d.name, d.desc, d.unit, "XYZ");
         if (id > 0) hist_diag_.push_back({d.name, id});
     }
+    monit_qtot_ = FileMonitorMeshField::Reg("QTOT", "water mass", "kg", "ATM3D");
     for (const auto& d : kMonitDiag) {
         const int id = FileMonitorMeshField::Reg(d.name, d.desc, d.unit, "ATM3D");
         if (id > 0) monit_diag_.push_back({d.name, id});
@@ -230,6 +247,10 @@ void AtmosVars::Monitor()
         CalcTracerDens(q, work_);  // the monitor of a tracer is its mass
         FileMonitorMeshField::Put(q.MonitorID(), work_);
     }
+    if (monit_qtot_ > 0) {
+        CalcTotalWater(work_);
+        FileMonitorMeshField::Put(monit_qtot_, work_);
+    }
     for (const auto& d : monit_diag_) {
         CalcDiagVar(d.name, work_);
         FileMonitorMeshField::Put(d.id, work_);
@@ -250,23 +271,68 @@ void AtmosVars::CalcTracerDens(const MeshField3D& q, MeshField3D& out) const
     utility::Fence();
 }
 
-void AtmosVars::SetDryAir()
+void AtmosVars::CalcTotalWater(MeshField3D& out) const
 {
-    const Real rdry = Const().Rdry, cvdry = Const().CVdry, cpdry = Const().CPdry;
     for (int n = 0; n < mesh_->Mesh().LocalMeshNum(); ++n) {
-        const size_t ne = Sz(mesh_->Mesh().LocalMesh(n).Ne());
-        const auto rt = aux_[Rtot].Local(n).DeviceData().val;
-        const auto cv = aux_[CVtot].Local(n).DeviceData().val;
-        const auto cp = aux_[CPtot].Local(n).DeviceData().val;
+        const auto ddens = prg_[DDENS].Local(n).DeviceData().val;
+        const auto densh = aux_[DENS_hyd].Local(n).DeviceData().val;
         const auto qd = aux_[Qdry].Local(n).DeviceData().val;
-        utility::ParallelFor(rt.extent(0), ne, [=](size_t p, size_t ke) {
-            rt(p, ke) = rdry;
-            cv(p, ke) = cvdry;
-            cp(p, ke) = cpdry;
-            qd(p, ke) = 1.0;
+        const auto v = out.Local(n).DeviceData().val;
+        utility::ParallelFor(v.extent(0), Sz(mesh_->Mesh().LocalMesh(n).Ne()), [=](size_t p, size_t ke) {
+            v(p, ke) = (densh(p, ke) + ddens(p, ke)) * (1.0 - qd(p, ke));
         });
     }
     utility::Fence();
+}
+
+void AtmosVars::AddTracerEnergy(MeshField3D& out) const
+{
+    for (int iq = 0; iq < trc_.Num(); ++iq) {
+        const Real cv = trc_attr_[Sz(iq)].CV, engi0 = trc_attr_[Sz(iq)].ENGI0;
+        if (cv == 0.0 && engi0 == 0.0) continue;
+        for (int n = 0; n < mesh_->Mesh().LocalMeshNum(); ++n) {
+            const auto ddens = prg_[DDENS].Local(n).DeviceData().val;
+            const auto densh = aux_[DENS_hyd].Local(n).DeviceData().val;
+            const auto pres = aux_[PRES].Local(n).DeviceData().val;
+            const auto rtot = aux_[Rtot].Local(n).DeviceData().val;
+            const auto q = trc_[iq].Local(n).DeviceData().val;
+            const auto v = out.Local(n).DeviceData().val;
+            utility::ParallelFor(v.extent(0), Sz(mesh_->Mesh().LocalMesh(n).Ne()), [=](size_t p, size_t ke) {
+                v(p, ke) += q(p, ke) * (pres(p, ke) / rtot(p, ke) * cv + (ddens(p, ke) + densh(p, ke)) * engi0);
+            });
+        }
+    }
+}
+
+void AtmosVars::CalcRH(MeshField3D& out) const
+{
+    const Real rvap = Const().Rvap;
+    const auto sat = saturation_;
+    for (int n = 0; n < mesh_->Mesh().LocalMeshNum(); ++n) {
+        const size_t ne = Sz(mesh_->Mesh().LocalMesh(n).Ne());
+        const auto v = out.Local(n).DeviceData().val;
+        if (iq_qv_ < 0) {
+            utility::ParallelFor(v.extent(0), ne, [=](size_t p, size_t ke) { v(p, ke) = 0.0; });
+            continue;
+        }
+        const auto ddens = prg_[DDENS].Local(n).DeviceData().val;
+        const auto densh = aux_[DENS_hyd].Local(n).DeviceData().val;
+        const auto pres = aux_[PRES].Local(n).DeviceData().val;
+        const auto rtot = aux_[Rtot].Local(n).DeviceData().val;
+        const auto qv = trc_[iq_qv_].Local(n).DeviceData().val;
+        utility::ParallelFor(v.extent(0), ne, [=](size_t p, size_t ke) {
+            const Real dens = ddens(p, ke) + densh(p, ke), temp = pres(p, ke) / (rtot(p, ke) * dens);
+            v(p, ke) = dens * qv(p, ke) / sat.PsatLiq(temp) * rvap * temp * 100.0;
+        });
+    }
+    utility::Fence();
+}
+
+void AtmosVars::CalcSpecificHeat()
+{
+    std::vector<const MeshField3D*> q;
+    for (const auto& f : trc_) q.push_back(&f);
+    atmosphere::CalcSpecificHeat(aux_[Qdry], aux_[Rtot], aux_[CVtot], aux_[CPtot], q, trc_thermo_);
 }
 
 void AtmosVars::ClearTendencies()
@@ -310,7 +376,7 @@ void AtmosVars::ReadRestart()
     for (int iq = 0; iq < trc_.Num(); ++iq) restart_.ReadVar(kDimXYZ, trc_.Info(iq).NAME, trc_[iq]);
     restart_.Close();
 
-    SetDryAir();
+    CalcSpecificHeat();
     fd::nonhydro3d::CalcThermPhyd(aux_[THERM_hyd], aux_[PRES_hyd], aux_[DENS_hyd], false);
     MeshField3D dpres("DPRES", "Pa", mesh_->Mesh());
     fd::nonhydro3d::CalcPressure(aux_[PRES], dpres, prg_[DDENS], prg_[MOMX], prg_[MOMY], prg_[MOMZ], prg_[THERM],
@@ -325,9 +391,8 @@ void AtmosVars::ReadRestart()
     CheckRange();
 
     UpdateDiagnostics();
-    if (phy_comm_) {
-        ExchangeHalo(*phy_comm_->aux, {&aux_[Rtot], &aux_[CVtot]});
-        ExchangeHalo(*phy_comm_->aux, {&aux_[CPtot], &aux_[Qdry]});
+    if (phy_comm_ && !moist_) {
+        ExchangeHalo(*phy_comm_->heat, {&aux_[Rtot], &aux_[CVtot], &aux_[CPtot], &aux_[Qdry]});
     }
 }
 
@@ -345,6 +410,10 @@ void AtmosVars::CalcDiagVar(const std::string& name, MeshField3D& out) const
             });
         }
         utility::Fence();
+        return;
+    }
+    if (name == "RH") {
+        CalcRH(out);
         return;
     }
     const auto& c = Const();
@@ -421,6 +490,7 @@ void AtmosVars::CalcDiagVar(const std::string& name, MeshField3D& out) const
             }
         });
     }
+    if (k == kENGI || k == kENGT) AddTracerEnergy(out);
     utility::Fence();
 }
 
