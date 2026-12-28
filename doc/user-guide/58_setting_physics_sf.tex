@@ -46,10 +46,11 @@ The constant surface-flux scheme uses the corresponding SCALE library component,
 %%%%%%%%%%%
 
 The surface temperature used in the surface-flux calculation is stored as \nmitem{SFC_TEMP}.
-If no other component updates it, its default value can be specified by \nmitem{ATMOS_PHY_SFC_DEFAULT_SFC_TEMP} in \namelist{PARAM_ATMOS_PHY_SFC} as 
+If no other component updates it, the default value is used,
+which can be specified by \nmitem{DEFAULT_SFC_TEMP} in \namelist{PARAM_ATMOS_PHY_SFC} as 
 \editboxtwo{
  \verb|&PARAM_ATMOS_PHY_SFC | & \\
- \verb|ATMOS_PHY_SFC_DEFAULT_SFC_TEMP = 300.D0,| & ; Default surface temperature [K] \\
+ \verb|DEFAULT_SFC_TEMP = 300.D0,| & ; Default surface temperature [K] \\
  \verb|/ | & \\
 }
 

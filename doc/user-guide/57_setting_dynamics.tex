@@ -13,7 +13,7 @@ The settings of temporal scheme are specified in \namelist{PARAM_ATMOS_DYN}.
  \verb|EQS_TYPE            = NONHYDRO3D_RHOT_HEVE,| & ; Choose from governing equations in Table \ref{tab:nml_atm_dyn_governeq}\\
  \verb|TINTEG_TYPE         = ERK_SSP_10s4o_2N,|     & ; Choose from temporal schemes in Table \ref{tb:HEVE_temporal_integ_choice} for HEVE \\
                                                     & ; and Table \ref{tb:HEVI_temporal_integ_choice} for HEVI \\
- \verb|TINTEG_TYPE_TRACER  = ERK_SSP3s3o,|    & ; Choose from temporal schemes in Table \ref{tb:HEVE_temporal_integ_choice} \\
+ \verb|TINTEG_TYPE_TRACER  = ERK_SSP_3s3o,|   & ; Choose from temporal schemes in Table \ref{tb:HEVE_temporal_integ_choice} \\
  \verb|TIME_DT             = 5D-2,|           & ; Time step for calculation of dynamical process \\
  \verb|TIME_DT_UNIT        = sec,|            & ; Unit for \verb|TIME_DT| \\
  \verb|MODALFILTER_FLAG    = .false.,|         & ; Flag to set whether a modal filtering is used (see Section\ref{sec:modal_filter})\\
