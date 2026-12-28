@@ -27,12 +27,12 @@ create a Makedif file by modifying any existing one.
 Because FE-Project uses SCALE library, 
 you need to set a directory including SCALE library as 
 \begin{verbatim}
- $ export SCALE="~/workspace/scale-5.X.X/" (for example)
+ $ export SCALE=$HOME/workspace/scale-5.X.X (for example)
 \end{verbatim}
 
 \begin{table}[htb]
 \begin{center}
-\caption{Examples of environments and their corresponding Makedef files.}
+\caption{Examples of environments and their corresponding Makedef files. Odyssey and Aquarius are the subsystems of Wisteria/BDEC-01.}
 \begin{tabularx}{150mm}{|l|l|X|l|} \hline
  \rowcolor[gray]{0.9} OS/Computer & Compiler & MPI & Makedef file \\ \hline
                  & GNU            & Open MPI & Makedef.Linux64-gnu-ompi \\ \cline{2-4}
@@ -40,6 +40,9 @@ you need to set a directory including SCALE library as
                  & NVIDIA HPC SDK & CUDA-aware Open MPI & Makedef.Linux64-nvidia \\ \hline
  Mac OS          & GNU            & Open MPI  & Makedef.MacOSX-gnu-ompi \\ \hline
  Fugaku          & Fujitsu        & Fujitsu MPI & Makedef.FUGAKU \\ \hline
+ Odyssey         & Fujitsu        & Fujitsu MPI & Makedef.Odyssey \\ \hline
+ Aquarius        & NVIDIA HPC SDK & HPC-X MPI   & Makedef.Aquarius \\ \hline
+ Miyabi-G        & NVIDIA HPC SDK & HPC-X MPI   & Makedef.Miyabi-g \\ \hline
 \end{tabularx}
 \label{tab:makedef}
 \end{center}
@@ -60,13 +63,14 @@ set a variable as
  \rowcolor[gray]{0.9} Environment variable & Description \\ \hline
  SCALE                    & Path of SCALE library (required) \\ \hline
  SCALE\_FE\_SYS           & Selection of system (required) \\ \hline
+ SCALE\_DEVELOP           & Set to \verb|T| when a development version of SCALE library is used \\ \hline
  SCALE\_ENABLE\_OPENMP    & Enable to use OpenMP \\ \hline
  SCALE\_DEBUG             & Use compile option for debug \\ \hline
  SCALE\_QUICKDEBUG        & Use compile option for quick debug (detect floating point error while maintaining speed-up option) \\ \hline
  SCALE\_ENABLE\_OPENACC   & Enable to use OpenACC \\ 
  NVIDIA\_GPU\_COMPATIBILITY & Compute capability of the target NVIDIA GPU used by NVIDIA HPC SDK. \\ \hline
 %  SCALE\_USE\_SINGLEFP     & Use single precision floating-point number (for all sources) \\ \hline
-%  SCALE\_USE\_AGRESSIVEOPT & Conduct strong optimization (only for FX and intel, this can be a side effect) \\ \hline
+ SCALE\_USE\_AGGRESSIVEOPT & Add the aggressive optimization options defined in the Makedef file (this may have side effects) \\ \hline
 %  SCALE\_DISABLE\_INTELVEC & Suppress option for vectorization (only with Intel compiler) \\ \hline
  SCALE\_NETCDF\_INCLUDE   & Include path of NetCDF library \\ \hline
  SCALE\_NETCDF\_LIBS      & Directory path of NetCDF library and specifying libraries \\ \hline
@@ -78,7 +82,7 @@ set a variable as
 %  SCALE\_PAPI\_INCLUDE     & Include path of PAPI library \\ \hline
 %  SCALE\_PAPI\_LIBS        & Directory path of PAPI library and specifying libraries \\ \hline
 %  SCALE\_DISABLE\_LOCALBIN & Disable making local binary files in directory for test cases \\ \hline
-%  SCALE\_IGNORE\_SRCDEP    & Ignore dependency check at the compile time \\ \hline
+ SCALE\_IGNORE\_SRCDEP    & Ignore dependency check at the compile time \\ \hline
 %  SCALE\_ENABLE\_SDM       & Use Super Droplet Method (SDM) model \\ \hline
 \end{tabularx}
 \label{tab:env_var_list}
@@ -92,8 +96,8 @@ If the paths cannot be found automatically,
 you should set the environmental variables for \netcdf as follows:
 \begin{verbatim}
  $ export SCALE_NETCDF_INCLUDE="-I/opt/netcdf/include"
- $ export SCALE_NETCDF_LIBS= \
-        "-L/opt/hdf5/lib64 -L/opt/netcdf/lib64 -lnetcdff -lnetcdf -lhdf5_hl -lhdf5 -lm -lz"
+ $ export SCALE_NETCDF_LIBS="-L/opt/hdf5/lib64 -L/opt/netcdf/lib64 \
+        -lnetcdff -lnetcdf -lhdf5_hl -lhdf5 -lm -lz"
 \end{verbatim}
 
 
