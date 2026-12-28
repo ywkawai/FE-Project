@@ -14,7 +14,7 @@ include $(TOPDIR)/Mkinclude
 LIBNAME = libScaleFECoreCpp$(POSTFIX).a
 
 VPATH = \
-	common:element:mesh:data:fluid_dyn_solver:turbulence:surface:file:
+	common:element:mesh:data:atmosphere:fluid_dyn_solver:turbulence:surface:file:
 
 OBJS_NAME_COMMON = \
 	scale_sparsemat.o   \
@@ -73,6 +73,9 @@ OBJS_NAME_DATA = \
 	scale_meshfieldcomm_cubedspheredom3d.o \
 	scale_meshfield_analysis_numerror.o
 
+OBJS_NAME_ATMOSPHERE = \
+	scale_atmos_thermodyn.o
+
 OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_nonhydro3d_common.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o \
@@ -109,6 +112,7 @@ OBJS_NAME = \
 	$(OBJS_NAME_ELEMENT) \
 	$(OBJS_NAME_MESH) \
 	$(OBJS_NAME_DATA) \
+	$(OBJS_NAME_ATMOSPHERE) \
 	$(OBJS_NAME_FLUID_DYN_SOLVER) \
 	$(OBJS_NAME_TURBULENCE) \
 	$(OBJS_NAME_SURFACE) \

@@ -35,6 +35,11 @@ public:
         Integration  //!< the time integration (after TimeManagerInit(true) and FileMonitorMeshField::Setup)
     };
 
+    //! Registers the tracers of the atmosphere (Fortran: in setup): QV with ATMOS_USE_QV. Both programs
+    //! call it before UserBase::RegisterTracers, so that the order of the tracers is that of Fortran, and
+    //! before the component is made.
+    static void RegisterTracers(const std::string& conf);
+
     //! Fortran setup and setup_vars.
     //! @param restart the main restart file; must outlive the component.
     //! @throws std::invalid_argument for an unsupported setting.

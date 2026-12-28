@@ -40,6 +40,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "atmosphere/scale_atmos_hydrometeor.hpp"
 #include "scale_proc_context.hpp"
 #include "scale_prof.hpp"
 
@@ -189,6 +190,20 @@ int TracerInqId(const std::string& name);
 TracerInfo TracerGet(int iq);
 //! TRACER_finalize: forget the registered tracers.
 void TracerFinalize();
+
+//------------------------------------------------------------------------------
+// Moist thermodynamics (scale_atmos_hydrometeor, scale_atmos_thermodyn and scale_atmos_saturation)
+//
+// The formulas used in the kernels are in atmosphere/scale_atmos_{hydrometeor,saturation,thermodyn}.hpp.
+
+//! Sets up the three modules (ATMOS_HYDROMETEOR_setup etc.; reads PARAM_ATMOS_SATURATION).
+//! @return the specific heats and the latent heat of the water substances.
+atmosphere::HydrometeorTable AtmosMoistSetup();
+//! ATMOS_HYDROMETEOR_regist for the water vapor only: registers the tracer QV, and the atmosphere of the
+//! SCALE library is not dry any more. AtmosMoistSetup must have been called.
+//! @return the index of QV.
+//! @throws std::invalid_argument if QV or water substances are already registered.
+int HydrometeorRegistQV();
 
 //------------------------------------------------------------------------------
 // Abort

@@ -23,13 +23,15 @@ layout, how to build and test, and the conventions of the C++ code.
 | `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
 | `turbulence/` | `turbulence/` | Regional sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky, with the modal filter of the coefficients. Not ported: the global Smagorinsky scheme and the quasi-global filters |
 | `surface/` | `surface/` | Regional surface fluxes of the momentum and the sensible heat for the dry atmosphere: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran). Not ported: the latent heat and water vapor fluxes |
+| (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air. The moist processes are being ported |
 | other physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
 (`bind(C)` wrappers in `FElib/src/common/scale_cbind_scalelib.F90` and
 `FElib/src/file/scale_cbind_file{,_history,_monitor}.F90`, which are part of
 `libScaleFECore`). These functions are the setup of MPI and the I/O, the log,
-the profiler (PROF), constants, the calendar, the time manager, the history
+the profiler (PROF), constants, the registration of tracers and of the water
+vapor, the calendar, the time manager, the history
 output, the monitor and the netCDF files (SCALE FILE). The configuration file is shared with the Fortran code: C++ reads its
 own namelist groups with `common/scale_namelist`.
 
@@ -40,6 +42,7 @@ FElib/src_cpp/          the library
   utility/              View, DualArray (host/device arrays), ParallelFor (OpenACC / OpenMP)
   common/ element/ mesh/ data/ file/ fluid_dyn_solver/ model_framework/
                         follow the directories of FElib/src
+  atmosphere/           moist thermodynamics (formulas of the SCALE library)
   felib/                umbrella headers for programs: common, mesh_1d/2d/3d,
                         meshfield, meshfield_comm, file, model_framework
 FElib/test_cpp/

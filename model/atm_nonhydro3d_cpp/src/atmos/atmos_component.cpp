@@ -39,10 +39,9 @@ common::TimeManagerComponent ReadAtmosParams(const std::string& conf, AtmosCompo
                  "AtmosComponent_setup");
 #undef NML
     if (!ACTIVATE_FLAG || !ATMOS_DYN_DO || ATMOS_PHY_MP_DO || ATMOS_PHY_MAC_DO || ATMOS_PHY_RD_DO ||
-        ATMOS_PHY_CP_DO || ATMOS_PHY_BL_DO || ATMOS_USE_QV) {
+        ATMOS_PHY_CP_DO || ATMOS_PHY_BL_DO) {
         throw std::invalid_argument(
-            "PARAM_ATMOS: only the dynamics, the surface process and the turbulence of the dry atmosphere are "
-            "supported");
+            "PARAM_ATMOS: only the dynamics, the surface process and the turbulence are supported");
     }
     mesh_type = ATMOS_MESH_TYPE;
     do_phy_sfc = ATMOS_PHY_SF_DO;
@@ -63,6 +62,16 @@ std::unique_ptr<AtmosMesh> MakeMesh(const std::string& type, const common::ProcC
 }
 
 }  // namespace
+
+void AtmosComponent::RegisterTracers(const std::string& conf)
+{
+    common::AtmosMoistSetup();
+    // The whole group is read, checked and written to the log by the constructor.
+    if (common::Namelist::FromFile(conf).Group("PARAM_ATMOS").Get("ATMOS_USE_QV", false)) {
+        common::LogInfo("ATMOS_setup", "Regist QV");
+        common::HydrometeorRegistQV();
+    }
+}
 
 AtmosComponent::AtmosComponent(const common::ProcContext& proc, const std::string& conf,
                                file::FileRestartMeshField& restart, Mode mode)
