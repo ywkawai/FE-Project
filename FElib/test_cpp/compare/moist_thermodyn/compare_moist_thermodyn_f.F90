@@ -81,6 +81,35 @@ contains
     out(:,:) = out_(:,:)
   end subroutine specific_heat
 
+  !> The surface fluxes at a node, with the parameters of the configuration file.
+  !! in: U, V, TEMP, DENS, SFC_TEMP, QV, SFC_PRES; out: MU, MV, SH, LH, QV
+  subroutine sf_flux( simple, in, out ) bind(C, name="felib_cmp_moist_f_sf_flux")
+    use scale_atmos_phy_sf_const, only: ATMOS_PHY_SF_const_setup, ATMOS_PHY_SF_const_flux
+    use scale_atm_phy_sf_bulk_simple, only: ATMOS_PHY_SF_simple_setup, ATMOS_PHY_SF_simple_flux
+    integer(c_int), value :: simple
+    real(c_double), intent(in) :: in(7)
+    real(c_double), intent(out) :: out(5)
+
+    logical, save :: initialized = .false.
+    real(RP), dimension(1,1) :: w, u, v, temp, dens, sfc_temp, qv, pres, z1, mw, mu, mv, sh, lh, fqv, u10, v10
+    !--------------------------------------------------
+    if ( .not. initialized ) then
+      call ATMOS_PHY_SF_const_setup
+      call ATMOS_PHY_SF_simple_setup
+      initialized = .true.
+    end if
+    w = 0.0_RP; z1 = 10.0_RP
+    u = in(1); v = in(2); temp = in(3); dens = in(4); sfc_temp = in(5); qv = in(6); pres = in(7)
+    if ( simple /= 0 ) then
+      call ATMOS_PHY_SF_simple_flux( 1, 1, 1, 1, 1, 1, w, u, v, temp, pres, qv, dens, sfc_temp, pres, z1, &
+        mw, mu, mv, sh, lh, fqv, u10, v10 )
+    else
+      call ATMOS_PHY_SF_const_flux( 1, 1, 1, 1, 1, 1, w, u, v, sfc_temp, z1, dens, &
+        mw, mu, mv, sh, lh, fqv, u10, v10 )
+    end if
+    out(:) = (/ mu(1,1), mv(1,1), sh(1,1), lh(1,1), fqv(1,1) /)
+  end subroutine sf_flux
+
   !> hydrostatic_build_rho_XYZ, on a mesh made here (one local mesh, [0,1] x [0,1] x [0,zmax]).
   subroutine build_rho( porder_h, porder_v, NeGX, NeGY, NeGZ, zmax, np, nea, np2, ne2a, moist, with_sfc, &
       GsqrtV, zlev, DENS_hyd, PRES_hyd, PT, Rtot, CPtot_ov_CVtot, SFC_PRES, DDENS )                    &

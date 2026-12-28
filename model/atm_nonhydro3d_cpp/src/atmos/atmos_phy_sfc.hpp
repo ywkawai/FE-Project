@@ -6,9 +6,6 @@
  * (SFC_TEMP, SFC_ALB, SFLX_*). See atmos_dyn.hpp for the conventions of the processes.
  *
  * Differences from the Fortran version:
- *  - The latent heat and water vapor fluxes SFLX_LH and SFLX_QV are 0: they do not act on the dry
- *    atmosphere. ATMOS_PHY_SF_Const_LH, ATMOS_PHY_SF_Const_Ce and ATMOS_PHY_SF_BULK_beta are read, but have
- *    no effect.
  *  - The global mesh is not supported (std::invalid_argument), nor is the coupler.
  *
  * @author Yuta Kawai, Team SCALE
@@ -30,8 +27,10 @@ class AtmosPhySfc {
 public:
     //! Registers the process ATMOS_PHY_SFC and the history items.
     //! @param mesh mesh; must outlive the object.
+    //! @param hydro the table of the water substances (common::AtmosMoistSetup).
     //! @param tm the time manager of the atmosphere.
-    AtmosPhySfc(const AtmosMesh& mesh, const std::string& conf, FElib::common::TimeManagerComponent& tm);
+    AtmosPhySfc(const AtmosMesh& mesh, const std::string& conf, const FElib::atmosphere::HydrometeorTable& hydro,
+                FElib::common::TimeManagerComponent& tm);
     AtmosPhySfc(const AtmosPhySfc&) = delete;
     AtmosPhySfc& operator=(const AtmosPhySfc&) = delete;
 
@@ -39,6 +38,7 @@ public:
     int TmProcessId() const noexcept { return tm_process_id_; }
 
     //! Calculates the fluxes if is_update, and adds the tendencies due to them to those of vars.
+    //! The latent heat and water vapor fluxes are also calculated without QV, but do not act on the atmosphere.
     void CalcTendency(AtmosVars& vars, bool is_update);
     //! Puts the history items.
     void History(const FElib::file::FileHistoryMeshField& hist) const;

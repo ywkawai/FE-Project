@@ -4,7 +4,8 @@
  * values of CONST_THERMODYN_TYPE and limits of the temperature that are not the defaults (test.conf):
  *  - the setup and the registration of QV through the C binding (AtmosMoistSetup, HydrometeorRegistQV);
  *  - the latent heat, the saturation vapor pressure and the saturation specific humidity;
- *  - the specific heats of the moist air with vapor, liquid water and a passive tracer.
+ *  - the specific heats of the moist air with vapor, liquid water and a passive tracer;
+ *  - the surface fluxes at a node (SfConstFlux, and SfSimpleFlux of FElib).
  * Also with FElib (Fortran), for the dry and moist air over a topography, with and without SFC_PRES:
  *  - hydrostatic::BuildRhoXYZ (hydrostatic_build_rho_XYZ).
  *
@@ -27,6 +28,7 @@
 #include "element/scale_element_hexahedral.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_hydrostatic.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
+#include "surface/scale_atm_phy_sf_flux.hpp"
 
 using namespace FElib::common;
 using namespace FElib::test;
@@ -38,6 +40,7 @@ void felib_cmp_moist_f_set_type(int exact);
 void felib_cmp_moist_f_get_state(int* dry, int* iqv, double* tbl);
 void felib_cmp_moist_f_node(double temp, double pres, double qdry, double* out);
 void felib_cmp_moist_f_specific_heat(int n, int nq, const double* q, double* out);
+void felib_cmp_moist_f_sf_flux(int simple, const double* in, double* out);
 void felib_cmp_moist_f_build_rho(int porder_h, int porder_v, int NeGX, int NeGY, int NeGZ, double zmax, int np,
                                  int nea, int np2, int ne2a, int moist, int with_sfc, const double* GsqrtV,
                                  const double* zlev, const double* DENS_hyd, const double* PRES_hyd, const double* PT,
@@ -96,6 +99,31 @@ at::HydrometeorTable CompareNode(bool exact)
         }
     }
     for (int i = 0; i < 7; ++i) CheckErr(err[i], 1e-13, type + names[i]);
+
+    namespace sf = FElib::surface;
+    sf::SfConstParams cp;  // the parameters of test.conf
+    cp.LH = 150.0;
+    sf::SfSimpleParams sp;
+    sp.Ce = 0.003;
+    sp.beta = 0.7;
+    const sf::SfConstFlux sf_const(cp, h, 0.0);
+    const sf::SfSimpleFlux sf_simple(sp, h, sat);
+    for (const int simple : {0, 1}) {
+        double e = 0.0;
+        for (double sfc_temp = 250.0; sfc_temp <= 310.0; sfc_temp += 5.0) {
+            const sf::SfNodeState s{4.0, -3.0, 288.0, 1.15, sfc_temp, 0.008, 9.8e4};
+            const sf::SfNodeFlux c = simple ? sf_simple(s) : sf_const(s);
+            const double in[7] = {s.U, s.V, s.TEMP, s.DENS, s.SFC_TEMP, s.QV, s.SFC_PRES};
+            double f[5];
+            felib_cmp_moist_f_sf_flux(simple, in, f);
+            const double v[5] = {c.MU, c.MV, c.SH, c.LH, c.QV};
+            for (int i = 0; i < 5; ++i) {
+                const double x = RelErr(v[i], f[i]);
+                if (!(x <= e)) e = x;
+            }
+        }
+        CheckErr(e, 1e-12, type + "surface fluxes, " + (simple ? "SIMPLE" : "CONST"));
+    }
     return h;
 }
 

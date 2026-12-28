@@ -87,7 +87,7 @@ AtmosComponent::AtmosComponent(const common::ProcContext& proc, const std::strin
     file::FileMonitorMeshField::SetDim(mesh_->Mesh(), "ATM3D");
     vars_.RegisterOutput();
     dyn_.emplace(proc, *mesh_, conf, tm_);
-    if (do_phy_sfc_) phy_sfc_.emplace(*mesh_, conf, tm_);
+    if (do_phy_sfc_) phy_sfc_.emplace(*mesh_, conf, hydro, tm_);
     if (do_phy_tb_) {
         vars_.SetupPhysics();
         phy_tb_.emplace(proc, *mesh_, conf, dyn_->BoundaryCond(), tm_);

@@ -66,6 +66,8 @@ public:
     FElib::model_framework::VarSet3D& PhyTends() noexcept { return tp_; }
     //! The mixing ratios of the tracers; the index is that of common::TracerInqId.
     FElib::model_framework::VarSet3D& Tracers() noexcept { return trc_; }
+    //! The index of QV in the tracers; -1 without it.
+    int IndexQV() const noexcept { return iq_qv_; }
     //! The tendencies of rho q by the physics, one for each tracer.
     FElib::model_framework::VarSet3D& TracerTends() noexcept { return trc_tp_; }
 
