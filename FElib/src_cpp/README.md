@@ -24,7 +24,7 @@ layout, how to build and test, and the conventions of the C++ code.
 | `turbulence/` | `turbulence/` | Regional sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky, with the modal filter of the coefficients. Not ported: the global Smagorinsky scheme and the quasi-global filters |
 | `surface/` | `surface/` | Regional surface fluxes of the momentum, the sensible and latent heat and the water vapor: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran) |
 | (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air. The moist processes are being ported |
-| `cloud/` | `cloud/` | The negative fixer of the tracers, and the tendencies due to the phase changes of the cloud microphysics (`KESSLER`, a scheme of the SCALE library called through the C binding, also on GPUs). Not ported: the precipitation, `LSCOND` and the macrophysics |
+| `cloud/` | `cloud/` | The negative fixer of the tracers, the sedimentation of the hydrometeors, and the tendencies of the cloud microphysics (`KESSLER`; the phase changes by the SCALE library called through the C binding, also on GPUs). Not ported: `LSCOND` and the macrophysics |
 | other physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
