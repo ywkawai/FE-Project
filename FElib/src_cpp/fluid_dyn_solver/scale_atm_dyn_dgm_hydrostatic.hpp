@@ -2,8 +2,8 @@
  * @par Description
  * Hydrostatic basic states of the atmospheric dynamical cores (DGM).
  * Ported from FElib/src/fluid_dyn_solver/scale_atm_dyn_dgm_hydrostatic.F90:
- * so far hydrostatic_calc_basicstate_constT, _constPT, _constPTLAPS and _constBVFreq, and the dry
- * version of hydrostatic_build_rho_XYZ (the others are ported when needed).
+ * so far hydrostatic_calc_basicstate_constT, _constPT, _constPTLAPS and _constBVFreq, and
+ * hydrostatic_build_rho_XYZ (the others are ported when needed).
  *
  * Data: as the other functions of fluid_dyn_solver, the fields stay on the
  * device: the values are computed at the nodes of the interior elements
@@ -106,6 +106,18 @@ void BuildRhoXYZ(LocalMeshField3D& DDENS, const LocalMeshField3D& DENS_hyd, cons
 //! The same on every local mesh.
 void BuildRhoXYZ(MeshField3D& DDENS, const MeshField3D& DENS_hyd, const MeshField3D& PRES_hyd,
                  const MeshField3D& PT, const MeshField2D* SFC_PRES = nullptr);
+
+//! The same for the moist air, PRES = PRE00 (Rtot DENS PT / PRE00)^CPtot_ov_CVtot.
+//! @param PT the potential temperature TEMP (PRE00 / PRES)^(Rtot/CPtot), with Rtot and CPtot of the moist air.
+//! @param Rtot the gas constant of the moist air [J/kg/K].
+//! @param CPtot_ov_CVtot the ratio of the specific heats of the moist air, CPtot / CVtot.
+void BuildRhoXYZ(LocalMeshField3D& DDENS, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
+                 const LocalMeshField3D& PT, const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot_ov_CVtot,
+                 const LocalMeshField2D* SFC_PRES = nullptr);
+//! The same on every local mesh.
+void BuildRhoXYZ(MeshField3D& DDENS, const MeshField3D& DENS_hyd, const MeshField3D& PRES_hyd,
+                 const MeshField3D& PT, const MeshField3D& Rtot, const MeshField3D& CPtot_ov_CVtot,
+                 const MeshField2D* SFC_PRES = nullptr);
 
 }  // namespace hydrostatic
 }  // namespace fluid_dyn_solver

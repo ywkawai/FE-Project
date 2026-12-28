@@ -5,6 +5,8 @@
  *  - the setup and the registration of QV through the C binding (AtmosMoistSetup, HydrometeorRegistQV);
  *  - the latent heat, the saturation vapor pressure and the saturation specific humidity;
  *  - the specific heats of the moist air with vapor, liquid water and a passive tracer.
+ * Also with FElib (Fortran), for the dry and moist air over a topography, with and without SFC_PRES:
+ *  - hydrostatic::BuildRhoXYZ (hydrostatic_build_rho_XYZ).
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -23,6 +25,7 @@
 #include "cpp_test_harness.hpp"
 #include "data/scale_meshfield_base.hpp"
 #include "element/scale_element_hexahedral.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_hydrostatic.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
 
 using namespace FElib::common;
@@ -35,6 +38,11 @@ void felib_cmp_moist_f_set_type(int exact);
 void felib_cmp_moist_f_get_state(int* dry, int* iqv, double* tbl);
 void felib_cmp_moist_f_node(double temp, double pres, double qdry, double* out);
 void felib_cmp_moist_f_specific_heat(int n, int nq, const double* q, double* out);
+void felib_cmp_moist_f_build_rho(int porder_h, int porder_v, int NeGX, int NeGY, int NeGZ, double zmax, int np,
+                                 int nea, int np2, int ne2a, int moist, int with_sfc, const double* GsqrtV,
+                                 const double* zlev, const double* DENS_hyd, const double* PRES_hyd, const double* PT,
+                                 const double* Rtot, const double* CPtot_ov_CVtot, const double* SFC_PRES,
+                                 double* DDENS);
 }
 
 namespace {
@@ -150,6 +158,74 @@ void CompareSpecificHeat(const at::HydrometeorTable& h)
     }
 }
 
+//! The potential temperature, the vapor and the topography depend on x, y (and z).
+void CompareBuildRho(const at::HydrometeorTable& h)
+{
+    namespace hs = FElib::fluid_dyn_solver::hydrostatic;
+    using std::size_t;
+    const auto& c = Const();
+    const int ph = 2, pv = 4, ne[3] = {2, 2, 3};
+    const double ztop = 9000.0;
+    const FElib::element::HexahedralElement elem(ph, pv, true);
+    FElib::mesh::MeshCubeDom3D mesh(ne[0], ne[1], ne[2], 0.0, 1.0, 0.0, 1.0, 0.0, ztop, false, false, false, elem, 1,
+                                    1, 1, 1, 0);
+    const auto& lc = mesh.LocalMesh(0);
+    const auto pos = lc.pos_en();
+    const size_t np = pos.extent(0), n_in = np * static_cast<size_t>(lc.Ne());
+    const auto val = [](MeshField3D& f) { return f.Local(0).val(); };
+
+    MeshField3D gv("GsqrtV", "1", mesh), zlev("zlev", "m", mesh), zero("zero", "1", mesh);
+    const auto topo = [](double x, double y) { return 800.0 * (1.0 + std::sin(5.0 * x + 1.0) * std::cos(4.0 * y)); };
+    for (size_t ke = 0; ke < pos.extent(1); ++ke) {
+        for (size_t p = 0; p < np; ++p) {
+            const double zs = topo(pos(p, ke, 0), pos(p, ke, 1));
+            val(gv)(p, ke) = 1.0 - zs / ztop;
+            val(zlev)(p, ke) = zs + (1.0 - zs / ztop) * pos(p, ke, 2);
+        }
+    }
+    mesh.SetGeometricWithVCoord(0, val(gv), val(zlev), val(zero), val(zero));
+
+    MeshField3D dens("DENS_hyd", "kg/m3", mesh), pres("PRES_hyd", "Pa", mesh), PT("PT", "K", mesh);
+    MeshField3D Rtot("Rtot", "J/kg/K", mesh), gamma("CPtot_ov_CVtot", "1", mesh), DDENS("DDENS", "kg/m3", mesh);
+    hs::CalcBasicStateConstPT(dens, pres, 300.0, 1.0e5, hs::ZCoord::kHeight);
+    dens.UpdateHost();
+    pres.UpdateHost();
+    for (size_t ke = 0; ke < static_cast<size_t>(lc.Ne()); ++ke) {
+        for (size_t p = 0; p < np; ++p) {
+            const double z = val(zlev)(p, ke), qv = 0.02 * std::exp(-z / 2500.0) * (1.0 + 0.2 * pos(p, ke, 0));
+            val(PT)(p, ke) = 300.0 + 4.0e-3 * z + pos(p, ke, 1);
+            val(Rtot)(p, ke) = c.Rdry * (1.0 - qv) + c.Rvap * qv;
+            val(gamma)(p, ke) = (c.CPdry * (1.0 - qv) + h.CP_VAPOR * qv) / (c.CVdry * (1.0 - qv) + h.CV_VAPOR * qv);
+        }
+    }
+    FElib::data::MeshField2D sfc("SFC_PRES", "Pa", mesh.Mesh2D());
+    const auto s2 = sfc.Local(0).val();
+    for (size_t ke = 0; ke < s2.extent(1); ++ke) {
+        for (size_t p = 0; p < s2.extent(0); ++p) s2(p, ke) = 9.0e4 + 100.0 * static_cast<double>(p + ke);
+    }
+
+    std::vector<double> ref(np * static_cast<size_t>(lc.NeA()));
+    for (const bool moist : {false, true}) {
+        for (const bool with_sfc : {false, true}) {
+            const auto* const sp = with_sfc ? &sfc : nullptr;
+            if (moist) hs::BuildRhoXYZ(DDENS, dens, pres, PT, Rtot, gamma, sp);
+            if (!moist) hs::BuildRhoXYZ(DDENS, dens, pres, PT, sp);
+            felib_cmp_moist_f_build_rho(ph, pv, ne[0], ne[1], ne[2], ztop, static_cast<int>(np), lc.NeA(),
+                                        static_cast<int>(s2.extent(0)), static_cast<int>(s2.extent(1)), moist,
+                                        with_sfc, val(gv).data(),
+                                        val(zlev).data(), val(dens).data(), val(pres).data(), val(PT).data(),
+                                        val(Rtot).data(), val(gamma).data(), s2.data(), ref.data());
+            double err = 0.0;
+            for (size_t i = 0; i < n_in; ++i) {
+                const double e = std::abs(val(DDENS).data()[i] - ref[i]) / val(dens).data()[i];
+                if (!(e <= err)) err = e;
+            }
+            CheckErr(err, 1e-11, std::string("BuildRhoXYZ: ") + (moist ? "moist" : "dry") +
+                                     (with_sfc ? ", SFC_PRES" : "") + " (/ DENS_hyd)");
+        }
+    }
+}
+
 }  // namespace
 
 int main()
@@ -158,7 +234,9 @@ int main()
     ConstSyncFromFortran();
     const int ret = RunTestMain("compare_moist_thermodyn", [] {
         CompareNode(true);
-        CompareSpecificHeat(CompareNode(false));
+        const auto h = CompareNode(false);
+        CompareSpecificHeat(h);
+        CompareBuildRho(h);
     });
     ScaleFinalize();
     return ret;
