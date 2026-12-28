@@ -206,6 +206,59 @@ The following points should be noted:
 The appropriate coefficients depend on the problem and the resolution. 
 Users should adjust them carefully for their own experiments.
 
+\section{Sponge layer} \label{sec:sponge_layer}
+
+A sponge layer can be placed near the model top to reduce the reflection of waves at the upper boundary.
+In this layer, Rayleigh damping is applied to the vertical momentum and, optionally, to the horizontal momentum.
+It is available for both the regional and global models.
+
+The damping coefficient increases smoothly with height from zero at $\zeta_s$ to $1/\tau$ at the model top $\zeta_{\rm top}$:
+\begin{equation}
+ \alpha(\zeta) = \frac{1}{2\tau} \left[ 1 - \cos\left( \pi \frac{\zeta-\zeta_s}{\zeta_{\rm top}-\zeta_s} \right) \right]
+ \quad (\zeta \ge \zeta_s),
+\end{equation}
+where $\zeta$ is the terrain-following vertical coordinate.
+
+The sponge layer is switched on in \namelist{PARAM_ATMOS_DYN},
+and its parameters are given in \namelist{PARAM_ATMOS_DYN_SPONGELAYER}.
+The following example is taken from the planetary boundary layer turbulence test case (\verb|pbl_turbulence|),
+where the model top is at a height of 3~km.
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN  | & \\
+ \verb|SPONGELAYER_FLAG = .true.,|  & ; Flag to set whether a sponge layer is used (default: \verb|.false.|) \\
+\verb|/             | & \\
+}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN_SPONGELAYER  | & \\
+ \verb|SL_WDAMP_TAU     = 10D0,|    & ; Damping timescale at the model top [s] \\
+ \verb|SL_WDAMP_HEIGHT  = 2000D0,|  & ; Height at which the sponge layer starts [m] \\
+\verb|/             | & \\
+}
+All the parameters and their default values are listed in Table \ref{tab:nml_atm_dyn_spongelayer}.
+
+\begin{table}[htbp]
+\begin{center}
+  \caption{Parameters in PARAM\_ATMOS\_DYN\_SPONGELAYER.}
+  \label{tab:nml_atm_dyn_spongelayer}
+  \begin{tabularx}{150mm}{llX} \hline
+    \rowcolor[gray]{0.9} Parameter & Default & Description \\ \hline
+      \verb|SL_WDAMP_TAU| & \verb|-1.D0| & Damping timescale at the model top, $\tau$ [s]. If it is negative, 10 times the time step of the dynamical process is used. \\
+      \verb|SL_WDAMP_HEIGHT| & \verb|-1.D0| & Height at which the sponge layer starts, $\zeta_s$ [m] \\
+      \verb|SL_WDAMP_LAYER| & \verb|-1| & Index of the vertical element (counted from the bottom) whose lower boundary is used as $\zeta_s$. If it is positive, \verb|SL_WDAMP_HEIGHT| is ignored. \\
+      \verb|SL_HORIVELDAMP_FLAG| & \verb|.false.| & Whether the horizontal momentum is also damped \\
+    \hline
+  \end{tabularx}
+\end{center}
+\end{table}
+
+The following points should be noted:
+\begin{itemize}
+ \item Specify either \nmitem{SL_WDAMP_HEIGHT} or \nmitem{SL_WDAMP_LAYER}. If neither is given, the damping acts on the whole column.
+ \item \nmitem{SL_WDAMP_TAU} must not be smaller than the time step of the dynamical process. Otherwise, the model stops with an error.
+ \item When \nmitem{SL_HORIVELDAMP_FLAG} is \verb|.true.|, the horizontal momentum is damped toward zero, not toward a background wind.
+ \item The regional mountain wave test cases use their own sponge layers. They are implemented in \verb|mod_user.F90| and configured in \namelist{PARAM_USER}.
+\end{itemize}
+
 \section{Setting for boundary condition} \label{sec:atm_dynamics_bc}
 
 Boundary conditions with atmospheric dynamical core are specified in \namelist{PARAM_ATMOS_DYN_BND}. 
