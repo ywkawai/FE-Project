@@ -441,7 +441,12 @@ contains
     end do
 
     do i=1, N+1
-      d(i) = - dble(alpha**2 - beta**2) / (h1(i) * (h1(i) + 2D0))
+      ! Avoid 0/0 when alpha + beta = 0 and i = 1 (d(1) = 0 in this case, see below)
+      if ( h1(i) /= 0D0 ) then
+        d(i) = - dble(alpha**2 - beta**2) / (h1(i) * (h1(i) + 2D0))
+      else
+        d(i) = 0D0
+      end if
     end do
     do i=1, N
       e(i) = 2D0 / (h1(i) + 2D0) &

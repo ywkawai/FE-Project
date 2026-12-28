@@ -68,7 +68,8 @@ void GenJacobiGaussQuadraturePts(int alpha, int beta, int N, HostView<double, 1>
 
     std::vector<double> d(npts);
     for (std::size_t i = 0; i < npts; ++i) {
-        d[i] = -(a * a - b * b) / (h1[i] * (h1[i] + 2.0));
+        // Avoid 0/0 when alpha + beta = 0 and i = 0 (d[0] = 0 in this case, see below)
+        d[i] = (h1[i] != 0.0) ? -(a * a - b * b) / (h1[i] * (h1[i] + 2.0)) : 0.0;
     }
 
     std::vector<double> e(npts - 1);
