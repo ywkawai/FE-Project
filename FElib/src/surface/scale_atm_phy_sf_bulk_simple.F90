@@ -48,14 +48,14 @@ module scale_atm_phy_sf_bulk_simple
   !
   !++ Private parameters & variables
   !
-  real(RP), private, parameter :: ATMOS_PHY_SF_U_maxM      =  100.0_RP !> maximum limit of absolute velocity for momentum [m/s]
-  real(RP), private            :: ATMOS_PHY_SF_U_minM      =    0.0_RP !> minimum limit of absolute velocity for momentum [m/s]
+  real(RP), private, parameter :: ATMOS_PHY_SF_U_maxM      =  100.0_RP !< maximum limit of absolute velocity for momentum [m/s]
+  real(RP), private            :: ATMOS_PHY_SF_U_minM      =    0.0_RP !< minimum limit of absolute velocity for momentum [m/s]
 
-  real(RP), private            :: ATMOS_PHY_SF_Const_Cm    = 0.0011_RP !> constant bulk coefficient for momentum    [NIL]
-  real(RP), private            :: ATMOS_PHY_SF_Const_Ch    = 0.0044_RP !> constant bulk coefficient for heat        [NIL]
-  real(RP), private            :: ATMOS_PHY_SF_Const_Ce    = 0.0044_RP !> constant bulk coefficient for evaporation [NIL]
+  real(RP), private            :: ATMOS_PHY_SF_Const_Cm    = 0.0011_RP !< constant bulk coefficient for momentum    [NIL]
+  real(RP), private            :: ATMOS_PHY_SF_Const_Ch    = 0.0044_RP !< constant bulk coefficient for heat        [NIL]
+  real(RP), private            :: ATMOS_PHY_SF_Const_Ce    = 0.0044_RP !< constant bulk coefficient for evaporation [NIL]
 
-  real(RP), private :: ATMOS_PHY_SF_BULK_beta = 1.0_RP !> evaporation efficiency (0-1)
+  real(RP), private :: ATMOS_PHY_SF_BULK_beta = 1.0_RP !< evaporation efficiency (0-1)
 
   !-----------------------------------------------------------------------------
   contains
