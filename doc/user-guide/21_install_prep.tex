@@ -1,5 +1,5 @@
 This chapter explains how to compile \scaledg
-and the minimum computational requirements for their execution.
+and the minimum computational requirements for its execution.
 
 \section{System environment} \label{sec:req_env}
 %====================================================================================
@@ -19,7 +19,7 @@ and the minimum computational requirements for their execution.
 %   \end{itemize}
 
 
-\subsubsection{Required Softwares}
+\subsubsection{Required software}
 
   \begin{itemize}
   \item {\bf OS} : Linux OS, Mac OS
@@ -34,20 +34,25 @@ Refer to Table \ref{tab:compatible_compiler} for compilers already confirmed as 
 
 \begin{table}[tb]
 \begin{center}
-\caption{Compiler already checked}
+\caption{Compilers already checked}
 \begin{tabularx}{150mm}{|l|X|} \hline
  \rowcolor[gray]{0.9} Name of compiler &  \\ \hline
   GNU (gcc/gfortran)    & Version 11.4.0 or later is supported. \\ \hline
-  Intel HPC Toolkit (icc/ifx)     & Version 2025.0 or later is supported. \\ \hline
+  Intel HPC Toolkit (icx/ifx)     & Version 2025.0 or later is supported. \\ \hline
   Fujitsu on Fugaku (fccpx/frtpx) & tcsds-1.2.41 or later is supported. \\ \hline
-  NVIDIA HPC SDK (nvcc/nvfortran) & Version 26.1 or later is supported. \\ \hline
+  NVIDIA HPC SDK (nvc/nvfortran) & Version 24.11 or later is supported. \\ \hline
 \end{tabularx}
 \label{tab:compatible_compiler}
 \end{center}
 \end{table}
 
-When NVIDIA HPC SDK is used, OpenACC/GPU execution is available for selected sample programs and the HEVE dynamical-core calculation. 
-This GPU support is still under development. Therefore, some SCALE-DG components, especially those related to physical processes, may still be executed on CPUs or may not yet support GPU execution.
+With the NVIDIA HPC SDK, \scaledg and some of the sample programs can be built with OpenACC for GPU execution.
+This support is experimental.
+The dynamical core using density-weighted potential temperature can run on GPUs with the HEVE scheme (regional and global models) and the HEVI scheme (regional model only).
+Other components of \scaledg, such as tracer advection, numerical diffusion, and physical processes, do not support GPU execution yet.
+Do not use them in a build with OpenACC. In particular, runs with tracer advection or numerical diffusion abort.
+For test cases that do not support OpenACC yet, make the initial data with a CPU build and read them in the GPU run.
+Among the sample programs, the linear advection tests in one-, two-, and three-dimensional Cartesian domains and the one-dimensional advection-diffusion test support GPU execution.
 
 
 \subsubsection{Required libraries}\label{sec:inst_env}
@@ -56,7 +61,7 @@ The required external libraries are described below:
 \begin{itemize}
 %\item HDF5 Library (\url{https://www.hdfgroup.org/HDF5/})
 \item {\netcdf} Library (\url{http://www.unidata.ucar.edu/software/netcdf/})
-\item MPI Library (e.g., openMPI \url{http://www.open-mpi.org/})
+\item MPI Library (e.g., Open MPI \url{http://www.open-mpi.org/})
 \item LAPACK ( \url{http://www.netlib.org/lapack/} )
 \item SCALE library ( \url{https://scale.riken.jp} )
 \end{itemize}
@@ -84,10 +89,10 @@ Refer to Table \ref{tab:compatible_mpi} for MPI libraries already confirmed as s
 
 In this subsection, drawing tools that can draw the initial conditions, boundary data, and the simulation results with \scaledg are introduced.
 
-The Python scripts with Xarray and Matplotlib are used for a quick view
-and the drawing model output in the tutorial in Chapter \ref{chap:tutorial_ideal}.
+Python scripts with Xarray and Matplotlib are used for a quick view
+and for drawing the model output in the tutorial in Chapter \ref{chap:tutorial_ideal}.
 Other tools are also available,
-if they can be read in \netcdf file format, which is the output of \scaledg.
+if they can read the \netcdf file format, which is used for the output of \scaledg.
 
 \begin{itemize}
 \item Xarray / Matplotlib

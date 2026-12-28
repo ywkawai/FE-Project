@@ -58,6 +58,101 @@ We set the order $p_m$, and decay coefficient $\alpha_m$ such that
 the strength of filter should ensure numerical stability while being as weak as possible. 
 
 
+\subsection{Numerical diffusion}
+\label{subsec:numerical_diffusion}
+%%
+For the regional model, explicit numerical diffusion can be added as an option, 
+either to stabilize the calculation or to impose diffusion with a prescribed coefficient, 
+as in the density current benchmark. 
+Using the operators $\mathcal{L}_h = \partial^2/\partial \xi^2 + \partial^2/\partial \eta^2$ 
+and $\mathcal{L}_v = \partial^2/\partial \zeta^2$, 
+the diffusion of order $2N$ is written as 
+%%
+\begin{align}
+ \left. \dfrac{\partial \psi}{\partial t} \right|_{\rm ND}
+ = (-1)^{N+1} \left[ 
+     \dfrac{\partial}{\partial \xi} \left( w \nu_h \dfrac{\partial \mathcal{L}_h^{N-1} \phi}{\partial \xi} \right)
+   + \dfrac{\partial}{\partial \eta} \left( w \nu_h \dfrac{\partial \mathcal{L}_h^{N-1} \phi}{\partial \eta} \right)
+   + \dfrac{\partial}{\partial \zeta} \left( w \nu_v \dfrac{\partial \mathcal{L}_v^{N-1} \phi}{\partial \zeta} \right)
+ \right], 
+\label{eq:numerical_diffusion}
+\end{align}
+%%
+where 
+$\psi$ is the variable to be updated, 
+$\phi$ is the quantity to be diffused, 
+$w$ is a weight, 
+and $\nu_h$ and $\nu_v$ are the constant horizontal and vertical coefficients with the unit m$^{2N}$ s$^{-1}$. 
+$N=1$ and $N=2$ correspond to the Laplacian and biharmonic diffusion, respectively. 
+The horizontal and vertical parts are separated, and cross derivatives between them are not included for $N \ge 2$. 
+
+The combinations of $\psi$, $\phi$, and $w$ are listed in Table \ref{tab:numerical_diffusion}. 
+Except for the density, the diffusive flux is weighted by the density 
+such that the momentum and scalars are diffused as quantities per unit mass. 
+The diffusion of the density and tracers can be switched on or off.
+%%
+\begin{table}[htbp]
+\centering
+\caption{Variables to which the numerical diffusion is applied. $\psi$, $\phi$, and $w$ are defined in Eq.\,\eqref{eq:numerical_diffusion}.}
+\label{tab:numerical_diffusion}
+\begin{tabular}{llll}
+\hline
+ & $\psi$ & $\phi$ & $w$ \\
+\hline
+Momentum & $\rho u^\xi, \rho u^\eta, \rho u^\zeta$ & $u^\xi, u^\eta, u^\zeta$ & $\rho$ \\
+Thermodynamic variable & $(\rho \theta)'$ & $(\rho \theta)'/\rho$ or $\theta - \theta_{\rm hyd}$ & $\rho$ \\
+Tracers & $\rho q_*$ & $q_*$ & $\rho$ \\
+Density & $\rho'$ & $\rho'$ & $1$ \\
+\hline
+\end{tabular}
+\end{table}
+
+For the spatial discretization, a local DGM \citep{cockburn1998local} is used. 
+Eq.\,\eqref{eq:numerical_diffusion} is rewritten as a sequence of first-order derivatives, 
+in which gradients and divergences are evaluated alternately, 
+and each derivative is discretized with the strong form as in Sect.\,\ref{sec:dynamics_spatial_discretization}. 
+At the element boundaries normal to the $\xi^j$-direction, 
+the numerical fluxes for the gradient and divergence are taken from opposite sides: 
+%%
+\begin{align}
+ \hat{\phi} = \phi^{L}, 
+ \qquad
+ \hat{g}_j = g_j^{R}, 
+\end{align}
+%%
+where 
+$g_j$ represents the gradient or the diffusive flux in the $\xi^j$-direction, 
+and the superscripts $L$ and $R$ denote the values on the sides with smaller and larger $\xi^j$, respectively. 
+This choice keeps the stencil compact. 
+
+At the domain boundaries, 
+the averages of the interior and ghost values are used as the numerical fluxes. 
+The ghost values are given such that 
+the normal velocity and the normal gradient of the tangential velocity vanish for the slip condition, 
+the velocity vanishes for the no-slip condition, 
+and the normal gradient of scalars vanishes for the adiabatic condition. 
+For $N \ge 2$, the same conditions are imposed on $\mathcal{L}_h^{n} \phi$ and $\mathcal{L}_v^{n} \phi$ ($1 \le n \le N-1$). 
+
+The numerical diffusion is applied after the time integration of the dynamics and tracer advection 
+with the forward Euler method. 
+The time step $\Delta t$ can be divided into $n_{\rm sub}$ substeps to satisfy the stability condition 
+%%
+\begin{align}
+ \dfrac{\Delta t}{n_{\rm sub}} < \dfrac{2}{\lambda_{\rm max}}, 
+\end{align}
+%%
+where $\lambda_{\rm max}$ is the maximum absolute eigenvalue of the discretized diffusion operator. 
+Because $\lambda_{\rm max}$ is proportional to $\nu h_e^{-2N}$ for the element width $h_e$ and increases with the polynomial order $p$, 
+the condition becomes severe for high resolution, high $p$, and large $N$. 
+
+The current implementation has the following limitations: 
+%%
+\begin{itemize}
+ \item The derivatives are taken along the model coordinates, and the metric terms associated with topography are neglected. With topography, the diffusion therefore acts along the terrain-following coordinate surfaces.
+ \item When the density is diffused, the tracer mass $\rho q_*$ is not strictly conserved, because $q_*$ is not adjusted to the change of $\rho$.
+\end{itemize}
+
+
 \subsection{Buoyancy term}
 %%
 The balance between the pressure gradient and buoyancy terms should be carefully treated  

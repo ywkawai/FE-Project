@@ -1,0 +1,115 @@
+\section{Cloud macrophysics (experimental)} \label{sec:basic_usel_macrophys}
+%------------------------------------------------------
+The cloud macrophysics component represents clouds that cover only a part of a grid cell,
+which can form before the grid-mean relative humidity reaches 100~\%.
+This component is experimental: its formulation and parameters may change in future versions.
+
+The component is activated by \nmitem{ATMOS_PHY_MAC_DO} in \namelist{PARAM_ATMOS}.
+The scheme and its calling interval are specified in \namelist{PARAM_ATMOS_PHY_MAC}.
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS | & \\
+ \verb|ATMOS_PHY_MAC_DO = .true.,| & ; Enable cloud macrophysics (default: \verb|.false.|) \\
+ \verb|/ | & \\
+}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_MAC | & \\
+ \verb|MAC_TYPE         = "SUNDQVIST",| & ; Choose from cloud macrophysics schemes in Table \ref{tab:mac_scheme_list} \\
+ \verb|TIME_DT          = 60.D0,|  & ; Time interval of cloud macrophysics process \\
+ \verb|TIME_DT_UNIT     = "SEC",|  & ; Unit for \verb|TIME_DT| \\
+ \verb|do_precipitation = .true.,| & ; Remove precipitation from the atmosphere \\
+ \verb|evap_precip      = .true.,| & ; Enable evaporation of falling precipitation \\
+ \verb|tau_evap_precip  = 3600.D0,| & ; Timescale for evaporation of precipitation [s] \\
+ \verb|/ | & \\
+}
+
+\nmitem{MAC_TYPE} must be specified when the component is activated, because no scheme is selected by default.
+The values of \nmitem{do_precipitation}, \nmitem{evap_precip}, and \nmitem{tau_evap_precip} shown above are the default values.
+\nmitem{evap_precip} and \nmitem{tau_evap_precip} are effective only when \nmitem{do_precipitation} is \verb|.true.|.
+
+\begin{table}[htbp]
+\caption{Cloud macrophysics schemes available in \scaledg.}
+\label{tab:mac_scheme_list}
+\begin{center}
+\begin{tabularx}{150mm}{lXX}
+\hline
+\rowcolor[gray]{0.9}
+\verb|MAC_TYPE| & Description & Reference \\
+\hline
+\verb|SUNDQVIST| & Sundqvist-type cloud scheme (experimental) & \cite{sundqvist1978,sundqvist1989} \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+
+The large-scale condensation scheme is currently configured as a cloud microphysics scheme (Section \ref{subsec:physics_mp_lscond}).
+
+Cloud macrophysics cannot be used together with cloud microphysics (Section \ref{sec:basic_usel_microphys}),
+because both components register the water substances.
+The model stops with an error if both \nmitem{ATMOS_PHY_MAC_DO} and \nmitem{ATMOS_PHY_MP_DO} are \verb|.true.|.
+As in the case of cloud microphysics,
+specify the same \nmitem{ATMOS_PHY_MAC_DO} and \nmitem{MAC_TYPE} in the configuration files for both init and run executions.
+
+
+%------------------------------------------------------------------------
+\subsection{Sundqvist-type cloud scheme}
+\label{subsec:physics_mac_sundqvist}
+%%
+This scheme diagnoses the cloud fraction from the grid-mean relative humidity and predicts cloud water,
+following the concept of \cite{sundqvist1978} and \cite{sundqvist1989}.
+Note that the condensation closure and the relaxation treatment are specific to \scaledg
+and are not identical to the formulation in these papers.
+
+Clouds form where the relative humidity exceeds the critical value \nmitem{RH_CRIT}.
+Water vapor then condenses into cloud water, or cloud water evaporates,
+with the timescales \nmitem{TAU_COND} and \nmitem{TAU_EVAP_CLOUD}, respectively.
+Any supersaturation that remains is removed immediately.
+Cloud water is converted into precipitation with the timescale \nmitem{TAU_PRECIP};
+the conversion becomes effective when the in-cloud water content is comparable to or larger than \nmitem{QC_CRIT}.
+The precipitation falls to the surface within a single call of the scheme, and a part of it can evaporate on the way.
+
+The parameters are specified in \namelist{PARAM_ATMOS_PHY_MAC_SUNDQVIST}.
+The values below are the default values.
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_MAC_SUNDQVIST | & \\
+ \verb|RH_CRIT        = 0.8D0,|   & ; Critical relative humidity for cloud formation \\
+ \verb|TAU_COND       = 600.D0,|  & ; Relaxation timescale for condensation [s] \\
+ \verb|TAU_EVAP_CLOUD = 600.D0,|  & ; Relaxation timescale for evaporation of cloud water [s] \\
+ \verb|QC_CRIT        = 5.D-4,|   & ; Characteristic in-cloud water content for precipitation formation [kg/kg] \\
+ \verb|TAU_PRECIP     = 1000.D0,| & ; Timescale for conversion into precipitation [s] \\
+ \verb|RE_CLOUD       = 8.D-6,|   & ; Effective radius of cloud water [m] \\
+ \verb|/ | & \\
+}
+
+The default values are not recommendations for a particular resolution or problem.
+Users should adjust the parameters carefully for their own experiments.
+
+The current implementation has the following limitations:
+\begin{itemize}
+ \item Only liquid water is considered. Ice-phase processes are not included.
+ \item The cloud fraction is used only inside the scheme. It is not available as an output variable and is not passed to the radiation process.
+ \item When cumulus parameterization is also used, the condensation, evaporation, and precipitation formation of this scheme are not applied at the points where the cumulus scheme is active.
+\end{itemize}
+
+The variables in Table \ref{tab:mac_history} can be output with \namelist{HISTORY_ITEM} (Section \ref{sec:output}).
+
+\begin{table}[htbp]
+\caption{Main output variables of the cloud macrophysics component.}
+\label{tab:mac_history}
+\begin{center}
+\begin{tabularx}{150mm}{lXl}
+\hline
+\rowcolor[gray]{0.9}
+Name & Description & Unit \\
+\hline
+\verb|MAC_DENS_t|    & Tendency of density & kg/m$^3$/s \\
+\verb|MAC_MOMX_t|, \verb|MAC_MOMY_t|, \verb|MAC_MOMZ_t| & Tendencies of momentum & kg/m$^2$/s$^2$ \\
+\verb|MAC_RHOH|      & Diabatic heating rate & J/m$^3$/s \\
+\verb|MAC_EVAPORATE| & Number concentration of evaporated cloud droplets per unit time & num/m$^3$/s \\
+\verb|MAC_SFLX_RAIN| & Surface precipitation flux (liquid) & kg/m$^2$/s \\
+\verb|MAC_SFLX_ENGI| & Surface internal energy flux by precipitation & J/m$^2$/s \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}

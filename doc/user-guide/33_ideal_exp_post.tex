@@ -1,12 +1,12 @@
 \section{Post-processing and visualization} \label{sec:ideal_exp_regrid}
 %------------------------------------------------------
 In this section, we explain post-processing and the method of drawing the calculation result.
-In the tutorial, the distributed files in \netcdf format are merged into one file
-and converted into a single \netcdf file that can be read by {\grads}.
-The binary form makes it easy for users to analyze the result.
+In the tutorial, the topography and history files are read by \regridTool,
+and the history data are interpolated from the terrain-following coordinate to the actual height coordinate.
+The results are written to \netcdf files in the directory \verb|reg_outdata/|.
 Link to the post-processing tool \regridTool compiled in Section \ref{sec:compile_post}:
 \begin{verbatim}
-  $ ln -s FE-Project-{\version}/bin/regrid_tool  ./
+  $ ln -s ../../../../../../bin/regrid_tool  ./
 \end{verbatim}
 
 The method of execution of \regridTool is the same as that of \scaledg, i.e.,
@@ -20,8 +20,8 @@ Give this configuration file and execute it as follows:
 %   $ mpirun  -n  2  ./sno  ./sno_R20kmDX500m.conf
 % \end{verbatim}
 \begin{verbatim}
-  $ mpirun  -n  8  ./regrid_tool  ./regrid_topo.conf
-  $ mpirun  -n  8  ./regrid_tool  ./regrid.conf
+  $ mpirun  -n  4  ./regrid_tool  ./regrid_topo.conf
+  $ mpirun  -n  4  ./regrid_tool  ./regrid.conf
 \end{verbatim}
 If there is no error message and the following message is displayed to the standard output,
 the conversion is completed without problems:

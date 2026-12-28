@@ -9,3 +9,7 @@ a nonlinear truncation and mass aware rescaling (TMAR) limiter is used to elimin
 The discretization of tracer transport equations should be consistent to the mass conservation equation for the total density. 
 Otherwise, consistency with continuity (CWC) would be violated, which may produce spurious sources and sinks of tracer mass.
 To satisfy of ``narrow CWC'',  mass flux temporally averaged during the dynamics is used.
+For the same reason, 
+the stabilization term in the numerical flux of the tracers is calculated using the temporally averaged coefficients based on $\lambda_{\rm max}$ in Sect.\,\ref{sec:dynamics_spatial_discretization}. 
+With the HEVE approach, $\lambda_{\rm max}$ is the same as that used for the density, so that a uniform tracer remains uniform. 
+With the HEVI approach, the sound speed is excluded from $\lambda_{\rm max}$ in the vertical direction. 

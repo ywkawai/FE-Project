@@ -4,10 +4,10 @@ In this chapter,
 the strategy for the execution of \scaledg was explained by using a simple idealized test. 
 We recommend studying procedures of changing the model resolution, 
 the calculation domain, and the number of MPI processes for further study. 
-With regard to the idealized experiment, several files of other configurations, 
-e.g., to increase resolution, the number of domains, and the physical schemes, are prepared in the directory ``sample'' under the same directory as was used in this experiment. 
-These configuration files are useful to change such configurations.  
-Moreover, as explained in Section \ref{sec:available_test_cases}, various idealized experimental settings  have been prepared. 
+The configuration files of the various test cases under \verb|model/atm_nonhydro3d/test/case/| are useful references for such changes.
+They cover regional and global domains, different resolutions and topography, and experiments with physical processes.
+For example, other mountain wave cases are found in \verb|linear_nonhydrostatic_case| and \verb|Schaer_case| under \verb|mountain_wave/|.
+The available test cases are listed in Section \ref{sec:available_test_cases}.
 The procedures for the generation of the initial conditions and those for simulation execution are the same as in the tutorial in this chapter.
 
 It is important to study the strategies for the configuration of physical processes, such as cloud microphysics, radiation, and turbulence schemes. 

@@ -1,79 +1,128 @@
 # FE-Project
 
-## What is this project?
-[FE-Project](https://ywkawai.github.io/FE-Project_web/) develops a library for fluid simulations
-using the discontinuous Galerkin method (DGM).
-We also provide sample programs and an atmospheric model for meteorological simulations (SCALE-DG).
+A library and atmospheric models based on the discontinuous Galerkin method (DGM)
 
-### Examples of simulation results from SCALE-DG
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](COPYRIGHT)
+[![Latest release](https://img.shields.io/github/v/release/ywkawai/FE-Project)](https://github.com/ywkawai/FE-Project/releases)
+[![DOI](https://img.shields.io/badge/DOI-10.5194%2Fgmd--18--725--2025-blue)](https://doi.org/10.5194/gmd-18-725-2025)
 
-![A simulation of density current](https://github.com/ywkawai/FE-project/wiki/gallery/atm_nonhydro2d/density_current/density_current.gif)
+[Website](https://ywkawai.github.io/FE-Project_web/) |
+[Documentation](https://ywkawai.github.io/FE-Project_web/documents/) |
+[Installation](INSTALL.md) |
+[Gallery](https://www.youtube.com/channel/UCO17OQtKHwkkQwmHD9y9mQg/featured)
 
-![A simulation of idealized baroclinic instability](https://github.com/ywkawai/FE-project/wiki/gallery/atm_nonhydro3d/baroc_wave/BarocWave.gif)
+FE-Project provides **FElib**, a library for fluid simulations using DGM,
+and **SCALE-DG**, a regional and global atmospheric model built on it.
+Simple sample programs are also included as an introduction to DGM.
 
-For more animations, see the [FE-project gallery](https://www.youtube.com/channel/UCO17OQtKHwkkQwmHD9y9mQg/featured) channel on YouTube.
+| Density current | Idealized baroclinic instability |
+|:-:|:-:|
+| ![Simulation of a density current](https://github.com/ywkawai/FE-project/wiki/gallery/atm_nonhydro2d/density_current/density_current.gif) | ![Simulation of idealized baroclinic instability](https://github.com/ywkawai/FE-project/wiki/gallery/atm_nonhydro3d/baroc_wave/BarocWave.gif) |
 
-## Models with FE library
-### Nonhydrostatic atmospheric model
-- Regional and global models (SCALE-DG)
-  - Coupled with physical parameterizations
-    - Turbulence: Smagorinsky-Lilly-type SGS model, MYNN level 2.0 boundary layer scheme
-    - Cloud microphysics: Kessler-type warm rain scheme, 6-class single-moment bulk scheme (Tomita, 2008), large-scale condensation
-    - Cumulus convection: moist convective adjustment
-    - Radiation: simplified (gray / two-band) radiation schemes for idealized experiments
-    - Surface: simplified bulk surface flux, slab ocean or fixed SST
-  - Various idealized test cases
-- Simple 2D model (dynamical core only)
+## Features
 
-### Shallow water model
-- Global shallow water model on a cubed-sphere mesh
+- **High-order accuracy**: nodal DGM with an arbitrary polynomial order
+- **Regional and global domains**: Cartesian and cubed-sphere meshes with terrain-following coordinates
+- **Nonhydrostatic dynamics**: fully compressible equations with explicit (HEVE) or vertically implicit (HEVI) time integration
+- **Physical parameterizations**: coupled with the dynamical core using the [SCALE library](https://scale.riken.jp)
+- **Parallel computing**: MPI and OpenMP, and experimental GPU support with OpenACC
 
-## Simple samples for an introduction to DGM
-### 1D problems
-- Linear advection equation
-  - Various profiles of the advected quantity
-  - Eigenvalue analysis
-- Linear advection-diffusion equation
+## Quick start
 
-### 2D problems
-- Linear advection equation in a rectangular domain
-  - Various profiles of the advected quantity and flow
-- Linear advection equation in a cubed-sphere domain
-- Poisson equation in a rectangular domain with a multigrid method
-- Poisson equation in a cubed-sphere domain with a multigrid method
+SCALE-DG requires a Fortran 2008 compiler, MPI, LAPACK, NetCDF, and the SCALE library.
+After building the SCALE library, run the density current test case as follows:
 
-### 3D problems
-- Linear advection equation in a cubic domain
-  - Various profiles of the advected quantity
-- Linear advection equation in a cubed-sphere domain
-- Euler equations in a cubic domain
-  - Sound wave propagation test with HEVI time integration schemes
-- Poisson equation in a cubic domain with a multigrid method
-- Poisson equation in a cubed-sphere domain with a multigrid method
+```sh
+export SCALE_FE_SYS=Linux64-gnu-ompi        # select from sysdep/Makedef.*
+export SCALE=$HOME/workspace/scale-5.5.5    # directory of the SCALE library
 
-## Building the FE library and models
-See [INSTALL.md](INSTALL.md).
+cd model/atm_nonhydro3d/test/case/density_current
+make        # build FElib and SCALE-DG
+make run    # run the experiment
+make vis    # visualize the results (Python)
+```
 
+See [INSTALL.md](INSTALL.md) for the tested environments and build options.
 
-## Contributors
-- Yuta Kawai
-- Xuanzhengbo Ren
-- Seiya Nishizawa
-- Hirofumi Tomita
+## What's included
 
-## Acknowledgements
-This project is supported by
-[Developing strategies for coupling high-order dynamical core and physics processes considering future high-resolution atmospheric simulations](https://kaken.nii.ac.jp/ja/grant/KAKENHI-PROJECT-25K17471/) (MEXT KAKENHI Grant Number 25K17471; FY2025-),
-[Generative AI Spec-Driven Breakthrough of SCALE Modeling](https://spec-to-science.riken.jp/en/index.html) (MEXT Next-Generation Computational Science Global Reach & Innovation Program; Grant Number JPMXP1920260210; FY2026-),
-JICA and JST SATREPS (Grant Number JPMJSA2109; FY2021-),
-and the Foundation for Computational Science (FOCUS) Establishing Supercomputing Center of Excellence.
-The project was also supported by
-[Moonshot Goal 8: Realization of a society safe from the threat of extreme winds and rains by controlling and modifying the weather by 2050](https://www.jst.go.jp/moonshot/program/goal8/) ([Development of an atmospheric simulation model for probability estimation for local atmospheric phenomena](https://moonshot8-modeldev.riken.jp); FY2022-FY2024),
-[the Transformative Research Areas B: DNA Climate Science](https://dna-climate.org/) (MEXT KAKENHI Grant Number JP20H05731; FY2020-FY2023),
-and JST AIP Grant Number JPMJCR19U2.
+### Atmospheric models
 
-Model development and validation experiments were performed on the supercomputers Oakbridge-CX and Wisteria at the University of Tokyo and Fugaku at RIKEN (Project IDs: ra000005, hp200271, hp230278).
+| Model | Description | Directory |
+|---|---|---|
+| SCALE-DG | 3D regional and global nonhydrostatic model | [model/atm_nonhydro3d](model/atm_nonhydro3d/) |
+| 2D nonhydrostatic model | Dynamical core only | [model/atm_nonhydro2d](model/atm_nonhydro2d/) |
+| Global shallow water model | Cubed-sphere mesh | [model/global_shallow_water](model/global_shallow_water/) |
 
-## General references
+The following physical parameterizations are available in SCALE-DG.
+Various idealized test cases are provided in [model/atm_nonhydro3d/test/case](model/atm_nonhydro3d/test/case/).
+
+| Process | Schemes |
+|---|---|
+| Turbulence | Smagorinsky-Lilly-type SGS model, MYNN level 2.0 boundary layer scheme |
+| Cloud microphysics | Kessler-type warm rain scheme, 6-class single-moment bulk scheme (Tomita, 2008), large-scale condensation |
+| Cloud macrophysics | Sundqvist-type cloud scheme (experimental) |
+| Cumulus convection | Moist convective adjustment |
+| Radiation | Simplified (gray / two-band) schemes for idealized experiments |
+| Surface | Simplified bulk surface flux, slab ocean or fixed SST |
+
+### Sample programs
+
+The programs in [sample](sample/) solve the following problems.
+
+| Problem | 1D | 2D | 3D | Cubed sphere |
+|---|:-:|:-:|:-:|:-:|
+| Linear advection | ✓ | ✓ | ✓ | ✓ (2D, 3D) |
+| Linear advection-diffusion | ✓ | | | |
+| Poisson equation (multigrid method) | | ✓ | ✓ | ✓ (2D, 3D) |
+| Euler equations (sound waves, HEVI) | | | ✓ | |
+
+An eigenvalue analysis of the 1D linear advection equation is also included.
+
+### C++ version (experimental)
+
+An experimental C++17 version of the FE library and SCALE-DG, which also runs on GPUs with OpenACC, is under development.
+It supports only a part of the functions of the Fortran version.
+See [FElib/src_cpp/README.md](FElib/src_cpp/README.md) for details.
+
+## Documentation
+
+The following documents are available on the [documentation page](https://ywkawai.github.io/FE-Project_web/documents/):
+
+- **Users guide**: installation, tutorial, and model configuration of SCALE-DG
+- **Description**: governing equations, discretization, and physical parameterizations
+- **Reference manual**: source code reference generated by Doxygen
+
+## Citation
+
+If you use SCALE-DG in your studies, please cite the following papers:
+
 - Kawai, Y. and H. Tomita, 2025: Development of a high-order global dynamical core using the discontinuous Galerkin method for an atmospheric large-eddy simulation (LES) and proposal of test cases: SCALE-DG v0.8.0. *Geosci. Model Dev.*, **18**, 725–762, https://doi.org/10.5194/gmd-18-725-2025.
 - Kawai, Y. and H. Tomita, 2023: Numerical accuracy necessary for large-eddy simulation of planetary boundary layer turbulence using the discontinuous Galerkin method. *Mon. Wea. Rev.*, **151**, 1479–1508, https://doi.org/10.1175/MWR-D-22-0245.1.
+
+Please also cite the reference papers of the [SCALE library](https://scale.riken.jp).
+
+## License
+
+FE-Project is distributed under the MIT License. See [COPYRIGHT](COPYRIGHT).
+
+## Contributors
+
+Yuta Kawai, Xuanzhengbo Ren, Seiya Nishizawa, and Hirofumi Tomita
+
+## Acknowledgements
+
+This project is supported by:
+
+- [Developing strategies for coupling high-order dynamical core and physics processes considering future high-resolution atmospheric simulations](https://kaken.nii.ac.jp/ja/grant/KAKENHI-PROJECT-25K17471/) (MEXT KAKENHI Grant Number 25K17471; FY2025-)
+- [Generative AI Spec-Driven Breakthrough of SCALE Modeling](https://spec-to-science.riken.jp/en/index.html) (MEXT Next-Generation Computational Science Global Reach & Innovation Program; Grant Number JPMXP1920260210; FY2026-)
+- JICA and JST SATREPS (Grant Number JPMJSA2109; FY2021-)
+- Foundation for Computational Science (FOCUS) Establishing Supercomputing Center of Excellence
+
+The project was also supported by:
+
+- [Moonshot Goal 8: Realization of a society safe from the threat of extreme winds and rains by controlling and modifying the weather by 2050](https://www.jst.go.jp/moonshot/program/goal8/) ([Development of an atmospheric simulation model for probability estimation for local atmospheric phenomena](https://moonshot8-modeldev.riken.jp); FY2022-FY2024)
+- [Transformative Research Areas B: DNA Climate Science](https://dna-climate.org/) (MEXT KAKENHI Grant Number JP20H05731; FY2020-FY2023)
+- JST AIP Grant Number JPMJCR19U2
+
+Model development and validation experiments were performed on the supercomputers Oakbridge-CX and Wisteria at the University of Tokyo and Fugaku at RIKEN (Project IDs: ra000005, hp200271, hp230278).

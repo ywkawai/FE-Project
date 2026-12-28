@@ -62,8 +62,9 @@ information with domain size and  DG mesh are specified in \namelist{PARAM_ATMOS
 We can set an arbitrary non-uniform element size in the vertical direction as mentioned above. 
 The planetary radius is set in \namelist{PARAM_CONST} as 
 \editboxtwo{
-\verb|&PARAM_ATMOS_MESH| & \\
-\verb| CONST_RADIUS  = 6.37122D6,|  & ;  \\
+\verb|&PARAM_CONST| & \\
+\verb| CONST_RADIUS  = 6.37122D6,|  & ; Planetary radius [m] \\
+\verb|/|\\
 }
 where 
 the default value is the radius of Earth. 

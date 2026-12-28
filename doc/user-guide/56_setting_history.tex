@@ -10,9 +10,9 @@ The default format of the history file is configured at \namelist{PARAM_FILE_HIS
 
 \editboxtwo{
 \verb|&PARAM_FILE_HISTORY                                      | & \\
-\verb| FILE_HISTORY_TITLE                     = "",            | & ; Brief description of data (See Sec.\ref{sec:netcdf})\\
-\verb| FILE_HISTORY_SOURCE                    = "",            | & ; Name of the source software  (See Sec.\ref{sec:netcdf})\\
-\verb| FILE_HISTORY_INSTITUTION               = "",            | & ; Data author  (See Sec.\ref{sec:netcdf})\\
+\verb| FILE_HISTORY_TITLE                     = "",            | & ; Brief description of data\\
+\verb| FILE_HISTORY_SOURCE                    = "",            | & ; Name of the source software\\
+\verb| FILE_HISTORY_INSTITUTION               = "",            | & ; Data author\\
 \verb| FILE_HISTORY_TIME_UNITS                = "seconds",     | & ; Unit of time axis in \netcdf \\
 \verb| FILE_HISTORY_DEFAULT_BASENAME          = "history_d01", | & ; Base name of the output file \\
 \verb| FILE_HISTORY_DEFAULT_POSTFIX_TIMELABEL = .false.,       | & ; Add the time label to the file name? \\
@@ -73,7 +73,7 @@ If the value is negative only one file per process is used for history output. I
 % The setting of \nmitem{FILE_HISTORY_CARTESC_BOUNDARY} is applied to all output variables.\\
 
 The output variables are set by adding \namelist{HISTORY_ITEM}.
-The list of variables that can be output can be found in the History Variables List on the Reference Manual of SCALE HP (see Section \ref{sec:reference_manual} for details).
+The list of variables that can be output can be found in the History Variables List in the Reference Manual available at \url{https://ywkawai.github.io/FE-Project_web/documents/}.
 The output format follows the default setting specified at \namelist{PARAM_FILE_HISTORY}.
 By adding namelists with ``(OPTION)'', the format for a specific variable can be changed from the default setting.
 
