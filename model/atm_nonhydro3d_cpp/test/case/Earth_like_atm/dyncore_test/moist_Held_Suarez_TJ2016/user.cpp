@@ -6,15 +6,13 @@
  * (MP_TYPE = 'LSCOND') and the surface fluxes from the sea.
  *
  * The initial state: the zonal jets in balance of Ullrich et al. (2014, QJRMS, 140, 1590-1602) for the shallow
- * atmosphere, whose virtual temperature is that of the balance, with the vapor and a perturbation of the wind.
+ * atmosphere, whose virtual temperature is that of the balance, with the vapor and a perturbation of the wind
+ * within the distance d0 from its center.
  *
  * The time integration: the sea surface temperature is a function of the latitude. With USER_do = .true., the
  * boundary layer mixing (bl_mixing.hpp) and, after the dynamics of each step, the implicit Rayleigh damping of the
  * horizontal momentum near the surface and the Newtonian relaxation of the temperature, as in Held_Suarez_1994
  * but with other parameters.
- *
- * As in Fortran, the perturbation differs from that of the reference code of DCMIP2016 (baroclinic_wave_test.f90): it
- * is not cut off at the distance d0 from its center, and the meridional wind has cos(lonc) in place of cos(latc).
  *
  * Differences from the Fortran version:
  *  - Nothing is forced if USER_do = .false. (Fortran forces also in that case).
@@ -82,7 +80,7 @@ State CalcInitialState(double lon, double lat, double z, double Vp, double Qv_ma
     constexpr double kGamma = 5.0e-3;  // lapse rate [K/m]
     constexpr double kK = 3.0;         // power of the temperature field
     constexpr double kZt = 1.5e4;      // top of the perturbation [m]
-    constexpr double kD0 = 1.0 / 6.0;  // its horizontal scale / RPlanet
+    constexpr double kD0 = 1.0 / 6.0;  // its radius / RPlanet
     constexpr double kPresHW = 3.0e4;  // the width of the vapor in the pressure [Pa]
     const auto& c = common::Const();
     const double lat_hw = 2.0 * c.PI / 9.0, lonc = c.PI / 9.0, latc = 2.0 * c.PI / 9.0;
@@ -108,11 +106,14 @@ State CalcInitialState(double lon, double lat, double z, double Vp, double Qv_ma
     const double zt = z / kZt, dlon = lon - lonc;
     const double taper =
         zt < 1.0 ? 16.0 * Vp / (3.0 * std::sqrt(3.0)) * (1.0 - 3.0 * zt * zt + 2.0 * zt * zt * zt) : 0.0;
-    const double dist = std::acos(std::sin(latc) * sn + std::cos(latc) * cs * std::cos(dlon));
-    const double a = 0.5 * c.PI * dist / kD0, ca = std::cos(a);
-    const double amp = taper * (ca * ca * ca * std::sin(a)) / std::sin(dist);
-    s.umet -= amp * (-std::sin(latc) * cs + std::cos(latc) * sn * std::cos(dlon));
-    s.vmet = amp * std::cos(lonc) * std::sin(dlon);
+    const double dist =
+        std::acos(std::clamp(std::sin(latc) * sn + std::cos(latc) * cs * std::cos(dlon), -1.0, 1.0));
+    if (dist > 0.0 && dist < kD0) {
+        const double a = 0.5 * c.PI * dist / kD0, ca = std::cos(a);
+        const double amp = taper * (ca * ca * ca * std::sin(a)) / std::sin(dist);
+        s.umet -= amp * (-std::sin(latc) * cs + std::cos(latc) * sn * std::cos(dlon));
+        s.vmet = amp * std::cos(latc) * std::sin(dlon);
+    }
 
     if (s.pres > 1.0e4) {
         const double y2 = (lat / lat_hw) * (lat / lat_hw), x = (s.pres - c.PRE00) / kPresHW;

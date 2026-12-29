@@ -196,19 +196,19 @@ contains
     if (APPLY_NewFilter) then
       call newFilter%Apply( RHOT_tp_BL, mesh3D )
       call newFilter%Apply( RHOQ_tp_BL, mesh3D )
-    else
-      do n=1, mesh3D%LOCAL_MESH_NUM
-        lcmesh => mesh3D%lcmesh_list(n)
-
-        !$omp parallel do
-        do ke=lcmesh%NeS, lcmesh%NeE
-          MOMX_tp%local(n)%val(:,ke) = MOMX_tp%local(n)%val(:,ke) + MOMX_tp_BL%local(n)%val(:,ke)
-          MOMY_tp%local(n)%val(:,ke) = MOMY_tp%local(n)%val(:,ke) + MOMY_tp_BL%local(n)%val(:,ke)
-          RHOT_tp%local(n)%val(:,ke) = RHOT_tp%local(n)%val(:,ke) + RHOT_tp_BL%local(n)%val(:,ke)
-          RHOQv_tp%local(n)%val(:,ke) =  RHOQv_tp%local(n)%val(:,ke) + RHOQ_tp_BL%local(n)%val(:,ke)
-        end do
-      end do  
     end if
+
+    do n=1, mesh3D%LOCAL_MESH_NUM
+      lcmesh => mesh3D%lcmesh_list(n)
+
+      !$omp parallel do
+      do ke=lcmesh%NeS, lcmesh%NeE
+        MOMX_tp%local(n)%val(:,ke) = MOMX_tp%local(n)%val(:,ke) + MOMX_tp_BL%local(n)%val(:,ke)
+        MOMY_tp%local(n)%val(:,ke) = MOMY_tp%local(n)%val(:,ke) + MOMY_tp_BL%local(n)%val(:,ke)
+        RHOT_tp%local(n)%val(:,ke) = RHOT_tp%local(n)%val(:,ke) + RHOT_tp_BL%local(n)%val(:,ke)
+        RHOQv_tp%local(n)%val(:,ke) =  RHOQv_tp%local(n)%val(:,ke) + RHOQ_tp_BL%local(n)%val(:,ke)
+      end do
+    end do
 
     return
   end subroutine USER_sub_BLmixing_calc_tendency

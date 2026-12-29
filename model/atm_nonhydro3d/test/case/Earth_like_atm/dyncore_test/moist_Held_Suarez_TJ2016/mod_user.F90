@@ -494,7 +494,7 @@ contains
 
     real(RP), parameter :: lonc = PI / 9.0_RP
     real(RP), parameter :: latc = 2.0_RP * PI / 9.0_RP
-    real(RP), parameter :: d0 = 1.0_RP / 6.0_RP
+    real(RP), parameter :: d0 = 1.0_RP / 6.0_RP ! Radius of perturbation / RPlanet
     real(RP), parameter :: zt = 1.5E4_RP ! Top of perturbation domain
 
     real(RP) :: H ! Scale height
@@ -541,13 +541,19 @@ contains
     else
       fac1 = 0.0_RP
     end if
-    dist = acos( sin(latc) * sin(lat) + cos(latc) * cos(lat) * cos(lon-lonc) )
-    fac2 = cos( 0.5_RP * PI * dist / d0 )**3 * sin( 0.5_RP * PI * dist / d0 )
+    dist = acos( max( -1.0_RP, min( 1.0_RP, &
+      sin(latc) * sin(lat) + cos(latc) * cos(lat) * cos(lon-lonc) ) ) )
+    if ( dist > 0.0_RP .and. dist < d0 ) then
+      fac2 = cos( 0.5_RP * PI * dist / d0 )**3 * sin( 0.5_RP * PI * dist / d0 )
 
-    umet_dash = - fac1 * fac2 &
-      * ( -sin(latc)*cos(lat) + cos(latc)*sin(lat)*cos(lon-lonc) ) / sin(dist)
-    vmet_dash = fac1 * fac2 &
-      * cos(lonc) * sin(lon-lonc) / sin(dist)
+      umet_dash = - fac1 * fac2 &
+        * ( -sin(latc)*cos(lat) + cos(latc)*sin(lat)*cos(lon-lonc) ) / sin(dist)
+      vmet_dash = fac1 * fac2 &
+        * cos(latc) * sin(lon-lonc) / sin(dist)
+    else
+      umet_dash = 0.0_RP
+      vmet_dash = 0.0_RP
+    end if
     
     !--
     momx_met = dens * ( umet + umet_dash )
