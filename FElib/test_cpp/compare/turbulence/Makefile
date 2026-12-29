@@ -1,7 +1,7 @@
 ################################################################################
 #
 # Makefile for the comparison with the Fortran version of the turbulence schemes on
-# the regional domain (C++ main program compare_turbulence.cpp,
+# the regional and global domains (C++ main program compare_turbulence.cpp,
 # Fortran bind(C) wrappers compare_turbulence_f.F90). The boundary conditions are read from test.conf
 # by the Fortran side (the run directory must be this directory).
 #

@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "atmos/atmos_mesh_gm.hpp"
 #include "atmos/atmos_mesh_rm.hpp"
 #include "utility/parallel_for.hpp"
 
@@ -58,6 +59,11 @@ tb::DriverTbParams ReadTbParams(const std::string& conf, common::TimeManagerComp
                      {{"Cs", p.smg.Cs}, {"NU_MAX", p.smg.nu_max}, {"filter_fac", p.smg.filter_fac},
                       {"consistent_tke", p.smg.consistent_tke}},
                      "ATMOS_PHY_TB_dgm_smg_setup");
+    } else if (p.tb_type == "SMAGORINSKY_GLOBAL") {
+        ReadNamelist(conf, "PARAM_ATMOS_PHY_TB_DGM_GLOBALSMG",
+                     {{"Cs", p.smg.Cs}, {"NU_MAX", p.smg.nu_max}, {"filter_fac", p.smg.filter_fac},
+                      {"consistent_tke", p.smg.consistent_tke}},
+                     "ATMOS_PHY_TB_dgm_globalsmg_setup");
     }
     return p;
 }
@@ -72,10 +78,15 @@ std::vector<data::VariableInfo> TendInfo()
     return tb::TbTendInfo(l);
 }
 
-const mesh::MeshCubeDom3D& RegionalMesh(const AtmosMesh& mesh)
+//! The driver on the mesh of the regional or global mode.
+tb::AtmPhyTbDGMDriver MakeDriver(const common::ProcContext& proc, const AtmosMesh& mesh,
+                                 const fluid_dyn_solver::AtmDynBnd& bnd, const tb::DriverTbParams& params,
+                                 const std::vector<fluid_dyn_solver::TracerSpec>& tracers)
 {
-    if (const auto* rm = dynamic_cast<const AtmosMeshRM*>(&mesh)) return rm->Mesh();
-    throw std::invalid_argument("ATMOS_PHY_TB_DO: the turbulence is not supported yet on the global mesh");
+    if (const auto* gm = dynamic_cast<const AtmosMeshGM*>(&mesh)) {
+        return {proc, gm->Mesh(), mesh.Op(), bnd, params, tracers};
+    }
+    return {proc, dynamic_cast<const AtmosMeshRM&>(mesh).Mesh(), mesh.Op(), bnd, params, tracers};
 }
 
 }  // namespace
@@ -84,7 +95,7 @@ AtmosPhyTb::AtmosPhyTb(const common::ProcContext& proc, const AtmosMesh& mesh, c
                        const fluid_dyn_solver::AtmDynBnd& bnd, common::TimeManagerComponent& tm)
     : tm_process_id_(-1),
       tracers_(RegisteredTracers()),
-      driver_(proc, RegionalMesh(mesh), mesh.Op(), bnd, ReadTbParams(conf, tm, tm_process_id_), tracers_),
+      driver_(MakeDriver(proc, mesh, bnd, ReadTbParams(conf, tm, tm_process_id_), tracers_)),
       tends_(mesh.Mesh(), TendInfo()),
       aux_(mesh.Mesh(), tb::TbAuxInfo()),
       diag_(mesh.Mesh(), tb::TbDiagInfo())

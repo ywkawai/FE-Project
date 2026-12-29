@@ -159,9 +159,25 @@ element::DivMetric AtmPhyTbDgmCommon::Metric(int n) const
             CV2(m.Gsqrt.data(), np, ne)};
 }
 
+DeviceView<const Real, 2> AtmPhyTbDgmCommon::Inner(int n) const
+{
+    return inner_[static_cast<std::size_t>(n)].DeviceView<2>(static_cast<std::size_t>(mesh_->RefElem3D().NfpTot()),
+                                                             static_cast<std::size_t>(mesh_->LocalMesh(n).Ne()));
+}
+
+DeviceView<Real, 3> AtmPhyTbDgmCommon::FaceWork(std::size_t nfptot, std::size_t nvar, std::size_t ne) const
+{
+    return Head(face_, nfptot, nvar, ne);
+}
+
+DeviceView<Real, 4> AtmPhyTbDgmCommon::NodeWork(std::size_t np, std::size_t nvar, std::size_t ne) const
+{
+    return utility::kHasDevice ? Head(node_, np, 3, nvar, ne) : DeviceView<Real, 4>();
+}
+
 template <typename ElemOp>
 void AtmPhyTbDgmCommon::GradDensity(const ElemOp& op, int n, const std::array<MeshField3D*, 3>& g,
-                                    const MeshField3D* q, bool with_dens, const TbInput& in)
+                                    const MeshField3D* q, bool with_dens, const TbInput& in, bool mirror)
 {
     const auto m = mesh_->LocalMesh(n).DeviceData();
     const auto o = op.DeviceOp();
@@ -174,11 +190,14 @@ void AtmPhyTbDgmCommon::GradDensity(const ElemOp& op, int n, const std::array<Me
     const Real b1 = q != nullptr ? 1.0 : 0.0, b0 = q != nullptr ? 0.0 : 1.0;
     const auto value = [=](std::size_t i) { return (c1 * (ddens[i] + dens_hyd[i]) + c0) * (b1 * qv[i] + b0); };
 
-    const auto del = Head(face_, nfptot, 3, ne);
+    const auto del = FaceWork(nfptot, 3, ne);
+    const auto inner = Inner(n);
+    const Real cw = mirror ? 1.0 : 0.0;
     utility::ParallelFor(nfptot, ne, [=](std::size_t fp, std::size_t ke) {
         const std::size_t iM = static_cast<std::size_t>(m.VMapM(fp, ke));
         const std::size_t iP = static_cast<std::size_t>(m.VMapP(fp, ke));
-        const Real d = 0.5 * (value(iP) - value(iM)) * m.Fscale(fp, ke);
+        const Real w = cw * (1.0 - inner(fp, ke)), vM = value(iM);  // w = 1 at the walls with mirror, otherwise 0
+        const Real d = 0.5 * ((1.0 - w) * value(iP) - w * vM - vM) * m.Fscale(fp, ke);
         del(fp, 0, ke) = d * m.normal_fn(fp, ke, 0);
         del(fp, 1, ke) = d * m.normal_fn(fp, ke, 1);
         del(fp, 2, ke) = d * m.normal_fn(fp, ke, 2);
@@ -199,13 +218,13 @@ void AtmPhyTbDgmCommon::GradDensity(const ElemOp& op, int n, const std::array<Me
 }
 
 template <typename ElemOp>
-void AtmPhyTbDgmCommon::CalGrad(const ElemOp& op, int n, TbVars& tb, const TbInput& in)
+void AtmPhyTbDgmCommon::CalGrad(const ElemOp& op, int n, TbVars& tb, const TbInput& in, bool mirror_momz)
 {
     const auto& a = tb.aux;
     GradDensity(op, n, tb.diag, nullptr, true, in);
     GradDensity(op, n, {a[kT11], a[kT12], a[kT13]}, &in.prg.MOMX, false, in);
     GradDensity(op, n, {a[kT21], a[kT22], a[kT23]}, &in.prg.MOMY, false, in);
-    GradDensity(op, n, {a[kT31], a[kT32], a[kT33]}, &in.prg.MOMZ, false, in);
+    GradDensity(op, n, {a[kT31], a[kT32], a[kT33]}, &in.prg.MOMZ, false, in, mirror_momz);
     GradDensity(op, n, {a[kDF1], a[kDF2], a[kDF3]}, &in.PT, true, in);
 }
 
@@ -227,7 +246,7 @@ void AtmPhyTbDgmCommon::CalTend(const ElemOp& op, int n, const std::array<MeshFi
     for (std::size_t v = 0; v < kTbTendNum1; ++v) {
         for (std::size_t d = 0; d < 3; ++d) t.f[v][d] = Val(*tb.aux[static_cast<std::size_t>(kID[v][d])], n);
     }
-    const auto del = Head(face_, nfptot, kTbTendNum1, ne);
+    const auto del = FaceWork(nfptot, kTbTendNum1, ne);
     utility::ParallelFor(nfptot, ne, [=](std::size_t fp, std::size_t ke) {
         const std::size_t iM = static_cast<std::size_t>(m.VMapM(fp, ke));
         const std::size_t iP = static_cast<std::size_t>(m.VMapP(fp, ke));
@@ -262,8 +281,7 @@ void AtmPhyTbDgmCommon::CalTend(const ElemOp& op, int n, const std::array<MeshFi
         mz[i] = div[kMOMZ_t] * gsqrt[i];
         rt[i] = div[kRHOT_t];
     };
-    const auto work = utility::kHasDevice ? Head(node_, np, 3, kTbTendNum1, ne) : DeviceView<Real, 4>();
-    element::FusedDiv<kTbTendNum1>(o, ne, flux, del, Metric(n), out, work);
+    element::FusedDiv<kTbTendNum1>(o, ne, flux, del, Metric(n), out, NodeWork(np, kTbTendNum1, ne));
 }
 
 template <typename ElemOp>
@@ -303,8 +321,8 @@ void AtmPhyTbDgmCommon::CalTendQtrc(const ElemOp& op, int n, MeshField3D& RHOQ_t
     if (ne == 0) return;
     const Real *const ddens = Val(in.prg.DDENS, n), *const dens_hyd = Val(in.DENS_hyd, n);
     const Real *const fx = Val(*DFQ[0], n), *const fy = Val(*DFQ[1], n), *const fz = Val(*DFQ[2], n);
-    const auto del = Head(face_, nfptot, 1, ne);
-    const auto inner = inner_[static_cast<std::size_t>(n)].DeviceView<2>(nfptot, ne);
+    const auto del = FaceWork(nfptot, 1, ne);
+    const auto inner = Inner(n);
     utility::ParallelFor(nfptot, ne, [=](std::size_t fp, std::size_t ke) {
         const std::size_t iM = static_cast<std::size_t>(m.VMapM(fp, ke));
         const std::size_t iP = static_cast<std::size_t>(m.VMapP(fp, ke));
@@ -328,12 +346,11 @@ void AtmPhyTbDgmCommon::CalTendQtrc(const ElemOp& op, int n, MeshField3D& RHOQ_t
         const std::size_t i = nd.n + np * nd.ke;
         rq[i] = div[0] * gsqrt[i];
     };
-    const auto work = utility::kHasDevice ? Head(node_, np, 3, 1, ne) : DeviceView<Real, 4>();
-    element::FusedDiv<1>(o, ne, flux, del, Metric(n), out, work);
+    element::FusedDiv<1>(o, ne, flux, del, Metric(n), out, NodeWork(np, 1, ne));
 }
 
 #define FELIB_TB_INSTANTIATE(OP)                                                                                       \
-    template void AtmPhyTbDgmCommon::CalGrad<OP>(const OP&, int, TbVars&, const TbInput&);                             \
+    template void AtmPhyTbDgmCommon::CalGrad<OP>(const OP&, int, TbVars&, const TbInput&, bool);                       \
     template void AtmPhyTbDgmCommon::CalTend<OP>(const OP&, int, const std::array<MeshField3D*, kTbTendNum1>&,         \
                                                  const TbVars&, const TbInput&);                                       \
     template void AtmPhyTbDgmCommon::CalGradDens<OP>(const OP&, int, const std::array<MeshField3D*, 3>&,               \

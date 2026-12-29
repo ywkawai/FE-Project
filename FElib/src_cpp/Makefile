@@ -102,6 +102,7 @@ OBJS_NAME_TURBULENCE = \
 	scale_atm_phy_tb_dgm_common.o \
 	scale_atm_phy_tb_dgm_dns.o \
 	scale_atm_phy_tb_dgm_smg.o \
+	scale_atm_phy_tb_dgm_globalsmg.o \
 	scale_atm_phy_tb_dgm_driver.o
 
 OBJS_NAME_SURFACE = \
@@ -269,6 +270,7 @@ $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o: CXXFLAGS += $(CXXFLAGS
 $(BUILD_DIR)/scale_atm_dyn_dgm_globalnonhydro3d_rhot.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_trcadvect3d_heve.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_phy_tb_dgm_smg.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_phy_tb_dgm_globalsmg.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -MT $@ -o $@ -c $<

@@ -1,8 +1,8 @@
 /*
  * @par Description
- * The common part of the sub-grid scale turbulence schemes on the regional domain (DGM): the
- * variables, the gradients of the velocity, the potential temperature and the tracers, and the
- * tendencies from the stress tensor and the diffusive fluxes. Ported from
+ * The common part of the sub-grid scale turbulence schemes (DGM): the variables, the gradients of
+ * the velocity, the potential temperature and the tracers, and the tendencies on the regional domain
+ * from the stress tensor and the diffusive fluxes. Ported from
  * FElib/src/turbulence/scale_atm_phy_tb_dgm_common.F90, with cal_del_flux_grad and the gradients of
  * cal_grad of scale_atm_phy_tb_dgm_{dns,smg}.F90, which are the same in both.
  *
@@ -15,6 +15,7 @@
  *   (exchange and boundary conditions of the stress tensor and the heat flux)
  *   CalTend          the tendencies of the momentum and RHOT
  *   for each tracer: CalGradQtrc, the exchange, CalTendQtrc
+ * On the global domain, AtmPhyTbDgmGlobalSmg has its own CalTend and CalTendQtrc.
  *
  * As in Fortran:
  *  - The derivatives are those along the computational coordinates: the metrics of the
@@ -104,8 +105,9 @@ public:
 
     //! The gradients in local mesh n: of rho to (TKE, Nu, Kh), of MOMX to (T11, T12, T13), of MOMY to
     //! (T21, T22, T23), of MOMZ to (T31, T32, T33) and of rho PT to (DF1, DF2, DF3).
+    //! @param mirror_momz use -MOMZ of the inner side as the outer value at the walls, instead of the halo.
     template <typename ElemOp>
-    void CalGrad(const ElemOp& op, int n, TbVars& tb, const TbInput& in);
+    void CalGrad(const ElemOp& op, int n, TbVars& tb, const TbInput& in, bool mirror_momz = false);
 
     //! From the gradients of CalGrad, the coefficients, the stress tensor and the heat flux in local
     //! mesh n. coef(i, S2, dPTdz) gives EddyCoef at node i = p + Np * ke, where S2 = 2 Sij Sij; it is
@@ -131,12 +133,22 @@ public:
     void CalTendQtrc(const ElemOp& op, int n, MeshField3D& RHOQ_t, const std::array<MeshField3D*, 3>& DFQ,
                      const TbInput& in);
 
+    // For the schemes with their own tendencies:
+    //! The metric factors of FusedGrad and FusedDiv in local mesh n.
+    element::DivMetric Metric(int n) const;
+    //! (NfpTot, Ne) of local mesh n: 0 at the walls, 1 elsewhere.
+    utility::DeviceView<const Real, 2> Inner(int n) const;
+    //! Work arrays, overwritten by the member functions: the face terms (nfptot, nvar, ne), nvar <= kTbTendNum1, and
+    //! that of FusedDiv (np, 3, nvar, ne), empty on the host.
+    utility::DeviceView<Real, 3> FaceWork(std::size_t nfptot, std::size_t nvar, std::size_t ne) const;
+    utility::DeviceView<Real, 4> NodeWork(std::size_t np, std::size_t nvar, std::size_t ne) const;
+
 private:
-    //! g = grad(q w), where w is rho for with_dens and otherwise 1. With q null, grad(rho).
+    //! g = grad(q w), where w is rho for with_dens and otherwise 1. With q null, grad(rho). With mirror, the outer
+    //! value at the walls is that of the inner side with the opposite sign.
     template <typename ElemOp>
     void GradDensity(const ElemOp& op, int n, const std::array<MeshField3D*, 3>& g, const MeshField3D* q,
-                     bool with_dens, const TbInput& in);
-    element::DivMetric Metric(int n) const;
+                     bool with_dens, const TbInput& in, bool mirror = false);
 
     const mesh::MeshBase3D* mesh_;
     std::vector<utility::DualArray<Real>> inner_;  //< (NfpTot, Ne) of each local mesh: 0 at the walls, 1 elsewhere

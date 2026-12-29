@@ -21,7 +21,7 @@ layout, how to build and test, and the conventions of the C++ code.
 | `file/` | `file/` | History output (1D/2D/3D, through the SCALE FILE_HISTORY), monitor, netCDF files of mesh fields and restart files (through the SCALE FILE), also on the cubed sphere, numerical error analysis (1D/2D/3D) |
 | `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional and global (cubed sphere, shallow atmosphere) nonhydrostatic dynamical cores (HEVE and HEVI, `rhot` form): tendencies, vertically implicit solver, boundary conditions, modal filter, hydrostatic base states, a driver; advection of tracers, passive or with mass, with a limiter; numerical diffusion (regional only) |
 | `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
-| `turbulence/` | `turbulence/` | Regional sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky, with the modal filter of the coefficients. Not ported: the global Smagorinsky scheme and the quasi-global filters |
+| `turbulence/` | `turbulence/` | Sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky on the regional domain, and Smagorinsky on the cubed sphere (shallow atmosphere), with the modal filter of the coefficients. Not ported: the quasi-global filters |
 | `surface/` | `surface/` | Regional and global surface fluxes of the momentum, the sensible and latent heat and the water vapor: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran) |
 | (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air. The moist processes are being ported |
 | `cloud/` | `cloud/` | The negative fixer of the tracers, the sedimentation of the hydrometeors, and the tendencies of the cloud microphysics (`KESSLER` and `TOMITA08`: the phase changes by the SCALE library called through the C binding, also on GPUs; `LSCOND`: the large-scale condensation, whose cloud water is removed at once). Not ported: the macrophysics |
@@ -223,7 +223,9 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   cases has not been checked.
 - On GPUs, the halo exchange between several GPUs has not been tested.
 - Of the physics, only the surface fluxes (`ATMOS_PHY_SF_DO`), the cloud microphysics (`ATMOS_PHY_MP_DO`, `KESSLER`,
-  `TOMITA08` and `LSCOND`), and for the regional mode the turbulence (`ATMOS_PHY_TB_DO`) are supported.
+  `TOMITA08` and `LSCOND`) and the turbulence (`ATMOS_PHY_TB_DO`; in the global mode, `TB_TYPE` must be
+  `SMAGORINSKY_GLOBAL`) are supported. No test case uses the turbulence in the global mode; it is compared with the
+  Fortran version for 10 minutes of a baroclinic wave.
 - If all the tracers are passive and coupled with the dynamical core with the limiter on, the negative
   values are removed in a different way from Fortran (which always uses the negative fixer of the
   cloud processes), but the results agree to rounding (`tracer_advection`).
