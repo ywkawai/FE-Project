@@ -160,14 +160,14 @@ module mod_atmos_vars
   integer, public, parameter :: ATMOS_DIAGVARS_T_ID      = 5  
   integer, public, parameter :: ATMOS_DIAGVARS_Umet_ID   = 6
   integer, public, parameter :: ATMOS_DIAGVARS_Vmet_ID   = 7
-  integer, public, parameter :: ATMOS_DIAGVARS_QDRY_ID   = 8
-  integer, public, parameter :: ATMOS_DIAGVARS_RH_ID     = 9
-  integer, public, parameter :: ATMOS_DIAGVARS_ENGT_ID   = 10
-  integer, public, parameter :: ATMOS_DIAGVARS_ENGP_ID   = 11
-  integer, public, parameter :: ATMOS_DIAGVARS_ENGK_ID   = 12
-  integer, public, parameter :: ATMOS_DIAGVARS_ENGI_ID   = 13
-  integer, public, parameter :: ATMOS_DIAGVARS3D_NUM     = 13
+  integer, public, parameter :: ATMOS_DIAGVARS_RH_ID     = 8
+  integer, public, parameter :: ATMOS_DIAGVARS_ENGT_ID   = 9
+  integer, public, parameter :: ATMOS_DIAGVARS_ENGP_ID   = 10
+  integer, public, parameter :: ATMOS_DIAGVARS_ENGK_ID   = 11
+  integer, public, parameter :: ATMOS_DIAGVARS_ENGI_ID   = 12
+  integer, public, parameter :: ATMOS_DIAGVARS3D_NUM     = 12
 
+  ! Note: QDRY is not included here, because it is output as an auxiliary variable (AUXVAR_QDRY_ID).
   type(VariableInfo), public :: ATMOS_DIAGVARS3D_VINFO(ATMOS_DIAGVARS3D_NUM)
   DATA ATMOS_DIAGVARS3D_VINFO / &
     VariableInfo( ATMOS_DIAGVARS_DENS_ID, 'DENS',  'density'              , 'kg/m3', 3, 'XYZ', 'air_density'          ), &
@@ -177,7 +177,6 @@ module mod_atmos_vars
     VariableInfo( ATMOS_DIAGVARS_T_ID   , 'T'   ,  'temperature'          , 'K'    , 3, 'XYZ', 'air_temperature'      ), &
     VariableInfo( ATMOS_DIAGVARS_Umet_ID, 'Umet',  'eastward velocity'    , 'm/s'  , 3, 'XYZ', 'x_wind'               ), &
     VariableInfo( ATMOS_DIAGVARS_Vmet_ID, 'Vmet',  'northward velocity'   , 'm/s'  , 3, 'XYZ', 'y_wind'               ), &  
-    Variableinfo( ATMOS_DIAGVARS_QDRY_ID, 'QDRY',  'dry air'              , 'kg/kg', 3, 'XYZ', ''                     ), &
     Variableinfo( ATMOS_DIAGVARS_RH_ID  ,   'RH', 'relative humidity(liq)',     '%', 3, 'XYZ', 'relative_humidity'    ), &
     Variableinfo( ATMOS_DIAGVARS_ENGT_ID, 'ENGT',  'total energy'         , 'J/m3' , 3, 'XYZ', ''                     ), &
     Variableinfo( ATMOS_DIAGVARS_ENGP_ID, 'ENGP',  'potential energy'     , 'J/m3' , 3, 'XYZ', ''                     ), &

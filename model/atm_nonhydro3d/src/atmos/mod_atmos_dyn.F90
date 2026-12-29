@@ -119,8 +119,8 @@ contains
     class(TIME_manager_component), intent(inout) :: tm_parent_comp
 
     character(len=H_MID) :: EQS_TYPE             = "NONHYDRO3D_HEVE" !< Type of governing equations
-    character(len=H_SHORT) :: TINTEG_TYPE        = 'ERK_SSP_3s3o'    !< Type of temporal scheme for a dry dynamical core
-    character(len=H_SHORT) :: TINTEG_TYPE_TRACER = 'ERK_SSP_3s3o'    !< Type of temporal scheme for tracer advection equations
+    character(len=H_SHORT) :: TINTEG_TYPE        = 'ERK_SSP_10s4o_2N' !< Type of temporal scheme for a dry dynamical core
+    character(len=H_SHORT) :: TINTEG_TYPE_TRACER = 'ERK_SSP_10s4o_2N' !< Type of temporal scheme for tracer advection equations
     real(DP) :: TIME_DT                          = UNDEF8            !< Timestep for a atmospheric dynamical core
     character(len=H_SHORT) :: TIME_DT_UNIT       = 'SEC'             !< Unit of timestep
     

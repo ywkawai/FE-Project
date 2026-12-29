@@ -172,9 +172,11 @@ adds the tracers of the cloud microphysics `MP_TYPE` in `PARAM_ATMOS_PHY_MP` (`K
 rain, as in Fortran. Choose `ntmax_sedimentation` so that the rain falls not more than about half the node spacing in
 each of the steps. It has no effect for `LSCOND`, where Fortran gives fluxes too large by this number.
 
-The stabilization term of the tracer advection has the speed of sound, so `TINTEG_TYPE_TRACER` needs to be as
-stable for `TIME_DT` as an explicit `TINTEG_TYPE`. Its default `ERK_SSP_3s3o` can be unstable with a scheme of more
-stages for the dynamical core; with QV, the whole model then fails.
+The tracer advection is always explicit, and its stabilization term has the speed of sound (with HEVI, only in the
+horizontal direction), so `TINTEG_TYPE_TRACER` needs to be stable for `TIME_DT`. With HEVE, use the same scheme as
+`TINTEG_TYPE` (the default of both is `ERK_SSP_10s4o_2N`): one of fewer stages, such as `ERK_SSP_3s3o`, can be unstable
+for the same `TIME_DT`, and with QV the whole model then fails. With HEVI, give an `IMEX_*` scheme for `TINTEG_TYPE`
+and an explicit one for `TINTEG_TYPE_TRACER`, such as `ERK_SSP_4s3o`.
 
 The C++ and Fortran results agree to rounding, not always bit for bit:
 gfortran vectorizes `exp`, `sin` and `pow` with libmvec, which rounds
