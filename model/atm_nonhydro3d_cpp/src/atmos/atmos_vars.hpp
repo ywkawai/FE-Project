@@ -116,9 +116,12 @@ public:
     //! Puts the monitor items (Fortran Monitor). All the processes must call it.
     void Monitor();
 
-    //! Writes the restart data (Fortran Write_restart_file_prep, _file, _post):
-    //! the prognostic variables, PRES_hyd, DENS_hyd and the tracers, at the current time.
-    void WriteRestart(MPI_Comm comm);
+    //! Writes the restart data (Fortran Write_restart_file_prep, _file, _post) at the current time:
+    //! the prognostic variables, PRES_hyd, DENS_hyd and the tracers. The processes with restart data (AtmosPhyRdVars)
+    //! have the same three functions; each of them is called for all before the next one.
+    void WriteRestartPrep(MPI_Comm comm);
+    void WriteRestart();
+    void WriteRestartPost() { restart_.Close(); }
     //! Reads the restart data and sets the auxiliary variables (Fortran
     //! Read_restart_file: the specific heats, THERM_hyd, PRES, PRES_hyd_REF = 0). With
     //! SetupPhysics, also PT and the halos of the variables that are not hydrostatic (those of the

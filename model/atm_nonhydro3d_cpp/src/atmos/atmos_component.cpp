@@ -21,10 +21,12 @@ namespace {
 
 //! PARAM_ATMOS: checks the flags, and makes the time manager of the component.
 //! @param mesh_type (out) ATMOS_MESH_TYPE
+//! @param do_phy_rd (out) ATMOS_PHY_RD_DO
 //! @param do_phy_sfc (out) ATMOS_PHY_SF_DO
 //! @param do_phy_tb (out) ATMOS_PHY_TB_DO
 common::TimeManagerComponent ReadAtmosParams(const std::string& conf, AtmosComponent::Mode mode,
-                                             std::string& mesh_type, bool& do_phy_sfc, bool& do_phy_tb)
+                                             std::string& mesh_type, bool& do_phy_rd, bool& do_phy_sfc,
+                                             bool& do_phy_tb)
 {
     const double undef = Const().UNDEF8;
     bool ACTIVATE_FLAG = true, ATMOS_DYN_DO = true;
@@ -40,12 +42,15 @@ common::TimeManagerComponent ReadAtmosParams(const std::string& conf, AtmosCompo
                   NML(ATMOS_PHY_BL_DO), NML(ATMOS_USE_QV)},
                  "AtmosComponent_setup");
 #undef NML
-    if (!ACTIVATE_FLAG || !ATMOS_DYN_DO || ATMOS_PHY_MAC_DO || ATMOS_PHY_RD_DO || ATMOS_PHY_CP_DO ||
-        ATMOS_PHY_BL_DO) {
-        throw std::invalid_argument("PARAM_ATMOS: only the dynamics, the cloud microphysics, the surface process and "
-                                    "the turbulence are supported");
+    if (!ACTIVATE_FLAG || !ATMOS_DYN_DO || ATMOS_PHY_MAC_DO || ATMOS_PHY_CP_DO || ATMOS_PHY_BL_DO) {
+        throw std::invalid_argument("PARAM_ATMOS: only the dynamics, the cloud microphysics, the radiation, the "
+                                    "surface process and the turbulence are supported");
+    }
+    if (ATMOS_PHY_RD_DO && !ATMOS_PHY_SF_DO) {
+        throw std::invalid_argument("PARAM_ATMOS: ATMOS_PHY_RD_DO needs ATMOS_PHY_SF_DO, for the surface temperature");
     }
     mesh_type = ATMOS_MESH_TYPE;
+    do_phy_rd = ATMOS_PHY_RD_DO;
     do_phy_sfc = ATMOS_PHY_SF_DO;
     do_phy_tb = ATMOS_PHY_TB_DO;
     if (mode == AtmosComponent::Mode::Preprocess) return common::TimeManagerComponent("ATMOS");
@@ -85,16 +90,18 @@ AtmosComponent::Water AtmosComponent::RegisterTracers(const std::string& conf)
 AtmosComponent::AtmosComponent(const common::ProcContext& proc, const std::string& conf, const Water& water,
                                file::FileRestartMeshField& restart, Mode mode)
     : proc_(proc),
-      tm_(ReadAtmosParams(conf, mode, mesh_type_, do_phy_sfc_, do_phy_tb_)),
+      tm_(ReadAtmosParams(conf, mode, mesh_type_, do_phy_rd_, do_phy_sfc_, do_phy_tb_)),
       mesh_(MakeMesh(mesh_type_, proc, conf)),
       vars_(*mesh_, conf, water.hydro, restart)
 {
+    if (do_phy_rd_) phy_rd_vars_.emplace(*mesh_, restart);
     if (mode == Mode::Preprocess) return;
     hist_.emplace(mesh_->Mesh());
     file::FileMonitorMeshField::SetDim(mesh_->Mesh(), "ATM3D");
     vars_.RegisterOutput();
     dyn_.emplace(proc, *mesh_, conf, tm_);
     if (water.mp_tracers) phy_mp_.emplace(*mesh_, conf, water.hydro, *water.mp_tracers, tm_);
+    if (do_phy_rd_) phy_rd_.emplace(*mesh_, conf, *phy_rd_vars_, tm_);
     if (do_phy_sfc_) phy_sfc_.emplace(*mesh_, conf, water.hydro, tm_);
     if (do_phy_tb_) {
         vars_.SetupPhysics();
@@ -124,7 +131,12 @@ void AtmosComponent::ReadRestart()
 void AtmosComponent::WriteRestart()
 {
     ProfScope prof("ATM_restart_write", 1);
-    vars_.WriteRestart(proc_.comm);
+    vars_.WriteRestartPrep(proc_.comm);
+    if (phy_rd_vars_) phy_rd_vars_->WriteRestartPrep();
+    vars_.WriteRestart();
+    if (phy_rd_vars_) phy_rd_vars_->WriteRestart();
+    vars_.WriteRestartPost();
+    if (phy_rd_vars_) phy_rd_vars_->WriteRestartPost();
 }
 
 void AtmosComponent::CalcTendency(bool force)
@@ -133,6 +145,10 @@ void AtmosComponent::CalcTendency(bool force)
     if (force || tm_.DoStep()) vars_.ExchangeForPhysics();
     vars_.ClearTendencies();
     if (phy_mp_) phy_mp_->CalcTendency(vars_, force || tm_.DoProcess(phy_mp_->TmProcessId()));
+    if (phy_rd_) {
+        phy_rd_->CalcTendency(vars_, phy_sfc_->SfcTemp(), phy_sfc_->SfcAlb(),
+                              force || tm_.DoProcess(phy_rd_->TmProcessId()));
+    }
     if (phy_sfc_) phy_sfc_->CalcTendency(vars_, force || tm_.DoProcess(phy_sfc_->TmProcessId()));
     if (phy_tb_) phy_tb_->CalcTendency(vars_, force || tm_.DoProcess(phy_tb_->TmProcessId()));
 }
@@ -155,6 +171,7 @@ void AtmosComponent::History()
     ProfScope prof("ATM_history", 1);
     vars_.History(Hist());
     if (phy_mp_) phy_mp_->History(Hist());
+    if (phy_rd_) phy_rd_->History(Hist());
     if (phy_sfc_) phy_sfc_->History(Hist());
     if (phy_tb_) phy_tb_->History(Hist());
 }

@@ -25,7 +25,7 @@ layout, how to build and test, and the conventions of the C++ code.
 | `surface/` | `surface/` | Regional and global surface fluxes of the momentum, the sensible and latent heat and the water vapor: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran) |
 | (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air |
 | `cloud/` | `cloud/` | The negative fixer of the tracers, the sedimentation of the hydrometeors, and the tendencies of the cloud microphysics (`KESSLER` and `TOMITA08`: the phase changes and the terminal velocities by the SCALE library called through the C binding, also on GPUs; `LSCOND`: the large-scale condensation, whose cloud water is removed at once). Not ported: the macrophysics |
-| `radiation/` | `radiation/` | Simplified radiation (gray, and two longwave bands and one shortwave band), the idealized insolation (constant, annual mean, Frierson et al. 2006; the orbit by the SCALE library) and the heating. Not used by the model yet |
+| `radiation/` | `radiation/` | Simplified radiation (gray, and two longwave bands and one shortwave band), the idealized insolation (constant, annual mean, Frierson et al. 2006; the orbit by the SCALE library) and the heating |
 | other physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
@@ -66,8 +66,8 @@ FElib/sample_cpp/
 model/atm_nonhydro3d_cpp/
                         C++ version of the model model/atm_nonhydro3d, regional and global
                         (scale-dg_cpp_init, scale-dg_cpp; dynamics of the atmosphere
-                        with passive tracers and water; for the regional mode also the cloud
-                        microphysics, the surface fluxes and the turbulence)
+                        with passive tracers and water, and the cloud
+                        microphysics, the radiation, the surface fluxes and the turbulence)
   src/                  the model; user/user_base.hpp: the interface of the user part
   test/case/            test cases, each with its user part (user.cpp)
 ```
@@ -150,6 +150,7 @@ make compare         # compare the init, topography, restart and history files w
 The other test cases are `rising_thermal_bubble/dry` (8 processes), `rising_thermal_bubble/moist_mp_kessler`
 and `moist_mp_tomita08` (10 processes; with the cloud microphysics and the Smagorinsky scheme), `baroclinic_wave`
 (8 processes; HEVI), `density_current` (4 processes; with the numerical diffusion),
+`radiation` (1 process; the radiative equilibrium of the air at rest, with `EQS_TYPE = 'NONE'`),
 `tracer_advection` (4 processes; a passive tracer in a prescribed wind),
 `Kelvin_Helmholtz_wave` (8 processes; with the Smagorinsky scheme) and the three of
 `mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case` and
@@ -173,6 +174,10 @@ adds the tracers of the cloud microphysics `MP_TYPE` in `PARAM_ATMOS_PHY_MP` (`K
 `LSCOND`), in both `init.conf` and `run.conf`. The surface fluxes of the precipitation (`PREC`, `RAIN`, `MP_SFLX_RAIN`, ...) are negative for
 rain, as in Fortran. Choose `ntmax_sedimentation` so that the rain falls not more than about half the node spacing in
 each of the steps. It has no effect for `LSCOND`.
+
+`ATMOS_PHY_RD_DO = .true.` (with `ATMOS_PHY_SF_DO = .true.`, which gives the surface temperature) adds the simplified
+radiation: `RD_TYPE = 'SIMPLE'` in `PARAM_ATMOS_PHY_RD`, the scheme in `PARAM_ATMOS_PHY_RD_DGM_SIMPLE` and the insolation in
+`PARAM_ATMOS_SOLARINS_SIMPLE`. The surface albedo is 0 unless `UserBase::SetupVars` sets it (`AtmosPhySfc::SfcAlb`).
 
 The tracer advection is always explicit, and its stabilization term has the speed of sound (with HEVI, only in the
 horizontal direction), so `TINTEG_TYPE_TRACER` needs to be stable for `TIME_DT`. With HEVE, use the same scheme as
@@ -230,9 +235,11 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   cases has not been checked.
 - On GPUs, the halo exchange between several GPUs has not been tested.
 - Of the physics, only the surface fluxes (`ATMOS_PHY_SF_DO`), the cloud microphysics (`ATMOS_PHY_MP_DO`, `KESSLER`,
-  `TOMITA08` and `LSCOND`) and the turbulence (`ATMOS_PHY_TB_DO`; in the global mode, `TB_TYPE` must be
-  `SMAGORINSKY_GLOBAL`) are supported. No test case uses the turbulence in the global mode; it is compared with the
-  Fortran version for 10 minutes of a baroclinic wave.
+  `TOMITA08` and `LSCOND`), the simplified radiation (`ATMOS_PHY_RD_DO`) and the turbulence
+  (`ATMOS_PHY_TB_DO`; in the global mode, `TB_TYPE` must be `SMAGORINSKY_GLOBAL`) are supported. No
+  test case uses the turbulence in the global mode; it is compared with the
+  Fortran version for 10 minutes of a baroclinic wave. No test case uses the radiation in the global mode; it is
+  compared for 2 hours of `moist_Held_Suarez_TJ2016` with the radiation added.
 - If all the tracers are passive and coupled with the dynamical core with the limiter on, the negative
   values are removed in a different way from Fortran (which always uses the negative fixer of the
   cloud processes), but the results agree to rounding (`tracer_advection`).
