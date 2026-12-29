@@ -24,7 +24,7 @@ layout, how to build and test, and the conventions of the C++ code.
 | `turbulence/` | `turbulence/` | Regional sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky, with the modal filter of the coefficients. Not ported: the global Smagorinsky scheme and the quasi-global filters |
 | `surface/` | `surface/` | Regional and global surface fluxes of the momentum, the sensible and latent heat and the water vapor: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran) |
 | (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air. The moist processes are being ported |
-| `cloud/` | `cloud/` | The negative fixer of the tracers, the sedimentation of the hydrometeors, and the tendencies of the cloud microphysics (`KESSLER`, `TOMITA08`; the phase changes by the SCALE library called through the C binding, also on GPUs). Not ported: `LSCOND` and the macrophysics |
+| `cloud/` | `cloud/` | The negative fixer of the tracers, the sedimentation of the hydrometeors, and the tendencies of the cloud microphysics (`KESSLER` and `TOMITA08`: the phase changes by the SCALE library called through the C binding, also on GPUs; `LSCOND`: the large-scale condensation, whose cloud water is removed at once). Not ported: the macrophysics |
 | other physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
@@ -163,10 +163,10 @@ compare the two, set `RANDOM_U = 0` in both `init.conf`, or use the same initial
 A test case adds tracers by registering them to the SCALE library in
 `UserBase::RegisterTracers` (see `tracer_advection/user.cpp`). `ATMOS_USE_QV = .true.` in `PARAM_ATMOS`
 adds the water vapor QV, which changes the specific heats and the pressure of the air. `ATMOS_PHY_MP_DO = .true.`
-adds the tracers of the cloud microphysics `MP_TYPE` in `PARAM_ATMOS_PHY_MP` (`KESSLER` or `TOMITA08`), in both `init.conf` and
-`run.conf`. The surface fluxes of the precipitation (`PREC`, `RAIN`, `MP_SFLX_RAIN`, ...) are negative for rain, as in
-Fortran. Choose `ntmax_sedimentation` so that the rain falls not more than about half the node spacing in each of
-the steps.
+adds the tracers of the cloud microphysics `MP_TYPE` in `PARAM_ATMOS_PHY_MP` (`KESSLER`, `TOMITA08` or
+`LSCOND`), in both `init.conf` and `run.conf`. The surface fluxes of the precipitation (`PREC`, `RAIN`, `MP_SFLX_RAIN`, ...) are negative for
+rain, as in Fortran. Choose `ntmax_sedimentation` so that the rain falls not more than about half the node spacing in
+each of the steps. It has no effect for `LSCOND`, where Fortran gives fluxes too large by this number.
 
 The stabilization term of the tracer advection has the speed of sound, so `TINTEG_TYPE_TRACER` needs to be as
 stable for `TIME_DT` as an explicit `TINTEG_TYPE`. Its default `ERK_SSP_3s3o` can be unstable with a scheme of more
@@ -220,8 +220,8 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   (`baroclinic_wave_global`: 6 hours without topography, `Held_Suarez_1994`: 2 hours,
   `tracer_advection_global`: 12 days). The climate of `Held_Suarez_1994` has not been checked.
 - On GPUs, the halo exchange between several GPUs has not been tested.
-- Of the physics, only the surface fluxes (`ATMOS_PHY_SF_DO`), and for the regional mode the turbulence
-  (`ATMOS_PHY_TB_DO`) and the cloud microphysics (`ATMOS_PHY_MP_DO`, `KESSLER` and `TOMITA08`) are supported.
+- Of the physics, only the surface fluxes (`ATMOS_PHY_SF_DO`), the cloud microphysics (`ATMOS_PHY_MP_DO`, `KESSLER`,
+  `TOMITA08` and `LSCOND`), and for the regional mode the turbulence (`ATMOS_PHY_TB_DO`) are supported.
 - If all the tracers are passive and coupled with the dynamical core with the limiter on, the negative
   values are removed in a different way from Fortran (which always uses the negative fixer of the
   cloud processes), but the results agree to rounding (`tracer_advection`).

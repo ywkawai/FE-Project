@@ -1,13 +1,16 @@
 /*
  * @par Description
  * Comparison of the cloud microphysics (FElib/src_cpp/cloud) with the Fortran version:
- *  - the registration of the tracers of KESSLER and TOMITA08 through the C binding (RegistMpTracers);
- *  - for both, AtmPhyMpDGMDriver::CalcTendency without and with the precipitation, with the same calculation in
+ *  - the registration of the tracers of KESSLER, TOMITA08 and LSCOND through the C binding (RegistMpTracers);
+ *  - for each, AtmPhyMpDGMDriver::CalcTendency without and with the precipitation, with the same calculation in
  *    Fortran, where the arrays given to the scheme are only on the host;
- *  - Sedimentation with liquid water and ice over a topography, for a short and a long time step.
+ *  - Sedimentation with liquid water and ice over a topography, for a short and a long time step, and
+ *    CondensateRemoval.
  * Also the laws which the tendencies obey:
  *  - the water is conserved, and the heating is that of the latent heat and the change of the composition;
- *  - with KESSLER, the air with cloud water is saturated after the phase changes.
+ *  - with KESSLER, the air with cloud water is saturated after the phase changes;
+ *  - with LSCOND, the air in which the vapor condenses becomes nearly saturated, and the mass which the columns lose
+ *    is that of the rain at the surface.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -50,10 +53,12 @@ void felib_cmp_mp_f_tomita08(int np2, int nv, int nez, int ne2, double dt, const
 void felib_cmp_mp_f_tomita08_vterm(int ka, const double* DENS, const double* TEMP, const double* RHOQ,
                                    double* vterm);
 void felib_cmp_mp_f_reset_tracers();
+void felib_cmp_mp_f_lscond(int np, int ne, double dt, const double* DENS, const double* PRES, const double* Rtot,
+                           const double* CVtot, const double* CPtot, const double* QTRC, double* RHOQ_t, double* RHOH);
 void felib_cmp_mp_f_sedimentation(int porder_h, int porder_v, int NeGX, int NeGY, int NeGZ, double zmax, int np,
                                   int nea, int ne, int np2, int ne2, int nl, int ni, int nstep, double dt,
-                                  const double* GsqrtV, double* state, double* RHOQ, const double* vterm,
-                                  const double* mom, double* mom_t, double* FLX_hydro, double* sflx);
+                                  const double* GsqrtV, const double* zlev, double* state, double* RHOQ,
+                                  const double* vterm, const double* mom, double* mom_t, double* FLX_hydro, double* sflx);
 }
 
 namespace {
@@ -89,32 +94,34 @@ double RelMax(const double* a, const double* b, size_t n)
 
 //! The state and the results of felib_cmp_mp_f_sedimentation.
 struct SedRef {
-    std::vector<double> gsqrtv, state, rhoq, vterm, mom, mom_t, flx, sflx;
+    std::vector<double> gsqrtv, zlev, state, rhoq, vterm, mom, mom_t, flx, sflx;
 
     void Calc(const FElib::mesh::LocalMesh3D& lc, int nl, int ni, int nstep, double dt)
     {
         const size_t np = lc.pos_en().extent(0), ne = static_cast<size_t>(lc.Ne());
         const size_t np2 = static_cast<size_t>(lc.RefElem3D().Nfp_v()), ne2 = static_cast<size_t>(lc.Ne2D());
         if (gsqrtv.empty()) gsqrtv.assign(np * static_cast<size_t>(lc.NeA()), 1.0);
+        zlev.assign(lc.zlev().data(), lc.zlev().data() + np * ne);
         mom_t.resize(3 * np * ne);
         flx.resize(np * ne);
         sflx.resize(3 * np2 * ne2);
         felib_cmp_mp_f_sedimentation(kPh, kPv, kNe[0], kNe[1], kNe[2], kZtop, static_cast<int>(np), lc.NeA(), lc.Ne(),
-                                     static_cast<int>(np2), lc.Ne2D(), nl, ni, nstep, dt, gsqrtv.data(), state.data(),
-                                     rhoq.data(), vterm.data(), mom.data(), mom_t.data(), flx.data(), sflx.data());
+                                     static_cast<int>(np2), lc.Ne2D(), nl, ni, nstep, dt, gsqrtv.data(), zlev.data(),
+                                     state.data(), rhoq.data(), vterm.data(), mom.data(), mom_t.data(), flx.data(),
+                                     sflx.data());
     }
 };
 
 cl::MpTracers TestRegist(const at::HydrometeorTable& h, cl::MpType type)
 {
-    const std::vector<std::string> names = type == cl::MpType::kKessler
-                                               ? std::vector<std::string>{"QV", "QC", "QR"}
-                                               : std::vector<std::string>{"QV", "QC", "QR", "QI", "QS", "QG"};
-    const int nq = static_cast<int>(names.size());
+    std::vector<std::string> names{"QV", "QC"};
+    if (type != cl::MpType::kLscond) names.push_back("QR");
+    if (type == cl::MpType::kTomita08) names.insert(names.end(), {"QI", "QS", "QG"});
+    const int nq = static_cast<int>(names.size()), nl = std::min(nq - 1, 2);
     TracerRegist("PTracer", "passive", "1");
     const auto t = cl::RegistMpTracers(type);
-    Check(t.qs == 1 && t.nwaters == 2 && t.nices == nq - 3 && t.Num() == nq && TracerNum() == nq + 1,
-          "QV, two tracers of the liquid water and " + std::to_string(nq - 3) + " of the ice");
+    Check(t.qs == 1 && t.nwaters == nl && t.nices == nq - 1 - nl && t.Num() == nq && TracerNum() == nq + 1,
+          "QV, tracers of the liquid water: " + std::to_string(nl) + ", those of the ice: " + std::to_string(nq - 1 - nl));
     bool ok = true;
     for (int iq = 0; iq < nq; ++iq) {
         const auto a = TracerGet(t.qs + iq);
@@ -131,7 +138,7 @@ cl::MpTracers TestRegist(const at::HydrometeorTable& h, cl::MpType type)
 
 void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpTracers& tracers)
 {
-    const bool kessler = type == cl::MpType::kKessler;
+    const bool kessler = type == cl::MpType::kKessler, lscond = type == cl::MpType::kLscond;
     const size_t nq = static_cast<size_t>(tracers.Num()), nhyd = nq - 1;
     const FElib::element::HexahedralElement elem(kPh, kPv, true);
     const auto mesh = MakeMesh(elem);
@@ -160,7 +167,7 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
         Val(PRES)[i] = 1.0e5 * std::exp(-z / 8.0e3);
         Val(q[0])[i] = sat.Pres2QsatAll(temp[i], Val(PRES)[i]) * (0.85 + 0.45 * std::sin(1.3 * x));
         Val(q[1])[i] = i % 3 == 0 ? 0.0 : i % 17 == 1 ? -1.0e-9 : 2.0e-3 * (1.0 + std::sin(2.1 * x));
-        Val(q[2])[i] = i % 4 == 0 ? 0.0 : 3.0e-3 * (1.0 + std::sin(0.9 * x));
+        if (nq > 2) Val(q[2])[i] = i % 4 == 0 ? 0.0 : 3.0e-3 * (1.0 + std::sin(0.9 * x));
         for (size_t iq = 3; iq < nq; ++iq) {
             const double y = static_cast<double>(iq);
             Val(q[iq])[i] = std::sin(1.1 * x + 2.0 * y) > 0.0 ? 1.0e-3 * (1.0 + std::sin((0.4 + 0.3 * y) * x)) : 0.0;
@@ -187,6 +194,9 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
     if (kessler) {
         felib_cmp_mp_f_kessler(static_cast<int>(np), static_cast<int>(ne), dt, dens.data(), Val(PRES), Val(Rtot),
                                Val(CVtot), Val(CPtot), qf.data(), ref_q.data(), ref_h.data(), ref_e.data());
+    } else if (lscond) {
+        felib_cmp_mp_f_lscond(static_cast<int>(np), static_cast<int>(ne), dt, dens.data(), Val(PRES), Val(Rtot),
+                              Val(CVtot), Val(CPtot), qf.data(), ref_q.data(), ref_h.data());
     } else {
         felib_cmp_mp_f_tomita08(elem.Nfp_v(), elem.Nnode_v(), kNe[2], lc.Ne2D(), dt, dens.data(), Val(PRES), Val(Rtot),
                                 Val(CVtot), Val(CPtot), qf.data(), ref_q.data(), ref_h.data(), ref_e.data());
@@ -230,7 +240,11 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
     const auto err = [len](const double* a, const double* b) { return RelMax(a, b, len); };
     for (size_t iq = 0; iq < nq; ++iq) CheckErr(err(Val(rhoq_t[iq]), &ref_q[len * iq]), 1e-12, rhoq_t[iq].VarName());
     CheckErr(err(Val(RHOH), ref_h.data()), 1e-12, "RHOH");
-    CheckErr(err(Val(EVAP), ref_e.data()), 1e-12, "EVAPORATE");
+    if (lscond) {
+        Check(std::all_of(Val(EVAP), Val(EVAP) + len, [](double v) { return v == 0.0; }), "EVAPORATE is zero");
+    } else {
+        CheckErr(err(Val(EVAP), ref_e.data()), 1e-12, "EVAPORATE");
+    }
 
     std::vector<double> heat(len), water(len), minus_qv(len);
     double e_sat = 0.0;
@@ -251,7 +265,7 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
         minus_qv[i] = -qv_t;
         const double qv1 = qf[i] + qv_t * dt / dens[i], qc1 = qf[i + len] + Val(rhoq_t[1])[i] * dt / dens[i];
         if (qf[i + len] >= 0.0 && qc1 < -1e-15) nonneg = false;
-        if (qc1 > 1e-6) {
+        if (lscond ? Val(rhoq_t[1])[i] > 0.0 : qc1 > 1e-6) {
             const double t1 = (temp[i] * cv - h.LHV * qv_t * dt / dens[i]) / (cv + cv_t * dt);
             e_sat = std::max(e_sat, std::abs(dens[i] * qv1 * c.Rvap * t1 / sat.PsatLiq(t1) - 1.0));
             ++n_sat;
@@ -260,9 +274,10 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
     CheckErr(err(water.data(), minus_qv.data()), kessler ? 1e-13 : 1e-12, "the water is conserved");
     CheckErr(err(Val(RHOH), heat.data()), 1e-9, "RHOH is the heating by the latent heat and the composition");
     Check(nonneg, "the cloud water does not become negative");
-    if (kessler) {
+    if (kessler || lscond) {
         Check(n_sat > len / 10 && n_sat < len, "nodes with and without cloud after the adjustment");
-        CheckErr(e_sat, 1e-6, "the air with cloud water is saturated");
+        CheckErr(e_sat, lscond ? 0.05 : 1e-6,
+                 lscond ? "the air with condensation is nearly saturated" : "the air with cloud water is saturated");
     }
 
     // with the precipitation
@@ -296,7 +311,9 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
                 t1[k] = pres[i] / (dens[i] * Val(Rtot)[i]);
                 for (size_t iq = 0; iq < nhyd; ++iq) q1[k + iq * ka] = ref.rhoq[i + iq * len];
             }
-            if (kessler) {
+            if (lscond) {
+                std::fill(v1.begin(), v1.end(), 0.0);
+            } else if (kessler) {
                 felib_cmp_mp_f_kessler_vterm(static_cast<int>(ka), d1.data(), q1.data(), r1.data(), v1.data());
             } else {
                 felib_cmp_mp_f_tomita08_vterm(static_cast<int>(ka), d1.data(), t1.data(), q1.data(), v1.data());
@@ -307,7 +324,7 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
         }
     }
     const SedRef before = ref;
-    ref.Calc(lm, tracers.nwaters, tracers.nices, 2, dt);
+    ref.Calc(lm, tracers.nwaters, tracers.nices, lscond ? 0 : 2, dt);
     for (size_t i = 0; i < len; ++i) {
         const double cp = Val(CPtot)[i], cv = Val(CVtot)[i], rt = Val(Rtot)[i];
         const double cp_t = (ref.state[i + len] - cp) / dt, cv_t = (ref.state[i + 2 * len] - cv) / dt;
@@ -351,8 +368,21 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
     CheckErr(RelMax(rain.Local(0).val().data(), &ref.sflx[0], np2 * ne2), 1e-11, pr + "RAIN");
     const size_t n2 = np2 * ne2;
     for (size_t i = 0; i < n2; ++i) ref.sflx[i + 2 * n2] -= h.LHF * ref.sflx[i + n2];
-    if (!kessler) CheckErr(RelMax(snow.Local(0).val().data(), &ref.sflx[n2], n2), 1e-11, pr + "SNOW");
+    if (tracers.nices > 0) CheckErr(RelMax(snow.Local(0).val().data(), &ref.sflx[n2], n2), 1e-11, pr + "SNOW");
     CheckErr(RelMax(engi.Local(0).val().data(), &ref.sflx[2 * n2], n2), 1e-11, pr + "ENGI");
+    if (lscond) {
+        const auto w3 = elem.IntWeightLgl();
+        std::vector<double> loss(n2, 0.0), flux(n2);
+        for (size_t i = 0; i < len; ++i) {
+            const size_t p = i % np, ke = i / np;  // the horizontal weight is that of the bottom nodes
+            loss[p % np2 + np2 * (ke % ne2)] += w3(p) / w3(p % np2) * lm.J()(p, ke) * Val(DENS_t)[i];
+        }
+        const double c1 = 2.0 / (nv * (nv - 1.0));  // the vertical weight of the bottom nodes
+        for (size_t i = 0; i < n2; ++i) flux[i] = rain.Local(0).val().data()[i] * lm.J()(i % np2, i / np2);
+        const double jz = 0.5 * kZtop / kNe[2];
+        for (double& v : loss) v *= c1 * jz;
+        CheckErr(RelMax(flux.data(), loss.data(), n2), 1e-11, pr + "the mass which the columns lose is RAIN");
+    }
 }
 
 //! Two hydrometeors of the liquid water and three of the ice, as TOMITA08, in smooth and in discontinuous
@@ -381,6 +411,7 @@ void CompareSedimentation(const at::HydrometeorTable& h)
 
     const int nl = 2, ni = 3;
     cl::Sedimentation sed(mesh, h, nl, ni);
+    const cl::CondensateRemoval removal(mesh, h, nl, ni);
     std::vector<MeshField3D> f, rhoq, vterm, mom_t;  // f: DENS, CPtot, CVtot, RHOE, TEMP, FLX_hydro, MOM*
     for (const char* name : {"DENS", "CPtot", "CVtot", "RHOE", "TEMP", "FLX_hydro", "MOMX", "MOMY", "MOMZ"}) {
         f.emplace_back(name, "", mesh);
@@ -391,7 +422,8 @@ void CompareSedimentation(const at::HydrometeorTable& h)
     }
     for (const char* name : {"MOMX_t", "MOMY_t", "MOMZ_t"}) mom_t.emplace_back(name, "", mesh);
 
-    for (const double dt : {10.0, 2000.0}) {
+    for (const double dt : {10.0, 2000.0, 30.0}) {
+        const bool remove = dt == 30.0;
         SedRef ref;
         ref.gsqrtv.assign(val2(gv).data(), val2(gv).data() + val2(gv).size());
         ref.state.resize(4 * len);
@@ -436,23 +468,40 @@ void CompareSedimentation(const at::HydrometeorTable& h)
             s.RHOQ.push_back(&rhoq[k]);
             vt.push_back(&vterm[k]);
         }
-        sed.Step(s, {f[5], rain, snow, engi}, f[4], vt, dt, 1.0);
-        sed.CalcMomentumTendency(mom_t[0], mom_t[1], mom_t[2], dens0, f[6], f[7], f[8], f[5]);
-        ref.Calc(lc, nl, ni, 1, dt);
+        if (remove) {
+            removal.Apply(s, rain, snow, engi, f[4], dt);
+            MeshField3D dens_t("DENS_t", "", mesh);
+            const double* const d0 = dens0.Local(0).DeviceData().val.data();
+            const double* const d1 = f[0].Local(0).DeviceData().val.data();
+            double* const t = dens_t.Local(0).DeviceData().val.data();
+            FElib::utility::ParallelFor(len, [=](size_t i) { t[i] = (d1[i] - d0[i]) / dt; });
+            removal.CalcMomentumTendency(mom_t[0], mom_t[1], mom_t[2], dens_t, dens0, f[6], f[7], f[8]);
+        } else {
+            sed.Step(s, {f[5], rain, snow, engi}, f[4], vt, dt, 1.0);
+            sed.CalcMomentumTendency(mom_t[0], mom_t[1], mom_t[2], dens0, f[6], f[7], f[8], f[5]);
+        }
+        ref.Calc(lc, nl, ni, remove ? 0 : 1, dt);
 
-        const std::string name = "sedimentation, dt = " + std::to_string(static_cast<int>(dt)) + ": ";
+        const std::string name = remove ? "condensate removal: "
+                                        : "sedimentation, dt = " + std::to_string(static_cast<int>(dt)) + ": ";
         for (size_t k = 0; k < 4; ++k) {
             f[k].UpdateHost();
             CheckErr(RelMax(Val(f[k]), &ref.state[k * len], len), 1e-12, name + f[k].VarName());
         }
         f[5].UpdateHost();
-        CheckErr(RelMax(Val(f[5]), ref.flx.data(), len), 1e-12, name + "FLX_hydro");
+        if (!remove) CheckErr(RelMax(Val(f[5]), ref.flx.data(), len), 1e-12, name + "FLX_hydro");
         double e = 0.0;
+        bool zero_q = true;
         for (size_t k = 0; k < rhoq.size(); ++k) {
             rhoq[k].UpdateHost();
-            e = std::max(e, RelMax(Val(rhoq[k]), &ref.rhoq[k * len], len));
+            zero_q = zero_q && std::all_of(Val(rhoq[k]), Val(rhoq[k]) + len, [](double v) { return v == 0.0; });
+            if (!remove) e = std::max(e, RelMax(Val(rhoq[k]), &ref.rhoq[k * len], len));
         }
-        CheckErr(e, 1e-12, name + "RHOQ");
+        if (remove) {
+            Check(zero_q, name + "RHOQ is zero");
+        } else {
+            CheckErr(e, 1e-12, name + "RHOQ");
+        }
         e = 0.0;
         for (size_t k = 0; k < 3; ++k) {
             mom_t[k].UpdateHost();
@@ -478,7 +527,7 @@ int main()
     const int ret = RunTestMain("compare_microphysics", [] {
         const auto h = AtmosMoistSetup();
         CheckThrows([] { cl::MpTypeFromName("SN14"); }, "MP_TYPE which is not supported");
-        for (const char* name : {"KESSLER", "TOMITA08"}) {
+        for (const char* name : {"KESSLER", "TOMITA08", "LSCOND"}) {
             Check(true, std::string("Scheme: ") + name);
             const auto type = cl::MpTypeFromName(name);
             CompareScheme(h, type, TestRegist(h, type));

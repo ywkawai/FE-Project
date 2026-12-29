@@ -9,7 +9,6 @@
 #include <optional>
 #include <stdexcept>
 
-#include "atmos/atmos_mesh_rm.hpp"
 
 namespace ScaleDG {
 
@@ -67,12 +66,6 @@ cloud::DriverMpParams ReadMpParams(const std::string& conf, const atmosphere::Hy
     return p;
 }
 
-const mesh::MeshCubeDom3D& RegionalMesh(const AtmosMesh& mesh)
-{
-    if (const auto* rm = dynamic_cast<const AtmosMeshRM*>(&mesh)) return rm->Mesh();
-    throw std::invalid_argument("ATMOS_PHY_MP_DO: the cloud microphysics is not supported yet on the global mesh");
-}
-
 }  // namespace
 
 std::vector<data::VariableInfo> AtmosPhyMp::TendInfo(const cloud::MpTracers& tracers)
@@ -97,7 +90,7 @@ AtmosPhyMp::AtmosPhyMp(const AtmosMesh& mesh, const std::string& conf, const atm
                        const cloud::MpTracers& tracers, common::TimeManagerComponent& tm)
     : tm_process_id_(-1),
       tracers_(tracers),
-      driver_(RegionalMesh(mesh), ReadMpParams(conf, hydro, tracers, tm, tm_process_id_)),
+      driver_(mesh.Mesh(), ReadMpParams(conf, hydro, tracers, tm, tm_process_id_)),
       tends_(mesh.Mesh(), TendInfo(tracers)),
       sflx_(mesh.Mesh().Mesh2D(),
             {{SFLX_RAIN, "MP_SFLX_RAIN", "precipitation flux (liquid) in MP process", "kg/m2/s", 2, "XY", ""},

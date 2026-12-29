@@ -57,27 +57,65 @@ contains
       * PRES(:,:) / Rtot(:,:)
   end subroutine kessler
 
-  !> The sedimentation in nstep steps and the tendencies of the momentum, as
+  !> The tendencies due to LSCOND, as calc_tendency_lscond and AtmosPhyMp_calc_tendency_core of
+  !! mod_atmos_phy_mp (without the precipitation).
+  subroutine lscond( np, ne, dt, DENS, PRES, Rtot, CVtot, CPtot, QTRC, RHOQ_t, RHOH ) &
+      bind(C, name="felib_cmp_mp_f_lscond")
+    use scale_const, only: PRE00 => CONST_PRE00
+    use scale_atm_phy_mp_lscond, only: ATMOS_PHY_MP_lscond_adjustment
+    integer(c_int), value :: np, ne
+    real(c_double), value :: dt
+    real(c_double), intent(in), dimension(np,ne) :: DENS, PRES, Rtot, CVtot, CPtot
+    real(c_double), intent(in) :: QTRC(np,ne,2)
+    real(c_double), intent(out) :: RHOQ_t(np,ne,2), RHOH(np,ne)
+
+    real(RP), dimension(np,ne) :: TEMP1, CPtot1, CVtot1, RHOE_t, CP_t, CV_t, EVAPORATE
+    real(RP) :: QTRC1(np,ne,2)
+    real(RP) :: dt_
+    integer :: np_, ne_
+    !--------------------------------------------------
+    np_ = np; ne_ = ne; dt_ = dt
+    TEMP1(:,:) = PRES(:,:) / ( DENS(:,:) * Rtot(:,:) )
+    CPtot1(:,:) = CPtot(:,:)
+    CVtot1(:,:) = CVtot(:,:)
+    QTRC1(:,:,:) = QTRC(:,:,:)
+    call ATMOS_PHY_MP_lscond_adjustment( np_, 1, np_, ne_, 1, ne_, 1, 1, 1, DENS, PRES, dt_, &
+      TEMP1, QTRC1, CPtot1, CVtot1, RHOE_t, EVAPORATE )
+
+    RHOQ_t(:,:,1) = ( QTRC1(:,:,1) - QTRC(:,:,1) ) * DENS(:,:) / dt
+    RHOQ_t(:,:,2) = ( QTRC1(:,:,2) - QTRC(:,:,2) ) * DENS(:,:) / dt
+    CP_t(:,:) = ( CPtot1(:,:) - CPtot(:,:) ) / dt
+    CV_t(:,:) = ( CVtot1(:,:) - CVtot(:,:) ) / dt
+    RHOH(:,:) = RHOE_t(:,:) &
+      - ( CP_t(:,:) + log( PRES(:,:) / PRE00 ) * ( CVtot(:,:) / CPtot(:,:) * CP_t(:,:) - CV_t(:,:) ) ) &
+      * PRES(:,:) / Rtot(:,:)
+  end subroutine lscond
+
+  !> The sedimentation in nstep steps, or the removal of the condensate if nstep = 0, and the tendencies
+  !! of the momentum, as
   !! AtmosPhyMp_calc_tendency_core of mod_atmos_phy_mp, on a mesh made here (one local mesh,
   !! [0,1] x [0,1] x [0,zmax]). RHOQ has nl tracers of the liquid water, then ni ones of the ice.
   !! state: DENS, CPtot, CVtot, RHOE [inout]; mom: MOMX, MOMY, MOMZ, and their tendencies in mom_t
   subroutine sedimentation( porder_h, porder_v, NeGX, NeGY, NeGZ, zmax, np, nea, ne, np2, ne2, nl, ni, nstep, dt, &
-      GsqrtV, state, RHOQ, vterm, mom, mom_t, FLX_hydro, sflx )                                              &
+      GsqrtV, zlev, state, RHOQ, vterm, mom, mom_t, FLX_hydro, sflx )                                        &
       bind(C, name="felib_cmp_mp_f_sedimentation")
     use scale_element_hexahedral, only: HexahedralElement
     use scale_mesh_cubedom3d, only: MeshCubeDom3D
     use scale_localmesh_3d, only: LocalMesh3D
     use scale_sparsemat, only: SparseMat
     use scale_atm_phy_cloud_dgm_common, only: &
-      atm_phy_cloud_dgm_common_sedimentation, atm_phy_cloud_dgm_common_sedimentation_momentum
+      atm_phy_cloud_dgm_common_sedimentation, atm_phy_cloud_dgm_common_sedimentation_momentum, &
+      atm_phy_cloud_dgm_common_condensate_removal, atm_phy_cloud_dgm_common_condensate_removal_momentum
+    use scale_element_line, only: LineElement
     integer(c_int), value :: porder_h, porder_v, NeGX, NeGY, NeGZ, np, nea, ne, np2, ne2, nl, ni, nstep
     real(c_double), value :: zmax, dt
-    real(c_double), intent(in) :: GsqrtV(np,nea)
+    real(c_double), intent(in) :: GsqrtV(np,nea), zlev(np,ne)
     real(c_double), intent(inout) :: state(np,ne,4), RHOQ(np,ne,nl+ni)
     real(c_double), intent(in) :: vterm(np,ne,nl+ni), mom(np,ne,3)
     real(c_double), intent(out) :: mom_t(np,ne,3), FLX_hydro(np,ne), sflx(np2,ne2,3)
 
     type(HexahedralElement), target :: elem
+    type(LineElement) :: elem1D
     type(MeshCubeDom3D), target :: mesh
     class(LocalMesh3D), pointer :: lm
     type(SparseMat) :: Dz, Lift
@@ -94,6 +132,7 @@ contains
     call mesh%Generate()
     lm => mesh%lcmesh_list(1)
     lm%Gsqrt(:,:) = GsqrtV(:,:) ! only on the host, where the sedimentation works
+    lm%zlev(:,1:ne) = zlev(:,:)
     call Dz%Init( elem%Dx3, storage_format='ELL' )
     call Lift%Init( elem%Lift, storage_format='ELL' )
     allocate( vmapM(elem%NfpTot,NeGZ), vmapP(elem%NfpTot,NeGZ), IntWeight(elem%Nfaces,elem%NfpTot) )
@@ -115,14 +154,24 @@ contains
     TEMP(:,:,:) = s(:,:,:,4) / ( s(:,:,:,1) * s(:,:,:,3) )
     flx = 0.0_RP; sf = 0.0_RP
     qla = nl; qia = ni; qha = nl + ni
-    rnstep = 1.0_RP / real(nstep,kind=RP); dt_ = dt * rnstep
+    if ( nstep == 0 ) then
+      call elem1D%Init( porder_v, .true. )
+      dt_ = dt
+      call atm_phy_cloud_dgm_common_condensate_removal( &
+        s(:,:,:,1), q, s(:,:,:,2), s(:,:,:,3), s(:,:,:,4), sf(:,:,1), sf(:,:,2), sf(:,:,3), &
+        TEMP, dt_, qha, qla, qia, 1, lm, elem, elem1D )
+      call atm_phy_cloud_dgm_common_condensate_removal_momentum( mt(:,:,1), mt(:,:,2), mt(:,:,3), &
+        dens0, m(:,:,:,1), m(:,:,:,2), m(:,:,:,3), s(:,:,:,1), 1.0_RP / dt_, lm, elem )
+      call elem1D%Final()
+    end if
+    rnstep = 1.0_RP / real(max(nstep,1),kind=RP); dt_ = dt * rnstep
     do step=1, nstep
       call atm_phy_cloud_dgm_common_sedimentation( &
         s(:,:,:,1), q, s(:,:,:,2), s(:,:,:,3), s(:,:,:,4), flx, sf(:,:,1), sf(:,:,2), sf(:,:,3), &
         TEMP, vt, dt_, rnstep, Dz, Lift, nz, vmapM, vmapP, IntWeight, qha, qla, qia, lm, elem )
       TEMP(:,:,:) = s(:,:,:,4) / ( s(:,:,:,1) * s(:,:,:,3) )
     end do
-    call atm_phy_cloud_dgm_common_sedimentation_momentum( mt(:,:,1), mt(:,:,2), mt(:,:,3), &
+    if ( nstep > 0 ) call atm_phy_cloud_dgm_common_sedimentation_momentum( mt(:,:,1), mt(:,:,2), mt(:,:,3), &
       dens0, m(:,:,:,1), m(:,:,:,2), m(:,:,:,3), flx, Dz, Lift, nz, vmapM, vmapP, lm, elem )
 
     do ke2D=1, ne2

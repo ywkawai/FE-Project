@@ -2,7 +2,7 @@
  * @par Description
  * The schemes of the cloud microphysics of the SCALE library, called through the C binding
  * (FElib/src/cloud/microphysics/scale_cbind_atm_phy_mp.F90). They are not ported: the schemes of the
- * SCALE library work on the device, too.
+ * SCALE library work on the device, too. LSCOND, a scheme of FElib, is ported (scale_atm_phy_mp_lscond.hpp).
  *
  * With OpenACC, the arrays given to MpAdjustment and MpTerminalVelocity are host addresses of arrays
  * which are present on the device (those of utility::DualArray and the mesh fields are). The scheme
@@ -20,8 +20,9 @@ namespace cloud {
 
 //! Schemes. The values must match MP_TYPEID_* of scale_cbind_atm_phy_mp.F90.
 enum class MpType {
-    kKessler = 1,  //!< KESSLER: warm rain; QV, QC, QR (Kessler 1969; Klemp and Wilhelmson 1978)
-    kTomita08 = 2  //!< TOMITA08: one-moment bulk scheme with ice; QV, QC, QR, QI, QS, QG (Tomita 2008)
+    kKessler = 1,   //!< KESSLER: warm rain; QV, QC, QR (Kessler 1969; Klemp and Wilhelmson 1978)
+    kTomita08 = 2,  //!< TOMITA08: one-moment bulk scheme with ice; QV, QC, QR, QI, QS, QG (Tomita 2008)
+    kLscond = 4     //!< LSCOND: large-scale condensation; QV, QC. Only the registration and the setup are here
 };
 
 //! @param name MP_TYPE of the namelist. @throws std::invalid_argument if it is not supported.
@@ -55,14 +56,16 @@ struct MpAdjustmentArrays {
     double *RHOE_t, *EVAPORATE;           //!< (out) tendency of the internal energy [J/m3/s], evaporated cloud [/m3/s]
 };
 
-//! Changes the state by the phase changes during dt [s] at a constant density (ATMOS_PHY_MP_*_adjustment).
+//! Changes the state by the phase changes during dt [s] at a constant density (ATMOS_PHY_MP_*_adjustment); not for
+//! kLscond (LscondScheme).
 //! The kernels on the queues must have finished; so have those of the scheme on return.
 void MpAdjustment(MpType type, std::size_t KA, std::size_t IA, std::size_t JA, int nq, double dt,
                   const MpAdjustmentArrays& a);
 
 //! The terminal velocities vterm (KA, nhyd, IA) [m/s] of the hydrometeors, negative downward, for the density [kg/m3]
 //! and the temperature [K] (KA, IA) and the densities of the hydrometeors RHOQ (KA, nhyd, IA) [kg/m3]
-//! (ATMOS_PHY_MP_*_terminal_velocity); not for kKessler (KesslerTerminalVelocity). For the queues, see MpAdjustment.
+//! (ATMOS_PHY_MP_*_terminal_velocity); only for kTomita08 (for kKessler, KesslerTerminalVelocity). For the queues,
+//! see MpAdjustment.
 void MpTerminalVelocity(MpType type, std::size_t KA, std::size_t IA, int nhyd, const double* DENS, const double* TEMP,
                         const double* RHOQ, double* vterm);
 

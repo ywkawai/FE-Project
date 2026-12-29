@@ -19,6 +19,7 @@ MpType MpTypeFromName(const std::string& name)
 {
     if (name == "KESSLER") return MpType::kKessler;
     if (name == "TOMITA08") return MpType::kTomita08;
+    if (name == "LSCOND") return MpType::kLscond;
     throw std::invalid_argument("MP_TYPE is not supported: " + name);
 }
 

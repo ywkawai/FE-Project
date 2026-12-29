@@ -62,13 +62,10 @@ public:
         return PsatLiq(temp) * a + PsatIce(temp) * (1.0 - a);
     }
     //! The saturation specific humidity [kg/kg] at the pressure pres [Pa], for the air of only dry air
-    //! and vapor (ATMOS_SATURATION_pres2qsat_all).
-    Real Pres2QsatAll(Real temp, Real pres) const
-    {
-        const Real psat = PsatAll(temp);
-        return epsvap_ * psat / (pres - (1.0 - epsvap_) * psat);
-    }
-    //! The same with the mass ratio qdry of the dry air.
+    //! and vapor (ATMOS_SATURATION_pres2qsat_liq, _all).
+    Real Pres2QsatLiq(Real temp, Real pres) const { return Pres2Qsat(PsatLiq(temp), pres); }
+    Real Pres2QsatAll(Real temp, Real pres) const { return Pres2Qsat(PsatAll(temp), pres); }
+    //! Pres2QsatAll with the mass ratio qdry of the dry air.
     Real Pres2QsatAll(Real temp, Real pres, Real qdry) const
     {
         const Real psat = PsatAll(temp);
@@ -76,6 +73,7 @@ public:
     }
 
 private:
+    Real Pres2Qsat(Real psat, Real pres) const { return epsvap_ * psat / (pres - (1.0 - epsvap_) * psat); }
     Real Psat(Real temp, Real cp_r, Real l_r) const
     {
         return psat0_ * std::exp(std::log(temp * rtem00_) * cp_r + l_r * (rtem00_ - 1.0 / temp));
