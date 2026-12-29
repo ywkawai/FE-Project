@@ -106,7 +106,7 @@ public:
     }
 
     //! Vector: components in (alpha, beta) [rad/s] to those in (lon, lat) [m/s].
-    //! At the poles, where they are not defined, the result is 0.
+    //! At a pole, the result is the components for lon = 0, which CS2LonLatPos gives there.
     Vec2 CS2LonLatVec(Real alpha, Real beta, Real gam, const Vec2& vec, Real lat) const
     {
         return CS2LonLatVecImpl(std::tan(alpha), std::tan(beta), gam, vec, std::cos(lat));
@@ -185,10 +185,14 @@ private:
                     (-X * Y * vec.v1 + (1.0 + Y * Y) * vec.v2) * radius * std::sqrt(1.0 + X * X) / del2};
         }
         const Real radius = PoleSign() * RPlanet_ * gam;
-        const Real rho2 = X * X + Y * Y;
-        return {(-Y * (1.0 + X * X) * vec.v1 + X * (1.0 + Y * Y) * vec.v2) * radius / std::max(rho2, EPS_) * cos_lat,
-                (-X * (1.0 + X * X) * vec.v1 - Y * (1.0 + Y * Y) * vec.v2) * radius /
-                    (del2 * std::max(std::sqrt(rho2), EPS_))};
+        const Real rho2 = X * X + Y * Y, r = std::sqrt(rho2);
+        if (r * r < EPS_) {
+            // (ex, ey) is the direction from the pole to the point; at the pole, that of lon = 0
+            const Real ex = r > 0.0 ? X / r : 0.0, ey = r > 0.0 ? Y / r : -PoleSign();
+            return {(-ey * vec.v1 + ex * vec.v2) * radius, (-ex * vec.v1 - ey * vec.v2) * radius};
+        }
+        return {(-Y * (1.0 + X * X) * vec.v1 + X * (1.0 + Y * Y) * vec.v2) * radius / rho2 * cos_lat,
+                (-X * (1.0 + X * X) * vec.v1 - Y * (1.0 + Y * Y) * vec.v2) * radius / (del2 * r)};
     }
 
     Vec2 LonLat2CSVecImpl(Real X, Real Y, Real gam, const Vec2& vec, Real cos_lat) const

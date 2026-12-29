@@ -183,19 +183,13 @@ contains
       end do
 
       call CS2LonLatVec( inPanelID3D, out_x3D, out_y3D, gam, &
+        lcmesh%pos_en(:,:,2),                           &
         elem3D%Np, lcmesh%Ne, lcmesh%NeA,               &
         out_vec_comp1%local(n)%val(:,:),                &
         out_vec_comp2%local(n)%val(:,:),                &
         out_veclon%local(n)%val(:,:),                   &
         out_veclat%local(n)%val(:,:)                    )
       
-      !$omp parallel do private(ke2D)
-      do ke=lcmesh%NeS, lcmesh%NeE
-        ke2D = lcmesh%EMap3Dto2D(ke)
-        out_veclon%local(n)%val(:,ke) = &
-          out_veclon%local(n)%val(:,ke) * cos(lcmesh%pos_en(:,ke,2) * PI / 180.0_RP )
-      end do
-        
       deallocate( inPanelID, inPanelID3D )
       deallocate( out_x, out_y )
       deallocate( out_x3D, out_y3D )
@@ -220,11 +214,13 @@ contains
 
 !OCL SERIAL
   subroutine CS2LonLatVec( &
-    panelID, alpha, beta, gam, Np, Ne, NeA,    & ! (in)
+    panelID, alpha, beta, gam, lat_deg,        & ! (in)
+    Np, Ne, NeA,                               & ! (in)
     VecAlpha, VecBeta,                         & ! (in)
     VecLon, VecLat                             ) ! (out)
 
     use scale_const, only: &
+      PI => CONST_PI,         &
       EPS => CONST_EPS,       &
       RPlanet => CONST_RADIUS
     implicit none
@@ -235,7 +231,8 @@ contains
     integer, intent(in) :: panelID(Np,Ne)
     real(RP), intent(in) :: alpha(Np,Ne)
     real(RP), intent(in) :: beta (Np,Ne)
-    real(RP), intent(in) :: gam(Np,NeA)
+    real(RP), intent(in) :: gam(Np,Ne)
+    real(RP), intent(in) :: lat_deg(Np,Ne) !< Latitude [deg]
     real(DP), intent(in) :: VecAlpha(Np,NeA)
     real(DP), intent(in) :: VecBeta (Np,NeA)
     real(RP), intent(out) :: VecLon(Np,NeA)
@@ -245,32 +242,48 @@ contains
     real(RP) :: X ,Y, del2
     real(RP) :: s
     real(RP) :: radius
+    real(RP) :: cos_Lat
+    real(RP) :: rho, ex, ey
     !-----------------------------------------------------------------------------
 
-    !$omp parallel do collapse(2) private( p, X, Y, del2, s, radius )
+    !$omp parallel do collapse(2) private( p, X, Y, del2, s, radius, cos_Lat, rho, ex, ey )
     do ke=1, Ne
     do p=1, Np
       X = tan( alpha(p,ke) )
       Y = tan( beta (p,ke) )
       del2 = 1.0_RP + X**2 + Y**2
       radius = RPlanet * gam(p,ke)
+      cos_Lat = cos( lat_deg(p,ke) * PI / 180.0_RP )
 
       select case( panelID(p,ke) )
       case( 1, 2, 3, 4 )
-        VecLon(p,ke) = VecAlpha(p,ke) * radius
+        VecLon(p,ke) = VecAlpha(p,ke) * radius * cos_Lat
         VecLat(p,ke) = ( - X * Y * VecAlpha(p,ke) + ( 1.0_RP + Y**2 ) * VecBeta(p,ke) ) &
                   * radius * sqrt( 1.0_RP + X**2 ) / del2 
       case ( 5 )
-        s = radius
+        s = 1.0_RP
       case ( 6 )
-        s = - radius
+        s = - 1.0_RP
       end select
       select case( panelID(p,ke) )
       case( 5, 6 )
-        VecLon(p,ke) = (- Y * ( 1.0 + X**2 ) * VecAlpha(p,ke) + X * ( 1.0_RP + Y**2 ) * VecBeta(p,ke) ) &
-                     * s / ( X**2 + Y**2 + EPS )
-        VecLat(p,ke) = (- X * ( 1.0 + X**2 ) * VecAlpha(p,ke) - Y * ( 1.0_RP + Y**2 ) * VecBeta(p,ke) ) &
-                     * s / ( del2 * sqrt( X**2 + Y**2 ) + EPS )
+        radius = s * radius
+        rho = sqrt( X**2 + Y**2 )
+        if ( rho**2 < EPS ) then
+          ! (ex,ey) is the direction from the pole to the node; at the pole, that of longitude 0
+          if ( rho > 0.0_RP ) then
+            ex = X / rho; ey = Y / rho
+          else
+            ex = 0.0_RP; ey = - s
+          end if
+          VecLon(p,ke) = ( - ey * VecAlpha(p,ke) + ex * VecBeta(p,ke) ) * radius
+          VecLat(p,ke) = ( - ex * VecAlpha(p,ke) - ey * VecBeta(p,ke) ) * radius
+        else
+          VecLon(p,ke) = (- Y * ( 1.0_RP + X**2 ) * VecAlpha(p,ke) + X * ( 1.0_RP + Y**2 ) * VecBeta(p,ke) ) &
+                       * radius / ( X**2 + Y**2 ) * cos_Lat
+          VecLat(p,ke) = (- X * ( 1.0_RP + X**2 ) * VecAlpha(p,ke) - Y * ( 1.0_RP + Y**2 ) * VecBeta(p,ke) ) &
+                       * radius / ( del2 * rho )
+        end if
       end select
     end do
     end do
