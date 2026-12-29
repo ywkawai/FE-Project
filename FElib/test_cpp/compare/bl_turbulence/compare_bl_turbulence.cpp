@@ -246,6 +246,7 @@ void RunOnMesh(int porder_h, int porder_v, const HexahedralElement& elem, Mesh& 
     prm.L_INF = 80.0;  // as test.conf
     bl::AtmPhyBlDgmMynnLv2 scheme(mesh, prm);
 
+    const Real wind = global ? 1.0 / kRadius : 1.0;  // the global mode: the angular velocities
     unsigned s = 12345u;
     const auto rnd = [&](Real lo, Real hi) {
         s = s * 1664525u + 1013904223u;
@@ -264,8 +265,8 @@ void RunOnMesh(int porder_h, int porder_v, const HexahedralElement& elem, Mesh& 
                     const Real z = lc.zlev()(p, ke), hyd = 1.2 * std::exp(-z / 8.0e3), dens = hyd * rnd(0.98, 1.02);
                     DENS_hyd.Local(n).val()(p, ke) = hyd;
                     DDENS.Local(n).val()(p, ke) = dens - hyd;
-                    MOMX.Local(n).val()(p, ke) = dens * (20.0 * std::sin(z / 3.0e3) + rnd(-1.0, 1.0));
-                    MOMY.Local(n).val()(p, ke) = dens * (5.0 * std::cos(z / 2.0e3) + rnd(-1.0, 1.0));
+                    MOMX.Local(n).val()(p, ke) = dens * wind * (20.0 * std::sin(z / 3.0e3) + rnd(-1.0, 1.0));
+                    MOMY.Local(n).val()(p, ke) = dens * wind * (5.0 * std::cos(z / 2.0e3) + rnd(-1.0, 1.0));
                     PT.Local(n).val()(p, ke) = 300.0 + st.dptdz * z + rnd(-st.noise, st.noise);
                     Rtot.Local(n).val()(p, ke) = 287.0 * (1.0 + 0.6 * 0.016 * std::exp(-z / 3.0e3) * rnd(0.99, 1.0));
                 }

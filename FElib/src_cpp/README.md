@@ -185,8 +185,7 @@ radiation: `RD_TYPE = 'SIMPLE'` in `PARAM_ATMOS_PHY_RD`, the scheme in `PARAM_AT
 `ATMOS_PHY_BL_DO = .true.` adds the turbulence of the planetary boundary layer: `BL_TYPE = 'MYNN_LEVEL2'` in
 `PARAM_ATMOS_PHY_BL` (`C_IP`: the penalty of the vertical diffusion) and the mixing length in
 `PARAM_ATMOS_PHY_BL_DGM_MYNN_LV2`. The diffusion is implicit over `TIME_DT` of the group. Its history items `TKE`, `NU`
-and `KH` have the same names as those of `ATMOS_PHY_TB_DO`, as in Fortran. In the global mode, the vertical shear is
-practically neglected (see the limitations).
+and `KH` have the same names as those of `ATMOS_PHY_TB_DO`, as in Fortran.
 
 The tracer advection is always explicit, and its stabilization term has the speed of sound (with HEVI, only in the
 horizontal direction), so `TINTEG_TYPE_TRACER` needs to be stable for `TIME_DT`. With HEVE, use the same scheme as
@@ -250,9 +249,6 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   test case uses the turbulence in the global mode; it is compared with the
   Fortran version for 10 minutes of a baroclinic wave. No test case uses the radiation in the global mode; it is
   compared for 2 hours of `moist_Held_Suarez_TJ2016` with the radiation added, and so is the boundary layer.
-- As in Fortran, the MYNN Level 2 closure calculates the shear from the components of the momentum in the coordinates
-  of the mesh. In the global mode they are the angular velocities, so the shear is almost zero and only the
-  unstable stratification makes turbulence.
 - If all the tracers are passive and coupled with the dynamical core with the limiter on, the negative
   values are removed in a different way from Fortran (which always uses the negative fixer of the
   cloud processes), but the results agree to rounding (`tracer_advection`).

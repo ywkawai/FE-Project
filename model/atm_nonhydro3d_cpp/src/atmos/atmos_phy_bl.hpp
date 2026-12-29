@@ -8,9 +8,6 @@
  * As in Fortran, the surface fluxes are not given to the diffusion: the surface process adds them to the lowest
  * element, and the history items TKE, NU and KH have the same names as those of AtmosPhyTb.
  *
- * In the global mode, the closure practically neglects the shear, because the momentum has the components in the
- * coordinates of the mesh (the angular velocities), also in Fortran.
- *
  * Not supported (std::invalid_argument): BL_TYPE other than MYNN_LEVEL2, use_delta_form = .true.
  *
  * @author Yuta Kawai, Team SCALE

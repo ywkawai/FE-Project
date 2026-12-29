@@ -6,6 +6,7 @@
  *    and the limits of the stability functions;
  *  - Couette-like states, whose gradients are exact: the balance of the turbulent kinetic energy
  *    Nu S2 - Kh N2 = q^3 / (B1 l) and Nu, Kh for the exact gradients, for both the element operations;
+ *  - the same on the cubed sphere, where the momentum has the contravariant components: the shear of the wind in m/s;
  *  - the effect of the gradient of Rtot, and no turbulence without shear or with a strong stratification.
  *
  * @author Yuta Kawai, Team SCALE
@@ -19,12 +20,15 @@
 
 #include "bl_turbulence/scale_atm_phy_bl_dgm_mynn_lv2.hpp"
 #include "common/scale_const.hpp"
+#include "common/scale_cubedsphere_coord_cnv.hpp"
 #include "cpp_test_harness_mpi.hpp"
 #include "data/scale_meshfield_base.hpp"
 #include "data/scale_meshfieldcomm_cubedom3d.hpp"
+#include "data/scale_meshfieldcomm_cubedspheredom3d.hpp"
 #include "element/scale_element_hexahedral.hpp"
 #include "element/scale_element_operation.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
+#include "mesh/scale_mesh_cubedspheredom3d.hpp"
 
 using namespace FElib::test;
 using FElib::common::Const;
@@ -164,6 +168,58 @@ void TestCouette(const std::string& name)
     Check(max_nu() < 1e-6, name + ", strongly stable by Rtot: no turbulence " + Str(max_nu()));
 }
 
+//! The neutral air on the sphere, with the eastward wind a z and the northward one b z: S^2 = a^2 + b^2 everywhere.
+void TestSphere()
+{
+    const Real a = 0.02, b = -0.01;
+    // p_h = 3 and an element per panel: no node at the poles
+    const HexahedralElement elem(3, 4, true);
+    const FElib::mesh::MeshCubedSphereDom3D mesh(1, 1, 3, Const().RADIUS, 0.0, 900.0, elem, 6, 1, 0);
+    MeshField3D DDENS("DDENS", "1", mesh), DENS_hyd("DENS_hyd", "1", mesh), MOMX("MOMX", "1", mesh),
+        MOMY("MOMY", "1", mesh), PT("PT", "K", mesh), Rtot("Rtot", "1", mesh);
+    MeshField3D Nu("Nu", "m2/s", mesh), Kh("Kh", "m2/s", mesh), TKE("TKE", "m2/s2", mesh);
+    const auto for_each = [&](auto&& f) {
+        for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+            const auto& lc = mesh.LocalMesh(n);
+            for (size_t ke = 0; ke < static_cast<size_t>(lc.Ne()); ++ke) {
+                for (size_t p = 0; p < static_cast<size_t>(elem.Np()); ++p) f(n, p, ke, lc.zlev()(p, ke));
+            }
+        }
+    };
+    for_each([&](int n, size_t p, size_t ke, Real z) {
+        const auto& lc = mesh.LocalMesh(n);
+        const FElib::common::CubedSphereCoordCnv cnv(lc.PanelID());
+        const Real dens = 1.2 - 2.0e-4 * z;
+        const auto v = cnv.LonLat2CSVec(lc.pos_en()(p, ke, 0), lc.pos_en()(p, ke, 1), 1.0, {a * z, b * z});
+        DENS_hyd.Local(n).val()(p, ke) = 0.7;
+        DDENS.Local(n).val()(p, ke) = dens - 0.7;
+        MOMX.Local(n).val()(p, ke) = dens * v.v1;
+        MOMY.Local(n).val()(p, ke) = dens * v.v2;
+        PT.Local(n).val()(p, ke) = 300.0;
+        Rtot.Local(n).val()(p, ke) = 287.0;
+    });
+    const std::vector<FElib::data::MeshFieldBase*> f{&DDENS, &DENS_hyd, &MOMX, &MOMY, &PT, &Rtot};
+    for (auto* x : {&DDENS, &DENS_hyd, &MOMX, &MOMY, &PT, &Rtot}) x->UpdateDevice();
+    FElib::data::MeshFieldCommCubedSphereDom3D comm(MPI_COMM_SELF, 6, 0, 0, mesh);
+    comm.Put(std::vector<const FElib::data::MeshFieldBase*>(f.begin(), f.end()), 0);
+    comm.Exchange();
+    comm.Get(f, 0);
+    const FElib::element::ElementOperationTensorProd3D op(elem);
+    bl::AtmPhyBlDgmMynnLv2(mesh, {}).CalVViscDiffCoef(Nu, Kh, TKE, {DDENS, MOMX, MOMY, DENS_hyd, PT, Rtot}, &op);
+    for (auto* x : {&Nu, &Kh}) x->UpdateHost();
+
+    const auto s = bl::MynnLv2Closure().Calc(0.0);
+    Real err = 0.0, nu_max = 0.0;
+    for_each([&](int n, size_t p, size_t ke, Real z) {
+        const Real kz = Const().KARMAN * std::max(z, 300.0 / 5.0 * 0.5), l = kz * 100.0 / (kz + 100.0);
+        const Real lq = l * l * std::sqrt(24.0 * s.S_M * (a * a + b * b));
+        err = std::max({err, std::abs(Nu.Local(n).val()(p, ke) - lq * s.S_M),
+                        std::abs(Kh.Local(n).val()(p, ke) - lq * s.S_H)});
+        nu_max = std::max(nu_max, lq * s.S_M);
+    });
+    Check(nu_max > 1.0 && err < 1e-9 * nu_max, "sphere: Nu, Kh " + Str(err / nu_max) + ", max " + Str(nu_max));
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -172,5 +228,6 @@ int main(int argc, char** argv)
         TestClosure();
         TestCouette<FElib::element::ElementOperationTensorProd3D>("tensor product");
         TestCouette<FElib::element::ElementOperationGeneral>("general");
+        TestSphere();
     });
 }

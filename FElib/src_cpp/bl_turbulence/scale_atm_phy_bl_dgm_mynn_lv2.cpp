@@ -111,11 +111,13 @@ void AtmPhyBlDgmMynnLv2::CalVViscDiffCoef(data::MeshField3D& Nu, data::MeshField
             const Real v_z = (momy_z - q.momy[a] * rdens * dens_z) * rdens;
             const Real pt_z = (rhot_z - q.pt[a] * dens_z) * rdens;
             const Real N2 = grav * (pt_z / q.pt[a] + rtot_z / q.rtot[a]);
-            const Real S2 = u_z * u_z + v_z * v_z;
+            const size_t ke2 = ke % ne2d;
+            const Real g11 = m.G_ij(ij, ke2, 0, 0), g12 = m.G_ij(ij, ke2, 0, 1), g22 = m.G_ij(ij, ke2, 1, 1);
+            const Real gam = m.gam(p, ke);
+            const Real S2 = gam * gam * (g11 * u_z * u_z + 2.0 * g12 * u_z * v_z + g22 * v_z * v_z);
             const auto s = closure.Calc(N2 / (S2 > eps ? S2 : eps));
 
             // the mixing length; the height is at least a half of the mean node spacing of the lowest element
-            const size_t ke2 = ke % ne2d;
             const Real zsfc = m.zlev(ij, ke2), z = m.zlev(p, ke) - zsfc;
             const Real zmin = (m.zlev(ij + nh2 * (nv - 1), ke2) - zsfc) / static_cast<Real>(nv) * 0.5;
             const Real kz = karman * (z > zmin ? z : zmin);

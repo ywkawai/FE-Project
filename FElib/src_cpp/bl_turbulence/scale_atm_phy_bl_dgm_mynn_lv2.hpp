@@ -5,7 +5,8 @@
  *
  * Only the diagnostic closure is used: no prognostic turbulent kinetic energy and no nonlocal mixing. From the
  * vertical gradients of the wind, PT and Rtot at a node:
- *   S2 = (du/dz)^2 + (dv/dz)^2,  N2 = g (dPT/dz / PT + dRtot/dz / Rtot),  Ri = N2 / S2,
+ *   S2 = G_ij du^i/dz du^j/dz (the horizontal metric for the contravariant components of the wind; (du/dz)^2 +
+ *   (dv/dz)^2 on the regional mesh),  N2 = g (dPT/dz / PT + dRtot/dz / Rtot),  Ri = N2 / S2,
  *   Rf (the flux Richardson number), S_M and S_H from Ri,
  *   l = k z' L_INF / (k z' + L_INF),  k: the Karman constant, z': the height over the surface,
  *   q^2 = 2 TKE = B1 l^2 S_M (1 - Rf) S2,  Nu = l q S_M,  Kh = l q S_H.
@@ -15,7 +16,6 @@
  * As in Fortran:
  *  - The derivatives are those along the computational coordinate: GsqrtV of the terrain-following coordinate is not
  *    taken into account.
- *  - S2 is the sum of the squares of the components of the momentum in the coordinates of the mesh.
  *
  * Differences from the Fortran version:
  *  - The parameters are given instead of read from the namelist.
