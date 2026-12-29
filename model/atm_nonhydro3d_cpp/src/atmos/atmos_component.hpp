@@ -67,6 +67,8 @@ public:
     const AtmosMeshRM& MeshRM() const;
     const AtmosMeshGM& MeshGM() const;
     AtmosVars& Vars() noexcept { return vars_; }
+    //! The surface process; null without ATMOS_PHY_SF_DO.
+    AtmosPhySfc* PhySfc() noexcept { return phy_sfc_ ? &*phy_sfc_ : nullptr; }
     //! The history output of the mesh.
     //! @throws std::bad_optional_access in the preprocess.
     const FElib::file::FileHistoryMeshField& Hist() const { return hist_.value(); }

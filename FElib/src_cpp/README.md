@@ -154,8 +154,9 @@ and `moist_mp_tomita08` (10 processes; with the cloud microphysics and the Smago
 The cases `*_global` are those of the global mode (`ATMOS_MESH_TYPE = 'GLOBAL'`):
 `sound_wave_global`, `inertia_gravity_wave_global`, `mountain_wave_global` and
 `tracer_advection_global` (6 processes, one for each panel of the cubed sphere), and
-`baroclinic_wave_global` and `equatorial_wave_global` (24 processes). `Nprc` in the
-configuration files must be the number of processes.
+`baroclinic_wave_global` and `equatorial_wave_global` (24 processes), and `Held_Suarez_1994` and
+`moist_Held_Suarez_TJ2016` (with the surface fluxes, the large-scale condensation and a boundary layer mixing) in
+`Earth_like_atm/dyncore_test` (24 processes). `Nprc` in the configuration files must be the number of processes.
 
 The random numbers in the initial state of `Kelvin_Helmholtz_wave` differ from those of Fortran. To
 compare the two, set `RANDOM_U = 0` in both `init.conf`, or use the same initial data.
@@ -218,7 +219,8 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   the mountain wave cases (HEVE: up to 960 s, HEVI: 12 s). The baroclinic wave
   (HEVI) is compared for the first 2 hours. The global cases are compared for up to 1 hour
   (`baroclinic_wave_global`: 6 hours without topography, `Held_Suarez_1994`: 2 hours,
-  `tracer_advection_global`: 12 days). The climate of `Held_Suarez_1994` has not been checked.
+  `moist_Held_Suarez_TJ2016`: 20 minutes, `tracer_advection_global`: 12 days). The climate of the two Held-Suarez
+  cases has not been checked.
 - On GPUs, the halo exchange between several GPUs has not been tested.
 - Of the physics, only the surface fluxes (`ATMOS_PHY_SF_DO`), the cloud microphysics (`ATMOS_PHY_MP_DO`, `KESSLER`,
   `TOMITA08` and `LSCOND`), and for the regional mode the turbulence (`ATMOS_PHY_TB_DO`) are supported.

@@ -96,6 +96,7 @@ int DgDriver(const std::string& conf)
             const auto water = AtmosComponent::RegisterTracers(conf);
             user->RegisterTracers();  // before the variables are made
             atmos.emplace(proc, conf, water, *restart, AtmosComponent::Mode::Integration);
+            user->SetupVars(*atmos);
             user->RegisterOutput(*atmos);
             TimeManagerReportIntervals();
         }
