@@ -10,8 +10,6 @@
 #include <optional>
 #include <stdexcept>
 
-#include "atmos/atmos_mesh_rm.hpp"
-
 namespace ScaleDG {
 
 using namespace FElib;
@@ -66,19 +64,13 @@ sf::DriverSfParams ReadSfParams(const std::string& conf, const atmosphere::Hydro
     return p;
 }
 
-const mesh::MeshCubeDom3D& RegionalMesh(const AtmosMesh& mesh)
-{
-    if (const auto* rm = dynamic_cast<const AtmosMeshRM*>(&mesh)) return rm->Mesh();
-    throw std::invalid_argument("ATMOS_PHY_SF_DO: the surface process is not supported yet on the global mesh");
-}
-
 }  // namespace
 
 AtmosPhySfc::AtmosPhySfc(const AtmosMesh& mesh, const std::string& conf,
                          const atmosphere::HydrometeorTable& hydro, common::TimeManagerComponent& tm)
     : tm_process_id_(-1),
       sfc_temp_(0.0),
-      driver_(RegionalMesh(mesh), ReadSfParams(conf, hydro, tm, tm_process_id_, sfc_temp_)),
+      driver_(mesh.Mesh(), ReadSfParams(conf, hydro, tm, tm_process_id_, sfc_temp_)),
       vars_(mesh.Mesh().Mesh2D(), {{SFC_TEMP, "SFC_TEMP", "surface skin temperature", "K", 2, "XY", "surface_temp"},
                                    {SFC_ALB, "SFC_ALB", "surface albedo", "1", 2, "XY", ""}}),
       flx_(mesh.Mesh().Mesh2D(), {{SFLX_MU, "SFLX_MU", "x-momentum flux", "m/s*kg/m2/s", 2, "XY", ""},

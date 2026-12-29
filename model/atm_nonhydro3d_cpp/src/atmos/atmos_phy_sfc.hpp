@@ -6,7 +6,7 @@
  * (SFC_TEMP, SFC_ALB, SFLX_*). See atmos_dyn.hpp for the conventions of the processes.
  *
  * Differences from the Fortran version:
- *  - The global mesh is not supported (std::invalid_argument), nor is the coupler.
+ *  - The coupler is not supported.
  *
  * @author Yuta Kawai, Team SCALE
  */

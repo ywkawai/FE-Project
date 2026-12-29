@@ -11,6 +11,8 @@
  *  - the water vapor flux: the vertical integrals of the tendencies of the density and QV are the flux, and
  *    with the tendencies the internal energy rho CVtot TEMP increases by CV_VAPOR SFC_TEMP per unit mass of
  *    the vapor at each node, for the pressure calculated from RHOT;
+ *  - on the cubed sphere, for a wind given by its eastward and northward components, the momentum flux
+ *    is that calculated by hand for them, and so is the sensible heat flux;
  *  - the argument checks.
  *
  * @author Yuta Kawai, Team SCALE
@@ -23,10 +25,12 @@
 #include <vector>
 
 #include "common/scale_const.hpp"
+#include "common/scale_cubedsphere_coord_cnv.hpp"
 #include "cpp_test_harness_mpi.hpp"
 #include "data/scale_meshfield_base.hpp"
 #include "element/scale_element_hexahedral.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
+#include "mesh/scale_mesh_cubedspheredom3d.hpp"
 #include "surface/scale_atm_phy_sf_dgm_driver.hpp"
 
 using namespace FElib::test;
@@ -282,6 +286,78 @@ void TestVapor()
     Check(c.FQV.Local(0).val()(0, 0) > moist_flux, "vapor: the flux without QV");
 }
 
+void TestCubedSphere()
+{
+    using FElib::common::CubedSphereCoordCnv;
+    using FElib::common::Vec2;
+    const HexahedralElement elem(4, 3, true);
+    constexpr Real kRadius = 1.0e4;  // small, so that the height matters in the conversion
+    const FElib::mesh::MeshCubedSphereDom3D mesh(2, 2, 2, kRadius, 0.0, 600.0, elem, 6, 1, 0);
+    MeshField3D DDENS("DDENS", "1", mesh), MOMX("MOMX", "1", mesh), MOMY("MOMY", "1", mesh),
+        DENS_hyd("DENS_hyd", "1", mesh), PRES("PRES", "1", mesh), Rtot("Rtot", "1", mesh);
+    const auto& mesh2d = mesh.Mesh2D();
+    MeshField2D MU("MU", "1", mesh2d), MV("MV", "1", mesh2d), SH("SH", "1", mesh2d), LH("LH", "1", mesh2d),
+        FQV("FQV", "1", mesh2d), SFC_TEMP("SFC_TEMP", "K", mesh2d);
+    constexpr Real kDens = 1.2, kTemp = 299.0, kSfcTemp = 301.0;
+    const auto wind = [](Real lon, Real lat) { return Vec2{8.0 * std::cos(lat) + 1.0, 3.0 * std::sin(lon)}; };
+
+    //! f(cnv, m, n, h, ke, p, gam): node h at the surface; p and gam: the node of the wind
+    const auto for_each = [&](auto&& f) {
+        const auto hs = elem.Hslice();
+        for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+            const auto& m = mesh.LocalMesh(n);
+            const CubedSphereCoordCnv cnv(m.PanelID());
+            for (size_t ke = 0; ke < static_cast<size_t>(m.Ne2D()); ++ke) {
+                for (size_t h = 0; h < hs.extent(0); ++h) {
+                    const size_t p = static_cast<size_t>(hs(h, 1));
+                    f(cnv, m, n, h, ke, p, 1.0 + m.zlev()(p, ke) / kRadius);
+                }
+            }
+        }
+    };
+    for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+        for (size_t ke = 0; ke < static_cast<size_t>(mesh.LocalMesh(n).Ne()); ++ke) {
+            for (size_t p = 0; p < static_cast<size_t>(elem.Np()); ++p) {
+                DENS_hyd.Local(n).val()(p, ke) = kDens;
+                Rtot.Local(n).val()(p, ke) = 287.0;
+                PRES.Local(n).val()(p, ke) = kDens * 287.0 * kTemp;
+            }
+        }
+    }
+    const Real rplanet = FElib::common::Const().RADIUS;
+    // CubedSphereCoordCnv uses the radius of the planet of Const()
+    for_each([&](const auto& cnv, const auto& m, int n, size_t h, size_t ke, size_t p, Real gam) {
+        const auto pos = m.pos_en();
+        const Vec2 v = cnv.LonLat2CSVec(pos(p, ke, 0), pos(p, ke, 1), gam * kRadius / rplanet,
+                                        wind(m.lon2D()(h, ke), m.lat2D()(h, ke)));
+        MOMX.Local(n).val()(p, ke) = kDens * v.v1;
+        MOMY.Local(n).val()(p, ke) = kDens * v.v2;
+        SFC_TEMP.Local(n).val()(h, ke) = kSfcTemp;
+    });
+    for (auto* f : {&DDENS, &MOMX, &MOMY, &DENS_hyd, &PRES, &Rtot}) f->UpdateDevice();
+    SFC_TEMP.UpdateDevice();
+
+    sf::DriverSfParams prm;
+    prm.sfcflx_type = "SIMPLE";
+    sf::AtmPhySfDGMDriver(mesh, prm).CalcFlux({MU, MV, SH, LH, FQV}, SFC_TEMP,
+                                              {DDENS, MOMX, MOMY, DENS_hyd, PRES, Rtot, Rtot, Rtot, nullptr}, 0.0);
+    for (auto* f : {&MU, &MV, &SH}) f->UpdateHost();
+    Real err = 0.0, err_sh = 0.0;
+    for_each([&](const auto& cnv, const auto& m, int n, size_t h, size_t ke, size_t p, Real gam) {
+        const auto pos = m.pos_en();
+        const Vec2 v = wind(m.lon2D()(h, ke), m.lat2D()(h, ke));
+        const Real a = kDens * std::sqrt(v.v1 * v.v1 + v.v2 * v.v2);
+        const Vec2 f = cnv.LonLat2CSVec(pos(p, ke, 0), pos(p, ke, 1), gam * kRadius / rplanet,
+                                        {-0.0011 * a * v.v1, -0.0011 * a * v.v2});
+        err = std::max({err, kRadius * std::abs(MU.Local(n).val()(h, ke) - f.v1),
+                        kRadius * std::abs(MV.Local(n).val()(h, ke) - f.v2)});
+        const Real sh = 0.0044 * a * FElib::common::Const().CPdry * (kSfcTemp - kTemp);
+        err_sh = std::max(err_sh, std::abs(SH.Local(n).val()(h, ke) / sh - 1.0));
+    });
+    Check(err <= 1e-13, "cubed sphere: the momentum fluxes: max error " + Str(err));
+    Check(err_sh <= 1e-12, "cubed sphere: the sensible heat flux: max relative error " + Str(err_sh));
+}
+
 void TestArgs()
 {
     Case a, b;
@@ -310,6 +386,7 @@ int main(int argc, char** argv)
         TestFlux();
         TestDriver();
         TestVapor();
+        TestCubedSphere();
         TestArgs();
     });
 }

@@ -3,7 +3,9 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "common/scale_cubedsphere_coord_cnv.hpp"
 #include "mesh/scale_localmesh_3d.hpp"
+#include "mesh/scale_mesh_cubedspheredom3d.hpp"
 #include "utility/device.hpp"
 #include "utility/parallel_for.hpp"
 
@@ -18,11 +20,15 @@ void Invalid(const std::string& msg) { throw std::invalid_argument("AtmPhySfDGMD
 
 }  // namespace
 
-AtmPhySfDGMDriver::AtmPhySfDGMDriver(const mesh::MeshCubeDom3D& mesh, const DriverSfParams& params)
-    : mesh_(&mesh), params_(params),
+AtmPhySfDGMDriver::AtmPhySfDGMDriver(const mesh::MeshBase3D& mesh, const DriverSfParams& params)
+    : mesh_(&mesh), cubed_sphere_(false), rplanet_(0.0), params_(params),
       saturation_(params.hydro.Type(), params.saturation),
       lift_(static_cast<size_t>(mesh.RefElem3D().Np()))
 {
+    if (const auto* gm = dynamic_cast<const mesh::MeshCubedSphereDom3D*>(&mesh)) {
+        cubed_sphere_ = true;
+        rplanet_ = gm->RPlanet();
+    }
     if (params.sfcflx_type == "CONST") {
         SfConstFlux(params.constant, params.hydro, 0.0);  // checks the parameters
     } else if (params.sfcflx_type != "SIMPLE") {
@@ -42,6 +48,8 @@ void AtmPhySfDGMDriver::CalcFluxImpl(const Scheme& scheme, const SfFluxes& flux,
 {
     const auto elem = mesh_->RefElem3D().DeviceData();
     const auto hslice = elem.Hslice;
+    const bool cubed_sphere = cubed_sphere_;
+    const Real rplanet = rplanet_;
     for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
         const auto val = [n](const auto& f) { return f.Local(n).DeviceData().val; };
         const auto ddens = val(in.DDENS), momx = val(in.MOMX), momy = val(in.MOMY), dens_hyd = val(in.DENS_hyd),
@@ -51,14 +59,29 @@ void AtmPhySfDGMDriver::CalcFluxImpl(const Scheme& scheme, const SfFluxes& flux,
         const auto sfc_temp = val(SFC_TEMP);
         const bool moist = in.QV != nullptr;
         const auto qv = val(moist ? *in.QV : in.DDENS);
+        const auto m = mesh_->LocalMesh(n).DeviceData();
+        const auto pos_en = m.pos_en;
+        const auto zlev = m.zlev;
         const size_t ne2d = static_cast<size_t>(mesh_->LocalMesh(n).Ne2D());
         // the elements at the surface are the first Ne2D ones
         utility::ParallelFor(elem.Nfp_v, ne2d, [=](size_t h, size_t ke) {
             const size_t p0 = static_cast<size_t>(hslice(h, 0)), p1 = static_cast<size_t>(hslice(h, 1));
             const Real dens0 = dens_hyd(p0, ke) + ddens(p0, ke), dens1 = dens_hyd(p1, ke) + ddens(p1, ke);
-            const SfNodeState s{momx(p1, ke) / dens1, momy(p1, ke) / dens1, pres(p0, ke) / (rtot(p0, ke) * dens0),
-                                dens0, sfc_temp(h, ke), moist ? qv(p0, ke) : 0.0, pres(p0, ke)};
-            const SfNodeFlux f = scheme(s);
+            SfNodeState s{momx(p1, ke) / dens1, momy(p1, ke) / dens1, pres(p0, ke) / (rtot(p0, ke) * dens0),
+                          dens0, sfc_temp(h, ke), moist ? qv(p0, ke) : 0.0, pres(p0, ke)};
+            if (cubed_sphere) {
+                const common::Vec2 v = common::CS2LocalOrthVecAlpha(pos_en(p1, ke, 0), pos_en(p1, ke, 1),
+                                                                    rplanet + zlev(p1, ke), {s.U, s.V});
+                s.U = v.v1;
+                s.V = v.v2;
+            }
+            SfNodeFlux f = scheme(s);
+            if (cubed_sphere) {
+                const common::Vec2 v = common::LocalOrth2CSVecAlpha(pos_en(p1, ke, 0), pos_en(p1, ke, 1),
+                                                                    rplanet + zlev(p1, ke), {f.MU, f.MV});
+                f.MU = v.v1;
+                f.MV = v.v2;
+            }
             mu(h, ke) = f.MU;
             mv(h, ke) = f.MV;
             sh(h, ke) = f.SH;

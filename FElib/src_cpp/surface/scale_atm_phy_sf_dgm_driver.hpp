@@ -1,12 +1,13 @@
 /*
  * @par Description
- * Driver of the surface flux schemes on the regional domain (DGM): calculates the fluxes at the
- * bottom of the atmosphere, and adds the tendencies due to them. Ported from
+ * Driver of the surface flux schemes (DGM): calculates the fluxes at the bottom of the atmosphere,
+ * and adds the tendencies due to them. Ported from
  * cal_tend_from_sfcflx and cal_del_flux of model/atm_nonhydro3d/src/atmos/mod_atmos_phy_sfc.F90.
  *
  * CalcFlux: at each horizontal node of the elements at the surface, the wind is that of the second
  * node from the surface, and the density, the pressure, the temperature and the specific humidity of the
- * air are those at the surface.
+ * air are those at the surface. On the cubed sphere, the components of the wind in the coordinates of the
+ * panel are converted to those of a local orthogonal basis for the scheme, and the momentum fluxes back.
  * AddTendency: in the elements at the surface,
  *   tendency = - Lift(Fscale nz flux) of the bottom face
  * for MOMX, MOMY (the momentum fluxes) and RHOH_p (the sensible heat flux), which is the heating of the
@@ -25,7 +26,6 @@
  *  - Lift is applied to each vertical line: the lifting of a horizontal face does not couple them.
  *  - The flux of MOMZ (always 0 in Fortran) is not calculated.
  *  - LHV of the energy of the vapor is not added: ENGI0 of QV, which is subtracted from it, is the same.
- *  - Not supported: the global domain, where the components of the wind have to be converted.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -37,7 +37,7 @@
 #include "atmosphere/scale_atmos_hydrometeor.hpp"
 #include "atmosphere/scale_atmos_saturation.hpp"
 #include "data/scale_meshfield_base.hpp"
-#include "mesh/scale_mesh_cubedom3d.hpp"
+#include "mesh/scale_mesh_base3d.hpp"
 #include "surface/scale_atm_phy_sf_flux.hpp"
 #include "utility/dual_array.hpp"
 
@@ -70,9 +70,9 @@ struct SfFluxes {
 
 class AtmPhySfDGMDriver {
 public:
-    //! @param mesh mesh, whose metrics have been set; must outlive this object.
+    //! @param mesh regional or cubed-sphere mesh, whose metrics have been set; must outlive this object.
     //! @throws std::invalid_argument for an sfcflx_type that is not supported or a wrong parameter.
-    AtmPhySfDGMDriver(const mesh::MeshCubeDom3D& mesh, const DriverSfParams& params);
+    AtmPhySfDGMDriver(const mesh::MeshBase3D& mesh, const DriverSfParams& params);
     AtmPhySfDGMDriver(const AtmPhySfDGMDriver&) = delete;
     AtmPhySfDGMDriver& operator=(const AtmPhySfDGMDriver&) = delete;
 
@@ -97,7 +97,9 @@ private:
     void Check(const SfInput& in) const;
     void Check(const SfFluxes& flux) const;
 
-    const mesh::MeshCubeDom3D* mesh_;
+    const mesh::MeshBase3D* mesh_;
+    bool cubed_sphere_;
+    Real rplanet_;  //< only for the cubed sphere
     DriverSfParams params_;
     atmosphere::Saturation saturation_;
     utility::DualArray<Real> lift_;  //< (Np): Lift from the node of the bottom face below each node
