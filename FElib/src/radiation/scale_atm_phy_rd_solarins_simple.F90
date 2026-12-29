@@ -194,7 +194,7 @@ contains
     !------------------------------------------------------------------------------
 
     date(DATE_YEAR)   = ANNUAL_MEAN_YEAR
-    nsample = 1
+    nsample = 0
     sum_flux(:) = 0.0_RP
 
     do month=1, 12
