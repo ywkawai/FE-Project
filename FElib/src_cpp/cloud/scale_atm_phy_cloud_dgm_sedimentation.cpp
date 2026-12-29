@@ -223,12 +223,14 @@ void Sedimentation::Step(const SedimentationState& s, const SedimentationFluxes&
                 dele[h + nh * (f + 2 * ke)] = r.e * c - r.e_in;
             });
 
-            // the fluxes in the elements
+            // the numerical fluxes at the surface: those in the element multiplied by the factor
             utility::ParallelFor(nh, ne2d, [=](size_t h, size_t ke) {
                 const size_t i = h + np * ke;
-                sflx[h + nh * ke] += (vt[i] * rhoq[i] - nu[i] * dzq[i]) * flux_weight;
-                sflx_e[h + nh * ke] += (vt[i] * rhoq[i] * temp[i] * cv - nu[i] * dze[i]) * flux_weight;
+                sflx[h + nh * ke] += (vt[i] * rhoq[i] - nu[i] * dzq[i]) * fct[ke] * flux_weight;
+                sflx_e[h + nh * ke] += (vt[i] * rhoq[i] * temp[i] * cv - nu[i] * dze[i]) * fct[ke] * flux_weight;
             });
+
+            // the fluxes in the elements
             utility::ParallelFor(np, ne, [=](size_t p, size_t ke) {
                 const size_t h = p % nh, v = p / nh, i = p + np * ke;
                 Real q = 0.0, e = 0.0;

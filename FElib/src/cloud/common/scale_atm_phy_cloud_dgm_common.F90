@@ -244,12 +244,13 @@ contains
         FLX_hydro(:,ke_z,ke2D) = FLX_hydro(:,ke_z,ke2D) &
                                + qflx(:) * rnstep
         if ( ke_z == 1 ) then
+          ! At the surface, the numerical flux is the flux in the element multiplied by the coefficient of the limiter.
           if ( iq > QLA ) then ! ice water
               sflx_snow(:,ke2D) = sflx_snow(:,ke2D)               &
-                                + qflx(elem%Hslice(:,1)) * rnstep
+                                + qflx(elem%Hslice(:,1)) * fct_coef(elem%Hslice(:,1),ke_z,ke2D) * rnstep
           else                 ! liquid water
               sflx_rain(:,ke2D) = sflx_rain(:,ke2D)               &
-                                + qflx(elem%Hslice(:,1)) * rnstep
+                                + qflx(elem%Hslice(:,1)) * fct_coef(elem%Hslice(:,1),ke_z,ke2D) * rnstep
           end if
         end if
 
@@ -273,7 +274,7 @@ contains
 
         if ( ke_z == 1 ) then
           esflx(:,ke2D) = esflx(:,ke2D) &
-                        + eflx(elem%Hslice(:,1)) * rnstep
+                        + eflx(elem%Hslice(:,1)) * fct_coef(elem%Hslice(:,1),ke_z,ke2D) * rnstep
         end if
 
       end do ! end loop for ke_z
