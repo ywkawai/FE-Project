@@ -4,7 +4,7 @@
  * (FElib/src/cloud/microphysics/scale_cbind_atm_phy_mp.F90). They are not ported: the schemes of the
  * SCALE library work on the device, too. LSCOND, a scheme of FElib, is ported (scale_atm_phy_mp_lscond.hpp).
  *
- * With OpenACC, the arrays given to MpAdjustment and MpTerminalVelocity are host addresses of arrays
+ * With OpenACC, the arrays given to MpAdjustment and Mp*TerminalVelocity are host addresses of arrays
  * which are present on the device (those of utility::DualArray and the mesh fields are). The scheme
  * finds and changes the device copies, and nothing is copied between the host and the device.
  *
@@ -64,10 +64,23 @@ void MpAdjustment(MpType type, std::size_t KA, std::size_t IA, std::size_t JA, i
 
 //! The terminal velocities vterm (KA, nhyd, IA) [m/s] of the hydrometeors, negative downward, for the density [kg/m3]
 //! and the temperature [K] (KA, IA) and the densities of the hydrometeors RHOQ (KA, nhyd, IA) [kg/m3]
-//! (ATMOS_PHY_MP_*_terminal_velocity); only for kTomita08 (for kKessler, KesslerTerminalVelocity). For the queues,
+//! (ATMOS_PHY_MP_*_terminal_velocity); only for kTomita08 (for kKessler, MpKesslerTerminalVelocity). For the queues,
 //! see MpAdjustment.
 void MpTerminalVelocity(MpType type, std::size_t KA, std::size_t IA, int nhyd, const double* DENS, const double* TEMP,
                         const double* RHOQ, double* vterm);
+
+//! The arrays of MpKesslerTerminalVelocity: (nodes of an element, elements of a local mesh without the halo).
+struct MpKesslerVtermArrays {
+    const double *DENS, *DENS_ref;   //!< (in) density, and that of the reference state [kg/m3]
+    const double *RHOQC, *RHOQR;     //!< (in) densities of the cloud water and the rain [kg/m3]
+    double *vterm_QC, *vterm_QR;     //!< (out) terminal velocities [m/s], negative downward
+};
+
+//! The terminal velocities of kKessler in the columns of a local mesh of nh nv nodes in an element and ne2d nez
+//! elements (ATMOS_PHY_MP_KESSLER_terminal_velocity). For the queues, see MpAdjustment.
+//! The formula is not written in C++, because it differs between the versions of the SCALE library.
+void MpKesslerTerminalVelocity(std::size_t nh, std::size_t nv, std::size_t ne2d, std::size_t nez,
+                               const MpKesslerVtermArrays& a);
 
 }  // namespace cloud
 }  // namespace FElib

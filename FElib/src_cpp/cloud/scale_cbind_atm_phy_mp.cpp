@@ -10,6 +10,9 @@ void felib_cbind_atmos_phy_mp_adjustment(int mp_typeid, int KA, int IA, int JA, 
                                          double* CPtot, double* CVtot, double* RHOE_t, double* EVAPORATE);
 void felib_cbind_atmos_phy_mp_terminal_velocity(int mp_typeid, int KA, int IA, int QHA_MP, const double* DENS,
                                                 const double* TEMP, const double* RHOQ, double* vterm);
+void felib_cbind_atmos_phy_mp_kessler_terminal_velocity(int Nh, int Nv, int Ne2D, int NeZ, const double* DENS,
+                                                        const double* DENS_ref, const double* RHOQC,
+                                                        const double* RHOQR, double* vterm_QC, double* vterm_QR);
 }
 
 namespace FElib {
@@ -52,6 +55,14 @@ void MpTerminalVelocity(MpType type, std::size_t KA, std::size_t IA, int nhyd, c
 {
     felib_cbind_atmos_phy_mp_terminal_velocity(static_cast<int>(type), static_cast<int>(KA), static_cast<int>(IA),
                                                nhyd, DENS, TEMP, RHOQ, vterm);
+}
+
+void MpKesslerTerminalVelocity(std::size_t nh, std::size_t nv, std::size_t ne2d, std::size_t nez,
+                               const MpKesslerVtermArrays& a)
+{
+    felib_cbind_atmos_phy_mp_kessler_terminal_velocity(static_cast<int>(nh), static_cast<int>(nv),
+                                                       static_cast<int>(ne2d), static_cast<int>(nez), a.DENS,
+                                                       a.DENS_ref, a.RHOQC, a.RHOQR, a.vterm_QC, a.vterm_QR);
 }
 
 }  // namespace cloud

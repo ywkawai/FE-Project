@@ -36,6 +36,7 @@ module scale_cbind_atm_phy_mp
   public :: FElib_cbind_ATMOS_PHY_MP_setup
   public :: FElib_cbind_ATMOS_PHY_MP_adjustment
   public :: FElib_cbind_ATMOS_PHY_MP_terminal_velocity
+  public :: FElib_cbind_ATMOS_PHY_MP_KESSLER_terminal_velocity
 
   !> Schemes. The values must match FElib::cloud::MpType (src_cpp/cloud/scale_cbind_atm_phy_mp.hpp).
   integer(c_int), parameter :: MP_TYPEID_KESSLER  = 1
@@ -209,7 +210,7 @@ contains
   end subroutine FElib_cbind_ATMOS_PHY_MP_adjustment
 
   !> Calculate the terminal velocities of the hydrometeors (negative downward).
-  !! That of KESSLER is written in C++ (src_cpp/cloud/scale_atm_phy_mp_kessler.hpp).
+  !! For KESSLER, see FElib_cbind_ATMOS_PHY_MP_KESSLER_terminal_velocity.
   !! @param RHOQ [in] densities of the hydrometeors [kg/m3]
   subroutine FElib_cbind_ATMOS_PHY_MP_terminal_velocity( mp_typeid, KA, IA, QHA_MP, &
       DENS, TEMP, RHOQ, vterm )                                                     &
@@ -256,6 +257,61 @@ contains
     end select
     return
   end subroutine FElib_cbind_ATMOS_PHY_MP_terminal_velocity
+
+  !> Calculate the terminal velocities of the hydrometeors of KESSLER (negative downward) in the columns
+  !! of a local mesh. The formula depends on the density of the reference state at the bottom of the column.
+  !! @param Nh [in] number of the nodes of an element in a horizontal plane
+  !! @param Nv [in] number of the nodes of an element in the vertical direction
+  !! @param DENS_ref [in] density of the reference state [kg/m3]
+  !! @param RHOQC, RHOQR [in] densities of the cloud water and the rain [kg/m3]
+  subroutine FElib_cbind_ATMOS_PHY_MP_KESSLER_terminal_velocity( Nh, Nv, Ne2D, NeZ, &
+      DENS, DENS_ref, RHOQC, RHOQR, vterm_QC, vterm_QR )                            &
+      bind(C, name="felib_cbind_atmos_phy_mp_kessler_terminal_velocity")
+    use scale_atmos_phy_mp_kessler, only: ATMOS_PHY_MP_KESSLER_terminal_velocity
+    implicit none
+    integer(c_int), value :: Nh, Nv, Ne2D, NeZ
+    real(RP), intent(in) :: DENS(Nh,Nv,Ne2D,NeZ)
+    real(RP), intent(in) :: DENS_ref(Nh,Nv,Ne2D,NeZ)
+    real(RP), intent(in) :: RHOQC(Nh,Nv,Ne2D,NeZ)
+    real(RP), intent(in) :: RHOQR(Nh,Nv,Ne2D,NeZ)
+    real(RP), intent(inout) :: vterm_QC(Nh,Nv,Ne2D,NeZ)
+    real(RP), intent(inout) :: vterm_QR(Nh,Nv,Ne2D,NeZ)
+
+    real(RP) :: DENS_z(Nv*NeZ), DENS_ref_z(Nv*NeZ)
+    real(RP) :: RHOQ_z(Nv*NeZ,2), vterm_z(Nv*NeZ,2)
+    integer :: KA_
+    integer :: h, ke2D, k, v, ke_z
+    !--------------------------------------------------
+    KA_ = Nv * NeZ
+
+    !$omp parallel do collapse(2) private( h, ke2D, k, v, ke_z, DENS_z, DENS_ref_z, RHOQ_z, vterm_z )
+    !$acc parallel loop gang collapse(2) default(present) private( DENS_z, DENS_ref_z, RHOQ_z, vterm_z )
+    do ke2D=1, Ne2D
+    do h=1, Nh
+      !$acc loop vector private( v, ke_z )
+      do k=1, KA_
+        ke_z = (k-1) / Nv + 1
+        v = k - (ke_z-1) * Nv
+        DENS_z    (k)   = DENS    (h,v,ke2D,ke_z)
+        DENS_ref_z(k)   = DENS_ref(h,v,ke2D,ke_z)
+        RHOQ_z    (k,1) = RHOQC   (h,v,ke2D,ke_z)
+        RHOQ_z    (k,2) = RHOQR   (h,v,ke2D,ke_z)
+      end do
+      call ATMOS_PHY_MP_KESSLER_terminal_velocity( &
+        KA_, 1, KA_,                & ! (in)
+        DENS_z, RHOQ_z, DENS_ref_z, & ! (in)
+        vterm_z                     ) ! (out)
+      !$acc loop vector private( v, ke_z )
+      do k=1, KA_
+        ke_z = (k-1) / Nv + 1
+        v = k - (ke_z-1) * Nv
+        vterm_QC(h,v,ke2D,ke_z) = vterm_z(k,1)
+        vterm_QR(h,v,ke2D,ke_z) = vterm_z(k,2)
+      end do
+    end do
+    end do
+    return
+  end subroutine FElib_cbind_ATMOS_PHY_MP_KESSLER_terminal_velocity
 
   !- private ------------------------------------------------
 

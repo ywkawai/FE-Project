@@ -6,7 +6,6 @@
 #include <stdexcept>
 #include <string>
 
-#include "cloud/scale_atm_phy_mp_kessler.hpp"
 #include "cloud/scale_atm_phy_mp_lscond.hpp"
 #include "common/scale_const.hpp"
 #include "utility/device.hpp"
@@ -233,13 +232,11 @@ void AtmPhyMpDGMDriver::CalcTerminalVelocity(const MpInput& in)
             continue;
         }
         // KESSLER: QC, QR
-        const Real *const dens = Val(dens_, n), *const dens_hyd = Val(in.DENS_hyd, n), *const rhoqr = Val(rhoq_[1], n);
-        Real *const vt_c = Val(vterm_[0], n), *const vt_r = Val(vterm_[1], n);
-        utility::ParallelFor(np, ne, [=](size_t p, size_t ke) {
-            const size_t i = p + np * ke, sfc = p % nh + np * (ke % ne2d);
-            vt_c[i] = 0.0;
-            vt_r[i] = KesslerTerminalVelocity(dens[i], rhoqr[i], dens_hyd[i], dens_hyd[sfc]);
-        });
+        utility::Fence();
+        MpKesslerTerminalVelocity(nh, np / nh, ne2d, ne / ne2d,
+                                  {dens_.Local(n).val().data(), in.DENS_hyd.Local(n).val().data(),
+                                   rhoq_[0].Local(n).val().data(), rhoq_[1].Local(n).val().data(),
+                                   vterm_[0].Local(n).val().data(), vterm_[1].Local(n).val().data()});
     }
 }
 
