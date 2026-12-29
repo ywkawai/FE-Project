@@ -195,6 +195,7 @@ OBJS_NAME_CP = \
 	scale_atm_phy_cp_dgm_mconv_adjustment.o
 
 OBJS_NAME_RADIATION = \
+	scale_cbind_atmos_solarins.o       \
 	scale_atm_phy_rd_solarins_simple.o \
 	scale_atm_phy_rd_dgm_simple.o      \
 	scale_atm_phy_rd_dgm_common.o

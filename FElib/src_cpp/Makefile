@@ -14,7 +14,7 @@ include $(TOPDIR)/Mkinclude
 LIBNAME = libScaleFECoreCpp$(POSTFIX).a
 
 VPATH = \
-	common:element:mesh:data:atmosphere:cloud:fluid_dyn_solver:turbulence:surface:file:
+	common:element:mesh:data:atmosphere:cloud:fluid_dyn_solver:turbulence:surface:radiation:file:
 
 OBJS_NAME_COMMON = \
 	scale_sparsemat.o   \
@@ -109,6 +109,12 @@ OBJS_NAME_TURBULENCE = \
 OBJS_NAME_SURFACE = \
 	scale_atm_phy_sf_dgm_driver.o
 
+OBJS_NAME_RADIATION = \
+	scale_cbind_atmos_solarins.o \
+	scale_atm_phy_rd_solarins_simple.o \
+	scale_atm_phy_rd_dgm_simple.o \
+	scale_atm_phy_rd_dgm_common.o
+
 OBJS_NAME_FILE = \
 	scale_file_common_meshfield.o \
 	scale_file_base_meshfield.o \
@@ -126,6 +132,7 @@ OBJS_NAME = \
 	$(OBJS_NAME_FLUID_DYN_SOLVER) \
 	$(OBJS_NAME_TURBULENCE) \
 	$(OBJS_NAME_SURFACE) \
+	$(OBJS_NAME_RADIATION) \
 	$(OBJS_NAME_FILE)
 
 # Tests of the C++ library: FElib/test_cpp/{unit,cbind,compare,bench}/<group>/<name>

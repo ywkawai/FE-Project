@@ -25,15 +25,17 @@ layout, how to build and test, and the conventions of the C++ code.
 | `surface/` | `surface/` | Regional and global surface fluxes of the momentum, the sensible and latent heat and the water vapor: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran) |
 | (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air |
 | `cloud/` | `cloud/` | The negative fixer of the tracers, the sedimentation of the hydrometeors, and the tendencies of the cloud microphysics (`KESSLER` and `TOMITA08`: the phase changes and the terminal velocities by the SCALE library called through the C binding, also on GPUs; `LSCOND`: the large-scale condensation, whose cloud water is removed at once). Not ported: the macrophysics |
+| `radiation/` | `radiation/` | Simplified radiation (gray, and two longwave bands and one shortwave band), the idealized insolation (constant, annual mean, Frierson et al. 2006; the orbit by the SCALE library) and the heating. Not used by the model yet |
 | other physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
 (`bind(C)` wrappers in `FElib/src/common/scale_cbind_scalelib.F90`,
-`FElib/src/file/scale_cbind_file{,_history,_monitor}.F90` and
-`FElib/src/cloud/microphysics/scale_cbind_atm_phy_mp.F90`, which are part of
+`FElib/src/file/scale_cbind_file{,_history,_monitor}.F90`,
+`FElib/src/cloud/microphysics/scale_cbind_atm_phy_mp.F90` and
+`FElib/src/radiation/scale_cbind_atmos_solarins.F90`, which are part of
 `libScaleFECore`). These functions are the setup of MPI and the I/O, the log,
 the profiler (PROF), constants, the registration of tracers and of the water
-vapor, the calendar, the time manager, the history
+vapor, the calendar, the orbit for the insolation, the time manager, the history
 output, the monitor and the netCDF files (SCALE FILE). The configuration file is shared with the Fortran code: C++ reads its
 own namelist groups with `common/scale_namelist`.
 
@@ -45,7 +47,7 @@ FElib/src_cpp/          the library
   common/ element/ mesh/ data/ file/ fluid_dyn_solver/ model_framework/
                         follow the directories of FElib/src
   atmosphere/           moist thermodynamics (formulas of the SCALE library)
-  cloud/ surface/ turbulence/
+  cloud/ radiation/ surface/ turbulence/
                         physics
   felib/                umbrella headers for programs: common, mesh_1d/2d/3d,
                         meshfield, meshfield_comm, file, model_framework
