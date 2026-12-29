@@ -112,6 +112,9 @@ make test_compare TEST_FULL=T    # also all the combinations of the file compari
 make bench_build     # build the benchmarks (run them with `make -C <dir> run`)
 ```
 
+`TEST_RUN_JOBS=N` runs N tests at the same time (default: 1); each test uses up to 24 MPI processes. The
+output and the result of each test are written in `.libs/test_logs`.
+
 The MPI unit tests run with a few processes. With OpenACC, run the tests on
 a GPU node (for example in a batch job).
 
