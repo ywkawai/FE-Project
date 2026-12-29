@@ -1,8 +1,8 @@
 /*
  * @par Description
  * Driver of the cloud microphysics (DGM): the tendencies due to the schemes of the SCALE library
- * (scale_cbind_atm_phy_mp.hpp). Ported from AtmosPhyMp_calc_tendency_core and calc_tendency_Kessler of
- * model/atm_nonhydro3d/src/atmos/mod_atmos_phy_mp.F90.
+ * (scale_cbind_atm_phy_mp.hpp). Ported from AtmosPhyMp_calc_tendency_core and calc_tendency_Kessler
+ * and calc_tendency_Tomita08 of model/atm_nonhydro3d/src/atmos/mod_atmos_phy_mp.F90.
  *
  * The phase changes: the scheme changes a copy of the state during dt at a constant density. The
  * tendencies are the differences divided by dt. For KESSLER, a tendency of rho q of a hydrometeor does
@@ -16,6 +16,7 @@
  * formula above, are added.
  *
  * Differences from the Fortran version:
+ *  - For TOMITA08, the nodes are not reordered into columns, as the scheme treats each node alone.
  *  - There is one set of the variables of the atmosphere (Fortran: also filtered ones for the scheme).
  *  - Without the precipitation, the tendencies of the density and the momentum and the fluxes at the surface
  *    are set to zero (Fortran: not changed).
@@ -70,7 +71,7 @@ struct MpSfcFluxes {
 
 class AtmPhyMpDGMDriver {
 public:
-    //! Sets up the scheme (MpSetup).
+    //! Sets up the scheme (MpSetup), so that only the driver made last works.
     //! @param mesh mesh; must outlive this object.
     //! @throws std::invalid_argument for a wrong parameter.
     AtmPhyMpDGMDriver(const mesh::MeshBase3D& mesh, const DriverMpParams& params);
@@ -94,6 +95,7 @@ private:
     //! The state which the scheme changes, (Np, Ne) of a local mesh; QTRC: (Np, Ne, number of the tracers).
     struct Work {
         utility::DualArray<Real> DENS, TEMP, CPtot, CVtot, RHOE_t, QTRC;
+        utility::DualArray<Real> CCN, RHOQ, VTERM;  //< not for KESSLER; RHOQ, VTERM: (Np, number of hydrometeors, Ne)
     };
 
     const mesh::MeshBase3D* mesh_;

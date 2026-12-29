@@ -153,4 +153,85 @@ contains
     call ATMOS_PHY_MP_kessler_terminal_velocity( ka_, 1, ka_, DENS, RHOQ, REF_DENS, vterm )
   end subroutine kessler_vterm
 
+  !> Forget the registered tracers, to register those of another scheme.
+  subroutine reset_tracers() bind(C, name="felib_cmp_mp_f_reset_tracers")
+    use scale_tracer, only: TRACER_finalize
+    use scale_atmos_hydrometeor, only: ATMOS_HYDROMETEOR_finalize, ATMOS_HYDROMETEOR_setup
+    !--------------------------------------------------
+    call TRACER_finalize
+    call ATMOS_HYDROMETEOR_finalize
+    call ATMOS_HYDROMETEOR_setup
+  end subroutine reset_tracers
+
+  !> The tendencies due to TOMITA08, as calc_tendency_Tomita08 and AtmosPhyMp_calc_tendency_core of
+  !! mod_atmos_phy_mp (without the precipitation): the columns are made from the nodes, and the arrays are only on
+  !! the host. The scheme is finalized, so that it can be set up for other sizes.
+  subroutine tomita08( np2, nv, nez, ne2, dt, DENS, PRES, Rtot, CVtot, CPtot, QTRC, RHOQ_t, RHOH, EVAPORATE ) &
+      bind(C, name="felib_cmp_mp_f_tomita08")
+    use scale_const, only: PRE00 => CONST_PRE00, UNDEF => CONST_UNDEF
+    use scale_atmos_phy_mp_tomita08, only: &
+      ATMOS_PHY_MP_tomita08_setup, ATMOS_PHY_MP_tomita08_adjustment, ATMOS_PHY_MP_tomita08_finalize
+    integer(c_int), value :: np2, nv, nez, ne2
+    real(c_double), value :: dt
+    real(c_double), intent(in), dimension(np2,nv,ne2,nez) :: DENS, PRES, Rtot, CVtot, CPtot
+    real(c_double), intent(in) :: QTRC(np2,nv,ne2,nez,6)
+    real(c_double), intent(out) :: RHOQ_t(np2,nv,ne2,nez,6)
+    real(c_double), intent(out), dimension(np2,nv,ne2,nez) :: RHOH, EVAPORATE
+
+    real(RP), dimension(nv,nez,np2,ne2) :: DENS_z, PRES_z, CCN_z, TEMP_z, CPtot_z, CVtot_z, RHOE_t_z, EVAP_z
+    real(RP) :: QTRC_z(nv,nez,np2,ne2,6)
+    real(RP), dimension(np2) :: CP_t, CV_t
+    real(DP) :: dt_
+    integer :: ka, ia, ja, k, kz, h, ke2D, iq
+    !--------------------------------------------------
+    ka = nv * nez; ia = np2; ja = ne2; dt_ = dt
+    CCN_z(:,:,:,:) = UNDEF
+    do ke2D=1, ne2
+    do h=1, np2
+    do kz=1, nez
+      DENS_z (:,kz,h,ke2D) = DENS (h,:,ke2D,kz)
+      PRES_z (:,kz,h,ke2D) = PRES (h,:,ke2D,kz)
+      TEMP_z (:,kz,h,ke2D) = PRES (h,:,ke2D,kz) / ( DENS(h,:,ke2D,kz) * Rtot(h,:,ke2D,kz) )
+      CPtot_z(:,kz,h,ke2D) = CPtot(h,:,ke2D,kz)
+      CVtot_z(:,kz,h,ke2D) = CVtot(h,:,ke2D,kz)
+      QTRC_z(:,kz,h,ke2D,:) = QTRC(h,:,ke2D,kz,:)
+    end do
+    end do
+    end do
+    call ATMOS_PHY_MP_tomita08_setup( ka, 1, ka, ia, 1, ia, ja, 1, ja )
+    call ATMOS_PHY_MP_tomita08_adjustment( ka, 1, ka, ia, 1, ia, ja, 1, ja, DENS_z, PRES_z, CCN_z, dt_, &
+      TEMP_z, QTRC_z, CPtot_z, CVtot_z, RHOE_t_z, EVAP_z )
+    call ATMOS_PHY_MP_tomita08_finalize
+
+    do kz=1, nez
+    do ke2D=1, ne2
+    do k=1, nv
+      do iq=1, 6
+        RHOQ_t(:,k,ke2D,kz,iq) = ( QTRC_z(k,kz,:,ke2D,iq) - QTRC(:,k,ke2D,kz,iq) ) * DENS(:,k,ke2D,kz) / dt
+      end do
+      CP_t(:) = ( CPtot_z(k,kz,:,ke2D) - CPtot(:,k,ke2D,kz) ) / dt
+      CV_t(:) = ( CVtot_z(k,kz,:,ke2D) - CVtot(:,k,ke2D,kz) ) / dt
+      RHOH(:,k,ke2D,kz) = RHOE_t_z(k,kz,:,ke2D) &
+        - ( CP_t(:) + log( PRES(:,k,ke2D,kz) / PRE00 ) &
+                    * ( CVtot(:,k,ke2D,kz) / CPtot(:,k,ke2D,kz) * CP_t(:) - CV_t(:) ) ) &
+        * PRES(:,k,ke2D,kz) / Rtot(:,k,ke2D,kz)
+      EVAPORATE(:,k,ke2D,kz) = EVAP_z(k,kz,:,ke2D)
+    end do
+    end do
+    end do
+  end subroutine tomita08
+
+  !> The terminal velocities of TOMITA08 in a column. The scheme must be set up.
+  subroutine tomita08_vterm( ka, DENS, TEMP, RHOQ, vterm ) bind(C, name="felib_cmp_mp_f_tomita08_vterm")
+    use scale_atmos_phy_mp_tomita08, only: ATMOS_PHY_MP_tomita08_terminal_velocity
+    integer(c_int), value :: ka
+    real(c_double), intent(in) :: DENS(ka), TEMP(ka), RHOQ(ka,5)
+    real(c_double), intent(inout) :: vterm(ka,5)
+
+    integer :: ka_
+    !--------------------------------------------------
+    ka_ = ka
+    call ATMOS_PHY_MP_tomita08_terminal_velocity( ka_, 1, ka_, DENS, TEMP, RHOQ, vterm )
+  end subroutine tomita08_vterm
+
 end module compare_microphysics_f

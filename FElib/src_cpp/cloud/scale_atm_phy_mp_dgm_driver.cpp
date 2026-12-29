@@ -58,14 +58,24 @@ AtmPhyMpDGMDriver::AtmPhyMpDGMDriver(const mesh::MeshBase3D& mesh, const DriverM
     }
     if (!(params.dtsec > 0.0)) Invalid("the time step must be positive");
     if (params.tracers.nwaters < 1) Invalid("the tracers are not registered");
-    const size_t np = static_cast<size_t>(mesh.RefElem3D().Np());
+    const size_t np = static_cast<size_t>(mesh.RefElem3D().Np()), nq = static_cast<size_t>(params.tracers.Num());
+    size_t ne_max = 0;
     for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
-        const size_t len = np * static_cast<size_t>(mesh.LocalMesh(n).Ne());
+        const size_t ne = static_cast<size_t>(mesh.LocalMesh(n).Ne()), len = np * ne;
         using Array = utility::DualArray<Real>;
-        work_.push_back({Array(len), Array(len), Array(len), Array(len), Array(len),
-                         Array(len * static_cast<size_t>(params.tracers.Num()))});
+        work_.push_back({Array(len), Array(len), Array(len), Array(len), Array(len), Array(len * nq), {}, {}, {}});
+        ne_max = std::max(ne_max, ne);
+        if (params.type == MpType::kKessler) continue;
+        Work& w = work_.back();
+        w.CCN = Array(len);
+        w.RHOQ = Array(len * (nq - 1));
+        w.VTERM = Array(len * (nq - 1));
+        Real* const ccn = w.CCN.DeviceData();
+        const Real undef = common::Const().UNDEF;  // no coupling with the aerosols
+        utility::ParallelFor(len, [=](size_t i) { ccn[i] = undef; });
     }
-    MpSetup(params.type);
+    utility::Fence();
+    MpSetup(params.type, np, ne_max, 1);
 }
 
 void AtmPhyMpDGMDriver::CalcTendency(const MpTends& tend, const MpSfcFluxes& sflx, const MpInput& in)
@@ -133,15 +143,20 @@ void AtmPhyMpDGMDriver::CalcSchemeTendency(const MpTends& tend, const MpInput& i
         utility::Fence();
         // the interior is at the beginning of the fields
         MpAdjustment(params_.type, np, ne, 1, static_cast<int>(nq), params_.dtsec,
-                     {w.DENS.HostData(), in.PRES.Local(n).val().data(), w.TEMP.HostData(), w.QTRC.HostData(),
-                      w.CPtot.HostData(), w.CVtot.HostData(), w.RHOE_t.HostData(),
+                     {w.DENS.HostData(), in.PRES.Local(n).val().data(), w.CCN.HostData(), w.TEMP.HostData(),
+                      w.QTRC.HostData(), w.CPtot.HostData(), w.CVtot.HostData(), w.RHOE_t.HostData(),
                       tend.EVAPORATE.Local(n).val().data()});
 
+        const bool limit = params_.type == MpType::kKessler;
         Real* const rhoqv_t = Val(*tend.RHOQ_t[0], n);
-        utility::ParallelFor(len, [=](size_t i) { rhoqv_t[i] = 0.0; });
-        for (size_t iq = 1; iq < nq; ++iq) {
+        if (limit) utility::ParallelFor(len, [=](size_t i) { rhoqv_t[i] = 0.0; });
+        for (size_t iq = limit ? 1 : 0; iq < nq; ++iq) {
             const Real *const q = Val(*in.Q[iq], n), *const a = q1 + len * iq;
             Real* const rhoq_t = Val(*tend.RHOQ_t[iq], n);
+            if (!limit) {
+                utility::ParallelFor(len, [=](size_t i) { rhoq_t[i] = (a[i] - q[i]) * dens[i] * rdt; });
+                continue;
+            }
             utility::ParallelFor(len, [=](size_t i) {
                 const Real t = (a[i] - q[i]) * dens[i] * rdt;
                 const Real t_cor = std::max(t, -dens[i] * q[i] * rdt);
@@ -165,6 +180,27 @@ void AtmPhyMpDGMDriver::CalcTerminalVelocity(const MpInput& in)
     for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
         const size_t ne = static_cast<size_t>(mesh_->LocalMesh(n).Ne());
         const size_t ne2d = static_cast<size_t>(mesh_->LocalMesh(n).Ne2D());
+        if (params_.type != MpType::kKessler) {
+            const size_t nhyd = rhoq_.size();
+            Work& w = work_[static_cast<size_t>(n)];
+            Real *const rhoq = w.RHOQ.DeviceData(), *const vterm = w.VTERM.DeviceData();
+            for (size_t iq = 0; iq < nhyd; ++iq) {
+                const Real* const a = Val(rhoq_[iq], n);
+                utility::ParallelFor(np, ne, [=](size_t p, size_t ke) {
+                    rhoq[p + np * (iq + nhyd * ke)] = a[p + np * ke];
+                });
+            }
+            utility::Fence();
+            MpTerminalVelocity(params_.type, np, ne, static_cast<int>(nhyd), dens_.Local(n).val().data(),
+                               temp_.Local(n).val().data(), w.RHOQ.HostData(), w.VTERM.HostData());
+            for (size_t iq = 0; iq < nhyd; ++iq) {
+                Real* const a = Val(vterm_[iq], n);
+                utility::ParallelFor(np, ne, [=](size_t p, size_t ke) {
+                    a[p + np * ke] = vterm[p + np * (iq + nhyd * ke)];
+                });
+            }
+            continue;
+        }
         // KESSLER: QC, QR
         const Real *const dens = Val(dens_, n), *const dens_hyd = Val(in.DENS_hyd, n), *const rhoqr = Val(rhoq_[1], n);
         Real *const vt_c = Val(vterm_[0], n), *const vt_r = Val(vterm_[1], n);

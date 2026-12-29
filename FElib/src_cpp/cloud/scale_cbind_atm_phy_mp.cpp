@@ -4,10 +4,12 @@
 
 extern "C" {
 void felib_cbind_atmos_phy_mp_regist(int mp_typeid, int* iqs, int* nwaters, int* nices);
-void felib_cbind_atmos_phy_mp_setup(int mp_typeid);
+void felib_cbind_atmos_phy_mp_setup(int mp_typeid, int KA, int IA, int JA);
 void felib_cbind_atmos_phy_mp_adjustment(int mp_typeid, int KA, int IA, int JA, int QA_MP, const double* DENS,
-                                         const double* PRES, double dt, double* TEMP, double* QTRC, double* CPtot,
-                                         double* CVtot, double* RHOE_t, double* EVAPORATE);
+                                         const double* PRES, const double* CCN, double dt, double* TEMP, double* QTRC,
+                                         double* CPtot, double* CVtot, double* RHOE_t, double* EVAPORATE);
+void felib_cbind_atmos_phy_mp_terminal_velocity(int mp_typeid, int KA, int IA, int QHA_MP, const double* DENS,
+                                                const double* TEMP, const double* RHOQ, double* vterm);
 }
 
 namespace FElib {
@@ -16,6 +18,7 @@ namespace cloud {
 MpType MpTypeFromName(const std::string& name)
 {
     if (name == "KESSLER") return MpType::kKessler;
+    if (name == "TOMITA08") return MpType::kTomita08;
     throw std::invalid_argument("MP_TYPE is not supported: " + name);
 }
 
@@ -29,14 +32,25 @@ MpTracers RegistMpTracers(MpType type)
     return t;
 }
 
-void MpSetup(MpType type) { felib_cbind_atmos_phy_mp_setup(static_cast<int>(type)); }
+void MpSetup(MpType type, std::size_t KA, std::size_t IA, std::size_t JA)
+{
+    felib_cbind_atmos_phy_mp_setup(static_cast<int>(type), static_cast<int>(KA), static_cast<int>(IA),
+                                   static_cast<int>(JA));
+}
 
 void MpAdjustment(MpType type, std::size_t KA, std::size_t IA, std::size_t JA, int nq, double dt,
                   const MpAdjustmentArrays& a)
 {
     felib_cbind_atmos_phy_mp_adjustment(static_cast<int>(type), static_cast<int>(KA), static_cast<int>(IA),
-                                        static_cast<int>(JA), nq, a.DENS, a.PRES, dt, a.TEMP, a.QTRC, a.CPtot,
-                                        a.CVtot, a.RHOE_t, a.EVAPORATE);
+                                        static_cast<int>(JA), nq, a.DENS, a.PRES, a.CCN, dt, a.TEMP, a.QTRC,
+                                        a.CPtot, a.CVtot, a.RHOE_t, a.EVAPORATE);
+}
+
+void MpTerminalVelocity(MpType type, std::size_t KA, std::size_t IA, int nhyd, const double* DENS, const double* TEMP,
+                        const double* RHOQ, double* vterm)
+{
+    felib_cbind_atmos_phy_mp_terminal_velocity(static_cast<int>(type), static_cast<int>(KA), static_cast<int>(IA),
+                                               nhyd, DENS, TEMP, RHOQ, vterm);
 }
 
 }  // namespace cloud

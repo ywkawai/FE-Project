@@ -2,7 +2,7 @@
  * @par Description
  * The user part of the test case rising_thermal_bubble/moist_mp_kessler (mod_user.F90 of
  * model/atm_nonhydro3d/test/case/rising_thermal_bubble/moist_mp_kessler): a warm bubble in the moist air, with the
- * cloud microphysics.
+ * cloud microphysics. The case moist_mp_tomita08 uses this file, too.
  *
  * The initial state:
  *   the environment has the potential temperature PT_env(z) of three layers (SFC_THETA below ENV_L1_ZTOP, and the

@@ -4,9 +4,9 @@
  * (FElib/src/cloud/microphysics/scale_cbind_atm_phy_mp.F90). They are not ported: the schemes of the
  * SCALE library work on the device, too.
  *
- * With OpenACC, the arrays given to MpAdjustment are host addresses of arrays which are present on
- * the device (those of utility::DualArray and the mesh fields are). The scheme finds and changes the
- * device copies, and nothing is copied between the host and the device.
+ * With OpenACC, the arrays given to MpAdjustment and MpTerminalVelocity are host addresses of arrays
+ * which are present on the device (those of utility::DualArray and the mesh fields are). The scheme
+ * finds and changes the device copies, and nothing is copied between the host and the device.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -20,7 +20,8 @@ namespace cloud {
 
 //! Schemes. The values must match MP_TYPEID_* of scale_cbind_atm_phy_mp.F90.
 enum class MpType {
-    kKessler = 1  //!< KESSLER: warm rain; QV, QC, QR (Kessler 1969; Klemp and Wilhelmson 1978)
+    kKessler = 1,  //!< KESSLER: warm rain; QV, QC, QR (Kessler 1969; Klemp and Wilhelmson 1978)
+    kTomita08 = 2  //!< TOMITA08: one-moment bulk scheme with ice; QV, QC, QR, QI, QS, QG (Tomita 2008)
 };
 
 //! @param name MP_TYPE of the namelist. @throws std::invalid_argument if it is not supported.
@@ -39,13 +40,15 @@ struct MpTracers {
 //! @throws std::invalid_argument if water substances are already registered.
 MpTracers RegistMpTracers(MpType type);
 
-//! Sets up the scheme (ATMOS_PHY_MP_*_setup).
-void MpSetup(MpType type);
+//! Sets up the scheme (ATMOS_PHY_MP_*_setup) for arrays of up to KA IA JA values. The schemes of the SCALE library
+//! have one setup in the process: the last one is used.
+void MpSetup(MpType type, std::size_t KA, std::size_t IA, std::size_t JA);
 
 //! The arrays of MpAdjustment, of n = KA IA JA values; the first index is the vertical one unless the scheme
-//! treats each node alone (kKessler).
+//! treats each node alone (kKessler, kTomita08).
 struct MpAdjustmentArrays {
     const double *DENS, *PRES;            //!< (in) density [kg/m3] and pressure [Pa]
+    const double* CCN;                    //!< (in) number concentration of the CCN [/m3]; not used by kKessler
     double* TEMP;                         //!< (inout) temperature [K]
     double* QTRC;                         //!< (inout) mass ratios of the tracers (n, MpTracers::Num())
     double *CPtot, *CVtot;                //!< (inout) specific heats [J/kg/K]
@@ -56,6 +59,12 @@ struct MpAdjustmentArrays {
 //! The kernels on the queues must have finished; so have those of the scheme on return.
 void MpAdjustment(MpType type, std::size_t KA, std::size_t IA, std::size_t JA, int nq, double dt,
                   const MpAdjustmentArrays& a);
+
+//! The terminal velocities vterm (KA, nhyd, IA) [m/s] of the hydrometeors, negative downward, for the density [kg/m3]
+//! and the temperature [K] (KA, IA) and the densities of the hydrometeors RHOQ (KA, nhyd, IA) [kg/m3]
+//! (ATMOS_PHY_MP_*_terminal_velocity); not for kKessler (KesslerTerminalVelocity). For the queues, see MpAdjustment.
+void MpTerminalVelocity(MpType type, std::size_t KA, std::size_t IA, int nhyd, const double* DENS, const double* TEMP,
+                        const double* RHOQ, double* vterm);
 
 }  // namespace cloud
 }  // namespace FElib
