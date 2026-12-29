@@ -7,6 +7,7 @@
  * Step: for each hydrometeor, one Euler step of
  *   d(rho q)/dt = - dF/dz,  F = w rho q - nu d(rho q)/dz,  nu = |w| dz / 2,
  * where w is the terminal velocity (negative downward) and dz is the mean node spacing of the element. The
+ * vertical derivative of F is divided by GsqrtV, the metric of the topography (it cancels in F). The
  * numerical flux is the Lax-Friedrichs one, multiplied by a factor of the element from which the water
  * flows out, so that no more than the mass of the element flows out. Then the negative values are removed,
  * keeping the mass of the element. The density and the specific heats change with rho q, and the internal
@@ -14,11 +15,9 @@
  * CalcMomentumTendency: the momentum carried by the falling water.
  *
  * As in Fortran:
- *  - the vertical derivatives are not divided by Gsqrt: the metric of the topography is ignored;
- *  - the fluxes at the surface and the mass flux are those in the element, without the factor above.
- *    They differ from the change of the mass of the column where the factor acts. In a test
- *    with rain of 8 m/s, by 0.1 - 0.3 % of the mass for |w| dt / dz = 0.5, and by 1 - 3 % for 1. The scheme
- *    was unstable for 2;
+ *  - the fluxes at the surface are the numerical ones, with the factor above, and agree with the change of the
+ *    mass of the column. FLX_hydro, for the momentum, is the flux in the element, without the factor;
+ *  - in a test with rain of 8 m/s, the scheme was unstable for |w| dt / dz = 2;
  *  - the diffusive part of F does not vanish at the top of the domain.
  *
  * Differences from the Fortran version:
@@ -52,7 +51,7 @@ struct SedimentationState {
 
 //! The fluxes, positive upward, to which those of a step are added.
 struct SedimentationFluxes {
-    MeshField3D& FLX_hydro;                               //< mass flux of all the hydrometeors [kg/m2/s]
+    MeshField3D& FLX_hydro;                               //< mass flux in the elements, of all of them [kg/m2/s]
     MeshField2D &SFLX_rain, &SFLX_snow;                   //< mass fluxes of the liquid water and the ice at the surface
     MeshField2D& SFLX_ENGI;                               //< flux of the internal energy at the surface [J/m2/s]
 };

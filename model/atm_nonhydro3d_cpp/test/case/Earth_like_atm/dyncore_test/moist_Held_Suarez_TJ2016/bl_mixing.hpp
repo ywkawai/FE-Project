@@ -12,8 +12,8 @@
  * topography is ignored (the test case has none).
  *
  * Differences from the Fortran version:
- *  - The filter of the tendencies (APPLY_NewFilter) is not supported (std::invalid_argument). It was not used in the
- *    configuration files, and with it Fortran does not add the tendencies.
+ *  - The filter of the tendencies (APPLY_NewFilter) is not supported (std::invalid_argument). It is not used in the
+ *    configuration files.
  *  - The derivatives and the lifting are applied to each vertical line, which they do not couple.
  *
  * @author Yuta Kawai, Team SCALE

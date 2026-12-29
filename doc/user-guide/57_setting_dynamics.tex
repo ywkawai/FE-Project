@@ -13,7 +13,7 @@ The settings of temporal scheme are specified in \namelist{PARAM_ATMOS_DYN}.
  \verb|EQS_TYPE            = NONHYDRO3D_RHOT_HEVE,| & ; Choose from governing equations in Table \ref{tab:nml_atm_dyn_governeq}\\
  \verb|TINTEG_TYPE         = ERK_SSP_10s4o_2N,|     & ; Choose from temporal schemes in Table \ref{tb:HEVE_temporal_integ_choice} for HEVE \\
                                                     & ; and Table \ref{tb:HEVI_temporal_integ_choice} for HEVI \\
- \verb|TINTEG_TYPE_TRACER  = ERK_SSP_3s3o,|   & ; Choose from temporal schemes in Table \ref{tb:HEVE_temporal_integ_choice} \\
+ \verb|TINTEG_TYPE_TRACER  = ERK_SSP_10s4o_2N,|     & ; Choose from temporal schemes in Table \ref{tb:HEVE_temporal_integ_choice} \\
  \verb|TIME_DT             = 5D-2,|           & ; Time step for calculation of dynamical process \\
  \verb|TIME_DT_UNIT        = sec,|            & ; Unit for \verb|TIME_DT| \\
  \verb|MODALFILTER_FLAG    = .false.,|         & ; Flag to set whether a modal filtering is used (see Section\ref{sec:modal_filter})\\
@@ -22,6 +22,30 @@ The settings of temporal scheme are specified in \namelist{PARAM_ATMOS_DYN}.
 %%
 \nmitem{TIME_DT} is the time step for time integration with dynamical process.
 It is also used as the time step for tracer advection.
+
+The temporal schemes for the dynamical core and for tracer advection are specified separately by \nmitem{TINTEG_TYPE} and \nmitem{TINTEG_TYPE_TRACER}.
+The tracer advection is always integrated explicitly in both horizontal and vertical directions, even when a HEVI scheme is used for the dynamical core.
+Thus, \nmitem{TINTEG_TYPE_TRACER} is chosen from Table \ref{tb:HEVE_temporal_integ_choice} in both cases.
+The guidelines for choosing the schemes are as follows:
+\begin{itemize}
+\item \textbf{HEVE}:
+Using the same scheme for \nmitem{TINTEG_TYPE} and \nmitem{TINTEG_TYPE_TRACER} is recommended.
+The default of both is \verb|ERK_SSP_10s4o_2N|.
+The numerical flux for tracer advection includes a stabilization term with the speed of sound,
+so that the time step for tracers is limited in the same way as that for the dynamical core.
+If a scheme with fewer stages such as \verb|ERK_SSP_3s3o| is used only for tracers
+with \nmitem{TIME_DT} chosen for \verb|ERK_SSP_10s4o_2N|, the tracer advection can be unstable
+and, in experiments with water vapor, the whole model then fails.
+\item \textbf{HEVI}:
+\nmitem{TINTEG_TYPE} needs to be specified from Table \ref{tb:HEVI_temporal_integ_choice}, 
+while an explicit scheme needs to be chosen for \nmitem{TINTEG_TYPE_TRACER}.
+In this case, the stabilization term for tracers includes the speed of sound only in the horizontal direction.
+The scheme for tracers therefore needs to be stable for \nmitem{TIME_DT}
+with respect to the horizontal speed of sound and the vertical velocity, 
+but not to the vertical propagation of sound waves.
+For example, \verb|ERK_SSP_4s3o| is used with \verb|IMEX_ARK324| in the moist Held--Suarez test.
+The default, \verb|ERK_SSP_10s4o_2N|, allows a longer time step but needs more computation for each step.
+\end{itemize}
 
 
 \begin{table}[bth]

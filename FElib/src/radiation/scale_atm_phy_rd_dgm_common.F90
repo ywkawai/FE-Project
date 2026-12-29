@@ -70,10 +70,11 @@ contains
     class(ElementOperationBase3D), intent(in) :: element3D_operation
     real(RP), intent(out), optional :: TEMP_t(elem3D%Np,lcmesh%NeA,2)
 
-    integer :: ke
+    integer :: ke, ke2D
     real(RP) :: Fz_LW(elem3D%Np)
     real(RP) :: Fz_SW(elem3D%Np)
     real(RP) :: DENS(elem3D%Np)
+    real(RP) :: E33ovGsqrtV(elem3D%Np)
 
     logical :: cal_TEMP_t
     !------------------------------------------------------------------------------
@@ -84,17 +85,21 @@ contains
       cal_TEMP_t = .false.
     end if
 
-    !$omp parallel do private(Fz_LW, Fz_SW, DENS)
+    !$omp parallel do private(ke2D, Fz_LW, Fz_SW, DENS, E33ovGsqrtV)
     do ke=lcmesh%NeS, lcmesh%NeE
+      ke2D = lcmesh%EMap3Dto2D(ke)
+      E33ovGsqrtV(:) = lcmesh%Escale(:,ke,3,3) &
+        / ( lcmesh%Gsqrt(:,ke) / ( lcmesh%GsqrtH(elem3D%IndexH2Dto3D(:),ke2D) * lcmesh%gam(:,ke)**2 ) )
+
       call element3D_operation%Dz( flux_rad(:,ke,I_LW,I_up) - flux_rad(:,ke,I_LW,I_dn), Fz_LW )
       call element3D_operation%Dz( flux_rad(:,ke,I_SW,I_up) - flux_rad(:,ke,I_SW,I_dn), Fz_SW )
 
-      RHOH(:,ke) = - lcmesh%Escale(:,ke,3,3) * ( Fz_LW(:) + Fz_SW(:) )
+      RHOH(:,ke) = - E33ovGsqrtV(:) * ( Fz_LW(:) + Fz_SW(:) )
 
       if ( cal_TEMP_t ) then
         DENS(:) = DENS_hyd(:,ke) + DDENS(:,ke)
-        TEMP_t(:,ke,1) = - lcmesh%Escale(:,ke,3,3) * Fz_LW(:)  / ( DENS(:) * CVtot(:,ke) )
-        TEMP_t(:,ke,2) = - lcmesh%Escale(:,ke,3,3) * Fz_SW(:)  / ( DENS(:) * CVtot(:,ke) )
+        TEMP_t(:,ke,1) = - E33ovGsqrtV(:) * Fz_LW(:)  / ( DENS(:) * CVtot(:,ke) )
+        TEMP_t(:,ke,2) = - E33ovGsqrtV(:) * Fz_SW(:)  / ( DENS(:) * CVtot(:,ke) )
       end if
     end do
 

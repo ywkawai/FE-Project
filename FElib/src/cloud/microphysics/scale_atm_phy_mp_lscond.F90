@@ -184,7 +184,7 @@ contains
 
       d_e(:) = LHV * d_qc(:)
       RHOE_t(:,i,j) = DENS(:,i,j) * d_e(:) * rdt
-
+      EVAPORATE(:,i,j) = 0.0_RP ! No evaporation of cloud is considered
 
       TEMP(:,i,j) = ( TEMP(:,i,j) * CVtot(:,i,j) + d_e(:) ) / cvtot_(:)
       CPtot(:,i,j) = cptot_(:)

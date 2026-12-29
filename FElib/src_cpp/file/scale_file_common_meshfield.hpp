@@ -22,9 +22,9 @@
  *  - Cubed sphere: likewise on each panel; the panels of the process are stacked
  *    in y in 2D and in z in 3D, and the axis is shifted by the extent of a
  *    panel (PI/2; the depth of the domain) times the panel ID. In 3D, the
- *    dimensions X and Y are those of one panel, so that the 2D fields of the
- *    horizontal plane can be put and set only if the process has one panel
- *    (FElib Fortran writes them beyond the buffer).
+ *    dimensions X and Y are those of one panel. If the process has several panels, the
+ *    2D fields of the horizontal plane are on X and an additional dimension y_stacked, in which
+ *    the panels are stacked, as in the files of the 2D mesh.
  * The buffers are column-major (x fastest), in host memory. The uniform grid
  * (force_uniform_grid) is not ported.
  *
@@ -33,6 +33,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -69,7 +70,7 @@ public:
     //!         form a rectangle of tiles (the same one on each of their panels).
     MeshFieldFileLayout(const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix);
     //! For a 3D mesh, the 2D fields of its horizontal plane (Mesh2D()) are
-    //! also on the X and Y dimensions.
+    //! also on the X and Y dimensions (X and y_stacked with several panels per process).
     //! @throws std::invalid_argument if the local meshes of the process do not
     //!         form a rectangle of tiles (the same one on each of their panels).
     MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std::string& dim_name_postfix);
@@ -81,6 +82,16 @@ public:
     const std::array<std::size_t, 3>& DimsSize() const noexcept { return dims_size_; }
     //! Size of a buffer of a field of the mesh (the product of DimsSize()).
     std::size_t BufSize() const noexcept { return dims_size_[0] * dims_size_[1] * dims_size_[2]; }
+    //! Sizes of a buffer of a 2D field (also of the horizontal plane of a 3D mesh).
+    std::array<std::size_t, 2> Dims2DSize() const noexcept
+    {
+        return layout2D_ ? layout2D_->Dims2DSize() : std::array<std::size_t, 2>{dims_size_[0], dims_size_[1]};
+    }
+    //! Whether the 2D fields of the horizontal plane of the 3D mesh have the dimension y_stacked.
+    bool HasStackedY() const noexcept { return layout2D_ != nullptr; }
+    //! The dimension y_stacked and its axis (only if HasStackedY()).
+    const FileDimInfo& StackedYInfo() const { return y_stacked_info_; }
+    const std::vector<double>& StackedYAxis() const { return layout2D_->Axis(1); }
     //! The dimension types, indexed by the dimension type IDs of the mesh
     //! (MeshBase1D/2D/3D::kDimTypeID_*); the first NDim() are X, Y, Z.
     const std::vector<FileDimInfo>& DimsInfo() const noexcept { return dimsinfo_; }
@@ -95,11 +106,10 @@ public:
 
     //! Copy the host values of a field of this mesh into buf
     //! (File_common_meshfield_put_field*_cartesbuf without the uniform grid).
-    //! buf has DimsSize()[0] (1D), [0]*[1] (2D, also for the horizontal plane
+    //! buf has DimsSize()[0] (1D), Dims2DSize()[0]*[1] (2D, also for the horizontal plane
     //! of a 3D mesh) or BufSize() (3D) elements; the nodes outside the local
     //! meshes of the process (1D) are set to 0.
-    //! @throws std::invalid_argument if the field is not on this mesh, or if it is on the
-    //!         horizontal plane of a 3D mesh and the process has more than one panel.
+    //! @throws std::invalid_argument if the field is not on this mesh.
     void PutField(const data::MeshField1D& field, double* buf) const;
     void PutField(const data::MeshField2D& field, double* buf) const;
     void PutField(const data::MeshField3D& field, double* buf) const;
@@ -144,14 +154,14 @@ private:
     std::vector<FileDimInfo> dimsinfo_;
     std::vector<std::vector<double>> axis_;
     LocalGrid grid_;
+    //! The layout of the horizontal plane of a 3D mesh, if the process has several panels.
+    std::shared_ptr<const MeshFieldFileLayout> layout2D_;
+    FileDimInfo y_stacked_info_;
 
     //! Arrange the local meshes of the 2D mesh (or of the horizontal plane of
     //! the 3D mesh: local mesh n of the 3D mesh is on the tile of local mesh n
     //! of the 2D mesh) on their tiles, and set grid_ (but zs) and dims_size_[0..1].
     void ArrangeLocalMeshes(const mesh::MeshBase2D& mesh);
-    //! Whether the 2D fields fit in the X and Y dimensions.
-    //! @throws std::invalid_argument if the panels are stacked in z.
-    void CheckField2D(const char* what) const;
     //! Fortran set_dimension: the dimension type of the ID id, of the type
     //! type, along the axes (0: x, 1: y, 2: z), whose MeshDimInfo are xyz.
     void SetDimension(int id, const mesh::MeshDimInfo& di, const std::string& type, const std::vector<int>& axes,

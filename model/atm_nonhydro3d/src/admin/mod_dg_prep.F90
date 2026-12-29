@@ -304,7 +304,6 @@ contains
     class(LocalMeshFieldBase), pointer :: Rtot, CPtot, CVtot
 
     integer :: n
-    integer :: ke
     class(LocalMesh3D), pointer :: lcmesh3D
     class(MeshBase3D), pointer :: mesh
 
@@ -323,10 +322,9 @@ contains
       allocate( DRHOT_save(lcmesh3D%refElem3D%Np,lcmesh3D%NeA) )
       allocate( RHOT_hyd_save(lcmesh3D%refElem3D%Np,lcmesh3D%NeA) )
 
-      !$omp parallel do
-      do ke=lcmesh3D%NeS, lcmesh3D%NeE
-        DRHOT_save(:,ke) = THERM%val(:,ke)
-      end do
+      !$acc data create( DRHOT_save, RHOT_hyd_save )
+
+      call copy_var( DRHOT_save, THERM%val, lcmesh3D%refElem3D%Np, lcmesh3D%NeS, lcmesh3D%NeE )
 
       call atm_dyn_dgm_nonhydro3d_common_calc_RHOT_hyd( RHOT_hyd_save, &
         PRES_hyd%val, lcmesh3D, lcmesh3D%refElem3D )
@@ -337,10 +335,29 @@ contains
         Rtot%val, CVtot%val, CPtot%val,                          &
         lcmesh3D, lcmesh3D%refElem3D                             )
   
-      deallocate( DRHOT_save )
+      !$acc end data
+      deallocate( DRHOT_save, RHOT_hyd_save )
     end do
 
     return
+  contains
+    subroutine copy_var( var_out, var_in, Np, NeS, NeE )
+      implicit none
+      real(RP), intent(inout) :: var_out(:,:)
+      real(RP), intent(in) :: var_in(:,:)
+      integer, intent(in) :: Np, NeS, NeE
+
+      integer :: ke, p
+      !-------------------------------------------------------
+      !$omp parallel do private(ke, p)
+      !$acc parallel loop collapse(2) present(var_out, var_in)
+      do ke=NeS, NeE
+      do p=1, Np
+        var_out(p,ke) = var_in(p,ke)
+      end do
+      end do
+      return
+    end subroutine copy_var
   end subroutine set_total_energy
 
   subroutine restart_write

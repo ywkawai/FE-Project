@@ -167,6 +167,11 @@ void FileBaseMeshField::DefAxes(const Component& c, const std::string& dtype) co
         felib_cbind_file_def_axis(fid_, di.name.c_str(), di.desc.c_str(), di.unit.c_str(), di.name.c_str(),
                                   dtype.c_str(), ToInt(di.size));
     }
+    if (c.layout->HasStackedY()) {
+        const FileDimInfo& di = c.layout->StackedYInfo();
+        felib_cbind_file_def_axis(fid_, di.name.c_str(), di.desc.c_str(), di.unit.c_str(), di.name.c_str(),
+                                  dtype.c_str(), ToInt(di.size));
+    }
 }
 
 void FileBaseMeshField::WriteAxes(const Component& c) const
@@ -181,6 +186,10 @@ void FileBaseMeshField::WriteAxes(const Component& c) const
     if (ndim == 3) {
         const FileDimInfo& dz = c.layout->DimsInfo()[2];
         if (dz.positive_down[0]) felib_cbind_file_set_attribute_text(fid_, dz.name.c_str(), "positive", "down");
+    }
+    if (c.layout->HasStackedY()) {
+        const std::vector<double>& v = c.layout->StackedYAxis();
+        felib_cbind_file_write_axis(fid_, c.layout->StackedYInfo().name.c_str(), v.data(), ToInt(v.size()));
     }
 }
 
@@ -267,7 +276,7 @@ void FileBaseMeshField::WriteVar(int vid, const data::MeshField2D& field, double
     CheckMesh(field, c.layout->Mesh2D(), c.name);
     if (fid_ == -1) return;
     const_cast<data::MeshField2D&>(field).UpdateHost();
-    const auto& n = c.layout->DimsSize();
+    const auto n = c.layout->Dims2DSize();
     std::vector<double> buf(n[0] * n[1]);
     c.layout->PutField(field, buf.data());
     Write(vid, c, buf.data(), {ToInt(n[0]), ToInt(n[1])}, sec_str, sec_end);
@@ -315,8 +324,8 @@ void FileBaseMeshField::ReadVar(int, const std::string& varname, data::MeshField
     const Component& c = Comp(comp_id);
     CheckMesh(field, c.layout->Mesh2D(), c.name);
     if (fid_ == -1) return;
-    // Fortran: the sizes of the X and Y dimensions, whatever dim_type_id.
-    const auto& n = c.layout->DimsSize();
+    // Fortran: the sizes of the 2D fields, whatever dim_type_id.
+    const auto n = c.layout->Dims2DSize();
     std::vector<double> buf(n[0] * n[1]);
     Read(varname, buf.data(), {ToInt(n[0]), ToInt(n[1])}, step, allow_missing);
     c.layout->SetField(buf.data(), field);
@@ -357,7 +366,7 @@ void FileBaseMeshField::ReadVar(int, const std::string& varname, const mesh::Loc
 {
     const Component& c = Comp(comp_id);
     if (fid_ == -1) return;
-    const auto& n = c.layout->DimsSize();
+    const auto n = c.layout->Dims2DSize();
     const std::size_t nfp = static_cast<std::size_t>(lcmesh.RefElem2D().Nfp());
     if (i0_s + static_cast<std::size_t>(lcmesh.NeX()) * nfp > n[0] ||
         j0_s + static_cast<std::size_t>(lcmesh.NeY()) * nfp > n[1]) {

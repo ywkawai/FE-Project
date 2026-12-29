@@ -34,8 +34,6 @@ Real P3(Real z)
 Real AspectFactor(Real dz, Real dx, Real dy)
 {
     constexpr Real oot = -1.0 / 3.0, fot = 5.0 / 3.0, eot = 11.0 / 3.0, tof = -3.0 / 4.0;
-    // single precision in Fortran (0.077 without _RP)
-    constexpr Real c3 = static_cast<Real>(0.077f);
     const Real dmax = std::max({dz, dx, dy});
     Real a1, a2;
     if (dz == dmax) {
@@ -51,8 +49,8 @@ Real AspectFactor(Real dz, Real dx, Real dy)
     const Real b1 = std::atan(a1 / a2), b2 = std::atan(a2 / a1);
     return 1.736 * std::pow(a1 * a2, oot) *
            std::pow(4.0 * P1(b1) * std::pow(a1, oot) + 0.222 * P2(b1) * std::pow(a1, fot) +
-                        c3 * P3(b1) * std::pow(a1, eot) - 3.0 * b1 + 4.0 * P1(b2) * std::pow(a2, oot) +
-                        0.222 * P2(b2) * std::pow(a2, fot) + c3 * P3(b2) * std::pow(a2, eot) - 3.0 * b2,
+                        0.077 * P3(b1) * std::pow(a1, eot) - 3.0 * b1 + 4.0 * P1(b2) * std::pow(a2, oot) +
+                        0.222 * P2(b2) * std::pow(a2, fot) + 0.077 * P3(b2) * std::pow(a2, eot) - 3.0 * b2,
                     tof);
 }
 

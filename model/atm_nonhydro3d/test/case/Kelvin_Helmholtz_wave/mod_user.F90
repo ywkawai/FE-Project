@@ -207,6 +207,9 @@ contains
     
     call hydrostatic_calc_basicstate_constPT( DENS_hyd, PRES_hyd, &
       SFC_THETA, SFC_PRES, x, y, z,  lcmesh, elem                 )
+
+    ! The following calculation is performed on the host.
+    !$acc update host( DENS_hyd, PRES_hyd )
     
     !$omp parallel do collapse(3) private(ke,ke_x,ke_y,ke_z, fact)
     do ke_y=1, lcmesh%NeY
@@ -256,6 +259,8 @@ contains
              + ENV_L3_U * (          fact(:) )              &
              + ( rndm(:,ke) * 2.0_RP - 1.0_RP ) * RANDOM_U  )
     end do
+
+    !$acc update device( DENS_hyd, PRES_hyd, DDENS, MOMX )
 
     return
   end subroutine exp_SetInitCond_Kelvin_Helmholtz_wave

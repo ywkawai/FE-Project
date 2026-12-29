@@ -270,6 +270,7 @@ contains
     call ocean%setup()
     call coupler%setup()
     call user_%setup( atmos )
+    call atmos%check_gpu_support()
 
     call coupler%evaluate_activation( ocean )
     call atmos%set_coupler( coupler )

@@ -215,6 +215,9 @@ contains
                                     - ( PRES_hyd(:,ke)  * rP0 )**CvOvCp )
     end do
 
+    ! The initial state is calculated on the host.
+    !$acc update device( DENS_hyd, PRES_hyd, DDENS, MOMX, MOMY, DRHOT )
+
     return
   end subroutine exp_SetInitCond_isentropic_vortex
 

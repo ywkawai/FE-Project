@@ -58,7 +58,8 @@ fd::NumdiffParams ReadNumdiffParams(const std::string& conf, double dt)
 fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeManagerComponent& tm, int& process_id,
                                          fd::DriverTrcAdv3DParams& trc, std::optional<fd::NumdiffParams>& numdiff)
 {
-    std::string EQS_TYPE = "NONHYDRO3D_HEVE", TINTEG_TYPE = "ERK_SSP_3s3o", TINTEG_TYPE_TRACER = "ERK_SSP_3s3o";
+    std::string EQS_TYPE = "NONHYDRO3D_HEVE", TINTEG_TYPE = "ERK_SSP_10s4o_2N",
+                TINTEG_TYPE_TRACER = "ERK_SSP_10s4o_2N";
     double TIME_DT = Const().UNDEF8;
     std::string TIME_DT_UNIT = "SEC";
     bool MODALFILTER_FLAG = false, NUMDIFF_FLAG = false, SPONGELAYER_FLAG = false, ONLY_TRACERADV_FLAG = false,

@@ -508,32 +508,41 @@ contains
     real(RP), intent(in) :: CVtot(elem3D%Np,lcmesh%NeA) 
     real(RP), intent(in) :: CPtot(elem3D%Np,lcmesh%NeA) 
 
-    integer :: ke, ke2D
+    integer :: ke, ke2D, p, ph
 
-    real(RP) :: DENS(elem3D%Np)
-    real(RP) :: mom_u1(elem3D%Np), mom_u2(elem3D%Np)
+    real(RP) :: DENS
+    real(RP) :: mom_u1, mom_u2
 
     real(RP) :: PRES(elem3D%Np,lcmesh%NeA)
     real(RP) :: DPRES(elem3D%Np,lcmesh%NeA)
     !---------------------------------------------------------------
 
+    !$acc data create( PRES, DPRES )
+
     call atm_dyn_dgm_nonhydro3d_common_DRHOT2PRES( PRES, DPRES, &
       DRHOT, PRES_hyd, THERM_hyd, Rtot, CVtot, CPtot,           &
       lcmesh, elem3D                                            )
     
-    !$omp parallel do private( ke2D, DENS, mom_u1, mom_u2 )
+    !$omp parallel do private( ke2D, p, ph, DENS, mom_u1, mom_u2 )
+    !$acc parallel loop gang present( EnTot, DDENS, MOMX, MOMY, MOMZ, DENS_hyd, PRES, Rtot, CVtot, lcmesh, elem3D )
     do ke=lcmesh%NeS, lcmesh%NeE
       ke2D = lcmesh%EMap3Dto2D(ke)
 
-      DENS(:) = DENS_hyd(:,ke) + DDENS(:,ke)
-      mom_u1(:) = lcmesh%G_ij(lcmesh%refElem3D%IndexH2Dto3D,ke2D,1,1) * MOMX(:,ke) + lcmesh%G_ij(lcmesh%refElem3D%IndexH2Dto3D,ke2D,2,1) * MOMY(:,ke)
-      mom_u2(:) = lcmesh%G_ij(lcmesh%refElem3D%IndexH2Dto3D,ke2D,2,1) * MOMX(:,ke) + lcmesh%G_ij(lcmesh%refElem3D%IndexH2Dto3D,ke2D,2,2) * MOMY(:,ke)
+      !$acc loop vector
+      do p=1, elem3D%Np
+        ph = elem3D%IndexH2Dto3D(p)
 
-      EnTot(:,ke) = PRES(:,ke) * CVtot(:,ke) / Rtot(:,ke)                                                  &
-                  + 0.5_RP * ( MOMX(:,ke) * mom_u1(:) + MOMY(:,ke) * mom_u2(:) + MOMZ(:,ke)**2 ) / DENS(:) &
-                  + Grav * DENS(:) * lcmesh%zlev(:,ke)
+        DENS = DENS_hyd(p,ke) + DDENS(p,ke)
+        mom_u1 = lcmesh%G_ij(ph,ke2D,1,1) * MOMX(p,ke) + lcmesh%G_ij(ph,ke2D,2,1) * MOMY(p,ke)
+        mom_u2 = lcmesh%G_ij(ph,ke2D,2,1) * MOMX(p,ke) + lcmesh%G_ij(ph,ke2D,2,2) * MOMY(p,ke)
+
+        EnTot(p,ke) = PRES(p,ke) * CVtot(p,ke) / Rtot(p,ke)                                        &
+                    + 0.5_RP * ( MOMX(p,ke) * mom_u1 + MOMY(p,ke) * mom_u2 + MOMZ(p,ke)**2 ) / DENS &
+                    + Grav * DENS * lcmesh%zlev(p,ke)
+      end do
     end do
 
+    !$acc end data
     return
   end subroutine atm_dyn_dgm_nonhydro3d_common_DRHOT2EnTot
 

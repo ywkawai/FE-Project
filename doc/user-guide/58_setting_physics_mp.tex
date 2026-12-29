@@ -15,7 +15,6 @@ Then, the microphysics scheme and its calling interval are specified in \namelis
  \verb|TIME_DT      = 60.D0,|      & ; Time interval of cloud microphysics process \\
  \verb|TIME_DT_UNIT = "SEC",|      & ; Unit for \verb|TIME_DT| \\
  \verb|do_precipitation    = .true.,|  & ; Enable sedimentation of precipitation particles \\
- \verb|do_negative_fixer   = .true.,|  & ; Enable negative-value fixer for water substances \\
  \verb|ntmax_sedimentation = 1,|       & ; Number of substeps for sedimentation \\
  \verb|/ | & \\
 }
@@ -25,8 +24,12 @@ Several options common to cloud microphysics schemes can be specified in \nameli
 \nmitem{TIME_DT} and \nmitem{TIME_DT_UNIT} specify the time interval of the cloud microphysics process.
 \nmitem{do_precipitation} controls whether sedimentation of precipitation particles is calculated.
 When precipitation is calculated, 
-\nmitem{do_negative_fixer} controls the fixer for negative values of water substances 
-and \nmitem{ntmax_sedimentation} specifies the number of substeps with which sedimentation is calculated.
+\nmitem{ntmax_sedimentation} specifies the number of substeps with which sedimentation is calculated.
+It has no effect for \verb|LSCOND|, in which the condensed water is removed at once.
+Negative values of water substances are fixed after the tracer advection, unless \nmitem{TRACERADV_DISABLE_LIMITER} in \namelist{PARAM_ATMOS_DYN} is \verb|.true.|.
+Although \nmitem{do_negative_fixer}, \nmitem{max_term_vel}, and \nmitem{cldfrac_threshold} are also accepted in \namelist{PARAM_ATMOS_PHY_MP},
+they have no effect in the present version, and a warning is displayed if they are specified
+(for \nmitem{do_negative_fixer}, if it is \verb|.false.|).
 
 The Kessler and Tomita08 schemes use the cloud microphysics components provided by the SCALE library.
 Therefore, the scheme-dependent parameters are basically the same as those used in SCALE-RM.

@@ -13,8 +13,7 @@
  * The cases are
  *   2d  MeshCubedSphereDom2D, 4 x 4 elements on each panel, p = 3; q and qs (XY)
  *   3d  MeshCubedSphereDom3D, 3 layers, p_v = 2; q (XYZ), and qs (XY) on the horizontal
- *       plane if the process has one panel, else (XYZ): the files of a 3D mesh have
- *       no room for the 2D fields of several panels
+ *       plane
  * with NLOCAL local meshes per process. The panels are split into n x n tiles with
  * nprocs * NLOCAL = 6 n^2.
  *
@@ -48,9 +47,9 @@
 #include "mesh/scale_mesh_cubedspheredom3d.hpp"
 
 extern "C" {
-//! NeGZ = 0: 2D. qs_h: qs is on the horizontal plane (3D).
+//! NeGZ = 0: 2D.
 void felib_cmp_fcs_f_init(int NeG, int NeGZ, int PolyOrder_h, int PolyOrder_v, double RPlanet, double zmin,
-                          double zmax, int NLocalMeshPerPrc, int qs_h);
+                          double zmax, int NLocalMeshPerPrc);
 void felib_cmp_fcs_f_set(int ifield, int lcdomID, const double* vals, int n);
 void felib_cmp_fcs_f_get(int ifield, int lcdomID, double* vals, int n);
 void felib_cmp_fcs_f_out_setup(double dt);
@@ -253,21 +252,15 @@ int RunMode(const std::string& mode, const std::string& conf, const std::string&
         common::TimeManagerInit();
         const bool is3d = (tcase == "3d");
         if (!is3d && tcase != "2d") throw std::invalid_argument("unknown case: " + tcase);
-        const bool one_panel = (proc.nprocs >= 6);
         if (!cpp) {
-            felib_cmp_fcs_f_init(kNeG, is3d ? kNeGZ : 0, kPolyOrder, kPolyOrderV, kRPlanet, kZmin, kZmax, nlocal,
-                                 one_panel ? 1 : 0);
+            felib_cmp_fcs_f_init(kNeG, is3d ? kNeGZ : 0, kPolyOrder, kPolyOrderV, kRPlanet, kZmin, kZmax, nlocal);
         }
         if (is3d) {
             const DimType xyz{"XYZ", mesh::MeshBase3D::kDimTypeID_XYZ}, xy{"XY", mesh::MeshBase3D::kDimTypeID_XY};
             const element::HexahedralElement elem(kPolyOrder, kPolyOrderV, false);
             const mesh::MeshCubedSphereDom3D mesh(kNeG, kNeG, kNeGZ, kRPlanet, kZmin, kZmax, elem, nlocal, proc.nprocs,
                                                   proc.myrank);
-            if (one_panel) {
-                Run<data::MeshField3D, data::MeshField2D>(cpp, write, conf, proc, mesh, mesh.Mesh2D(), xyz, xy);
-            } else {
-                Run<data::MeshField3D, data::MeshField3D>(cpp, write, conf, proc, mesh, mesh, xyz, xyz);
-            }
+            Run<data::MeshField3D, data::MeshField2D>(cpp, write, conf, proc, mesh, mesh.Mesh2D(), xyz, xy);
         } else {
             const DimType xy{"XY", mesh::MeshBase2D::kDimTypeID_XY};
             const element::QuadrilateralElement elem(kPolyOrder, false);

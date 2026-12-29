@@ -27,7 +27,6 @@
  * 1D files are meant for one process. The 2D fields of the horizontal plane
  * of a 3D mesh (MeshBase3D::Mesh2D) can also be put, with the
  * dimension types XY of the 3D mesh (FILE_HISTORY_meshfield_put2D).
- * On the cubed sphere, this needs one panel per process.
  * The uniform grid (force_uniform_grid) of Fortran is not ported.
  *
  * @author Yuta Kawai, Team SCALE

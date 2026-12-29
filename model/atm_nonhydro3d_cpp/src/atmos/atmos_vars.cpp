@@ -533,7 +533,7 @@ void AtmosVars::CalcDiagVar(const std::string& name, MeshField3D& out) const
                 case kENGI: v(p, ke) = qdry(p, ke) * pres(p, ke) / rtot(p, ke) * cvdry; break;
                 case kENGT: {
                     const Real engi = qdry(p, ke) * pres(p, ke) / rtot(p, ke) * cvdry;
-                    v(p, ke) = engk + engi + dens * grav * m.pos_en(p, ke, 2);
+                    v(p, ke) = engk + engi + dens * grav * m.zlev(p, ke);
                     break;
                 }
             }

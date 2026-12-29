@@ -71,11 +71,7 @@ module mod_atmos_phy_mp
     integer :: atm_var_container_typeid     !< Type ID of variable container for cloud microphysics
 
     logical, private :: do_precipitation    !< Apply sedimentation (precipitation)?
-    logical, private :: do_negative_fixer   !< Apply negative fixer?
-    ! real(RP), private :: limit_negative     !< Abort if abs(fixed negative value) > abs(MP_limit_negative)
     integer, private :: ntmax_sedimentation !< Number of time step for sedimentation
-    real(RP), private :: max_term_vel       !< Terminal velocity for calculate dt of sedimentation
-    real(RP), private :: cldfrac_threshold  !< Threshold for cloud fraction
 
     real(DP), private :: dtsec                !< Timestep with cloud microphysics component
     integer, private :: nstep_sedimentation   !< Number of substep for sedimentation
@@ -139,8 +135,6 @@ contains
   !! @param tm_parent_comp Object to mange a temporal scheme in a parent component
   !!
   subroutine AtmosPhyMp_setup( this, model_mesh, tm_parent_comp )
-    use scale_const, only: &
-      EPS => CONST_EPS
     use scale_atmos_hydrometeor, only: &
       ATMOS_HYDROMETEOR_regist
     use scale_atmos_phy_mp_kessler, only: &
@@ -192,11 +186,10 @@ contains
     character(len=H_MID) :: MP_TYPE = 'KESSLER'              !< Type of a cloud microphysics scheme
 
     logical :: do_precipitation     !< Flag whether sedimentation (precipitation) is applied
-    logical :: do_negative_fixer    !< Flag whether negative fixer is applied
-    ! real(RP) :: limit_negative
+    logical :: do_negative_fixer    !< Not used (see TRACERADV_DISABLE_LIMITER in PARAM_ATMOS_DYN)
     integer :: ntmax_sedimentation  !< Number of time step for sedimentation
-    real(RP) :: max_term_vel        !< Maximum terminal velocity of sedimentation
-    real(RP) :: cldfrac_threshold
+    real(RP) :: max_term_vel        !< Not used
+    real(RP) :: cldfrac_threshold   !< Not used
 
     integer :: atm_var_container_typeid                  !< ID of variable container for cloud microphysics
     character(len=H_SHORT) :: PostGLFilter_Type = 'None'
@@ -216,7 +209,6 @@ contains
       MP_TYPE,             &
       do_precipitation,    &
       do_negative_fixer,   &
-      ! limit_negative,    &
       ntmax_sedimentation, &
       max_term_vel,        &
       cldfrac_threshold,   &
@@ -251,13 +243,11 @@ contains
     LOG_NEWLINE
     LOG_INFO("ATMOS_PHY_MP_setup",*) 'Setup'
 
-    cldfrac_threshold = EPS
-
     do_precipitation    = .true.
     do_negative_fixer   = .true.
-!    limit_negative      = 0.1_RP
     ntmax_sedimentation = 1
-    max_term_vel        = 10.0_RP
+    max_term_vel        = UNDEF8
+    cldfrac_threshold   = UNDEF8
     
     atm_var_container_typeid = ATM_VARS_CONTAINER_PRIMARY_ID
 
@@ -272,18 +262,22 @@ contains
     endif
     LOG_NML(PARAM_ATMOS_PHY_MP)
 
-    this%cldfrac_threshold = cldfrac_threshold
+    if ( .not. do_negative_fixer ) then
+      LOG_WARN("ATMOS_PHY_MP_setup",*) 'do_negative_fixer has no effect. See TRACERADV_DISABLE_LIMITER in PARAM_ATMOS_DYN.'
+    end if
+    if ( max_term_vel /= UNDEF8 ) then
+      LOG_WARN("ATMOS_PHY_MP_setup",*) 'max_term_vel has no effect. Specify ntmax_sedimentation.'
+    end if
+    if ( cldfrac_threshold /= UNDEF8 ) then
+      LOG_WARN("ATMOS_PHY_MP_setup",*) 'cldfrac_threshold has no effect.'
+    end if
+
     this%do_precipitation  = do_precipitation
-    this%do_negative_fixer = do_negative_fixer
     this%ntmax_sedimentation = ntmax_sedimentation
-    this%max_term_vel        = max_term_vel
-    ! this%limit_negative      = limit_negative
 
     this%atm_var_container_typeid = atm_var_container_typeid
 
     LOG_NEWLINE
-    LOG_INFO("ATMOS_PHY_MP_setup",*) 'Enable negative fixer?                    : ', this%do_negative_fixer
-    ! LOG_INFO("ATMOS_PHY_MP_setup",*) 'Value limit of negative fixer (abs)       : ', abs(this%limit_negative)
     LOG_INFO("ATMOS_PHY_MP_setup",*) 'Enable sedimentation (precipitation)?     : ', this%do_precipitation
 
     !- Get atmospheric mesh --------------------------------------------------
@@ -300,7 +294,7 @@ contains
       this%tm_process_id )                                                       ! (out) 
 
     this%dtsec = tm_parent_comp%process_list(this%tm_process_id)%dtsec
-    nstep_max = 0 ! ceiling( this%dtsec * this%max_term_vel / maxval( CDZ) )
+    nstep_max = 0 ! ceiling( this%dtsec * max_term_vel / maxval( CDZ) )
     this%ntmax_sedimentation = max( ntmax_sedimentation, nstep_max )
 
     this%nstep_sedimentation = ntmax_sedimentation
@@ -308,8 +302,6 @@ contains
     this%dtsec_sedimentation  = this%dtsec * this%rnstep_sedimentation
   
     LOG_NEWLINE
-    LOG_INFO("ATMOS_PHY_MP_setup",*) 'Enable negative fixer?                    : ', this%do_negative_fixer
-    !LOG_INFO("ATMOS_PHY_MP_setup",*) 'Value limit of negative fixer (abs)       : ', abs(MP_limit_negative)
     LOG_INFO("ATMOS_PHY_MP_setup",*) 'Enable sedimentation (precipitation)?     : ', this%do_precipitation
     LOG_INFO("ATMOS_PHY_MP_setup",*) 'Timestep of sedimentation is divided into : ', this%ntmax_sedimentation, 'step'
     LOG_INFO("ATMOS_PHY_MP_setup",*) 'DT of sedimentation                       : ', this%dtsec_sedimentation, '[s]'
@@ -1040,6 +1032,8 @@ contains
               elem3D%Nnode_v*lcmesh%NeZ, 1, elem3D%Nnode_v*lcmesh%NeZ,          & ! (in)
               DENS2_tmp(:,:), TEMP2_tmp(:,:), RHOQ2_tmp(:,:,:), PRES2_tmp(:,:), & ! (in)
               vterm_tmp(:,:,:)                                                  ) ! (out)
+          case( MP_TYPEID_LSCOND )
+            vterm_tmp(:,:,:) = 0.0_RP ! The condensate does not fall but is removed at once.
           end select   
 
           do iq = this%vars%QS+1, this%vars%QE
@@ -1065,16 +1059,17 @@ contains
 
       !- Sedimentation of hydrometers
 
-      do step = 1, this%nstep_sedimentation
+      if ( lscond_flag ) then
+        ! All the condensate is removed at once, so that the substeps are not used.
+        call atm_phy_cloud_dgm_common_condensate_removal( &
+          DENS2_pri, RHOQ2_pri, CPtot2_pri, CVtot2_pri, RHOE2_pri, & ! (inout)
+          SFLX_rain, SFLX_snow, SFLX_ENGI,                         & ! (inout)
+          TEMP2_pri, this%dtsec,                                   & ! (in)
+          this%vars%QE - this%vars%QS, QLA, QIA, 1,                & ! (in)
+          lcmesh, elem3D, elem_v1D )                                 ! (in)
+      else
+        do step = 1, this%nstep_sedimentation
 
-        if ( lscond_flag ) then
-          call atm_phy_cloud_dgm_common_condensate_removal( &
-            DENS2_pri, RHOQ2_pri, CPtot2_pri, CVtot2_pri, RHOE2_pri, & ! (inout)
-            SFLX_rain, SFLX_snow, SFLX_ENGI,                         & ! (inout)
-            TEMP2_pri, this%dtsec_sedimentation,                     & ! (in)
-            this%vars%QE - this%vars%QS, QLA, QIA, 1,                & ! (in)
-            lcmesh, elem3D, elem_v1D )                                 ! (in)
-        else
           call atm_phy_cloud_dgm_common_sedimentation( &
             DENS2_pri, RHOQ2_pri, CPtot2_pri, CVtot2_pri, RHOE2_pri, & ! (inout)
             FLX_hydro, SFLX_rain, SFLX_snow, SFLX_ENGI,              & ! (inout)
@@ -1083,17 +1078,17 @@ contains
             this%Dz, this%Lift, nz, vmapM, vmapP, FaceIntWeight,     & ! (in)
             this%vars%QE - this%vars%QS, QLA, QIA,                   & ! (in)
             lcmesh, elem3D )                                           ! (in)
-        end if
 
-        !$omp parallel do private(ke2D, ke_z, ke) collapse(2)
-        do ke2D = 1, lcmesh%Ne2D
-        do ke_z = 1, lcmesh%NeZ
-          ke = ke2D + (ke_z-1)*lcmesh%Ne2D
-          TEMP2_pri(:,ke_z,ke2D) = RHOE2_pri(:,ke_z,ke2D) / ( DENS2_pri(:,ke_z,ke2D) * CVtot2_pri(:,ke_z,ke2D) )
-        end do
-        end do 
-        
-      end do ! end loop for step
+          !$omp parallel do private(ke2D, ke_z, ke) collapse(2)
+          do ke2D = 1, lcmesh%Ne2D
+          do ke_z = 1, lcmesh%NeZ
+            ke = ke2D + (ke_z-1)*lcmesh%Ne2D
+            TEMP2_pri(:,ke_z,ke2D) = RHOE2_pri(:,ke_z,ke2D) / ( DENS2_pri(:,ke_z,ke2D) * CVtot2_pri(:,ke_z,ke2D) )
+          end do
+          end do
+
+        end do ! end loop for step
+      end if
 
       !$omp parallel private(ke2D, ke_z, iq, ke, CP_t, CV_t)
       !$omp workshare

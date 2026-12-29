@@ -11,6 +11,7 @@
  *  - the water vapor flux: the vertical integrals of the tendencies of the density and QV are the flux, and
  *    with the tendencies the internal energy rho CVtot TEMP increases by CV_VAPOR SFC_TEMP per unit mass of
  *    the vapor at each node, for the pressure calculated from RHOT;
+ *  - these integrals are also the fluxes over a topography, where the depth of the elements changes;
  *  - on the cubed sphere, for a wind given by its eastward and northward components, the momentum flux
  *    is that calculated by hand for them, and so is the sensible heat flux;
  *  - the argument checks.
@@ -133,8 +134,27 @@ struct Case {
         }
     }
 
-    Case()
+    //! @param topo with a topography, for which the depth of the columns is GsqrtV(x, y) times that without it
+    explicit Case(bool topo = false)
     {
+        for (int n = 0; topo && n < mesh.LocalMeshNum(); ++n) {
+            const auto& lc = mesh.LocalMesh(n);
+            const size_t np = static_cast<size_t>(elem.Np());
+            MeshField3D GsqrtV("GsqrtV", "1", mesh), zlev("zlev", "m", mesh);
+            MeshField3D G13("G13", "1", mesh), G23("G23", "1", mesh);  // not used by the driver
+            const auto g = GsqrtV.Local(n).val(), z = zlev.Local(n).val();
+            for (size_t ke = 0; ke < g.extent(1); ++ke) {
+                for (size_t p = 0; p < np; ++p) g(p, ke) = 1.0;
+            }
+            for (size_t ke = 0; ke < static_cast<size_t>(lc.Ne()); ++ke) {
+                for (size_t p = 0; p < np; ++p) {
+                    const Real x = lc.pos_en()(p, ke, 0), y = lc.pos_en()(p, ke, 1);
+                    g(p, ke) = 0.8 + 0.1 * std::sin(0.02 * x) * std::cos(0.03 * y);
+                    z(p, ke) = 300.0 - (300.0 - lc.pos_en()(p, ke, 2)) * g(p, ke);
+                }
+            }
+            mesh.SetGeometricWithVCoord(n, g, z, G13.Local(n).val(), G23.Local(n).val());
+        }
         ForEach([&](int n, size_t h, size_t k, size_t ke, size_t p) {
             const auto pos = mesh.LocalMesh(n).pos_en();
             const Real x = pos(p, ke, 0), y = pos(p, ke, 1), dens = Dens(y, k);
@@ -156,9 +176,10 @@ struct Case {
     }
 };
 
-void TestDriver()
+void TestDriver(bool topo)
 {
-    Case c;
+    const std::string name = topo ? "driver, topography: " : "driver: ";
+    Case c(topo);
     sf::DriverSfParams prm;
     prm.sfcflx_type = "SIMPLE";
     const sf::AtmPhySfDGMDriver driver(c.mesh, prm);
@@ -178,12 +199,12 @@ void TestDriver()
                         std::abs(c.MV.Local(n).val()(h, ke) + 0.0011 * a * v),
                         std::abs(c.SH.Local(n).val()(h, ke) - sh) / 100.0});
     });
-    Check(err <= 1e-12, "driver: the fluxes at the nodes: max error " + Str(err));
+    Check(err <= 1e-12, name + "the fluxes at the nodes: max error " + Str(err));
 
     // the tendencies, added to init
     constexpr Real init = 0.5;
     std::vector<MeshField3D> tp;
-    for (const char* name : {"MOMX_tp", "MOMY_tp", "RHOH_p"}) tp.emplace_back(name, "1", c.mesh);
+    for (const char* tpname : {"MOMX_tp", "MOMY_tp", "RHOH_p"}) tp.emplace_back(tpname, "1", c.mesh);
     for (auto& t : tp) {
         c.ForEach([&](int n, size_t, size_t, size_t ke, size_t p) { t.Local(n).val()(p, ke) = init; });
         t.UpdateDevice();
@@ -203,26 +224,27 @@ void TestDriver()
             Real sum = 0.0, wsum = 0.0;
             for (size_t l = 0; l < col.extent(0); ++l) {
                 const size_t q = static_cast<size_t>(col(l, h));
-                sum += w(q) * (t(q, ke) - init);
+                sum += w(q) * c.mesh.LocalMesh(n).Gsqrt()(q, ke) * (t(q, ke) - init);
                 wsum += w(q);
             }
-            // the depth of the elements is 150 m
+            // the depth of the elements is 150 m times GsqrtV
             err_int = std::max(err_int, std::abs(sum / wsum * 150.0 - flx[i]->Local(n).val()(h, ke)) / scale);
         });
     }
-    Check(err_int <= 1e-12, "driver: the vertical integrals of the tendencies: max error " + Str(err_int));
-    Check(above == 0.0, "driver: the elements above the surface are not changed");
+    Check(err_int <= 1e-12, name + "the vertical integrals of the tendencies: max error " + Str(err_int));
+    Check(above == 0.0, name + "the elements above the surface are not changed");
 
     prm.sfcflx_type = "CONST";
     prm.constant.SH = 120.0;
     sf::AtmPhySfDGMDriver(c.mesh, prm).CalcFlux(c.flux, c.SFC_TEMP, c.in, 0.0);
     c.SH.UpdateHost();
-    Check(c.SH.Local(1).val()(3, 1) == 120.0, "driver: CONST");
+    Check(c.SH.Local(1).val()(3, 1) == 120.0, name + "CONST");
 }
 
-void TestVapor()
+void TestVapor(bool topo)
 {
-    Case c;
+    const std::string name = topo ? "vapor, topography: " : "vapor: ";
+    Case c(topo);
     sf::DriverSfParams prm;
     prm.sfcflx_type = "SIMPLE";
     prm.hydro = kHydro;
@@ -254,7 +276,7 @@ void TestVapor()
             Real sum = 0.0, wsum = 0.0;
             for (size_t l = 0; l < col.extent(0); ++l) {
                 const size_t q = static_cast<size_t>(col(l, h));
-                sum += w(q) * qv_tp.Local(n).val()(q, ke);
+                sum += w(q) * c.mesh.LocalMesh(n).Gsqrt()(q, ke) * qv_tp.Local(n).val()(q, ke);
                 wsum += w(q);
             }
             err_flux = std::max(err_flux, std::abs(flx / ref - 1.0));
@@ -273,17 +295,17 @@ void TestVapor()
         const Real rate = (energy(dt) - energy(-dt)) / (2.0 * dt), ref = kHydro.CV_VAPOR * Case::Tsfc(y) * qv_t;
         err_eng = std::max(err_eng, std::abs(rate / ref - 1.0));
     });
-    Check(err_flux <= 1e-12, "vapor: the flux at the nodes: max relative error " + Str(err_flux));
-    Check(err_int <= 1e-12, "vapor: the vertical integral of the tendency of QV: max relative error " + Str(err_int));
-    Check(other == 0.0, "vapor: the same tendency for the density, and zero above the surface");
-    Check(err_eng <= 1e-5, "vapor: the change of the internal energy: max relative error " + Str(err_eng));
+    Check(err_flux <= 1e-12, name + "the flux at the nodes: max relative error " + Str(err_flux));
+    Check(err_int <= 1e-12, name + "the vertical integral of the tendency of QV: max relative error " + Str(err_int));
+    Check(other == 0.0, name + "the same tendency for the density, and zero above the surface");
+    Check(err_eng <= 1e-5, name + "the change of the internal energy: max relative error " + Str(err_eng));
 
     // without QV the specific humidity is 0
     const sf::SfInput dry{c.DDENS, c.MOMX, c.MOMY, c.DENS_hyd, c.PRES, c.Rtot, c.CVtot, c.CPtot, nullptr};
     const Real moist_flux = c.FQV.Local(0).val()(0, 0);
     driver.CalcFlux(c.flux, c.SFC_TEMP, dry, 0.0);
     c.FQV.UpdateHost();
-    Check(c.FQV.Local(0).val()(0, 0) > moist_flux, "vapor: the flux without QV");
+    Check(c.FQV.Local(0).val()(0, 0) > moist_flux, name + "the flux without QV");
 }
 
 void TestCubedSphere()
@@ -384,8 +406,10 @@ int main(int argc, char** argv)
 {
     return RunMPITestMain("test_sf_dgm_driver_cpp", argc, argv, [] {
         TestFlux();
-        TestDriver();
-        TestVapor();
+        TestDriver(false);
+    TestDriver(true);
+        TestVapor(false);
+    TestVapor(true);
         TestCubedSphere();
         TestArgs();
     });

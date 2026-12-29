@@ -67,6 +67,12 @@ void FileHistoryMeshField::SetDimsAxes() const
         felib_cbind_file_history_set_axis(d.name.c_str(), d.desc.c_str(), d.unit.c_str(), d.name.c_str(), v.data(),
                                           ToInt(v.size()), d.positive_down[0] ? 1 : 0);
     }
+    if (layout_.HasStackedY()) {
+        const FileDimInfo& d = layout_.StackedYInfo();
+        const std::vector<double>& v = layout_.StackedYAxis();
+        felib_cbind_file_history_set_axis(d.name.c_str(), d.desc.c_str(), d.unit.c_str(), d.name.c_str(), v.data(),
+                                          ToInt(v.size()), 0);
+    }
 }
 
 void FileHistoryMeshField::SetupIfFirst()
@@ -114,7 +120,7 @@ void FileHistoryMeshField::Put(int hstid, const data::MeshField2D& field) const
     CheckMesh(field, layout_.Mesh2D());
     if (!Query(hstid)) return;
     const_cast<data::MeshField2D&>(field).UpdateHost();
-    const auto& n = layout_.DimsSize();
+    const auto n = layout_.Dims2DSize();
     std::vector<double> buf(n[0] * n[1]);  // also for the horizontal plane of a 3D mesh
     layout_.PutField(field, buf.data());
     felib_cbind_file_history_put2d(hstid, buf.data(), ToInt(n[0]), ToInt(n[1]));

@@ -761,18 +761,22 @@ contains
     use scale_file_common_meshfield, only: &
       FILE_common_meshfield_diminfo,  &
       File_common_meshfield_get_dims, &
-      File_common_meshfield_get_axis
+      File_common_meshfield_get_axis, &
+      File_common_meshfield_has_stacked_y,  &
+      File_common_meshfield_get_stacked_y
     use scale_mesh_base3d, only: &
       DIMTYPE_NUM => MeshBase3D_DIMTYPE_NUM, &
       DIMTYPE_X   => MeshBase3D_DIMTYPEID_X, &
       DIMTYPE_Y   => MeshBase3D_DIMTYPEID_Y, &
-      DIMTYPE_Z   => MeshBase3D_DIMTYPEID_Z
+      DIMTYPE_Z   => MeshBase3D_DIMTYPEID_Z, &
+      DIMTYPE_XY  => MeshBase3D_DIMTYPEID_XY
 
     implicit none
     class(FileHistoryMeshFieldComp), intent(inout) :: comp
 
     type(FILE_common_meshfield_diminfo) :: dimsinfo(DIMTYPE_NUM)
-    real(RP), allocatable :: x(:), y(:), z(:)
+    type(FILE_common_meshfield_diminfo) :: diminfo_y_stacked
+    real(RP), allocatable :: x(:), y(:), z(:), y_stacked(:)
     integer :: start(3,1), count(3,1)
     character(len=H_SHORT) :: dims(3,1)
     integer :: n, ndim
@@ -781,8 +785,7 @@ contains
     call File_common_meshfield_get_dims( comp%meshCubedSphere3D, comp%dim_name_postfix, & ! (in)
       dimsinfo    )                                                                       ! (out)
 
-    comp%dims2D_size(1) = dimsinfo(DIMTYPE_X)%size
-    comp%dims2D_size(2) = dimsinfo(DIMTYPE_Y)%size
+    comp%dims2D_size(:) = dimsinfo(DIMTYPE_XY)%count(1:2)
     comp%dims3D_size(1,1) = dimsinfo(DIMTYPE_X)%size
     comp%dims3D_size(2,1) = dimsinfo(DIMTYPE_Y)%size
     comp%dims3D_size(3,1) = dimsinfo(DIMTYPE_Z)%size
@@ -802,6 +805,12 @@ contains
     call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Y)%name, dimsinfo(DIMTYPE_Y)%desc, dimsinfo(DIMTYPE_Y)%unit, dimsinfo(DIMTYPE_Y)%name, y )
     call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Z)%name, dimsinfo(DIMTYPE_Z)%desc, dimsinfo(DIMTYPE_Z)%unit, dimsinfo(DIMTYPE_Z)%name, z, &
       down=dimsinfo(DIMTYPE_Z)%positive_down(1) )
+
+    if ( File_common_meshfield_has_stacked_y( comp%meshCubedSphere3D ) ) then
+      call File_common_meshfield_get_stacked_y( comp%meshCubedSphere3D, comp%dim_name_postfix, & ! (in)
+        diminfo_y_stacked, y_stacked ) ! (out)
+      call FILE_HISTORY_Set_Axis( diminfo_y_stacked%name, diminfo_y_stacked%desc, diminfo_y_stacked%unit, diminfo_y_stacked%name, y_stacked )
+    end if
       
     return
   end subroutine set_dim_axis3D_cubedsphere

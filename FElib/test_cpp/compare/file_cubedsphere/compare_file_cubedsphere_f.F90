@@ -36,36 +36,30 @@ module compare_file_cubedsphere_f
   private
 
   logical, save :: is3d = .false.
-  logical, save :: qs2d = .true.    !< qs is a 2D field
   type(QuadrilateralElement), target, save :: elem2D
   type(HexahedralElement), target, save :: elem3D
   type(MeshCubedSphereDom2D), target, save :: mesh2D
   type(MeshCubedSphereDom3D), target, save :: mesh3D
   type(MeshField2D), target, save :: q2, qs2
-  type(MeshField3D), target, save :: q3, qs3
+  type(MeshField3D), target, save :: q3
   integer, save :: hst_id(2), monit_id(2)
   type(FILE_restart_meshfield_component), save :: rs
 
 contains
 
-  subroutine felib_cmp_fcs_f_init( NeG, NeGZ, PolyOrder_h, PolyOrder_v, RPlanet, zmin, zmax, NLocalMeshPerPrc, qs_h ) &
+  subroutine felib_cmp_fcs_f_init( NeG, NeGZ, PolyOrder_h, PolyOrder_v, RPlanet, zmin, zmax, NLocalMeshPerPrc ) &
       bind(C, name="felib_cmp_fcs_f_init")
-    integer(c_int), value :: NeG, NeGZ, PolyOrder_h, PolyOrder_v, NLocalMeshPerPrc, qs_h
+    integer(c_int), value :: NeG, NeGZ, PolyOrder_h, PolyOrder_v, NLocalMeshPerPrc
     real(c_double), value :: RPlanet, zmin, zmax
 
     is3d = ( NeGZ > 0 )
-    qs2d = ( .not. is3d ) .or. ( qs_h /= 0 )
     if ( is3d ) then
       call elem3D%Init( int(PolyOrder_h), int(PolyOrder_v), .false. )
       call mesh3D%Init( int(NeG), int(NeG), int(NeGZ), RPlanet, zmin, zmax, elem3D, int(NLocalMeshPerPrc), &
         shallow_approx=.true. )
       call mesh3D%Generate()
       call q3%Init( "q", "1", mesh3D )
-      if ( qs2d ) then
-        call qs2%Init( "qs", "K", mesh3D%mesh2D )
-      else
-        call qs3%Init( "qs", "K", mesh3D )
-      end if
+      call qs2%Init( "qs", "K", mesh3D%mesh2D )
     else
       call elem2D%Init( int(PolyOrder_h), .false. )
       call mesh2D%Init( int(NeG), int(NeG), RPlanet, elem2D, int(NLocalMeshPerPrc) )
@@ -85,10 +79,8 @@ contains
       val => q3%local(lcdomID+1)%val
     else if ( ifield == 1 ) then
       val => q2%local(lcdomID+1)%val
-    else if ( qs2d ) then
-      val => qs2%local(lcdomID+1)%val
     else
-      val => qs3%local(lcdomID+1)%val
+      val => qs2%local(lcdomID+1)%val
     end if
   end function local_val
 
@@ -132,11 +124,7 @@ contains
     if ( is3d ) then
       call FILE_HISTORY_meshfield_setup( meshCubedSphere3D_=mesh3D )
       call FILE_HISTORY_reg( "q", "q", "1", hst_id(1), dim_type='XYZ' )
-      if ( qs2d ) then
-        call FILE_HISTORY_reg( "qs", "qs", "K", hst_id(2), dim_type='XY' )
-      else
-        call FILE_HISTORY_reg( "qs", "qs", "K", hst_id(2), dim_type='XYZ' )
-      end if
+      call FILE_HISTORY_reg( "qs", "qs", "K", hst_id(2), dim_type='XY' )
     else
       call FILE_HISTORY_meshfield_setup( meshCubedSphere2D_=mesh2D )
       call FILE_HISTORY_reg( "q", "q", "1", hst_id(1), dim_type='XY' )
@@ -149,9 +137,7 @@ contains
     else
       call FILE_monitor_meshfield_set_dim( mesh2D, 'ATM' )
     end if
-    if ( .not. qs2d ) then
-      call FILE_monitor_meshfield_set_dim( mesh3D, 'ATMS' )
-    else if ( is3d ) then
+    if ( is3d ) then
       call FILE_monitor_meshfield_set_dim( mesh3D%mesh2D, 'ATMS' )
     else
       call FILE_monitor_meshfield_set_dim( mesh2D, 'ATMS' )
@@ -173,13 +159,8 @@ contains
       call FILE_HISTORY_meshfield_put( hst_id(1), q2 )
       call FILE_monitor_meshfield_put( monit_id(1), q2 )
     end if
-    if ( qs2d ) then
-      call FILE_HISTORY_meshfield_put( hst_id(2), qs2 )
-      call FILE_monitor_meshfield_put( monit_id(2), qs2 )
-    else
-      call FILE_HISTORY_meshfield_put( hst_id(2), qs3 )
-      call FILE_monitor_meshfield_put( monit_id(2), qs3 )
-    end if
+    call FILE_HISTORY_meshfield_put( hst_id(2), qs2 )
+    call FILE_monitor_meshfield_put( monit_id(2), qs2 )
     call FILE_monitor_meshfield_write( 'MAIN', int(nowstep) )
     return
   end subroutine felib_cmp_fcs_f_out
@@ -208,11 +189,7 @@ contains
     call rs%Create()
     if ( is3d ) then
       call rs%Def_var( q3, "variable q", 1, MeshBase3D_DIMTYPEID_XYZ )
-      if ( qs2d ) then
-        call rs%Def_var( qs2, "variable qs", 2, MeshBase3D_DIMTYPEID_XY )
-      else
-        call rs%Def_var( qs3, "variable qs", 2, MeshBase3D_DIMTYPEID_XYZ )
-      end if
+      call rs%Def_var( qs2, "variable qs", 2, MeshBase3D_DIMTYPEID_XY )
     else
       call rs%Def_var( q2, "variable q", 1, MeshBase2D_DIMTYPEID_XY )
       call rs%Def_var( qs2, "variable qs", 2, MeshBase2D_DIMTYPEID_XY )
@@ -223,11 +200,7 @@ contains
     else
       call rs%Write_var( 1, q2 )
     end if
-    if ( qs2d ) then
-      call rs%Write_var( 2, qs2 )
-    else
-      call rs%Write_var( 2, qs3 )
-    end if
+    call rs%Write_var( 2, qs2 )
     call rs%Close()
     call rs%Final()
     call FILE_restart_meshfield_finalize()
@@ -239,11 +212,7 @@ contains
     call rs%Open()
     if ( is3d ) then
       call rs%Read_var( MeshBase3D_DIMTYPEID_XYZ, "q", q3 )
-      if ( qs2d ) then
-        call rs%Read_var( MeshBase3D_DIMTYPEID_XY, "qs", qs2 )
-      else
-        call rs%Read_var( MeshBase3D_DIMTYPEID_XYZ, "qs", qs3 )
-      end if
+      call rs%Read_var( MeshBase3D_DIMTYPEID_XY, "qs", qs2 )
     else
       call rs%Read_var( MeshBase2D_DIMTYPEID_XY, "q", q2 )
       call rs%Read_var( MeshBase2D_DIMTYPEID_XY, "qs", qs2 )
@@ -255,11 +224,7 @@ contains
   end subroutine felib_cmp_fcs_f_restart_read
 
   subroutine felib_cmp_fcs_f_final() bind(C, name="felib_cmp_fcs_f_final")
-    if ( qs2d ) then
-      call qs2%Final()
-    else
-      call qs3%Final()
-    end if
+    call qs2%Final()
     if ( is3d ) then
       call q3%Final()
       call mesh3D%Final()
