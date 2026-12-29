@@ -1417,7 +1417,7 @@ contains
         var_out(p,ke) = &
             0.5_RP * ( MOMX_(p,ke) * mom_u1 + MOMY_(p,ke) * mom_u2 + MOMZ_(p,ke)**2 ) / DENS & ! ENGK       
           + var_out(p,ke)                                                                    & ! ENGI
-          + DENS * Grav * lcmesh%pos_en(p,ke,3)                                                ! ENGP
+          + DENS * Grav * lcmesh%zlev(p,ke)                                                    ! ENGP
       end do
       end do
     
