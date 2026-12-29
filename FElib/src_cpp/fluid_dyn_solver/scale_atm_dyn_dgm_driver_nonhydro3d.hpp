@@ -44,7 +44,8 @@
  *  - Only the RHOT schemes: HEVE (EQS_TYPE NONHYDRO3D_HEVE / NONHYDRO3D_RHOT_HEVE)
  *    with an explicit RK scheme, and HEVI (NONHYDRO3D_HEVI / NONHYDRO3D_RHOT_HEVI) with
  *    an IMEX one, on MeshCubeDom3D; the same names with the prefix GLOBAL on
- *    MeshCubedSphereDom3D (shallow atmosphere). No hiding of the halo exchange.
+ *    MeshCubedSphereDom3D (shallow atmosphere). NONE on both meshes: only the tendencies of the physical
+ *    processes (NoDynamics), with an explicit RK scheme. No hiding of the halo exchange.
  *    Other settings and combinations throw std::invalid_argument (Fortran does
  *    not check the combinations of EQS_TYPE with TINTEG_TYPE and the mesh).
  *  - The parameters are given (DriverParams) instead of read from the namelists.
@@ -76,6 +77,7 @@
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_bnd.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_globalnonhydro3d_rhot.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_modalfilter.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_none.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_heve.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_spongelayer.hpp"
@@ -95,8 +97,8 @@ using ElemOpRef = std::variant<const element::ElementOperationTensorProd3D*, con
 //! PARAM_ATMOS_DYN_MODALFILTER, PARAM_ATMOS_DYN_SPONGELAYER, PARAM_ATMOS_DYN_BND and
 //! PARAM_ATMOS_DYN_HEVI_VI_SOLVER).
 struct DriverNonhydro3DParams {
-    std::string eqs_type = "NONHYDRO3D_HEVE";  //< EQS_TYPE (the RHOT HEVE or HEVI scheme)
-    std::string tint_type = "ERK_SSP_4s3o";    //< TINTEG_TYPE (HEVE: explicit, HEVI: IMEX schemes)
+    std::string eqs_type = "NONHYDRO3D_HEVE";  //< EQS_TYPE (the RHOT HEVE or HEVI scheme, or NONE)
+    std::string tint_type = "ERK_SSP_4s3o";    //< TINTEG_TYPE (HEVE, NONE: explicit, HEVI: IMEX schemes)
     Real dt = 0.0;                             //< TIME_DT [s] (> 0)
     bool modal_filter_flag = false;            //< MODALFILTER_FLAG
     //! MF_ETAC_h, MF_ALPHA_h, MF_ORDER_h and the vertical ones (defaults as in Fortran).
@@ -180,7 +182,8 @@ public:
     //! Advances prg by one time step dt (Fortran update); also sets aux.PRES and
     //! DPRES() of the new state. Rtot, CVtot and CPtot are read in the interior only.
     //! @param trc_mflx if not nullptr, the mass flux for the tracer advection is also computed; it
-    //!        does not change the other results (Fortran: if QA > 0).
+    //!        does not change the other results (Fortran: if QA > 0). With NONE, MFLX_*_tavg and alph_dens_*_tavg
+    //!        are not changed: they stay 0, the initial values of the fields.
     //! @throws std::invalid_argument if a field is not on the mesh of the driver;
     //!         std::logic_error if SetHydrostaticState has not been called.
     void Update(PrgVars& prg, AuxVars& aux, const PhyTends& tp, const MeshField2D& coriolis,
@@ -196,7 +199,7 @@ public:
 
 private:
     using Scheme = std::variant<nonhydro3d::RhotHeve, nonhydro3d::RhotHevi, nonhydro3d::GlobalRhotHeve,
-                                nonhydro3d::GlobalRhotHevi>;
+                                nonhydro3d::GlobalRhotHevi, nonhydro3d::NoDynamics>;
     //! Makes a halo exchange of (sfield_num, hvfield_num) fields for the mesh.
     using CommFactory = std::function<std::unique_ptr<data::MeshFieldCommBase>(int, int)>;
 
@@ -204,7 +207,7 @@ private:
                               const DriverNonhydro3DParams& params, Scheme&& scheme, const CommFactory& make_comm);
     static Scheme MakeScheme(const DriverNonhydro3DParams& p, const mesh::MeshCubeDom3D& mesh);
     static Scheme MakeScheme(const DriverNonhydro3DParams& p, const mesh::MeshCubedSphereDom3D& mesh);
-    //! The implicit part of the scheme; nullptr for HEVE.
+    //! The implicit part of the scheme; nullptr for HEVE and NONE.
     nonhydro3d::RhotHevi* ImplicitScheme() noexcept;
 
     template <typename ElemOp, typename Filter>

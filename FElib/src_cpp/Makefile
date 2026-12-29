@@ -85,6 +85,7 @@ OBJS_NAME_CLOUD = \
 
 OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_nonhydro3d_common.o \
+	scale_atm_dyn_dgm_none.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o \

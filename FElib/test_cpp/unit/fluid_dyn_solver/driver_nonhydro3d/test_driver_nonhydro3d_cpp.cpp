@@ -25,6 +25,8 @@
  *    decomposition and the element operations as above; the reuse of the LU factors does
  *    not change the results without topography; the difference from HEVE decreases by about
  *    8 when dt is halved (third order);
+ *  - EQS_TYPE NONE on the regional and global meshes: the variables change only by the tendencies of the
+ *    physical processes, for which the solution is known, and there is no mass flux for the tracers;
  *  - the argument checks.
  * The fields are filled on the host, copied to the device, advanced there and
  * copied back. No profiler backend is registered (common/scale_prof.hpp), so the
@@ -53,6 +55,7 @@
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_nonhydro3d.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
+#include "mesh/scale_mesh_cubedspheredom3d.hpp"
 
 using namespace FElib::test;
 using FElib::common::Const;
@@ -588,6 +591,102 @@ void TestHevi()
               " with dt = 0.4, 0.2, 0.1");
 }
 
+//! Two steps with NONE from a uniform state with a wind, which is not a solution of the dynamics near the walls.
+template <typename Mesh>
+void CheckNone(const std::string& name, const Mesh& mesh, const HexahedralElement& elem)
+{
+    const auto& c = Const();
+    const auto make = [&](int num, Real v) {
+        std::vector<MeshField3D> f;
+        for (int i = 0; i < num; ++i) {
+            f.emplace_back("f" + std::to_string(i), "1", mesh);
+            for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+                const auto x = f.back().Local(n).val();
+                for (size_t k = 0; k < x.extent(0) * x.extent(1); ++k) x.data()[k] = v;
+            }
+        }
+        return f;
+    };
+    auto prg = make(kNumPrg, 3.0), aux = make(kNumAux, 9.0e4), tp = make(6, 0.0), mflx = make(5, 0.0);
+    std::vector<MeshField3D> alph;
+    for (int i = 0; i < 2; ++i) alph.emplace_back("alph", "1", mesh, FElib::data::LocalMeshFieldType::kNodesFaceVal);
+    const Real val[kNumAux] = {9.0e4, 1.0, 0.0, 9.0e4, 0.0, c.Rdry, c.CVdry, c.CPdry};
+    // the tendencies of DENS, MOMX, MOMY, MOMZ, RHOT and the heating at the node i
+    const auto tend = [](size_t v, size_t i) {
+        const Real scale[6] = {1e-3, 0.2, -0.1, 0.05, 0.0, 100.0};
+        return scale[v] * std::sin(0.37 * static_cast<Real>(i) + static_cast<Real>(v));
+    };
+    for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+        const size_t len = static_cast<size_t>(elem.Np()) * static_cast<size_t>(mesh.LocalMesh(n).Ne());
+        for (size_t v = 0; v < kNumAux; ++v) {
+            for (size_t i = 0; i < len; ++i) aux[v].Local(n).val().data()[i] = val[v];
+        }
+        for (size_t v = 0; v < 6; ++v) {
+            for (size_t i = 0; i < len; ++i) tp[v].Local(n).val().data()[i] = tend(v, i);
+        }
+    }
+    for (auto* fs : {&prg, &aux, &tp}) {
+        for (auto& f : *fs) f.UpdateDevice();
+    }
+    for (int n = 0; n < mesh.LocalMeshNum(); ++n) nh::CalcRHOTHyd(aux[THERM_hyd].Local(n), aux[PRES_hyd].Local(n));
+    const MeshField2D coriolis("CORIOLIS", "1/s", mesh.Mesh2D());
+
+    auto params = Params(false);
+    params.eqs_type = "NONE";
+    const ElementOperationTensorProd3D op(elem);
+    fd::AtmDynDGMDriverNonhydro3D drv(ProcContext::FromComm(MPI_COMM_SELF), mesh, &op, params);
+    fd::PrgVars p{prg[DDENS], prg[MOMX], prg[MOMY], prg[MOMZ], prg[THERM]};
+    fd::AuxVars a{aux[PRES_hyd], aux[DENS_hyd], aux[THERM_hyd], aux[PRES_hyd_ref], aux[PRES], aux[Rtot],
+                  aux[CVtot], aux[CPtot]};
+    fd::TracerMassFlux trc{mflx[0], mflx[1], mflx[2], mflx[3], mflx[4], alph[0], alph[1]};
+    drv.SetHydrostaticState(a);
+    for (int i = 0; i < 2; ++i) drv.Update(p, a, {tp[0], tp[1], tp[2], tp[3], tp[4], tp[5]}, coriolis, &trc);
+
+    for (auto* fs : {&prg, &aux, &mflx}) {
+        for (auto& f : *fs) f.UpdateHost();
+    }
+    for (auto& f : alph) f.UpdateHost();
+    const Real t = 2.0 * params.dt;
+    const Real rhot0 = c.PRE00 / c.Rdry * std::pow(9.0e4 / c.PRE00, c.CVdry / c.CPdry);
+    Real err = 0.0, err_p = 0.0, err_trc = 0.0, mass = 0.0;
+    for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+        const auto at = [n](const MeshField3D& f, size_t i) { return f.Local(n).val().data()[i]; };
+        for (size_t i = 0; i < static_cast<size_t>(elem.Np()) * static_cast<size_t>(mesh.LocalMesh(n).Ne()); ++i) {
+            for (size_t v = 0; v < 4; ++v) err = std::max(err, std::abs(at(prg[v], i) - (3.0 + t * tend(v, i))));
+            // the heating at a constant volume: d PRES / dt = R / CV RHOH
+            const Real pres0 = c.PRE00 * std::pow(c.Rdry * (rhot0 + 3.0) / c.PRE00, c.CPdry / c.CVdry);
+            err_p = std::max(err_p, std::abs(at(aux[PRES], i) - pres0 - t * c.Rdry / c.CVdry * tend(5, i)) / pres0);
+            err_trc = std::max({err_trc, std::abs(at(mflx[0], i) - at(prg[DDENS], i)),
+                                std::abs(at(mflx[1], i) - (3.0 + 0.5 * t * tend(0, i)))});
+            for (size_t v = 2; v < 5; ++v) mass = std::max(mass, std::abs(at(mflx[v], i)));
+        }
+        for (const auto& f : alph) {
+            const auto x = f.Local(n).face_val();
+            for (size_t i = 0; i < x.extent(0) * x.extent(1); ++i) mass = std::max(mass, std::abs(x.data()[i]));
+        }
+    }
+    Check(err <= 1e-13, name + ": DDENS and the momentum: max error " + Str(err));
+    Check(err_p <= 1e-13, name + ": the pressure after the heating: max relative error " + Str(err_p));
+    Check(err_trc <= 1e-13, name + ": DDENS after and before the step for the tracers: max error " + Str(err_trc));
+    Check(mass == 0.0, name + ": no mass flux for the tracers");
+}
+
+void TestNone()
+{
+    std::cout << "TestNone\n";
+    const HexahedralElement elem(3, 3, true);
+    const MeshCubeDom3D mesh(2, 2, 2, 0.0, kL, 0.0, kL, 0.0, kL, false, false, false, elem, 1, 1, 1, 1, 0);
+    CheckNone("NONE, regional", mesh, elem);
+    const FElib::mesh::MeshCubedSphereDom3D gmesh(2, 2, 2, 1.0e6, 0.0, kL, elem, 6, 1, 0);
+    CheckNone("NONE, global", gmesh, elem);
+    auto params = Params(false);
+    params.eqs_type = "NONE";
+    params.tint_type = "IMEX_ARK324";
+    const ElementOperationTensorProd3D op(elem);
+    CheckThrows([&] { fd::AtmDynDGMDriverNonhydro3D d(ProcContext::FromComm(MPI_COMM_SELF), mesh, &op, params); },
+                "NONE with an IMEX scheme");
+}
+
 void TestArgs()
 {
     std::cout << "TestArgs\n";
@@ -663,6 +762,7 @@ int main(int argc, char** argv)
             TestTimeOrder();
             TestFilterAtEndOfStep();
             TestHevi();
+            TestNone();
             TestArgs();
         }
         TestDecomposition();
