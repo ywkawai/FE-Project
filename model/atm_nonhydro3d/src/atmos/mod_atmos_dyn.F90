@@ -72,6 +72,7 @@ module mod_atmos_dyn
     type(AtmDynDGMDriver_trcadv3d) :: trcadv_driver    !< A driver object to manage a tracer advection
 
     type(AtmosDynVars) :: dyn_vars                     !< An object to manage variables in a component of atmospheric dynamics
+    character(len=H_MID) :: EQS_TYPE                   !< Type of governing equations
 
     ! explicit numerical diffusion
     logical :: CALC_NUMDIFF_FLAG                       !< Flag whether explicit numerical diffusion terms are added
@@ -194,6 +195,7 @@ contains
     call setup_coriolis_parameter( this%dyn_vars, atm_mesh )
 
     !- Initialize a module for 3D dynamical core 
+    this%EQS_TYPE = EQS_TYPE
     call this%dyncore_driver%Init( EQS_TYPE, &
       TINTEG_TYPE, dtsec,                    &
       SPONGELAYER_FLAG, MODALFILTER_FLAG,    &

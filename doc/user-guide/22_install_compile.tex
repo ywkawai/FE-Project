@@ -89,6 +89,11 @@ set a variable as
 \end{center}
 \end{table}
 
+When \verb|SCALE_ENABLE_OPENACC=T| is set, only the dry dynamical core of \scaledg runs on GPUs in this version.
+Choose \nmitem{EQS_TYPE} with the suffix \verb|_GPU|, for example \verb|NONHYDRO3D_HEVE_GPU|.
+The numerical diffusion, the tracers (including water vapor and hydrometeors), and the physical processes are not supported yet.
+If any of them is used in the temporal integration, the model stops at the start with an error message.
+
 
 For file I/O, \scaledg requires \netcdf.
 In most cases, the paths of \netcdf are automatically found by using the ``nc-config'' command.

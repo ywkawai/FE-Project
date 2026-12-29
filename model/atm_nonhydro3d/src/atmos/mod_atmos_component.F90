@@ -76,6 +76,7 @@ module mod_atmos_component
     type(CouplerComponent), pointer :: coupler_ptr !< Pointer of coupler component
   contains
     procedure, public :: setup => Atmos_setup 
+    procedure, public :: check_gpu_support => Atmos_check_gpu_support
     procedure, public :: setup_vars => Atmos_setup_vars  
     procedure, public :: set_coupler => Atmos_set_coupler  
     procedure, public :: calc_tendency => Atmos_calc_tendency
@@ -269,6 +270,63 @@ contains
 
     return
   end subroutine Atmos_setup
+
+  !> Stop with an error message if a feature which does not run on GPUs is used in an OpenACC build
+  !!
+  !! This is for the temporal integration, and must be called after all the tracers are registered.
+  !! Without this check, some of the features abort without any message, and others give wrong results.
+!OCL SERIAL
+  subroutine Atmos_check_gpu_support( this )
+#ifdef _OPENACC
+    use scale_tracer, only: QA
+#endif
+    implicit none
+    class(AtmosComponent), intent(in) :: this
+
+#ifdef _OPENACC
+    logical :: is_supported
+#endif
+    !----------------------------------------------------------
+
+#ifdef _OPENACC
+    if ( .not. this%IsActivated() ) return
+    is_supported = .true.
+
+    if ( this%dyn_proc%IsActivated() ) then
+      if ( this%dyn_proc%EQS_TYPE /= 'NONE' .and. index( this%dyn_proc%EQS_TYPE, '_GPU' ) == 0 ) then
+        call not_supported( 'EQS_TYPE = '//trim(this%dyn_proc%EQS_TYPE)//' (choose a type with _GPU)' )
+      end if
+      if ( this%dyn_proc%CALC_NUMDIFF_FLAG ) call not_supported( 'numerical diffusion (NUMDIFF_FLAG)' )
+    end if
+    if ( QA > 0 ) call not_supported( 'tracers, which include water vapor and hydrometeors' )
+
+    if ( this%phy_sfc_proc%IsActivated() ) call not_supported( 'surface process (ATMOS_PHY_SF_DO)' )
+    if ( this%phy_tb_proc %IsActivated() ) call not_supported( 'SGS turbulence (ATMOS_PHY_TB_DO)' )
+    if ( this%phy_mp_proc %IsActivated() ) call not_supported( 'cloud microphysics (ATMOS_PHY_MP_DO)' )
+    if ( this%phy_mac_proc%IsActivated() ) call not_supported( 'cloud macrophysics (ATMOS_PHY_MAC_DO)' )
+    if ( this%phy_rd_proc %IsActivated() ) call not_supported( 'radiation (ATMOS_PHY_RD_DO)' )
+    if ( this%phy_cp_proc %IsActivated() ) call not_supported( 'cumulus parameterization (ATMOS_PHY_CP_DO)' )
+    if ( this%phy_bl_proc %IsActivated() ) call not_supported( 'PBL turbulence (ATMOS_PHY_BL_DO)' )
+
+    if ( .not. is_supported ) then
+      LOG_ERROR("ATM_check_gpu_support",*) 'The above features are not supported on GPUs yet.'
+      LOG_ERROR_CONT(*) 'Turn them off, or build without SCALE_ENABLE_OPENACC to run on CPUs.'
+      call PRC_abort
+    end if
+#endif
+    return
+#ifdef _OPENACC
+  contains
+    subroutine not_supported( feature )
+      implicit none
+      character(*), intent(in) :: feature
+      !--------------------------------------------------------
+      LOG_ERROR("ATM_check_gpu_support",*) 'Not supported on GPUs: ', feature
+      is_supported = .false.
+      return
+    end subroutine not_supported
+#endif
+  end subroutine Atmos_check_gpu_support
 
   !> Setup variables with the atmospheric component
 !OCL SERIAL
