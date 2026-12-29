@@ -19,17 +19,21 @@ layout, how to build and test, and the conventions of the C++ code.
 | `mesh/` | `mesh/` | 1D line domain, 2D rectangular domain, 3D box domain (with boundary information and topography and terrain-following vertical coordinate), 2D/3D cubed sphere (shallow atmosphere; with topography) |
 | `data/` | `data/` | Mesh fields (1D/2D/3D); halo exchange (1D, rectangular, box, 2D/3D cubed sphere with horizontal vectors and tensors; GPU-aware MPI) |
 | `file/` | `file/` | History output (1D/2D/3D, through the SCALE FILE_HISTORY), monitor, netCDF files of mesh fields and restart files (through the SCALE FILE), also on the cubed sphere, numerical error analysis (1D/2D/3D) |
-| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional and global (cubed sphere, shallow atmosphere) nonhydrostatic dynamical cores (HEVE and HEVI, `rhot` form): tendencies, vertically implicit solver, boundary conditions, modal filter, hydrostatic base states, a driver; advection of passive tracers with a limiter; numerical diffusion (regional only) |
+| `fluid_dyn_solver/` | `fluid_dyn_solver/` | Regional and global (cubed sphere, shallow atmosphere) nonhydrostatic dynamical cores (HEVE and HEVI, `rhot` form): tendencies, vertically implicit solver, boundary conditions, modal filter, hydrostatic base states, a driver; advection of tracers, passive or with mass, with a limiter; numerical diffusion (regional only) |
 | `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
-| `turbulence/` | `turbulence/` | Regional sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky, with the modal filter of the coefficients. Not ported: the global Smagorinsky scheme and the quasi-global filters |
-| `surface/` | `surface/` | Regional surface fluxes of the momentum and the sensible heat for the dry atmosphere: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran). Not ported: the latent heat and water vapor fluxes |
+| `turbulence/` | `turbulence/` | Sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky on the regional domain, and Smagorinsky on the cubed sphere (shallow atmosphere), with the modal filter of the coefficients. Not ported: the quasi-global filters |
+| `surface/` | `surface/` | Regional and global surface fluxes of the momentum, the sensible and latent heat and the water vapor: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran) |
+| (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air |
+| `cloud/` | `cloud/` | The negative fixer of the tracers, the sedimentation of the hydrometeors, and the tendencies of the cloud microphysics (`KESSLER` and `TOMITA08`: the phase changes and the terminal velocities by the SCALE library called through the C binding, also on GPUs; `LSCOND`: the large-scale condensation, whose cloud water is removed at once). Not ported: the macrophysics |
 | other physics | — | Not ported |
 
 Some functions of the SCALE library are called from C++ through C bindings
-(`bind(C)` wrappers in `FElib/src/common/scale_cbind_scalelib.F90` and
-`FElib/src/file/scale_cbind_file{,_history,_monitor}.F90`, which are part of
+(`bind(C)` wrappers in `FElib/src/common/scale_cbind_scalelib.F90`,
+`FElib/src/file/scale_cbind_file{,_history,_monitor}.F90` and
+`FElib/src/cloud/microphysics/scale_cbind_atm_phy_mp.F90`, which are part of
 `libScaleFECore`). These functions are the setup of MPI and the I/O, the log,
-the profiler (PROF), constants, the calendar, the time manager, the history
+the profiler (PROF), constants, the registration of tracers and of the water
+vapor, the calendar, the time manager, the history
 output, the monitor and the netCDF files (SCALE FILE). The configuration file is shared with the Fortran code: C++ reads its
 own namelist groups with `common/scale_namelist`.
 
@@ -40,6 +44,9 @@ FElib/src_cpp/          the library
   utility/              View, DualArray (host/device arrays), ParallelFor (OpenACC / OpenMP)
   common/ element/ mesh/ data/ file/ fluid_dyn_solver/ model_framework/
                         follow the directories of FElib/src
+  atmosphere/           moist thermodynamics (formulas of the SCALE library)
+  cloud/ surface/ turbulence/
+                        physics
   felib/                umbrella headers for programs: common, mesh_1d/2d/3d,
                         meshfield, meshfield_comm, file, model_framework
 FElib/test_cpp/
@@ -56,8 +63,9 @@ FElib/sample_cpp/
   tools/                nccompare (netCDF files), numerrcompare (LOG_NUMERROR.peall)
 model/atm_nonhydro3d_cpp/
                         C++ version of the model model/atm_nonhydro3d, regional and global
-                        (scale-dg_cpp_init, scale-dg_cpp; dynamics of the dry atmosphere
-                        and passive tracers)
+                        (scale-dg_cpp_init, scale-dg_cpp; dynamics of the atmosphere
+                        with passive tracers and water; for the regional mode also the cloud
+                        microphysics, the surface fluxes and the turbulence)
   src/                  the model; user/user_base.hpp: the interface of the user part
   test/case/            test cases, each with its user part (user.cpp)
 ```
@@ -104,6 +112,9 @@ make test_compare TEST_FULL=T    # also all the combinations of the file compari
 make bench_build     # build the benchmarks (run them with `make -C <dir> run`)
 ```
 
+`TEST_RUN_JOBS=N` runs N tests at the same time (default: 1); each test uses up to 24 MPI processes. The
+output and the result of each test are written in `.libs/test_logs`.
+
 The MPI unit tests run with a few processes. With OpenACC, run the tests on
 a GPU node (for example in a batch job).
 
@@ -134,7 +145,8 @@ make compare         # compare the init, topography, restart and history files w
                      # scale-dg in that directory (run with the same files)
 ```
 
-The other test cases are `rising_thermal_bubble/dry` (8 processes), `baroclinic_wave`
+The other test cases are `rising_thermal_bubble/dry` (8 processes), `rising_thermal_bubble/moist_mp_kessler`
+and `moist_mp_tomita08` (10 processes; with the cloud microphysics and the Smagorinsky scheme), `baroclinic_wave`
 (8 processes; HEVI), `density_current` (4 processes; with the numerical diffusion),
 `tracer_advection` (4 processes; a passive tracer in a prescribed wind),
 `Kelvin_Helmholtz_wave` (8 processes; with the Smagorinsky scheme) and the three of
@@ -145,14 +157,24 @@ The other test cases are `rising_thermal_bubble/dry` (8 processes), `baroclinic_
 The cases `*_global` are those of the global mode (`ATMOS_MESH_TYPE = 'GLOBAL'`):
 `sound_wave_global`, `inertia_gravity_wave_global`, `mountain_wave_global` and
 `tracer_advection_global` (6 processes, one for each panel of the cubed sphere), and
-`baroclinic_wave_global` and `equatorial_wave_global` (24 processes). `Nprc` in the
-configuration files must be the number of processes.
+`baroclinic_wave_global` and `equatorial_wave_global` (24 processes), and `Held_Suarez_1994` and
+`moist_Held_Suarez_TJ2016` (with the surface fluxes, the large-scale condensation and a boundary layer mixing) in
+`Earth_like_atm/dyncore_test` (24 processes). `Nprc` in the configuration files must be the number of processes.
 
 The random numbers in the initial state of `Kelvin_Helmholtz_wave` differ from those of Fortran. To
 compare the two, set `RANDOM_U = 0` in both `init.conf`, or use the same initial data.
 
 A test case adds tracers by registering them to the SCALE library in
-`UserBase::RegisterTracers` (see `tracer_advection/user.cpp`).
+`UserBase::RegisterTracers` (see `tracer_advection/user.cpp`). `ATMOS_USE_QV = .true.` in `PARAM_ATMOS`
+adds the water vapor QV, which changes the specific heats and the pressure of the air. `ATMOS_PHY_MP_DO = .true.`
+adds the tracers of the cloud microphysics `MP_TYPE` in `PARAM_ATMOS_PHY_MP` (`KESSLER`, `TOMITA08` or
+`LSCOND`), in both `init.conf` and `run.conf`. The surface fluxes of the precipitation (`PREC`, `RAIN`, `MP_SFLX_RAIN`, ...) are negative for
+rain, as in Fortran. Choose `ntmax_sedimentation` so that the rain falls not more than about half the node spacing in
+each of the steps. It has no effect for `LSCOND`, where Fortran gives fluxes too large by this number.
+
+The stabilization term of the tracer advection has the speed of sound, so `TINTEG_TYPE_TRACER` needs to be as
+stable for `TIME_DT` as an explicit `TINTEG_TYPE`. Its default `ERK_SSP_3s3o` can be unstable with a scheme of more
+stages for the dynamical core; with QV, the whole model then fails.
 
 The C++ and Fortran results agree to rounding, not always bit for bit:
 gfortran vectorizes `exp`, `sin` and `pow` with libmvec, which rounds
@@ -200,12 +222,14 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   the mountain wave cases (HEVE: up to 960 s, HEVI: 12 s). The baroclinic wave
   (HEVI) is compared for the first 2 hours. The global cases are compared for up to 1 hour
   (`baroclinic_wave_global`: 6 hours without topography, `Held_Suarez_1994`: 2 hours,
-  `tracer_advection_global`: 12 days). The climate of `Held_Suarez_1994` has not been checked.
+  `moist_Held_Suarez_TJ2016`: 20 minutes, `tracer_advection_global`: 12 days). The climate of the two Held-Suarez
+  cases has not been checked.
 - On GPUs, the halo exchange between several GPUs has not been tested.
-- Of the physics, only the regional turbulence (`ATMOS_PHY_TB_DO`) and surface fluxes
-  (`ATMOS_PHY_SF_DO`) are supported. The latent heat and water vapor fluxes are 0.
-- Only passive tracers are supported. When the tracers are coupled with the
-  dynamical core and the limiter is on, the negative values are removed in a
-  different way from Fortran (which uses the negative fixer of the cloud
-  microphysics), but the results agree to rounding (`tracer_advection`).
+- Of the physics, only the surface fluxes (`ATMOS_PHY_SF_DO`), the cloud microphysics (`ATMOS_PHY_MP_DO`, `KESSLER`,
+  `TOMITA08` and `LSCOND`) and the turbulence (`ATMOS_PHY_TB_DO`; in the global mode, `TB_TYPE` must be
+  `SMAGORINSKY_GLOBAL`) are supported. No test case uses the turbulence in the global mode; it is compared with the
+  Fortran version for 10 minutes of a baroclinic wave.
+- If all the tracers are passive and coupled with the dynamical core with the limiter on, the negative
+  values are removed in a different way from Fortran (which always uses the negative fixer of the
+  cloud processes), but the results agree to rounding (`tracer_advection`).
 - Only `Linux64-gnu-ompi` and `Aquarius` have C++ settings in their Makedef.

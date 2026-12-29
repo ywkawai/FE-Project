@@ -51,7 +51,10 @@ public:
     //! @throws std::logic_error if it is not overridden.
     virtual void MkInit(const std::string& conf, AtmosComponent& atmos);
 
-    //! Time integration, once after the setup of the atmosphere: registers the history items.
+    //! Time integration, once after the setup of the atmosphere: sets the variables of the processes, such
+    //! as the surface temperature (Fortran setup_vars). The restart data are not read yet.
+    virtual void SetupVars(AtmosComponent&) {}
+    //! Time integration, once after SetupVars: registers the history items.
     virtual void RegisterOutput(AtmosComponent&) {}
     //! Each step, before the update of the atmosphere.
     virtual void UpdatePre(AtmosComponent&) {}

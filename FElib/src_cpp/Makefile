@@ -14,7 +14,7 @@ include $(TOPDIR)/Mkinclude
 LIBNAME = libScaleFECoreCpp$(POSTFIX).a
 
 VPATH = \
-	common:element:mesh:data:fluid_dyn_solver:turbulence:surface:file:
+	common:element:mesh:data:atmosphere:cloud:fluid_dyn_solver:turbulence:surface:file:
 
 OBJS_NAME_COMMON = \
 	scale_sparsemat.o   \
@@ -73,6 +73,16 @@ OBJS_NAME_DATA = \
 	scale_meshfieldcomm_cubedspheredom3d.o \
 	scale_meshfield_analysis_numerror.o
 
+OBJS_NAME_ATMOSPHERE = \
+	scale_atmos_thermodyn.o
+
+OBJS_NAME_CLOUD = \
+	scale_cbind_atm_phy_mp.o \
+	scale_atm_phy_mp_dgm_driver.o \
+	scale_atm_phy_cloud_dgm_sedimentation.o \
+	scale_atm_phy_cloud_dgm_condensate_removal.o \
+	scale_atm_phy_cloud_dgm_common.o
+
 OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_nonhydro3d_common.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o \
@@ -92,6 +102,7 @@ OBJS_NAME_TURBULENCE = \
 	scale_atm_phy_tb_dgm_common.o \
 	scale_atm_phy_tb_dgm_dns.o \
 	scale_atm_phy_tb_dgm_smg.o \
+	scale_atm_phy_tb_dgm_globalsmg.o \
 	scale_atm_phy_tb_dgm_driver.o
 
 OBJS_NAME_SURFACE = \
@@ -109,6 +120,8 @@ OBJS_NAME = \
 	$(OBJS_NAME_ELEMENT) \
 	$(OBJS_NAME_MESH) \
 	$(OBJS_NAME_DATA) \
+	$(OBJS_NAME_ATMOSPHERE) \
+	$(OBJS_NAME_CLOUD) \
 	$(OBJS_NAME_FLUID_DYN_SOLVER) \
 	$(OBJS_NAME_TURBULENCE) \
 	$(OBJS_NAME_SURFACE) \
@@ -140,6 +153,7 @@ COMPARE_BUILD_TARGETS = $(patsubst $(CPP_TESTROOT)/%, fortran_test_build/%, $(CO
 # `make bench_build` and run by hand (`make -C <dir> run`, on a GPU node for an
 # OpenACC build). Like the C binding tests, they need FElib (Fortran) built.
 BENCH_DIRS = $(sort $(patsubst %/Makefile, %, $(wildcard $(CPP_TESTROOT)/bench/*/Makefile)))
+BENCH_BUILD_TARGETS = $(patsubst $(CPP_TESTROOT)/%, fortran_test_build/%, $(BENCH_DIRS))
 
 #------------------------------------------
 OBJS = $(patsubst %, $(BUILD_DIR)/%, $(OBJS_NAME))
@@ -167,23 +181,39 @@ $(LIBNAME): $(OBJS)
 $(BUILD_DIR):
 	mkdir -p $@
 
+# Number of the tests which run at the same time (each uses up to 24 MPI processes)
+TEST_RUN_JOBS ?= 1
+
+# $(call run_tests,DIRS,NAME): runs the tests of DIRS, TEST_RUN_JOBS at a time. When a test ends, its result, name
+# and time are printed; then follow the outputs of all the tests in the order of DIRS, and the failures.
+# For each test, <name>.txt (output) and <name>.res (result) are written in $(BUILD_DIR)/test_logs.
+define run_tests
+@mkdir -p $(BUILD_DIR)/test_logs; \
+	for t in $(patsubst $(CPP_TESTROOT)/%,%,$(1)); do echo "not run" > $(BUILD_DIR)/test_logs/$$(echo $$t | tr / _).res; done; \
+	printf '%s\n' $(patsubst $(CPP_TESTROOT)/%,%,$(1)) | xargs -P $(TEST_RUN_JOBS) -I{} sh -c \
+	  'f=$(BUILD_DIR)/test_logs/$$(echo {} | tr / _); t0=$$(date +%s); \
+	  if $(MAKE) -C $(CPP_TESTROOT)/{} build run > $$f.txt 2>&1; then r=ok; else r=FAILED; fi; \
+	  echo $$r > $$f.res; echo "$$r: {} ($$(($$(date +%s) - t0)) s)"'; \
+	failed=""; \
+	for t in $(patsubst $(CPP_TESTROOT)/%,%,$(1)); do \
+	  f=$(BUILD_DIR)/test_logs/$$(echo $$t | tr / _); echo; echo "### $$t"; cat $$f.txt; \
+	  [ "$$(cat $$f.res)" = ok ] || failed="$$failed $$t"; \
+	done; \
+	echo; \
+	if [ -n "$$failed" ]; then echo "$(2) FAILED:$$failed"; exit 1; \
+	else echo "All $(2) passed ($(words $(1)) tests)."; fi
+endef
+
 # Build and install the library, then build and run every C++ unit test.
 # With `make -jN test`, the library and the tests are compiled in parallel
-# (N jobs at most); the tests are then run one at a time. A test that fails to
-# build is built again in the run loop, which reports it with the failures.
+# (N jobs at most); the tests are then run TEST_RUN_JOBS at a time. A test that
+# fails to build is built again when it is run, which reports it with the failures.
 # Keeps going after a failing test and reports all failures at the end.
 test:
 	$(MAKE) build
 	$(MAKE) install
 	-$(MAKE) test_build
-	@failed=""; \
-	for d in $(CPP_TEST_DIRS); do \
-	  echo; echo "### $${d#$(CPP_TESTROOT)/}"; \
-	  $(MAKE) -C $$d build run || failed="$$failed $${d#$(CPP_TESTROOT)/}"; \
-	done; \
-	echo; \
-	if [ -n "$$failed" ]; then echo "C++ unit tests FAILED:$$failed"; exit 1; \
-	else echo "All C++ unit tests passed ($(words $(CPP_TEST_DIRS)) tests)."; fi
+	$(call run_tests,$(CPP_TEST_DIRS),C++ unit tests)
 
 # Build every C++ unit test (the library must be installed); parallel with -jN.
 test_build: $(CPP_TEST_BUILD_TARGETS)
@@ -192,44 +222,30 @@ $(CPP_TEST_BUILD_TARGETS): test_build/%:
 	$(MAKE) -C $(CPP_TESTROOT)/unit/$* build
 
 # Like `make test`, test_cbind and test_compare compile in parallel with -jN, and
-# then run the tests one at a time.
+# then run the tests TEST_RUN_JOBS at a time.
 test_cbind_build: $(CBIND_BUILD_TARGETS)
 
 test_compare_build: $(COMPARE_BUILD_TARGETS)
 
-$(CBIND_BUILD_TARGETS) $(COMPARE_BUILD_TARGETS): fortran_test_build/%:
+$(CBIND_BUILD_TARGETS) $(COMPARE_BUILD_TARGETS) $(BENCH_BUILD_TARGETS): fortran_test_build/%:
 	$(MAKE) -C $(CPP_TESTROOT)/$* build
 
 test_cbind:
 	$(MAKE) build
 	$(MAKE) install
 	-$(MAKE) test_cbind_build
-	@failed=""; \
-	for d in $(CBIND_TEST_DIRS); do \
-	  echo; echo "### $${d#$(CPP_TESTROOT)/}"; \
-	  $(MAKE) -C $$d build run || failed="$$failed $${d#$(CPP_TESTROOT)/}"; \
-	done; \
-	echo; \
-	if [ -n "$$failed" ]; then echo "C binding tests FAILED:$$failed"; exit 1; \
-	else echo "All C binding tests passed ($(words $(CBIND_TEST_DIRS)) tests)."; fi
+	$(call run_tests,$(CBIND_TEST_DIRS),C binding tests)
 
 test_compare:
 	$(MAKE) build
 	$(MAKE) install
 	-$(MAKE) test_compare_build
-	@failed=""; \
-	for d in $(COMPARE_TEST_DIRS); do \
-	  echo; echo "### $${d#$(CPP_TESTROOT)/}"; \
-	  $(MAKE) -C $$d build run || failed="$$failed $${d#$(CPP_TESTROOT)/}"; \
-	done; \
-	echo; \
-	if [ -n "$$failed" ]; then echo "Fortran comparison tests FAILED:$$failed"; exit 1; \
-	else echo "All Fortran comparison tests passed ($(words $(COMPARE_TEST_DIRS)) tests)."; fi
+	$(call run_tests,$(COMPARE_TEST_DIRS),Fortran comparison tests)
 
 bench_build:
 	$(MAKE) build
 	$(MAKE) install
-	@for d in $(BENCH_DIRS); do $(MAKE) -C $$d build || exit 1; done
+	$(MAKE) $(BENCH_BUILD_TARGETS)
 
 test_clean:
 	@for d in $(CPP_TEST_DIRS) $(CBIND_TEST_DIRS) $(COMPARE_TEST_DIRS) $(BENCH_DIRS); do $(MAKE) -C $$d distclean; done
@@ -257,11 +273,12 @@ $(BUILD_DIR)/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o: CXXFLAGS += $(CXXFLAGS
 $(BUILD_DIR)/scale_atm_dyn_dgm_globalnonhydro3d_rhot.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_dyn_dgm_trcadvect3d_heve.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 $(BUILD_DIR)/scale_atm_phy_tb_dgm_smg.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
+$(BUILD_DIR)/scale_atm_phy_tb_dgm_globalsmg.o: CXXFLAGS += $(CXXFLAGS_NOMATHERRNO)
 
 $(BUILD_DIR)/%.o : %.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -MMD -MP -MT $@ -o $@ -c $<
 
 .PHONY : all build install test test_build $(CPP_TEST_BUILD_TARGETS) test_cbind test_compare \
-	test_cbind_build test_compare_build $(CBIND_BUILD_TARGETS) $(COMPARE_BUILD_TARGETS) bench_build test_clean clean distclean allclean
+	test_cbind_build test_compare_build $(CBIND_BUILD_TARGETS) $(COMPARE_BUILD_TARGETS) $(BENCH_BUILD_TARGETS) bench_build test_clean clean distclean allclean
 
 -include $(DEPS)

@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 #include "common/scale_prof.hpp"
+#include "data/scale_meshfieldcomm_cubedom3d.hpp"
+#include "data/scale_meshfieldcomm_cubedspheredom3d.hpp"
 #include "utility/parallel_for.hpp"
 
 namespace FElib {
@@ -19,7 +22,7 @@ using common::ProfScope;
     throw std::invalid_argument("AtmPhyTbDGMDriver: " + msg);
 }
 
-void Exchange(data::MeshFieldCommCubeDom3D& comm, const std::vector<data::MeshFieldBase*>& f)
+void Exchange(data::MeshFieldCommBase& comm, const std::vector<data::MeshFieldBase*>& f)
 {
     comm.Put(std::vector<const data::MeshFieldBase*>(f.begin(), f.end()), 0);
     comm.Exchange();
@@ -32,15 +35,43 @@ AtmPhyTbDGMDriver::AtmPhyTbDGMDriver(const common::ProcContext& proc, const mesh
                                      fluid_dyn_solver::ElemOpRef op, const fluid_dyn_solver::AtmDynBnd& bnd,
                                      const DriverTbParams& params,
                                      const std::vector<fluid_dyn_solver::TracerSpec>& tracers)
-    : mesh_(&mesh), op_(op), bnd_(&bnd), tracers_(tracers), common_(mesh, bnd)
+    : AtmPhyTbDGMDriver(proc, mesh, op, bnd, params, tracers, MakeScheme(params, mesh), [&](int ns, int nhv, int nht) {
+          return std::make_unique<data::MeshFieldCommCubeDom3D>(proc.comm, ns, nhv, nht, mesh);
+      })
 {
-    if (params.tb_type == "DNS") {
-        scheme_.emplace<AtmPhyTbDgmDns>(params.dns);
-    } else if (params.tb_type == "SMAGORINSKY") {
-        scheme_.emplace<AtmPhyTbDgmSmg>(mesh, params.smg);
-    } else {
-        Invalid("TB_TYPE " + params.tb_type + " is not supported (only DNS and SMAGORINSKY)");
-    }
+}
+
+AtmPhyTbDGMDriver::AtmPhyTbDGMDriver(const common::ProcContext& proc, const mesh::MeshCubedSphereDom3D& mesh,
+                                     fluid_dyn_solver::ElemOpRef op, const fluid_dyn_solver::AtmDynBnd& bnd,
+                                     const DriverTbParams& params,
+                                     const std::vector<fluid_dyn_solver::TracerSpec>& tracers)
+    : AtmPhyTbDGMDriver(proc, mesh, op, bnd, params, tracers, MakeScheme(params, mesh), [&](int ns, int nhv, int nht) {
+          return std::make_unique<data::MeshFieldCommCubedSphereDom3D>(proc.comm, ns, nhv, nht, mesh);
+      })
+{
+}
+
+AtmPhyTbDGMDriver::Scheme AtmPhyTbDGMDriver::MakeScheme(const DriverTbParams& params, const mesh::MeshCubeDom3D& mesh)
+{
+    if (params.tb_type == "DNS") return AtmPhyTbDgmDns(params.dns);
+    if (params.tb_type == "SMAGORINSKY") return AtmPhyTbDgmSmg(mesh, params.smg);
+    Invalid("TB_TYPE " + params.tb_type + " is not supported on the regional domain (only DNS and SMAGORINSKY)");
+}
+
+AtmPhyTbDGMDriver::Scheme AtmPhyTbDGMDriver::MakeScheme(const DriverTbParams& params,
+                                                        const mesh::MeshCubedSphereDom3D& mesh)
+{
+    if (params.tb_type == "SMAGORINSKY_GLOBAL") return AtmPhyTbDgmGlobalSmg(mesh, params.smg);
+    Invalid("TB_TYPE " + params.tb_type + " is not supported on the global domain (only SMAGORINSKY_GLOBAL)");
+}
+
+AtmPhyTbDGMDriver::AtmPhyTbDGMDriver(const common::ProcContext& proc, const mesh::MeshBase3D& mesh,
+                                     fluid_dyn_solver::ElemOpRef op, const fluid_dyn_solver::AtmDynBnd& bnd,
+                                     const DriverTbParams& params,
+                                     const std::vector<fluid_dyn_solver::TracerSpec>& tracers, Scheme scheme,
+                                     const CommFactory& make_comm)
+    : mesh_(&mesh), op_(op), bnd_(&bnd), tracers_(tracers), common_(mesh, bnd), scheme_(std::move(scheme))
+{
     if (proc.comm == MPI_COMM_NULL || proc.nprocs != mesh.PrcNum() || proc.myrank != mesh.PrcMyrank()) {
         Invalid("the process context does not match the mesh (nprocs, myrank)");
     }
@@ -72,8 +103,7 @@ AtmPhyTbDGMDriver::AtmPhyTbDGMDriver(const common::ProcContext& proc, const mesh
     }
 
     // Halo exchange (collective; the same order on every process).
-    comm_aux_ = std::make_unique<data::MeshFieldCommCubeDom3D>(proc.comm, kTbAuxScalarNum, kTbAuxHVecNum,
-                                                               kTbAuxHTensorNum, mesh);
+    comm_aux_ = make_comm(kTbAuxScalarNum, kTbAuxHVecNum, kTbAuxHTensorNum);
     if (tracers_.empty()) return;
     dfq_.reserve(3);
     grad_dens_.reserve(3);
@@ -81,7 +111,7 @@ AtmPhyTbDGMDriver::AtmPhyTbDGMDriver(const common::ProcContext& proc, const mesh
         dfq_.emplace_back(std::string("DFQ") + d, "m2/s.kg/kg.m-1", mesh);
         grad_dens_.emplace_back(std::string("Grad_DENS") + d, "kg/m4", mesh);
     }
-    comm_dfq_ = std::make_unique<data::MeshFieldCommCubeDom3D>(proc.comm, 1, 1, 0, mesh);
+    comm_dfq_ = make_comm(1, 1, 0);
 }
 
 AtmPhyTbDGMDriver::~AtmPhyTbDGMDriver() = default;
@@ -110,6 +140,7 @@ void AtmPhyTbDGMDriver::CalcTendencyImpl(const ElemOp& op, const std::vector<Mes
                                          const TbInput& in, const std::vector<MeshField3D*>& qtrc)
 {
     const int nlocal = mesh_->LocalMeshNum();
+    const auto* const global = std::get_if<AtmPhyTbDgmGlobalSmg>(&scheme_);
     for (int n = 0; n < nlocal; ++n) {
         {
             ProfScope prof("ATM_PHY_TB_bnd", 2);
@@ -118,14 +149,8 @@ void AtmPhyTbDGMDriver::CalcTendencyImpl(const ElemOp& op, const std::vector<Mes
                                     in.Rtot.Local(n), in.CPtot.Local(n));
         }
         ProfScope prof("ATM_PHY_TB_cal_grad", 2);
-        common_.CalGrad(op, n, tb, in);
-        std::visit(
-            [&](const auto& s) {
-                if constexpr (!std::is_same_v<std::decay_t<decltype(s)>, std::monostate>) {
-                    s.CalStressFlux(common_, n, tb, in);
-                }
-            },
-            scheme_);
+        common_.CalGrad(op, n, tb, in, global != nullptr);
+        std::visit([&](const auto& s) { s.CalStressFlux(common_, n, tb, in); }, scheme_);
     }
     {
         ProfScope prof("ATM_PHY_TB_exchange_prgv", 2);
@@ -147,7 +172,12 @@ void AtmPhyTbDGMDriver::CalcTendencyImpl(const ElemOp& op, const std::vector<Mes
                 {l(kDF1), l(kDF2), l(kDF3)});
         }
         ProfScope prof("ATM_PHY_TB_cal_tend", 2);
-        common_.CalTend(op, n, {tend[kMOMX_t], tend[kMOMY_t], tend[kMOMZ_t], tend[kRHOT_t]}, tb, in);
+        const std::array<MeshField3D*, kTbTendNum1> t = {tend[kMOMX_t], tend[kMOMY_t], tend[kMOMZ_t], tend[kRHOT_t]};
+        if (global) {
+            global->CalTend(common_, op, n, t, tb, in);
+        } else {
+            common_.CalTend(op, n, t, tb, in);
+        }
         utility::Fence();
     }
 
@@ -161,6 +191,7 @@ void AtmPhyTbDGMDriver::CalcTendencyImpl(const ElemOp& op, const std::vector<Mes
             for (int n = 0; n < nlocal; ++n) {
                 if (first) common_.CalGradDens(op, n, grad_dens, in);
                 common_.CalGradQtrc(op, n, dfq, grad_dens, *tb.diag[kKh], *qtrc[iq], in);
+                if (global) global->RaiseIndex(n, dfq);
             }
             utility::Fence();
         }
@@ -170,7 +201,14 @@ void AtmPhyTbDGMDriver::CalcTendencyImpl(const ElemOp& op, const std::vector<Mes
             Exchange(*comm_dfq_, {dfq[2], dfq[0], dfq[1]});
         }
         ProfScope prof("ATM_PHY_TB_cal_tend_qtrc", 2);
-        for (int n = 0; n < nlocal; ++n) common_.CalTendQtrc(op, n, *tend[kTbTendNum1 + iq], dfq, in);
+        for (int n = 0; n < nlocal; ++n) {
+            MeshField3D& t = *tend[kTbTendNum1 + iq];
+            if (global) {
+                global->CalTendQtrc(common_, op, n, t, dfq, in);
+            } else {
+                common_.CalTendQtrc(op, n, t, dfq, in);
+            }
+        }
         utility::Fence();
     }
 }

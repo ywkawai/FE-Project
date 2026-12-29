@@ -186,4 +186,33 @@ contains
     return
   end subroutine felib_cmp_trc_f_modalfilter
 
+  !> The negative fixer for the tracers registered to the SCALE library.
+  subroutine felib_cmp_trc_f_negative_fixer( Np, NeA, nq, Q, DDENS, PRES, CVtot, CPtot, Rtot, DRHOT, &
+      DENS_hyd, PRES_hyd ) bind(C, name="felib_cmp_trc_f_negative_fixer")
+    use scale_localmeshfield_base, only: LocalMeshField3D, LocalMeshFieldBaseList
+    use scale_atm_phy_cloud_dgm_common, only: atm_phy_cloud_dgm_common_negative_fixer
+    integer(c_int), value :: Np, NeA, nq
+    real(c_double), intent(inout) :: Q(Np,NeA,nq)
+    real(c_double), intent(inout), dimension(Np,NeA) :: DDENS, PRES, CVtot, CPtot, Rtot, DRHOT
+    real(c_double), intent(in), dimension(Np,NeA) :: DENS_hyd, PRES_hyd
+
+    type(LocalMeshField3D), target :: lq(nq)
+    type(LocalMeshFieldBaseList) :: list(nq)
+    integer :: iq, nq_
+    !-------------------------------------------------------
+    nq_ = nq
+    do iq=1, nq_
+      call lq(iq)%Init( mesh%lcmesh_list(1) )
+      lq(iq)%val(:,:) = Q(:,:,iq)
+      list(iq)%ptr => lq(iq)
+    end do
+    call atm_phy_cloud_dgm_common_negative_fixer( list, DDENS, PRES, CVtot, CPtot, Rtot, &
+      DENS_hyd, PRES_hyd, 1.0_RP, mesh%lcmesh_list(1), elem, nq_, DRHOT )
+    do iq=1, nq_
+      Q(:,:,iq) = lq(iq)%val(:,:)
+      call lq(iq)%Final()
+    end do
+    return
+  end subroutine felib_cmp_trc_f_negative_fixer
+
 end module compare_trcadvect_tend_f

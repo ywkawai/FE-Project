@@ -3,7 +3,8 @@
  * Comparison with the Fortran version of the tracer advection coupled with the
  * nonhydrostatic 3D dynamical cores (fluid_dyn_solver::trcadvect3d; Fortran
  * scale_atm_dyn_dgm_trcadvect3d_heve) and of the modal filter of tracers
- * (AtmDynModalFilter::ApplyTracer), with a C++ main program. Each function is
+ * (AtmDynModalFilter::ApplyTracer), and of the negative fixer (cloud::NegativeFixer; Fortran
+ * scale_atm_phy_cloud_dgm_common), with a C++ main program. Each function is
  * called on both sides with the same inputs (those from an earlier function are
  * the results of C++), which are pseudo-random fields over a topography that jumps
  * across the elements (periodic box, one process). Two cases: the tensor-product
@@ -22,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "cloud/scale_atm_phy_cloud_dgm_common.hpp"
 #include "common/scale_cbind_scalelib.hpp"
 #include "cpp_test_harness.hpp"
 #include "data/scale_meshfield_base.hpp"
@@ -30,6 +32,7 @@
 #include "element/scale_element_hexahedral.hpp"
 #include "element/scale_element_operation.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_modalfilter.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_trcadvect3d_heve.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
 #include "mesh/scale_meshutil_vcoord.hpp"
@@ -66,6 +69,9 @@ void felib_cmp_trc_f_cal_tend(int Np, int NeA, int NfpTot, int Ne, double* QTRC_
 void felib_cmp_trc_f_tmar(int Np, int NeA, double* QTRC, const double* DENS_hyd, const double* DDENS);
 void felib_cmp_trc_f_modalfilter(int Np, int NeA, double* QTRC, const double* DENS_hyd, const double* DDENS0,
                                  const double* DDENS);
+void felib_cmp_trc_f_negative_fixer(int Np, int NeA, int nq, double* Q, double* DDENS, double* PRES, double* CVtot,
+                                    double* CPtot, double* Rtot, double* DRHOT, const double* DENS_hyd,
+                                    const double* PRES_hyd);
 }
 
 using namespace FElib::test;
@@ -295,6 +301,54 @@ void RunCase(const std::string& name, int ph, int pv, bool tensorprod)
         for (size_t i = 0; i < np * ne; ++i) change = std::max(change, std::abs(H(q)[i] - H(f[QTRC])[i]));
         Check(change > 1.0e-2, "the tracer is changed");
     }
+
+    // --- negative fixer: vapor, a passive tracer, liquid; one element has only negative vapor ----------
+    {
+        std::vector<FElib::atmosphere::TracerThermo> thermo;
+        std::vector<MeshField3D> q, v;
+        for (int iq = 0; iq < FElib::common::TracerNum(); ++iq) {
+            const auto t = FElib::common::TracerGet(iq);
+            thermo.push_back({t.attr.mass != 0, t.attr.R, t.attr.CV, t.attr.CP});
+            q.emplace_back(t.name, "1", mesh);
+            FillRandom(q.back(), 21u + static_cast<unsigned>(iq), -0.005, 0.02);
+        }
+        for (size_t p = 0; p < np; ++p) q[0].Local(0).val()(p, 1) = -0.001 * static_cast<Real>(p % 3 + 1);
+        for (const char* name : {"DDENS", "PRES", "CVtot", "CPtot", "Rtot", "DRHOT", "Qdry", "THERM_hyd"}) {
+            v.emplace_back(name, "1", mesh);
+        }
+        std::copy(H(f[DDENS]), H(f[DDENS]) + np * nea, v[0].Local(0).val().data());
+        FillRandom(v[1], 31u, 8e4, 1e5);
+        std::vector<MeshField3D*> qp;
+        for (auto& x : q) qp.push_back(&x);
+        for (auto* l : {&q, &v}) {
+            for (auto& x : *l) x.UpdateDevice();
+        }
+        FElib::atmosphere::CalcSpecificHeat(v[6], v[4], v[2], v[3], {qp.begin(), qp.end()}, thermo);
+        fd::nonhydro3d::CalcRHOTHyd(v[7].Local(0), L(PRES_hyd));
+        std::vector<std::vector<Real>> fv;
+        for (size_t i = 0; i < 6; ++i) {
+            v[i].UpdateHost();
+            fv.emplace_back(H(v[i]), H(v[i]) + np * nea);
+        }
+        std::vector<Real> fq;
+        for (const auto& x : q) fq.insert(fq.end(), H(x), H(x) + np * nea);
+        FElib::cloud::NegativeFixer fixer(mesh, thermo);
+        fixer.Apply(qp, v[0], v[1], v[4], v[2], v[3], v[6], &v[5], f[DENS_hyd], v[7]);
+        felib_cmp_trc_f_negative_fixer(fnp, fnea, static_cast<int>(q.size()), fq.data(), fv[0].data(), fv[1].data(),
+                                       fv[2].data(), fv[3].data(), fv[4].data(), fv[5].data(), H(f[DENS_hyd]),
+                                       H(f[PRES_hyd]));
+        Real mn = 1.0;
+        for (size_t iq = 0; iq < q.size(); ++iq) {
+            q[iq].UpdateHost();
+            Compare("NegativeFixer " + q[iq].VarName(), H(q[iq]), &fq[iq * np * nea], np * ne);
+            mn = std::min(mn, *std::min_element(H(q[iq]), H(q[iq]) + np * ne));
+        }
+        for (size_t i = 0; i < 6; ++i) {
+            v[i].UpdateHost();
+            Compare("NegativeFixer " + v[i].VarName(), H(v[i]), fv[i].data(), np * ne);
+        }
+        Check(mn >= 0.0 && H(q[0])[np] == 0.0, "NegativeFixer: no negative value, 0 in the element of negative mass");
+    }
     felib_cmp_trc_f_final();
 }
 
@@ -305,6 +359,17 @@ int main()
     using namespace FElib::element;
     FElib::common::ScaleSetup("compare_trcadvect_tend");
     FElib::common::ConstSyncFromFortran();
+    {
+        namespace cm = FElib::common;
+        const auto w = cm::AtmosMoistSetup();
+        cm::HydrometeorRegistQV();
+        cm::TracerRegist("PTRC", "passive", "1");
+        cm::TracerAttr ql;
+        ql.mass = 1;
+        ql.CV = w.CV_WATER;
+        ql.CP = w.CP_WATER;
+        cm::TracerRegist("QC", "liquid", "kg/kg", ql);
+    }
     const int ret = RunTestMain("compare_trcadvect_tend", [] {
         RunCase<ElementOperationTensorProd3D, ModalFilter3DTensorProd>("tensor-product operator, p_h = p_v = 3", 3, 3,
                                                                        true);

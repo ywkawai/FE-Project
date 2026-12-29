@@ -1,6 +1,6 @@
 /*
  * @par Description
- * Driver of the sub-grid scale turbulence schemes on the regional domain (DGM): calculates the
+ * Driver of the sub-grid scale turbulence schemes on the regional and global domains (DGM): calculates the
  * tendencies of the momentum, RHOT and the tracers. Ported from
  * FElib/src/turbulence/scale_atm_phy_tb_dgm_driver.F90 (AtmPhyTbDGMDriver: Init, Tendency, Final).
  *
@@ -21,22 +21,28 @@
  *  - The parameters are given (DriverTbParams) instead of read from the namelists.
  *  - The caller owns the tendencies, the auxiliary and diagnostic variables; the driver owns the work
  *    fields of the tracers and the halo exchange.
- *  - Not supported (std::invalid_argument): SMAGORINSKY_GLOBAL and the quasi-global filter of Nu and Kh.
+ *  - DNS and SMAGORINSKY are only for the regional domain, SMAGORINSKY_GLOBAL is only for the global one
+ *    (otherwise std::invalid_argument). Fortran also runs DNS and SMAGORINSKY on the cubed sphere, although they do
+ *    not have the metric terms.
+ *  - Not supported: the quasi-global filter of Nu and Kh.
  *
  * @author Yuta Kawai, Team SCALE
  */
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <variant>
 #include <vector>
 
 #include "common/scale_proc_context.hpp"
-#include "data/scale_meshfieldcomm_cubedom3d.hpp"
+#include "data/scale_meshfieldcomm_base.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
+#include "mesh/scale_mesh_cubedspheredom3d.hpp"
 #include "turbulence/scale_atm_phy_tb_dgm_common.hpp"
 #include "turbulence/scale_atm_phy_tb_dgm_dns.hpp"
+#include "turbulence/scale_atm_phy_tb_dgm_globalsmg.hpp"
 #include "turbulence/scale_atm_phy_tb_dgm_smg.hpp"
 
 namespace FElib {
@@ -44,9 +50,9 @@ namespace turbulence {
 
 //! Parameters of the driver (the Fortran namelists PARAM_ATMOS_PHY_TB and PARAM_ATMOS_PHY_TB_DGM_*).
 struct DriverTbParams {
-    std::string tb_type = "SMAGORINSKY";  //< TB_TYPE: DNS or SMAGORINSKY
+    std::string tb_type = "SMAGORINSKY";  //< TB_TYPE: DNS, SMAGORINSKY or SMAGORINSKY_GLOBAL
     TbDnsParams dns;                      //< used with DNS
-    TbSmgParams smg;                      //< used with SMAGORINSKY
+    TbSmgParams smg;                      //< used with SMAGORINSKY and SMAGORINSKY_GLOBAL
     bool modal_filter_flag = false;       //< the modal filter of Nu and Kh
     //! PostModalFilter_EtaC_h, _ALPHA_h, _ORDER_h and the vertical ones (defaults as in Fortran).
     element::ModalFilterParams mf_h{0.0, 0.0, 16}, mf_v{0.0, 0.0, 16};
@@ -60,8 +66,12 @@ public:
     //! @param op element operation for the element of mesh; must outlive this object.
     //! @param bnd boundary conditions on mesh, those of the dynamical core; must outlive this object.
     //! @param tracers all the tracers, in the order of the fields given to CalcTendency.
-    //! @throws std::invalid_argument for a tb_type that is not supported, or an op or proc that does not match.
+    //! @throws std::invalid_argument for a tb_type that is not for the mesh, or an op or proc that does not match.
     AtmPhyTbDGMDriver(const common::ProcContext& proc, const mesh::MeshCubeDom3D& mesh,
+                      fluid_dyn_solver::ElemOpRef op, const fluid_dyn_solver::AtmDynBnd& bnd,
+                      const DriverTbParams& params, const std::vector<fluid_dyn_solver::TracerSpec>& tracers = {});
+    //! The same on the cubed sphere.
+    AtmPhyTbDGMDriver(const common::ProcContext& proc, const mesh::MeshCubedSphereDom3D& mesh,
                       fluid_dyn_solver::ElemOpRef op, const fluid_dyn_solver::AtmDynBnd& bnd,
                       const DriverTbParams& params, const std::vector<fluid_dyn_solver::TracerSpec>& tracers = {});
     ~AtmPhyTbDGMDriver();
@@ -77,21 +87,31 @@ public:
                       const std::vector<MeshField3D*>& qtrc = {});
 
 private:
+    using Scheme = std::variant<AtmPhyTbDgmDns, AtmPhyTbDgmSmg, AtmPhyTbDgmGlobalSmg>;
+    //! Makes the halo exchange of (scalars, horizontal vectors, horizontal tensors) on the mesh.
+    using CommFactory = std::function<std::unique_ptr<data::MeshFieldCommBase>(int, int, int)>;
+
+    AtmPhyTbDGMDriver(const common::ProcContext& proc, const mesh::MeshBase3D& mesh, fluid_dyn_solver::ElemOpRef op,
+                      const fluid_dyn_solver::AtmDynBnd& bnd, const DriverTbParams& params,
+                      const std::vector<fluid_dyn_solver::TracerSpec>& tracers, Scheme scheme,
+                      const CommFactory& make_comm);
+    static Scheme MakeScheme(const DriverTbParams& params, const mesh::MeshCubeDom3D& mesh);
+    static Scheme MakeScheme(const DriverTbParams& params, const mesh::MeshCubedSphereDom3D& mesh);
     template <typename ElemOp>
     void CalcTendencyImpl(const ElemOp& op, const std::vector<MeshField3D*>& tend, TbVars& tb, const TbInput& in,
                           const std::vector<MeshField3D*>& qtrc);
     void ApplyModalFilter(MeshField3D& f);
 
-    const mesh::MeshCubeDom3D* mesh_;
+    const mesh::MeshBase3D* mesh_;
     fluid_dyn_solver::ElemOpRef op_;
     const fluid_dyn_solver::AtmDynBnd* bnd_;
     std::vector<fluid_dyn_solver::TracerSpec> tracers_;
     AtmPhyTbDgmCommon common_;
-    std::variant<std::monostate, AtmPhyTbDgmDns, AtmPhyTbDgmSmg> scheme_;
+    Scheme scheme_;
     std::variant<std::monostate, element::ModalFilter3DTensorProd, element::ModalFilter3DGeneral> filter_;
     utility::DualArray<Real> filter_out_, filter_work_;
     std::vector<MeshField3D> dfq_, grad_dens_;  //< (x, y, z) each; empty without tracers
-    std::unique_ptr<data::MeshFieldCommCubeDom3D> comm_aux_, comm_dfq_;
+    std::unique_ptr<data::MeshFieldCommBase> comm_aux_, comm_dfq_;
 };
 
 }  // namespace turbulence

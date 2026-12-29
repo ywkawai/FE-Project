@@ -29,8 +29,9 @@ int DgPrep(const std::string& conf)
         TimeManagerInit(false);
         FElib::file::FileRestartMeshField restart(conf, proc.myrank);
         const auto user = MakeUser(conf);
+        const auto water = AtmosComponent::RegisterTracers(conf);
         user->RegisterTracers();  // before the variables are made
-        AtmosComponent atmos(proc, conf, restart, AtmosComponent::Mode::Preprocess);
+        AtmosComponent atmos(proc, conf, water, restart, AtmosComponent::Mode::Preprocess);
         bool output_topo = false, output = false;
         {
             ProfScope prof("MkTopo", 1);

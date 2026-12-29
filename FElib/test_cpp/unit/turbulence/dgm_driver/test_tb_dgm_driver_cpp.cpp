@@ -279,7 +279,7 @@ void TestArgumentChecks()
     Case c(prm, fd::AtmDynBndParams());
     CheckThrows([&] { c.Calc({&c.tend[0]}); }, "a wrong number of tendencies throws");
     prm.tb_type = "SMAGORINSKY_GLOBAL";
-    CheckThrows([&] { Case(prm, fd::AtmDynBndParams()); }, "SMAGORINSKY_GLOBAL throws");
+    CheckThrows([&] { Case(prm, fd::AtmDynBndParams()); }, "SMAGORINSKY_GLOBAL throws on the box");
 }
 
 }  // namespace

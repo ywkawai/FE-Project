@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "atmos/atmos_mesh_gm.hpp"
 #include "atmos/atmos_mesh_rm.hpp"
 #include "utility/parallel_for.hpp"
 
@@ -58,18 +59,13 @@ tb::DriverTbParams ReadTbParams(const std::string& conf, common::TimeManagerComp
                      {{"Cs", p.smg.Cs}, {"NU_MAX", p.smg.nu_max}, {"filter_fac", p.smg.filter_fac},
                       {"consistent_tke", p.smg.consistent_tke}},
                      "ATMOS_PHY_TB_dgm_smg_setup");
+    } else if (p.tb_type == "SMAGORINSKY_GLOBAL") {
+        ReadNamelist(conf, "PARAM_ATMOS_PHY_TB_DGM_GLOBALSMG",
+                     {{"Cs", p.smg.Cs}, {"NU_MAX", p.smg.nu_max}, {"filter_fac", p.smg.filter_fac},
+                      {"consistent_tke", p.smg.consistent_tke}},
+                     "ATMOS_PHY_TB_dgm_globalsmg_setup");
     }
     return p;
-}
-
-std::vector<fluid_dyn_solver::TracerSpec> Tracers()
-{
-    std::vector<fluid_dyn_solver::TracerSpec> l;
-    for (int iq = 0; iq < common::TracerNum(); ++iq) {
-        const auto t = common::TracerGet(iq);
-        l.push_back({t.name, t.attr.advc != 0, t.attr.mass != 0});
-    }
-    return l;
 }
 
 std::vector<data::VariableInfo> TendInfo()
@@ -82,10 +78,15 @@ std::vector<data::VariableInfo> TendInfo()
     return tb::TbTendInfo(l);
 }
 
-const mesh::MeshCubeDom3D& RegionalMesh(const AtmosMesh& mesh)
+//! The driver on the mesh of the regional or global mode.
+tb::AtmPhyTbDGMDriver MakeDriver(const common::ProcContext& proc, const AtmosMesh& mesh,
+                                 const fluid_dyn_solver::AtmDynBnd& bnd, const tb::DriverTbParams& params,
+                                 const std::vector<fluid_dyn_solver::TracerSpec>& tracers)
 {
-    if (const auto* rm = dynamic_cast<const AtmosMeshRM*>(&mesh)) return rm->Mesh();
-    throw std::invalid_argument("ATMOS_PHY_TB_DO: the turbulence is not supported yet on the global mesh");
+    if (const auto* gm = dynamic_cast<const AtmosMeshGM*>(&mesh)) {
+        return {proc, gm->Mesh(), mesh.Op(), bnd, params, tracers};
+    }
+    return {proc, dynamic_cast<const AtmosMeshRM&>(mesh).Mesh(), mesh.Op(), bnd, params, tracers};
 }
 
 }  // namespace
@@ -93,8 +94,8 @@ const mesh::MeshCubeDom3D& RegionalMesh(const AtmosMesh& mesh)
 AtmosPhyTb::AtmosPhyTb(const common::ProcContext& proc, const AtmosMesh& mesh, const std::string& conf,
                        const fluid_dyn_solver::AtmDynBnd& bnd, common::TimeManagerComponent& tm)
     : tm_process_id_(-1),
-      tracers_(Tracers()),
-      driver_(proc, RegionalMesh(mesh), mesh.Op(), bnd, ReadTbParams(conf, tm, tm_process_id_), tracers_),
+      tracers_(RegisteredTracers()),
+      driver_(MakeDriver(proc, mesh, bnd, ReadTbParams(conf, tm, tm_process_id_), tracers_)),
       tends_(mesh.Mesh(), TendInfo()),
       aux_(mesh.Mesh(), tb::TbAuxInfo()),
       diag_(mesh.Mesh(), tb::TbDiagInfo())
@@ -122,22 +123,14 @@ void AtmosPhyTb::CalcTendency(AtmosVars& vars, bool is_update)
     }
 
     ProfScope prof_add("ATM_PHY_TB_add_tend", 2);
-    const auto add = [&](MeshField3D& to, const MeshField3D& t) {
-        for (int n = 0; n < to.LocalMeshNum(); ++n) {
-            const auto d = to.Local(n).DeviceData().val;
-            const auto s = t.Local(n).DeviceData().val;
-            utility::ParallelFor(d.extent(0), static_cast<size_t>(to.Local(n).Mesh().Ne()),
-                                 [=](size_t p, size_t ke) { d(p, ke) = d(p, ke) + s(p, ke); });
-        }
-    };
     auto& tp = vars.PhyTends();
-    add(tp[AtmosVars::MOMX_tp], tends_[tb::kMOMX_t]);
-    add(tp[AtmosVars::MOMY_tp], tends_[tb::kMOMY_t]);
-    add(tp[AtmosVars::MOMZ_tp], tends_[tb::kMOMZ_t]);
-    add(tp[AtmosVars::RHOT_tp], tends_[tb::kRHOT_t]);
+    AddTendency(tp[AtmosVars::MOMX_tp], tends_[tb::kMOMX_t]);
+    AddTendency(tp[AtmosVars::MOMY_tp], tends_[tb::kMOMY_t]);
+    AddTendency(tp[AtmosVars::MOMZ_tp], tends_[tb::kMOMZ_t]);
+    AddTendency(tp[AtmosVars::RHOT_tp], tends_[tb::kRHOT_t]);
     for (size_t iq = 0; iq < tracers_.size(); ++iq) {
         const int i = static_cast<int>(iq);
-        if (tracers_[iq].advc) add(vars.TracerTends()[i], tends_[tb::kTbTendNum1 + i]);
+        if (tracers_[iq].advc) AddTendency(vars.TracerTends()[i], tends_[tb::kTbTendNum1 + i]);
     }
     utility::Fence();
 }

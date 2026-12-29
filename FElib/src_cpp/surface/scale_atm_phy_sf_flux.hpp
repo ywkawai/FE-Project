@@ -1,20 +1,22 @@
 /*
  * @par Description
- * The formulas of the surface fluxes at one node, for the dry atmosphere:
- *  - SfConstFlux: a constant sensible heat flux, and the momentum flux with a constant bulk
+ * The formulas of the surface fluxes at one node:
+ *  - SfConstFlux: constant sensible and latent heat fluxes, and the momentum flux with a constant bulk
  *    coefficient or a constant friction velocity (scale_atmos_phy_sf_const of the SCALE library);
  *  - SfSimpleFlux: constant bulk coefficients (FElib/src/surface/scale_atm_phy_sf_bulk_simple.F90).
  *
  * They are function objects, trivially copyable: capture them by value in the kernels. A flux is
  * positive upward. With U = sqrt(u^2 + v^2) limited to [U_min, 100 m/s],
  *   momentum: - Cm U DENS (u, v),
- *   sensible heat: SH (constant), or Ch U DENS CPdry (SFC_TEMP - TEMP).
+ *   sensible heat: SH (constant), or Ch U DENS CPdry (SFC_TEMP - TEMP),
+ *   latent heat: LH (constant), or Ce U DENS LHV beta (qsat - QV), qsat: the saturation specific humidity
+ *     at SFC_TEMP and SFC_PRES,
+ *   water vapor: (latent heat) / LHV, LHV: the latent heat of vaporization at SFC_TEMP.
  *
  * Differences from the Fortran version:
  *  - The parameters are given instead of read from the namelists, and the time of the diurnal
  *    modulation is an argument.
- *  - The latent heat flux and the water vapor flux (Const_LH, Const_Ce, BULK_beta) are not calculated:
- *    they do not act on the dry atmosphere. The wind at 10 m, which the model does not use, neither.
+ *  - The wind at 10 m, which the model does not use, is not calculated.
  *  - The vertical velocity is not an argument: the model gives 0, so that the flux of MOMZ is 0.
  *
  * @author Yuta Kawai, Team SCALE
@@ -24,6 +26,8 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "atmosphere/scale_atmos_hydrometeor.hpp"
+#include "atmosphere/scale_atmos_saturation.hpp"
 #include "common/scale_const.hpp"
 
 namespace FElib {
@@ -39,6 +43,7 @@ struct SfConstParams {
     Real ustar = 0.25;             //< Const_Ustar: friction velocity [m/s]
     Real Cm = 0.0011;              //< Const_Cm: bulk coefficient of the momentum
     Real SH = 15.0;                //< Const_SH: sensible heat flux [W/m2]
+    Real LH = 115.0;               //< Const_LH: latent heat flux [W/m2]
     bool flg_sh_diurnal = false;   //< FLG_SH_DIURNAL: the sensible heat flux is SH sin(2 pi t / freq)
     Real freq = 24.0;              //< Const_FREQ: period of the modulation [hour]
 };
@@ -48,6 +53,8 @@ struct SfSimpleParams {
     Real U_min = 0.0;   //< ATMOS_PHY_SF_U_minM: lower limit of the wind speed [m/s]
     Real Cm = 0.0011;   //< ATMOS_PHY_SF_Const_Cm: bulk coefficient of the momentum
     Real Ch = 0.0044;   //< ATMOS_PHY_SF_Const_Ch: bulk coefficient of the heat
+    Real Ce = 0.0044;   //< ATMOS_PHY_SF_Const_Ce: bulk coefficient of the water vapor
+    Real beta = 1.0;    //< ATMOS_PHY_SF_BULK_beta: evaporation efficiency (0-1)
 };
 
 //! The state of the atmosphere and the surface at a node.
@@ -56,12 +63,15 @@ struct SfNodeState {
     Real TEMP;       //< temperature of the air [K]
     Real DENS;       //< density at the surface [kg/m3]
     Real SFC_TEMP;   //< temperature of the surface [K]
+    Real QV;         //< specific humidity of the air [kg/kg]
+    Real SFC_PRES;   //< pressure at the surface [Pa]
 };
 
 //! The fluxes at a node.
 struct SfNodeFlux {
     Real MU, MV;  //< momentum [m/s*kg/m2/s]
-    Real SH;      //< sensible heat [J/m2/s]
+    Real SH, LH;  //< sensible and latent heat [J/m2/s]
+    Real QV;      //< water vapor [kg/m2/s]
 };
 
 //! The wind speed limited to [U_min, 100 m/s].
@@ -74,10 +84,12 @@ inline Real SfWindSpeed(Real U, Real V, Real U_min)
 
 class SfConstFlux {
 public:
+    //! @param hydro the table of the water substances.
     //! @param nowsec current time [s] (Fortran TIME_NOWSEC), for the diurnal modulation.
     //! @throws std::invalid_argument if flg_mom_flux is neither 0 nor 1.
-    SfConstFlux(const SfConstParams& p, Real nowsec)
-        : const_ustar_(p.flg_mom_flux == 1), U_min_(p.U_min), Cm_min_(p.Cm_min), ustar_(p.ustar), Cm_(p.Cm), SH_(p.SH)
+    SfConstFlux(const SfConstParams& p, const atmosphere::HydrometeorTable& hydro, Real nowsec)
+        : hydro_(hydro), const_ustar_(p.flg_mom_flux == 1), U_min_(p.U_min), Cm_min_(p.Cm_min), ustar_(p.ustar),
+          Cm_(p.Cm), SH_(p.SH), LH_(p.LH)
     {
         if (p.flg_mom_flux != 0 && p.flg_mom_flux != 1) {
             throw std::invalid_argument("SfConstFlux: FLG_MOM_FLUX must be 0 or 1");
@@ -96,26 +108,37 @@ public:
         const Real c1 = c0 > Cm_min_ ? c0 : Cm_min_, c2 = c1 < Cm_max ? c1 : Cm_max;
         const Real cm = const_ustar_ ? (strong ? c2 : Cm_max) : Cm_;
         const Real f = -cm * Uabs * s.DENS;
-        return {f * s.U, f * s.V, SH_};
+        return {f * s.U, f * s.V, SH_, LH_, LH_ / hydro_.CalcLHV(s.SFC_TEMP)};
     }
 
 private:
+    atmosphere::HydrometeorTable hydro_;
     bool const_ustar_;
-    Real U_min_, Cm_min_, ustar_, Cm_, SH_;
+    Real U_min_, Cm_min_, ustar_, Cm_, SH_, LH_;
 };
 
 class SfSimpleFlux {
 public:
-    explicit SfSimpleFlux(const SfSimpleParams& p) : p_(p), CPdry_(common::Const().CPdry) {}
+    SfSimpleFlux(const SfSimpleParams& p, const atmosphere::HydrometeorTable& hydro,
+                 const atmosphere::Saturation& saturation)
+        : p_(p), hydro_(hydro), saturation_(saturation), CPdry_(common::Const().CPdry)
+    {
+    }
 
     SfNodeFlux operator()(const SfNodeState& s) const
     {
         const Real a = SfWindSpeed(s.U, s.V, p_.U_min) * s.DENS;
-        return {-p_.Cm * a * s.U, -p_.Cm * a * s.V, p_.Ch * a * CPdry_ * (s.SFC_TEMP - s.TEMP)};
+        const Real qsat = saturation_.Pres2QsatAll(s.SFC_TEMP, s.SFC_PRES);
+        const Real sfc_qv = (1.0 - p_.beta) * s.QV + p_.beta * qsat;
+        const Real qv = p_.Ce * a * (sfc_qv - s.QV);
+        return {-p_.Cm * a * s.U, -p_.Cm * a * s.V, p_.Ch * a * CPdry_ * (s.SFC_TEMP - s.TEMP),
+                hydro_.CalcLHV(s.SFC_TEMP) * qv, qv};
     }
 
 private:
     SfSimpleParams p_;
+    atmosphere::HydrometeorTable hydro_;
+    atmosphere::Saturation saturation_;
     Real CPdry_;
 };
 

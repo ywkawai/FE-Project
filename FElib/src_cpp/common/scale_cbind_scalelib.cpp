@@ -32,6 +32,8 @@ void felib_cbind_tracer_get_num(int* num);
 void felib_cbind_tracer_get(int iq, char* name, char* desc, char* unit, int str_len, FElib::common::TracerAttr* attr);
 void felib_cbind_tracer_inq_id(const char* name, int* iq);
 void felib_cbind_tracer_finalize();
+void felib_cbind_atmos_moist_setup(FElib::atmosphere::HydrometeorTable* tbl);
+void felib_cbind_atmos_hydrometeor_regist_qv(int* iq);
 }
 
 namespace FElib {
@@ -152,6 +154,22 @@ TracerInfo TracerGet(int iq)
 }
 
 void TracerFinalize() { felib_cbind_tracer_finalize(); }
+
+atmosphere::HydrometeorTable AtmosMoistSetup()
+{
+    atmosphere::HydrometeorTable tbl{};
+    felib_cbind_atmos_moist_setup(&tbl);
+    return tbl;
+}
+
+int HydrometeorRegistQV()
+{
+    if (TracerInqId("QV") >= 0) throw std::invalid_argument("HydrometeorRegistQV: QV is already registered");
+    int iq = 0;
+    felib_cbind_atmos_hydrometeor_regist_qv(&iq);
+    if (iq < 1) throw std::invalid_argument("HydrometeorRegistQV: water substances are already registered");
+    return iq - 1;
+}
 
 }  // namespace common
 }  // namespace FElib

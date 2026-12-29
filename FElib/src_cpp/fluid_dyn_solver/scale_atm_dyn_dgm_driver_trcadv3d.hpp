@@ -27,17 +27,15 @@
  *   convert the tracers to the mixing ratios to the final density (after the modal filter of
  *   the dynamical core)
  *   the tracers that are not advected: only the tendencies RHOQ_tp are applied
+ *   with tracers that have mass (or a gas constant or specific heats): the specific heats and the pressure of
+ *   the new state and, if the limiter is enabled, the negative fixer    (ATM_DYN_trc_negative_fixer)
  *
  * Differences from the Fortran version:
- *  - The negative values that remain in an element are removed with TMAR also when the tracers
- *    are coupled with the dynamical core. Fortran uses TMAR only with ONLY_TRACERADV_FLAG and
- *    otherwise the negative fixer of the cloud microphysics
- *    (atm_phy_cloud_dgm_common_negative_fixer), which also changes the density and the pressure for
- *    the tracers with mass. The two agree for the passive tracers.
- *    TODO: port it together with the moist processes.
- *  - Only passive tracers: a tracer with mass throws std::invalid_argument, so Rtot, CVtot, CPtot
- *    and PRES do not depend on the tracers and are not updated (Fortran
- *    update_pressure_specific_heat).
+ *  - If all the tracers are passive, the negative values that remain in an element are removed with TMAR also
+ *    when the tracers are coupled with the dynamical core, and the specific heats, the pressure and the
+ *    prognostic variables are not changed. Fortran uses TMAR only with ONLY_TRACERADV_FLAG and otherwise
+ *    always the negative fixer (cloud::NegativeFixer). The two agree for the tracers, but the fixer computes
+ *    DRHOT again from the pressure, which changes it by a rounding error.
  *  - With only_traceradv, the coefficients of the stabilization term are computed from the copy of
  *    the flow in the mass flux after its exchange. Fortran exchanges the prognostic variables for it.
  *  - The list of the tracers is given to the constructor, so the tracers must be registered
@@ -52,10 +50,13 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
 
+#include "atmosphere/scale_atmos_thermodyn.hpp"
+#include "cloud/scale_atm_phy_cloud_dgm_common.hpp"
 #include "common/scale_proc_context.hpp"
 #include "common/scale_timeint_rk.hpp"
 #include "data/scale_meshfield_base.hpp"
@@ -88,7 +89,7 @@ struct DriverTrcAdv3DParams {
 struct TracerSpec {
     std::string name;
     bool advc = true;   //< TRACER_ADVC: advected
-    bool mass = false;  //< TRACER_MASS: has mass (not supported)
+    atmosphere::TracerThermo thermo = {};  //< the mass and the specific heats; passive by default
 };
 
 class AtmDynDGMDriverTrcAdv3D {
@@ -120,9 +121,11 @@ public:
     //! Advances the tracers by one time step dt.
     //! @param qtrc the mixing ratios of the tracers (in/out)
     //! @param rhoq_tp the tendencies of rho q by physical processes
-    //! @param prg the state after the step of the dynamical core (only read)
-    //! @param aux only DENS_hyd is read; with only_traceradv its halo must be filled
-    //!        (AtmDynDGMDriverNonhydro3D::SetHydrostaticState)
+    //! @param prg the state after the step of the dynamical core. DDENS and THERM are changed by the negative
+    //!        fixer (Moist(), with the limiter and without only_traceradv), otherwise prg is only read.
+    //! @param aux DENS_hyd is read; with only_traceradv its halo must be filled
+    //!        (AtmDynDGMDriverNonhydro3D::SetHydrostaticState). With Moist(), Rtot, CVtot, CPtot and PRES are
+    //!        set to those of the new state (interior), and THERM_hyd is also read.
     //! @throws std::invalid_argument if the numbers of the fields are not that of the tracers, or a
     //!         field is not on the mesh of the driver.
     void Update(const std::vector<MeshField3D*>& qtrc, const std::vector<const MeshField3D*>& rhoq_tp, PrgVars& prg,
@@ -131,6 +134,8 @@ public:
     const DriverTrcAdv3DParams& Params() const noexcept { return params_; }
     int TracerNum() const noexcept { return static_cast<int>(tracers_.size()); }
     int AdvectedTracerNum() const noexcept { return static_cast<int>(adv_list_.size()); }
+    //! Whether the specific heats of the air depend on the tracers.
+    bool Moist() const noexcept { return moist_.has_value(); }
 
 private:
     //! Makes the halo exchange of (scalars, horizontal vectors) on the mesh.
@@ -143,6 +148,7 @@ private:
     void UpdateImpl(const ElemOp& op, const Filter* filter, const std::vector<MeshField3D*>& qtrc,
                     const std::vector<const MeshField3D*>& rhoq_tp, PrgVars& prg, AuxVars& aux);
     void PrepareMassFlux(PrgVars& prg, AuxVars& aux);
+    void UpdateMoist(const std::vector<MeshField3D*>& qtrc, PrgVars& prg, AuxVars& aux);
     trcadvect3d::MassFluxViews MflxViews(int n) const;
     void CheckOnMesh(const MeshField3D* f) const;
 
@@ -169,6 +175,14 @@ private:
     std::unique_ptr<data::MeshFieldCommBase> comm_mflx_;             //< (DDENS_TRC,) MFLX_z, MFLX_x/y (h-vector)
     std::unique_ptr<data::MeshFieldCommBase> comm_qtrc_, comm_fct_;  //< all the advected tracers
     bool dyn_mflx_given_ = false;  //< MassFlux() has been called
+
+    //! For the tracers that are not passive.
+    struct Moist_t {
+        std::vector<atmosphere::TracerThermo> thermo;
+        MeshField3D qdry, dpres;  //< work
+        cloud::NegativeFixer fixer;
+    };
+    std::optional<Moist_t> moist_;  //< empty if all the tracers are passive
 };
 
 }  // namespace fluid_dyn_solver

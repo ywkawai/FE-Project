@@ -16,6 +16,10 @@
  *  - the decomposition does not change the results: one tile vs 2 x 2 tiles on one process and,
  *    with 4 MPI processes, over the processes; the element operations agree;
  *  - a tracer that is not advected only receives RHOQ_tp;
+ *  - tracers with mass (a vapor and a liquid without a gas constant): the specific heats, the pressure and DRHOT
+ *    agree with the tracers after each step, the masses of the tracers and of the air are conserved, and no
+ *    value is negative with the limiter (negative fixer); with zero vapor the dynamical core is that of
+ *    the dry air (to rounding);
  *  - the argument checks.
  *
  * @author Yuta Kawai, Team SCALE
@@ -77,6 +81,7 @@ struct Opt {
     bool dyn_filter = false, trc_filter = false;
     int nstep = 10;
     bool tracers = true;
+    std::vector<fd::TracerSpec> specs = {};  // empty: kTracers
 };
 
 //! The smooth tracer at time t with the uniform wind (periodic in x and y).
@@ -229,7 +234,8 @@ void Run(Case& c, const Layout& lay, const Opt& opt)
     tp.disable_limiter = !opt.limiter;
     tp.modal_filter_flag = opt.trc_filter;
     tp.mf_h = tp.mf_v = {2.0 / 3.0, 1.0, 16};
-    fd::AtmDynDGMDriverTrcAdv3D trc(proc, c.mesh, &op, dyn.BoundaryCond(), tp, kTracers);
+    fd::AtmDynDGMDriverTrcAdv3D trc(proc, c.mesh, &op, dyn.BoundaryCond(), tp,
+                                    opt.specs.empty() ? kTracers : opt.specs);
 
     auto prg = c.Prg();
     auto aux = c.Aux();
@@ -244,6 +250,7 @@ void Run(Case& c, const Layout& lay, const Opt& opt)
     }
     for (auto& f : c.prg) f.UpdateHost();
     for (auto& f : c.q) f.UpdateHost();
+    for (int i = 4; i < 8; ++i) c.aux[static_cast<size_t>(i)].UpdateHost();
 }
 
 std::string Str(const std::string& s, Real x)
@@ -395,6 +402,90 @@ void TestNotAdvected()
     Check(d <= 1e-13, Str("a tracer that is not advected: q + t RHOQ_tp / rho", d));
 }
 
+void TestMoist()
+{
+    std::cout << "TestMoist\n";
+    const auto& k = Const();
+    // STEP is a vapor, SMOOTH a liquid; ONE and FIXED are passive
+    const std::vector<fd::TracerSpec> specs = {{"SMOOTH", true, {true, 0.0, k.CL, k.CL}},
+                                               {"STEP", true, {true, k.Rvap, k.CVvap, k.CPvap}},
+                                               {"ONE"},
+                                               {"FIXED", false}};
+    for (const char* eqs : {"NONHYDRO3D_HEVE", "NONHYDRO3D_HEVI"}) {
+        for (const bool limiter : {true, false}) {
+            Case c(Layout{2, 2, 4}, true);
+            for (int n = 0; n < c.mesh.LocalMeshNum(); ++n) {
+                for (const size_t iq : {0, 1}) {
+                    auto v = c.q[iq].Local(n).val();
+                    for (size_t i = 0; i < v.extent(0) * v.extent(1); ++i) v.data()[i] *= 0.02;
+                }
+            }
+            for (auto& f : c.q) f.UpdateDevice();
+            MeshField3D qdry("QDRY", "1", c.mesh);
+            std::vector<FElib::atmosphere::TracerThermo> thermo;
+            for (const auto& s : specs) thermo.push_back(s.thermo);
+            const auto q = c.Q();
+            FElib::atmosphere::CalcSpecificHeat(qdry, c.aux[5], c.aux[6], c.aux[7], {q.begin(), q.end()}, thermo);
+
+            const auto air = [&] {
+                Real s = 0.0;
+                c.ForEach([&](int n, size_t p, size_t ke) {
+                    const auto& lc = c.mesh.LocalMesh(n);
+                    s += c.elem.IntWeightLgl()(p) * lc.J()(p, ke) * lc.Gsqrt()(p, ke) * c.Dens(n, p, ke);
+                });
+                return s;
+            };
+            const Real m0 = c.Mass(0), m1 = c.Mass(1), a0 = air();
+            Opt opt{eqs, limiter};
+            opt.specs = specs;
+            Run(c, Layout{2, 2, 4}, opt);
+
+            const std::string s = std::string(eqs) + (limiter ? ", limiter" : ", no limiter");
+            const Real dm = std::max(std::abs(c.Mass(0) / m0 - 1.0), std::abs(c.Mass(1) / m1 - 1.0));
+            Check(dm <= 1e-13, Str(s + ": the masses of the tracers are conserved, relative change", dm));
+            const Real da = std::abs(air() / a0 - 1.0);
+            Check(da <= 1e-13, Str(s + ": the mass of the air is conserved, relative change", da));
+            const Real mn = std::min(c.Min(0), c.Min(1));
+            Check(limiter ? mn >= 0.0 : mn < -1e-5, Str(s + ": the minimum of the tracers", mn));
+            Real dr = 0.0, dp = 0.0;
+            c.ForEach([&](int n, size_t p, size_t ke) {
+                const auto v = [&](std::vector<MeshField3D>& f, size_t i) { return f[i].Local(n).val()(p, ke); };
+                const Real ql = v(c.q, 0), qv = v(c.q, 1), qd = 1.0 - ql - qv;
+                const Real r = qd * k.Rdry + qv * k.Rvap, cv = qd * k.CVdry + ql * k.CL + qv * k.CVvap;
+                const Real cp = qd * k.CPdry + ql * k.CL + qv * k.CPvap;
+                dr = std::max({dr, std::abs(v(c.aux, 5) / r - 1.0), std::abs(v(c.aux, 6) / cv - 1.0),
+                               std::abs(v(c.aux, 7) / cp - 1.0)});
+                const Real pres = k.PRE00 * std::pow(r / k.PRE00 * (v(c.aux, 2) + v(c.prg, 4)), cp / cv);
+                dp = std::max(dp, std::abs(v(c.aux, 4) / pres - 1.0));
+            });
+            Check(dr <= 1e-13, Str(s + ": Rtot, CVtot, CPtot of the tracers, relative difference", dr));
+            Check(dp <= 1e-12, Str(s + ": PRES of DRHOT and the specific heats, relative difference", dp));
+        }
+    }
+
+    // zero vapor: only the rounding error of DRHOT in the fixer
+    Case a(Layout{}, true), b(Layout{}, true);
+    for (auto* c : {&a, &b}) {
+        for (const size_t iq : {0, 1}) {
+            auto v = c->q[iq].Local(0).val();
+            for (size_t i = 0; i < v.extent(0) * v.extent(1); ++i) v.data()[i] = 0.0;
+            c->q[iq].UpdateDevice();
+        }
+    }
+    Opt opt{"NONHYDRO3D_HEVE"};
+    opt.nstep = 5;
+    Run(a, Layout{}, opt);
+    opt.specs = specs;
+    Run(b, Layout{}, opt);
+    Real d = 0.0;
+    a.ForEach([&](int n, size_t p, size_t ke) {
+        for (size_t i = 0; i < 5; ++i) {
+            d = std::max(d, std::abs(a.prg[i].Local(n).val()(p, ke) - b.prg[i].Local(n).val()(p, ke)));
+        }
+    });
+    Check(d <= 1e-9, Str("zero vapor vs passive tracers: the prognostic variables, max difference", d));
+}
+
 void TestArgumentChecks()
 {
     std::cout << "TestArgumentChecks\n";
@@ -410,7 +501,6 @@ void TestArgumentChecks()
         return drv.AdvectedTracerNum();
     };
     Check(make(p, kTracers) == 3, "the number of the advected tracers");
-    CheckThrows([&] { make(p, {{"QV", true, true}}); }, "a tracer with mass");
     auto q = p;
     q.dt = 0.0;
     CheckThrows([&] { make(q, kTracers); }, "dt = 0");
@@ -448,6 +538,7 @@ int main(int argc, char** argv)
             TestConservation();
             TestDynUnchanged();
             TestNotAdvected();
+            TestMoist();
             TestArgumentChecks();
         }
         TestDecomposition();

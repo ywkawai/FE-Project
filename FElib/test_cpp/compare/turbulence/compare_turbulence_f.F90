@@ -3,14 +3,15 @@
 !!
 !! @par Description
 !!      bind(C) entry points to the Fortran version for compare_turbulence.cpp (C++ main program),
-!!      which compares the sub-grid scale turbulence schemes on the regional domain:
+!!      which compares the sub-grid scale turbulence schemes on the regional and global domains:
 !!
 !!        felib_cmp_tb_f_init        HexahedralElement, MeshCubeDom3D (one process, NLocalMeshPerPrc
-!!                                   local meshes along x), AtmDynBnd (Init reads
+!!                                   local meshes along x) or, for RPlanet > 0, MeshCubedSphereDom3D
+!!                                   and SMAGORINSKY_GLOBAL, AtmDynBnd (Init reads
 !!                                   PARAM_ATMOS_DYN_BND of the configuration file given to
 !!                                   ScaleSetup; SetBCInfo), the fields and their managers, the modal
 !!                                   filter, and AtmPhyTbDGMDriver%Init with the given parameters
-!!        felib_cmp_tb_f_set_vcoord  MeshCubeDom3D%Set_geometric_with_vcoord
+!!        felib_cmp_tb_f_set_vcoord  Set_geometric_with_vcoord of the mesh
 !!        felib_cmp_tb_f_set, _get   the interior of a field of a group: 0 the prognostic variables,
 !!                                   1 the auxiliary ones, 2 the tracers, 3 the tendencies, 4 the
 !!                                   auxiliary variables of the turbulence (T, DF), 5 TKE, Nu, Kh;
@@ -31,10 +32,13 @@ module compare_turbulence_f
   use scale_sparsemat, only: SparseMat
   use scale_element_hexahedral, only: HexahedralElement
   use scale_element_modalfilter, only: ModalFilter
+  use scale_mesh_base3d, only: MeshBase3D
   use scale_mesh_cubedom3d, only: MeshCubeDom3D
+  use scale_mesh_cubedspheredom3d, only: MeshCubedSphereDom3D
   use scale_meshfield_base, only: MeshField3D
   use scale_meshfield_filter_operation_3d, only: MeshFieldFilterOperation3D
   use scale_meshfieldcomm_cubedom3d, only: MeshFieldCommCubeDom3D
+  use scale_meshfieldcomm_cubedspheredom3d, only: MeshFieldCommCubedSphereDom3D
   use scale_model_var_manager, only: ModelVarManager, VariableInfo
   use scale_model_mesh_manager, only: ModelMesh3D
   use scale_atm_dyn_dgm_bnd, only: AtmDynBnd
@@ -48,17 +52,19 @@ module compare_turbulence_f
 
   integer, parameter :: MAX_COMM = 8
 
-  !> The part of AtmosMeshRM of the model that the driver needs
+  !> The part of AtmosMeshRM and AtmosMeshGM of the model that the driver needs
   type, extends(ModelMesh3D) :: TestModelMesh
-    type(MeshCubeDom3D), pointer :: mesh => null()
     type(MeshFieldCommCubeDom3D) :: comm_list(MAX_COMM)
+    type(MeshFieldCommCubedSphereDom3D) :: comm_list_g(MAX_COMM)
   contains
     procedure :: Create_communicator => TestModelMesh_create_communicator
   end type TestModelMesh
 
   type(HexahedralElement), target, save :: elem
   ! allocatable: made again for each case (see compare_bnd_modalfilter_f.F90)
-  type(MeshCubeDom3D), allocatable, target, save :: mesh
+  type(MeshCubeDom3D), allocatable, target, save :: mesh_r         ! one of the two is allocated
+  type(MeshCubedSphereDom3D), allocatable, target, save :: mesh_g
+  class(MeshBase3D), pointer, save :: mesh => null()               ! it
   type(TestModelMesh), allocatable, target, save :: model_mesh
   type(SparseMat), save :: Dx, Dy, Dz, Sx, Sy, Sz, Lift
   type(AtmDynBnd), allocatable, save :: bnd
@@ -86,26 +92,32 @@ contains
     integer, intent(out) :: commid
     integer, intent(in), optional :: field_list_is, field_list_ie
     commid = this%Get_communicatorID( MAX_COMM )
-    call this%comm_list(commid)%Init( sfield_num, hvfield_num, htensorfield_num, this%mesh )
-    call var_manager%MeshFieldComm_Prepare( this%comm_list(commid), field_list, field_list_is, field_list_ie )
+    if ( allocated(mesh_g) ) then
+      call this%comm_list_g(commid)%Init( sfield_num, hvfield_num, htensorfield_num, mesh_g )
+      call var_manager%MeshFieldComm_Prepare( this%comm_list_g(commid), field_list, field_list_is, field_list_ie )
+    else
+      call this%comm_list(commid)%Init( sfield_num, hvfield_num, htensorfield_num, mesh_r )
+      call var_manager%MeshFieldComm_Prepare( this%comm_list(commid), field_list, field_list_is, field_list_ie )
+    end if
     return
   end subroutine TestModelMesh_create_communicator
 
   subroutine felib_cmp_tb_f_init( porder_h, porder_v, &
       NeGX, NeGY, NeGZ, xmin, xmax, ymin, ymax, zmin, zmax, perx, pery, perz, nlocal, &
-      smg, dns_nu, dns_mu, Cs, nu_max, filter_fac, consistent_tke, &
+      RPlanet, smg, dns_nu, dns_mu, Cs, nu_max, filter_fac, consistent_tke, &
       mfilter_flag, etac_h, alpha_h, order_h, alpha_v, order_v, ok ) &
       bind(C, name="felib_cmp_tb_f_init")
     integer(c_int), value :: porder_h, porder_v
     integer(c_int), value :: NeGX, NeGY, NeGZ, perx, pery, perz, nlocal
     real(c_double), value :: xmin, xmax, ymin, ymax, zmin, zmax
+    real(c_double), value :: RPlanet
     integer(c_int), value :: smg, consistent_tke, mfilter_flag, order_h, order_v
     real(c_double), value :: dns_nu, dns_mu, Cs, nu_max, filter_fac, etac_h, alpha_h, alpha_v
     integer(c_int), intent(out) :: ok
 
     type(HexahedralElement) :: elem_mf
     integer :: fid_org, fid, commid
-    character(len=16) :: tb_type
+    character(len=32) :: tb_type
     !-------------------------------------------------------
 
     ok = 0
@@ -121,13 +133,20 @@ contains
     call Sz%Init( elem%Sx3, storage_format='ELL' )
     call Lift%Init( elem%Lift, storage_format='ELL' )
 
-    allocate( mesh )
-    call mesh%Init( NeGX, NeGY, NeGZ, xmin, xmax, ymin, ymax, zmin, zmax, &
-      perx /= 0, pery /= 0, perz /= 0, elem, nlocal, nlocal, 1, nproc=1, myrank=0 )
-    call mesh%Generate()
+    if ( RPlanet > 0.0_RP ) then
+      allocate( mesh_g )
+      call mesh_g%Init( NeGX, NeGY, NeGZ, RPlanet, zmin, zmax, elem, nlocal, nproc=1, myrank=0, shallow_approx=.true. )
+      call mesh_g%Generate()
+      mesh => mesh_g
+    else
+      allocate( mesh_r )
+      call mesh_r%Init( NeGX, NeGY, NeGZ, xmin, xmax, ymin, ymax, zmin, zmax, &
+        perx /= 0, pery /= 0, perz /= 0, elem, nlocal, nlocal, 1, nproc=1, myrank=0 )
+      call mesh_r%Generate()
+      mesh => mesh_r
+    end if
     allocate( model_mesh )
     call model_mesh%ModelMesh3D_Init( mesh )
-    model_mesh%mesh => mesh
 
     allocate( bnd )
     call bnd%Init()
@@ -152,7 +171,11 @@ contains
     write(fid,'(A,ES25.17,A)') ' DNS_NU = ', dns_nu, ','
     write(fid,'(A,ES25.17,A)') ' DNS_MU = ', dns_mu, ','
     write(fid,'(A)') '/'
-    write(fid,'(A)') '&PARAM_ATMOS_PHY_TB_DGM_SMG'
+    if ( RPlanet > 0.0_RP ) then
+      write(fid,'(A)') '&PARAM_ATMOS_PHY_TB_DGM_GLOBALSMG'
+    else
+      write(fid,'(A)') '&PARAM_ATMOS_PHY_TB_DGM_SMG'
+    end if
     write(fid,'(A,ES25.17,A)') ' Cs = ', Cs, ','
     write(fid,'(A,ES25.17,A)') ' NU_MAX = ', nu_max, ','
     write(fid,'(A,ES25.17,A)') ' filter_fac = ', filter_fac, ','
@@ -161,6 +184,7 @@ contains
     fid_org = IO_FID_CONF
     IO_FID_CONF = fid
     tb_type = 'DNS'; if ( smg /= 0 ) tb_type = 'SMAGORINSKY'
+    if ( RPlanet > 0.0_RP ) tb_type = 'SMAGORINSKY_GLOBAL'
     allocate( driver )
     call driver%Init( tb_type, 1.0_DP, model_mesh )
     IO_FID_CONF = fid_org
@@ -206,11 +230,21 @@ contains
     call bnd%Final()
     deallocate( bnd )
     do i=1, model_mesh%communicator_num
-      call model_mesh%comm_list(i)%Final()
+      if ( allocated(mesh_g) ) then
+        call model_mesh%comm_list_g(i)%Final()
+      else
+        call model_mesh%comm_list(i)%Final()
+      end if
     end do
     deallocate( model_mesh )
-    call mesh%Final()
-    deallocate( mesh )
+    if ( allocated(mesh_g) ) then
+      call mesh_g%Final()
+      deallocate( mesh_g )
+    else
+      call mesh_r%Final()
+      deallocate( mesh_r )
+    end if
+    nullify( mesh )
     call Dx%Final(); call Dy%Final(); call Dz%Final()
     call Sx%Final(); call Sy%Final(); call Sz%Final(); call Lift%Final()
     call elem%Final()
@@ -222,7 +256,11 @@ contains
       bind(C, name="felib_cmp_tb_f_set_vcoord")
     integer(c_int), value :: lcdomID, Np, NeA
     real(c_double), intent(in) :: GsqrtV(Np,NeA), zlev(Np,NeA), G13(Np,NeA), G23(Np,NeA)
-    call mesh%Set_geometric_with_vcoord( lcdomID+1, GsqrtV, zlev, G13, G23 )
+    if ( allocated(mesh_g) ) then
+      call mesh_g%Set_geometric_with_vcoord( lcdomID+1, GsqrtV, zlev, G13, G23 )
+    else
+      call mesh_r%Set_geometric_with_vcoord( lcdomID+1, GsqrtV, zlev, G13, G23 )
+    end if
     return
   end subroutine felib_cmp_tb_f_set_vcoord
 

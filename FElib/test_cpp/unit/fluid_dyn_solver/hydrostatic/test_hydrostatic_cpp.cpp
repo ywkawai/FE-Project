@@ -16,8 +16,11 @@
  * Brunt-Vaisala frequency, the density is that of CalcBasicStateConstBVFreq up to the error of the
  * discretization, and in each vertical line of an element the difference of the pressure from the
  * top of the element below equals the integral of DENS g. The pressure at the surface is that of
- * PRES_hyd or an argument.
- * The comparison with the Fortran version is in test_cpp/compare/nh3d_igw.
+ * PRES_hyd or an argument. For the moist air of a constant specific humidity and a constant potential
+ * temperature, the density is that of the formula up to the error of the discretization, and Rtot and
+ * CPtot/CVtot of the dry air give the same values as the version without them.
+ * The comparison with the Fortran version is in test_cpp/compare/nh3d_igw, and that of BuildRhoXYZ in
+ * test_cpp/compare/moist_thermodyn.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -256,6 +259,52 @@ void TestBuildRho(bool height, bool sfc_pres = false)
     Check(err_b <= 1e-10, name + "hydrostatic balance in each vertical line: max relative error " + Str(err_b));
 }
 
+void TestBuildRhoMoist()
+{
+    const auto& c = Const();
+    const Real qv = 0.02, cp_vap = 1846.0;
+    const Real rtot = c.Rdry * (1.0 - qv) + c.Rvap * qv, cptot = c.CPdry * (1.0 - qv) + cp_vap * qv;
+    Setup ref(State::kConstPT);
+    MeshField3D PT("PT", "K", ref.mesh), Rtot("Rtot", "J/kg/K", ref.mesh), gamma("CPtot_ov_CVtot", "1", ref.mesh);
+    MeshField3D dry("DDENS", "kg/m3", ref.mesh), moist("DDENS", "kg/m3", ref.mesh);
+    const auto fill = [&](MeshField3D& f, Real v) {
+        for (int n = 0; n < ref.mesh.LocalMeshNum(); ++n) {
+            const auto a = f.Local(n).val();
+            std::fill_n(a.data(), a.extent(0) * a.extent(1), v);
+        }
+    };
+    //! max |f(d(q, ke), n, q, ke)| of the interior
+    const auto max_abs = [&](const auto& f) {
+        Real err = 0.0;
+        for (int n = 0; n < ref.mesh.LocalMeshNum(); ++n) {
+            for (size_t ke = 0; ke < static_cast<size_t>(ref.mesh.LocalMesh(n).Ne()); ++ke) {
+                for (size_t q = 0; q < static_cast<size_t>(ref.elem.Np()); ++q) {
+                    err = std::max(err, std::abs(f(moist.Local(n).val()(q, ke), n, q, ke)));
+                }
+            }
+        }
+        return err;
+    };
+    fill(PT, kPT0 + 2.0);
+    fill(Rtot, c.Rdry);
+    fill(gamma, c.CPdry / c.CVdry);
+    hs::BuildRhoXYZ(dry, ref.dens, ref.pres, PT);
+    hs::BuildRhoXYZ(moist, ref.dens, ref.pres, PT, Rtot, gamma);
+    Check(max_abs([&](Real d, int n, size_t q, size_t ke) { return d - dry.Local(n).val()(q, ke); }) == 0.0,
+          "BuildRhoXYZ: Rtot and CPtot/CVtot of the dry air: the same as the dry version");
+
+    fill(Rtot, rtot);
+    fill(gamma, cptot / (cptot - rtot));
+    hs::BuildRhoXYZ(moist, ref.dens, ref.pres, PT, Rtot, gamma);
+    const Real err = max_abs([&](Real d, int n, size_t q, size_t ke) {
+        const Real z = ref.mesh.LocalMesh(n).pos_en()(q, ke, 2), pt = kPT0 + 2.0;
+        const Real exner = std::pow(kPsfc / c.PRE00, rtot / cptot) - c.GRAV / (cptot * pt) * z;
+        const Real dens = c.PRE00 * std::pow(exner, cptot / rtot) / (rtot * pt * exner);
+        return (ref.dens.Local(n).val()(q, ke) + d) / dens - 1.0;
+    });
+    Check(err <= 1e-5, "BuildRhoXYZ: moist air: max relative difference from the formula " + Str(err));
+}
+
 //! PTLAPS = 0 is the state of the constant potential temperature.
 void TestZeroLapse()
 {
@@ -294,6 +343,8 @@ void TestArgs()
     const FElib::data::MeshField2D sfc("SFC_PRES", "Pa", b.mesh.Mesh2D());
     CheckThrows([&] { hs::BuildRhoXYZ(a.dens, a.dens, a.pres, a.pres, &sfc); },
                 "BuildRhoXYZ: SFC_PRES on a different mesh");
+    CheckThrows([&] { hs::BuildRhoXYZ(a.dens, a.dens, a.pres, a.pres, b.pres, a.pres); },
+                "BuildRhoXYZ: Rtot on a different mesh");
 }
 
 }  // namespace
@@ -309,6 +360,7 @@ int main(int argc, char** argv)
         TestBuildRho(false);
         TestBuildRho(true);
         TestBuildRho(false, true);
+        TestBuildRhoMoist();
         TestZeroLapse();
         TestArgs();
     });

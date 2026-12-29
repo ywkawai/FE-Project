@@ -345,6 +345,58 @@ void TestParallelCount()
     Check(ParallelCount(n0, 0, [=](size_t, size_t) { return true; }) == 0, "ParallelCount: no index point");
 }
 
+//! b = the sums of the columns of a; the columns of a are then multiplied by their numbers of negative values.
+//! The lambdas also hold pad (zeros).
+template <typename Pad>
+bool CheckParallelForWithSums(size_t n0, size_t n1, Pad pad)
+{
+    DualArray<double> a(n0 * n1), b(n0 * n1);
+    const auto h = a.HostView<2>(n0, n1), hb = b.HostView<2>(n0, n1);
+    // integers, so that the sums do not depend on the order
+    const auto value = [](size_t i, size_t j) { return static_cast<double>((7 * i + 3 * j) % 11) - 2.0; };
+    for (size_t j = 0; j < n1; ++j)
+        for (size_t i = 0; i < n0; ++i) h(i, j) = value(i, j);
+    a.UpdateDevice();
+    const auto d = a.DeviceView<2>(n0, n1), db = b.DeviceView<2>(n0, n1);
+    ParallelForWithSums(
+        n0, n1,
+        [=](size_t i, size_t j, double& s, double& c) {
+            s = d(i, j) + pad.v[i % 2];
+            if (d(i, j) < 0.0) c = 1.0;  // not set otherwise
+        },
+        [=](size_t i, size_t j, double s, double c) {
+            db(i, j) = s;
+            d(i, j) = c * d(i, j);
+        });
+    Fence();
+    a.UpdateHost();
+    b.UpdateHost();
+    bool ok = true;
+    for (size_t j = 0; j < n1; ++j) {
+        double s = 0.0, c = 0.0;
+        for (size_t i = 0; i < n0; ++i) {
+            s += value(i, j);
+            c += value(i, j) < 0.0 ? 1.0 : 0.0;
+        }
+        for (size_t i = 0; i < n0; ++i) ok = ok && hb(i, j) == s && h(i, j) == c * value(i, j);
+    }
+    return ok;
+}
+
+void TestParallelForWithSums()
+{
+    struct Small {
+        double v[2] = {0.0, 0.0};
+    };
+    struct Large {  // does not fit in the slots of the launcher
+        double v[1200] = {};
+    };
+    Check(CheckParallelForWithSums(1, 5, Small{}), "ParallelForWithSums (1 point in the sum)");
+    Check(CheckParallelForWithSums(36, 1000, Small{}), "ParallelForWithSums (less points than the vector lanes)");
+    Check(CheckParallelForWithSums(1331, 40, Small{}), "ParallelForWithSums (more points than the vector lanes)");
+    Check(CheckParallelForWithSums(216, 50, Large{}), "ParallelForWithSums with large lambdas");
+}
+
 }  // namespace
 
 int main()
@@ -360,5 +412,6 @@ int main()
         TestLaunchers();
         TestSumFactorizationKernel();
         TestParallelCount();
+        TestParallelForWithSums();
     });
 }

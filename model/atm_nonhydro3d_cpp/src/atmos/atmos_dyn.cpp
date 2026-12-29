@@ -171,11 +171,7 @@ AtmosDyn::AtmosDyn(const common::ProcContext& proc, const AtmosMesh& mesh, const
 {
     SetCoriolis(conf, mesh, coriolis_);
 
-    std::vector<fd::TracerSpec> tracers;
-    for (int iq = 0; iq < common::TracerNum(); ++iq) {
-        const auto t = common::TracerGet(iq);
-        tracers.push_back({t.name, t.attr.advc != 0, t.attr.mass != 0});
-    }
+    const auto tracers = RegisteredTracers();
     if (tracers.empty() && trc_params_.only_traceradv) {
         throw std::invalid_argument("PARAM_ATMOS_DYN: ONLY_TRACERADV_FLAG, but no tracer is registered");
     }

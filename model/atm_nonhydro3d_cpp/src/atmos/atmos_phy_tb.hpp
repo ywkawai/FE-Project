@@ -1,12 +1,13 @@
 /*
  * @par Description
  * The sub-grid scale turbulence process of the atmosphere (mod_atmos_phy_tb and mod_atmos_phy_tb_vars of
- * model/atm_nonhydro3d): the settings of PARAM_ATMOS_PHY_TB, PARAM_ATMOS_PHY_TB_DGM_DNS and
- * PARAM_ATMOS_PHY_TB_DGM_SMG, the driver of the schemes, and its variables with their history items
+ * model/atm_nonhydro3d): the settings of PARAM_ATMOS_PHY_TB and
+ * PARAM_ATMOS_PHY_TB_DGM_{DNS,SMG,GLOBALSMG}, the driver of the schemes, and its variables with their history items
  * (TB_*_t, TB_T*, DIFF_FLX*, TKE, NU, KH). See atmos_dyn.hpp for the conventions of the processes.
  *
- * Not supported (std::invalid_argument): the global mesh and TB_TYPE = SMAGORINSKY_GLOBAL, and the
- * quasi-global filter of the eddy viscosity (PostGLFilter_Type other than None and ModalFilter).
+ * TB_TYPE must be SMAGORINSKY_GLOBAL in the global mode, and DNS or SMAGORINSKY in the regional mode.
+ * Not supported (std::invalid_argument): the quasi-global filter of the eddy viscosity (PostGLFilter_Type other than
+ * None and ModalFilter).
  *
  * @author Yuta Kawai, Team SCALE
  */

@@ -190,16 +190,14 @@ void AtmDynModalFilter::ApplyTracer(LocalMeshField3D& QTRC, const LocalMeshField
     const auto work = work_.DeviceView<2>(np, ne);
     Real *const a = in.data(), *const ref = ref_.DeviceData();
     const Real* const o = out.data();
-    utility::ParallelFor(ne, [=](std::size_t ke) {
-        Real avg = 0.0;
-        for (std::size_t p = 0; p < np; ++p) avg += w[p] * q[p + np * ke];
-        avg *= 0.125;  // the volume of the reference element is 8
-        for (std::size_t p = 0; p < np; ++p) {
+    utility::ParallelForWithSums(
+        np, ne, [=](std::size_t p, std::size_t ke, Real& sum, Real&) { sum = w[p] * q[p + np * ke]; },
+        [=](std::size_t p, std::size_t ke, Real sum, Real) {
+            const Real avg = 0.125 * sum;  // the volume of the reference element is 8
             const std::size_t i = p + np * ke;
             ref[i] = gsqrt[i] * avg * (dens_hyd[i] + ddens[i] - ddens0[i]);
             a[i] = gsqrt[i] * (dens_hyd[i] + ddens0[i]) * q[i] - ref[i];
-        }
-    });
+        });
     element::ApplyModalFilter(op, utility::DeviceView<const Real, 2>(in), out, work);
     utility::ParallelFor(np * ne, [=](std::size_t i) {
         q[i] = (ref[i] + o[i]) / (gsqrt[i] * (dens_hyd[i] + ddens0[i]));

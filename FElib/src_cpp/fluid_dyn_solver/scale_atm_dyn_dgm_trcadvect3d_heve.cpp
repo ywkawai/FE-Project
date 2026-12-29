@@ -213,20 +213,18 @@ void Tmar(LocalMeshField3D& QTRC, const LocalMeshField3D& DENS_hyd, const LocalM
     Real* q = Val(QTRC);
     const Real *dens_hyd = Val(DENS_hyd), *ddens = Val(DDENS);
     const Real *gsqrt = m.Gsqrt.data(), *jac = m.J.data(), *w = lc.RefElem3D().DeviceData().IntWeightLgl.data();
-    utility::ParallelFor(m.Ne, [=](std::size_t ke) {
-        Real q0 = 0.0, q1 = 0.0;
-        for (std::size_t p = 0; p < np; ++p) {
+    utility::ParallelForWithSums(
+        np, m.Ne,
+        [=](std::size_t p, std::size_t ke, Real& q0, Real& q1) {
             const std::size_t i = p + np * ke;
             const Real mass = gsqrt[i] * jac[i] * w[p] * (dens_hyd[i] + ddens[i]);
-            q0 += mass * q[i];
-            q1 += mass * std::max(0.0, q[i]);
-        }
-        const Real fac = q0 / (q1 + 1.0e-32);
-        for (std::size_t p = 0; p < np; ++p) {
+            q0 = mass * q[i];
+            q1 = mass * std::max(0.0, q[i]);
+        },
+        [=](std::size_t p, std::size_t ke, Real q0, Real q1) {
             const std::size_t i = p + np * ke;
-            q[i] = fac * std::max(0.0, q[i]);
-        }
-    });
+            q[i] = q0 / (q1 + 1.0e-32) * std::max(0.0, q[i]);
+        });
     utility::Fence();
 }
 
@@ -280,6 +278,8 @@ void TrcAdvect3DHeve::CalcFctCoef(LocalMeshField3D& fct_coef, BndView numflux, B
                                  alph_dens_M(fp, ke) * qM);
     });
     const std::size_t nfaces = e.Nfaces, nfaces_h = e.Nfaces_h, nfp_h = e.Nfp_h, nfp_v = e.Nfp_v;
+    // for each element, the sum of the outward fluxes of its faces, and the sign of the flux of each face
+#ifndef _OPENACC
     utility::ParallelFor(ne, [=](std::size_t ke) {
         Real sum = 0.0;
         for (std::size_t f = 0; f < nfaces; ++f) {
@@ -293,6 +293,31 @@ void TrcAdvect3DHeve::CalcFctCoef(LocalMeshField3D& fct_coef, BndView numflux, B
         }
         net[ke] = sum;
     });
+#else
+    // face by face, with the nodes in the vector lanes: element by element, only ne threads work
+    Grow(face_outflux_, nfaces * ne);
+    Real* outflux = face_outflux_.DeviceData();
+    utility::ParallelForWithSums(
+        std::max(nfp_h, nfp_v), nfaces * ne,
+        [=](std::size_t k, std::size_t kf, Real& out, Real&) {
+            const std::size_t f = kf % nfaces, ke = kf / nfaces;
+            if (k >= (f < nfaces_h ? nfp_h : nfp_v)) return;
+            const std::size_t fp = k + (f < nfaces_h ? f * nfp_h : nfaces_h * nfp_h + (f - nfaces_h) * nfp_v);
+            out = fw[fp] * (mf.JFscale(fp, ke) * numflux(fp, ke));
+        },
+        [=](std::size_t k, std::size_t kf, Real out, Real) {
+            const std::size_t f = kf % nfaces, ke = kf / nfaces;
+            if (k >= (f < nfaces_h ? nfp_h : nfp_v)) return;
+            const std::size_t fp = k + (f < nfaces_h ? f * nfp_h : nfaces_h * nfp_h + (f - nfaces_h) * nfp_v);
+            upw_sign(fp, ke) = std::copysign(1.0, out);
+            if (k == 0) outflux[kf] = std::max(0.0, out);
+        });
+    utility::ParallelFor(ne, [=](std::size_t ke) {
+        Real sum = 0.0;
+        for (std::size_t f = 0; f < nfaces; ++f) sum += outflux[f + nfaces * ke];
+        net[ke] = sum;
+    });
+#endif
 
     Real* fct = Val(fct_coef);
     if (disable_limiter) {
@@ -302,16 +327,16 @@ void TrcAdvect3DHeve::CalcFctCoef(LocalMeshField3D& fct_coef, BndView numflux, B
     }
     const Real *dens_hyd = Val(DENS_hyd), *ddens = Val(DDENS), *ddens0 = Val(DDENS0), *rhoq_tp = Val(RHOQ_tp);
     const Real *gsqrt = m.Gsqrt.data(), *jac = m.J.data(), *w = e.IntWeightLgl.data();
-    utility::ParallelFor(ne, [=](std::size_t ke) {
-        Real mass = 0.0;  // of the tracer in the element, divided by dt
-        for (std::size_t p = 0; p < np; ++p) {
+    utility::ParallelForWithSums(
+        np, ne,
+        [=](std::size_t p, std::size_t ke, Real& mass, Real&) {  // of the tracer in the element, divided by dt
             const std::size_t i = p + np * ke;
             const Real dens = dens_hyd[i] + (1.0 - rk_c) * ddens0[i] + rk_c * ddens[i];
-            mass += gsqrt[i] * jac[i] * w[p] * (dens * q[i] / dt + rhoq_tp[i]);
-        }
-        const Real c = std::max(0.0, std::min(1.0, mass / (net[ke] + 1.0e-10)));
-        for (std::size_t p = 0; p < np; ++p) fct[p + np * ke] = c;
-    });
+            mass = gsqrt[i] * jac[i] * w[p] * (dens * q[i] / dt + rhoq_tp[i]);
+        },
+        [=](std::size_t p, std::size_t ke, Real mass, Real) {
+            fct[p + np * ke] = std::max(0.0, std::min(1.0, mass / (net[ke] + 1.0e-10)));
+        });
     utility::Fence();
 }
 

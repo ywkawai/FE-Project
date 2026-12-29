@@ -7,8 +7,9 @@
 !!      the SCALE library: process/IO/log/profiler/constant setup,
 !!      finalization, the values of scale_const, the log (LOG_INFO etc.),
 !!      the profiler (PROF_rapstart etc.), PRC_abort, the calendar and the
-!!      time manager (CALENDAR_setup, TIME_manager_* of scale_time_manager), and the
-!!      registration of tracers (TRACER_regist etc. of scale_tracer).
+!!      time manager (CALENDAR_setup, TIME_manager_* of scale_time_manager), the
+!!      registration of tracers (TRACER_regist etc. of scale_tracer), and the setup of the
+!!      moist thermodynamics (scale_atmos_hydrometeor etc.).
 !!
 !! @author Yuta Kawai, Team SCALE
 !<
@@ -72,6 +73,8 @@ module scale_cbind_scalelib
   public :: FElib_cbind_TRACER_get
   public :: FElib_cbind_TRACER_inq_id
   public :: FElib_cbind_TRACER_finalize
+  public :: FElib_cbind_ATMOS_moist_setup
+  public :: FElib_cbind_ATMOS_HYDROMETEOR_regist_qv
   public :: FElib_cbind_cstr_to_fstr
 
   !> Attributes of a tracer. The layout must match FElib::common::TracerAttr
@@ -84,6 +87,17 @@ module scale_cbind_scalelib
     integer(c_int) :: advc    !< 1 if the tracer is advected in the dynamical core (TRACER_ADVC)
     integer(c_int) :: mass    !< 1 if the tracer has mass (TRACER_MASS)
   end type FElib_TracerAttr
+
+  !> Specific heats and latent heats of the water substances. The layout must match
+  !! FElib::atmosphere::HydrometeorTable (src_cpp/atmosphere/scale_atmos_hydrometeor.hpp).
+  type, public, bind(C) :: FElib_HydrometeorTable
+    real(c_double) :: CV_VAPOR, CP_VAPOR
+    real(c_double) :: CV_WATER, CP_WATER
+    real(c_double) :: CV_ICE, CP_ICE
+    real(c_double) :: LHV, LHF
+    real(c_double) :: LHV0, TEM00
+    real(c_double) :: emask  !< 1 if CONST_THERMODYN_TYPE is EXACT, 0 if it is SIMPLE
+  end type FElib_HydrometeorTable
 
   !> State of the time manager passed to C++. The layout must match
   !! FElib::common::TimeState (src_cpp/common/scale_cbind_scalelib.hpp).
@@ -615,6 +629,63 @@ contains
     call TRACER_finalize
     return
   end subroutine FElib_cbind_TRACER_finalize
+
+  !> Set up the moist thermodynamics of the SCALE library, as the model drivers and the
+  !! atmospheric component do (ATMOS_HYDROMETEOR_setup, ATMOS_THERMODYN_setup, ATMOS_SATURATION_setup).
+  !! @param tbl [out] the values of scale_atmos_hydrometeor
+  subroutine FElib_cbind_ATMOS_moist_setup( tbl ) &
+      bind(C, name="felib_cbind_atmos_moist_setup")
+    use scale_const, only: &
+      CONST_LHV0, CONST_TEM00, CONST_THERMODYN_TYPE
+    use scale_atmos_hydrometeor, only: &
+      ATMOS_HYDROMETEOR_setup, &
+      CV_VAPOR, CP_VAPOR, CV_WATER, CP_WATER, CV_ICE, CP_ICE, LHV, LHF
+    use scale_atmos_thermodyn, only: ATMOS_THERMODYN_setup
+    use scale_atmos_saturation, only: ATMOS_SATURATION_setup
+    implicit none
+    type(FElib_HydrometeorTable), intent(out) :: tbl
+    !--------------------------------------------------
+    call ATMOS_HYDROMETEOR_setup ! aborts if CONST_THERMODYN_TYPE is neither EXACT nor SIMPLE
+    call ATMOS_THERMODYN_setup
+    call ATMOS_SATURATION_setup
+    tbl%CV_VAPOR = CV_VAPOR
+    tbl%CP_VAPOR = CP_VAPOR
+    tbl%CV_WATER = CV_WATER
+    tbl%CP_WATER = CP_WATER
+    tbl%CV_ICE   = CV_ICE
+    tbl%CP_ICE   = CP_ICE
+    tbl%LHV      = LHV
+    tbl%LHF      = LHF
+    tbl%LHV0     = CONST_LHV0
+    tbl%TEM00    = CONST_TEM00
+    tbl%emask    = merge( 1.0_c_double, 0.0_c_double, CONST_THERMODYN_TYPE == 'EXACT' )
+    return
+  end subroutine FElib_cbind_ATMOS_moist_setup
+
+  !> ATMOS_HYDROMETEOR_regist for the water vapor only (as ATMOS_USE_QV of the model).
+  !! FElib_cbind_ATMOS_moist_setup must have been called.
+  !! @param iq [out] index of the tracer QV (from 1); 0 if water substances are already registered
+  subroutine FElib_cbind_ATMOS_HYDROMETEOR_regist_qv( iq ) &
+      bind(C, name="felib_cbind_atmos_hydrometeor_regist_qv")
+    use scale_atmos_hydrometeor, only: &
+      ATMOS_HYDROMETEOR_dry, &
+      ATMOS_HYDROMETEOR_regist
+    implicit none
+    integer(c_int), intent(out) :: iq
+
+    integer :: iq_
+    !--------------------------------------------------
+    iq = 0_c_int
+    if ( .not. ATMOS_HYDROMETEOR_dry ) return
+
+    call ATMOS_HYDROMETEOR_regist( 0, 0,                                 & ! (in)
+      (/'QV'/),                                                          & ! (in)
+      (/'Ratio of Water Vapor mass to total mass (Specific humidity)'/), & ! (in)
+      (/'kg/kg'/),                                                       & ! (in)
+      iq_                                                                ) ! (out)
+    iq = int( iq_, c_int )
+    return
+  end subroutine FElib_cbind_ATMOS_HYDROMETEOR_regist_qv
 
   !> Convert a NUL-terminated C string into a blank-padded Fortran string
   !! (truncated to len(fstr)). Also used by the other C binding modules.
