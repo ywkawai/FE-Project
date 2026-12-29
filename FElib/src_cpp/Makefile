@@ -107,7 +107,8 @@ OBJS_NAME_TURBULENCE = \
 	scale_atm_phy_tb_dgm_driver.o
 
 OBJS_NAME_BL_TURBULENCE = \
-	scale_atm_phy_bl_dgm_mynn_lv2.o
+	scale_atm_phy_bl_dgm_mynn_lv2.o \
+	scale_atm_phy_bl_dgm_common.o
 
 OBJS_NAME_SURFACE = \
 	scale_atm_phy_sf_dgm_driver.o

@@ -3,7 +3,8 @@
  * Comparison of the boundary layer turbulence with the Fortran version, on the same random state over a topography
  * which jumps across the elements, on the regional and global domains: the vertical eddy viscosity, the
  * diffusivity and the turbulent kinetic energy of the MYNN Level 2 closure (AtmPhyBlDgmMynnLv2), for stable,
- * nearly neutral and unstable stratifications.
+ * nearly neutral and unstable stratifications; the tendencies by the vertical diffusion (AtmPhyBlDgmVDiff) of the
+ * momentum, PT and tracers for random coefficients, and, for a smooth state, those of the delta form of Fortran.
  * The Fortran side is called through compare_bl_turbulence_f.F90 in the same process.
  *
  * @author Yuta Kawai, Team SCALE
@@ -19,6 +20,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "bl_turbulence/scale_atm_phy_bl_dgm_common.hpp"
 #include "bl_turbulence/scale_atm_phy_bl_dgm_mynn_lv2.hpp"
 #include "common/scale_cbind_scalelib.hpp"
 #include "common/scale_const.hpp"
@@ -35,14 +37,18 @@
 #include "mesh/scale_meshutil_vcoord.hpp"
 
 extern "C" {
-void felib_cmp_bl_f_init(int porder_h, int porder_v, int NeGX, int NeGY, int NeGZ, double xmax, double ymax, double zmax,
-                         int nlocal, double RPlanet, int* ok);
+void felib_cmp_bl_f_init(int porder_h, int porder_v, int NeGX, int NeGY, int NeGZ, double xmax, double ymax,
+                         double zmax, int nlocal, double RPlanet, int lumped, int* ok);
 void felib_cmp_bl_f_final();
 void felib_cmp_bl_f_set_vcoord(int lcdomID, int Np, int NeA, const double* GsqrtV, const double* zlev,
                                const double* G13, const double* G23);
 void felib_cmp_bl_f_coef(int lcdomID, int Np, int Ne, int NeA, const double* DDENS, const double* MOMX,
                          const double* MOMY, const double* DENS_hyd, const double* PT, const double* Rtot, double* Nu,
                          double* Kh, double* TKE);
+void felib_cmp_bl_f_tend(int lcdomID, int Np, int Ne, int NeA, int NQ, const double* DDENS, const double* MOMX,
+                         const double* MOMY, const double* PT, const double* DENS_hyd, const double* QTRC,
+                         const double* Nu, const double* Kh, double C_IP, double dt, int use_delta_form,
+                         double* RHOU_t, double* RHOV_t, double* RHOT_t, double* RHOQ_t);
 }
 
 using namespace FElib::test;
@@ -62,6 +68,9 @@ namespace {
 //! errors of d(rho PT)/dz - PT drho/dz are amplified: a change of PT by 2e-16 of it changes Nu by 2e-12 of its
 //! maximum (nearly neutral, p = 7).
 constexpr double kTol = 2.0e-11;
+//! The tendencies by the diffusion, relative to the largest |rho q| / dt: the rounding errors multiplied by the
+//! condition number of the implicit matrix (about 1e6 for p = 7 and C_IP = 1).
+constexpr double kTolDiff = 5.0e-10;
 constexpr Real kXmax = 4000.0, kYmax = 2000.0, kZTop = 12000.0, kRadius = 2.0e4;
 
 template <typename Mesh>
@@ -147,6 +156,76 @@ struct Diff {
     }
 };
 
+//! The tendencies by the vertical diffusion. smooth: a state resolved by the elements, and the delta form of Fortran.
+template <typename Mesh, typename Rnd>
+void CompareDiffusion(const Mesh& mesh, Rnd&& rnd, bool smooth, Real c_ip, Real dt)
+{
+    const auto& elem = mesh.RefElem3D();
+    const size_t np = static_cast<size_t>(elem.Np());
+    MeshField3D DDENS("DDENS", "1", mesh), MOMX("MOMX", "1", mesh), MOMY("MOMY", "1", mesh), PT("PT", "K", mesh),
+        DENS_hyd("DENS_hyd", "1", mesh), Q1("Q1", "1", mesh), Q2("Q2", "1", mesh), Nu("Nu", "1", mesh),
+        Kh("Kh", "1", mesh);
+    MeshField3D tu("tu", "1", mesh), tv("tv", "1", mesh), tt("tt", "1", mesh), t1("t1", "1", mesh), t2("t2", "1", mesh);
+    const Real r = smooth ? 0.0 : 1.0;
+    for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+        const auto& lc = mesh.LocalMesh(n);
+        for (size_t ke = 0; ke < static_cast<size_t>(lc.Ne()); ++ke) {
+            for (size_t p = 0; p < np; ++p) {
+                const Real z = lc.pos_en()(p, ke, 2) / kZTop, dens = 1.2 * std::exp(-z) * (1.0 + r * rnd(-0.05, 0.05));
+                const auto set = [&](MeshField3D& f, Real v) { f.Local(n).val()(p, ke) = v; };
+                set(DENS_hyd, 1.2 * std::exp(-z));
+                set(DDENS, dens - 1.2 * std::exp(-z));
+                set(MOMX, dens * (20.0 * std::cos(3.0 * z) + r * rnd(-1.0, 1.0)));
+                set(MOMY, dens * (5.0 * std::sin(2.0 * z) + r * rnd(-1.0, 1.0)));
+                set(PT, 300.0 + 40.0 * z * z + r * rnd(-1.0, 1.0));
+                set(Q1, 0.016 * std::exp(-2.0 * z) * (1.0 + r * rnd(-0.1, 0.1)));
+                set(Q2, r * rnd(0.0, 1.0) + std::cos(z));
+                // rough: also without diffusion in a part of the nodes
+                set(Nu, smooth ? 100.0 + 50.0 * std::sin(3.0 * z) : std::max(rnd(-300.0, 1500.0), 0.0));
+                set(Kh, smooth ? 150.0 + 80.0 * std::cos(3.0 * z) : std::max(rnd(-300.0, 1500.0), 0.0));
+            }
+        }
+    }
+    for (auto* x : {&DDENS, &MOMX, &MOMY, &PT, &DENS_hyd, &Q1, &Q2, &Nu, &Kh}) x->UpdateDevice();
+    bl::AtmPhyBlDgmVDiff vdiff(mesh, {c_ip});
+    vdiff.CalcTendency({tu, tv, tt, {&t1, &t2}}, {DDENS, MOMX, MOMY, PT, DENS_hyd, {&Q1, &Q2}}, Nu, Kh, dt);
+
+    Diff diff[5];
+    double scale[5] = {};
+    const MeshField3D* const src[5] = {&MOMX, &MOMY, &PT, &Q1, &Q2};
+    for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+        const auto& lc = mesh.LocalMesh(n);
+        const size_t len = np * static_cast<size_t>(lc.Ne()), lenA = np * static_cast<size_t>(lc.NeA());
+        const auto v = [n](const auto& x) { return x.Local(n).val().data(); };
+        std::vector<double> q(v(Q1), v(Q1) + lenA), fu(len), fv(len), ft(len), fq(2 * len);
+        q.insert(q.end(), v(Q2), v(Q2) + lenA);
+        felib_cmp_bl_f_tend(n, elem.Np(), lc.Ne(), lc.NeA(), 2, v(DDENS), v(MOMX), v(MOMY), v(PT), v(DENS_hyd),
+                            q.data(), v(Nu), v(Kh), c_ip, dt, smooth ? 1 : 0, fu.data(), fv.data(), ft.data(), fq.data());
+        const std::vector<double> f[5] = {fu, fv, ft, {fq.begin(), fq.begin() + static_cast<std::ptrdiff_t>(len)},
+                                          {fq.begin() + static_cast<std::ptrdiff_t>(len), fq.end()}};
+        size_t i = 0;
+        for (auto* x : {&tu, &tv, &tt, &t1, &t2}) {
+            x->Local(n).UpdateHost();
+            diff[i].Add(v(*x), f[i]);
+            const double* const q0 = v(*src[i]);
+            for (size_t j = 0; j < len; ++j) {
+                const Real dens = i < 2 ? 1.0 : v(DENS_hyd)[j] + v(DDENS)[j];
+                scale[i] = std::max(scale[i], std::abs(dens * q0[j]) / dt);
+            }
+            ++i;
+        }
+    }
+    std::ostringstream w;
+    w << "diffusion, " << (smooth ? "smooth (delta form)" : "random") << ", C_IP = " << c_ip << ": ";
+    const char* names[5] = {"RHOU_t", "RHOV_t", "RHOT_t", "RHOQ_t 1", "RHOQ_t 2"};
+    for (size_t i = 0; i < 5; ++i) {
+        std::ostringstream m;
+        m << w.str() << names[i] << ": max " << diff[i].val << ", difference / (max|rho q| / dt) "
+          << diff[i].d / scale[i];
+        Check(diff[i].d <= kTolDiff * scale[i] && diff[i].val > 1e-3 * scale[i], m.str());
+    }
+}
+
 template <typename Op, typename Mesh>
 void RunOnMesh(int porder_h, int porder_v, const HexahedralElement& elem, Mesh& mesh, int NeGX, int NeGY, int NeGZ,
                int nlocal_f, Real topo_x, Real topo_y)
@@ -154,7 +233,7 @@ void RunOnMesh(int porder_h, int porder_v, const HexahedralElement& elem, Mesh& 
     constexpr bool global = std::is_same_v<Mesh, MeshCubedSphereDom3D>;
     int ok;
     felib_cmp_bl_f_init(porder_h, porder_v, NeGX, NeGY, NeGZ, kXmax, kYmax, kZTop, nlocal_f, global ? kRadius : 0.0,
-                        &ok);
+                        elem.IsLumpedMatrix() ? 1 : 0, &ok);
     Check(ok == 1, "Fortran init (RP = double)");
     if (ok != 1) return;
     SetTopography(mesh, topo_x, topo_y, kZTop);
@@ -213,14 +292,17 @@ void RunOnMesh(int porder_h, int porder_v, const HexahedralElement& elem, Mesh& 
         const char* names[3] = {": Nu", ": Kh", ": TKE"};
         for (size_t i = 0; i < 3; ++i) diff[i].Report(std::string(st.name) + names[i]);
     }
+    for (const Real c_ip : {0.01, 1.0}) CompareDiffusion(mesh, rnd, false, c_ip, 180.0);
+    // The delta form uses the mass matrix of the 3D element, the implicit matrix always the exact one.
+    if (!elem.IsLumpedMatrix()) CompareDiffusion(mesh, rnd, true, 1.0, 180.0);
     felib_cmp_bl_f_final();
 }
 
 template <typename Op>
-void RunRegional(const std::string& name, int porder_h, int porder_v)
+void RunRegional(const std::string& name, int porder_h, int porder_v, bool lumped)
 {
     std::cout << "Case: regional, " << name << "\n";
-    const HexahedralElement elem(porder_h, porder_v, true);
+    const HexahedralElement elem(porder_h, porder_v, lumped);
     MeshCubeDom3D mesh(4, 2, 4, 0.0, kXmax, 0.0, kYmax, 0.0, kZTop, true, true, false, elem, 2, 2, 1, 1, 0);
     RunOnMesh<Op>(porder_h, porder_v, elem, mesh, 4, 2, 4, 2, kXmax, kYmax);
 }
@@ -242,10 +324,14 @@ int main()
     const int ret = RunTestMain("compare_bl_turbulence", [] {
         using TP = FElib::element::ElementOperationTensorProd3D;
         using GE = FElib::element::ElementOperationGeneral;
-        RunRegional<TP>("p = 7", 7, 7);
-        RunRegional<GE>("general operation, p_h = 3, p_v = 4", 3, 4);
+        FElib::common::TracerRegist("TRC1", "tracer 1", "1");
+        FElib::common::TracerRegist("TRC2", "tracer 2", "1");
+        RunRegional<TP>("p = 7", 7, 7, true);
+        RunRegional<TP>("p = 7, exact mass matrix", 7, 7, false);
+        RunRegional<GE>("general operation, p_h = 3, p_v = 4", 3, 4, true);
         RunGlobal<TP>("p = 3", 3, 3);
         RunGlobal<GE>("general operation, p_h = 3, p_v = 2", 3, 2);
+        FElib::common::TracerFinalize();
     });
     FElib::common::ScaleFinalize();
     return ret;

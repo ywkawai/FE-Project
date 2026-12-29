@@ -10,6 +10,8 @@
 !!                                   atm_phy_bl_dgm_mynn_lv2_Init
 !!        felib_cmp_bl_f_set_vcoord  Set_geometric_with_vcoord of the mesh
 !!        felib_cmp_bl_f_coef        atm_phy_bl_dgm_mynn_lv2_cal_VViscDiffCoef on a local mesh
+!!        felib_cmp_bl_f_tend        atm_phy_bl_dgm_common_calc_tendency on a local mesh; the tracers are
+!!                                   those registered to scale_tracer
 !!        felib_cmp_bl_f_final
 !!
 !!      lcdomID is 0-based (as in C++).
@@ -21,12 +23,18 @@ module compare_bl_turbulence_f
   use, intrinsic :: iso_c_binding
   use scale_precision
   use scale_sparsemat, only: SparseMat
+  use scale_tracer, only: QA
+  use scale_element_line, only: LineElement
   use scale_element_hexahedral, only: HexahedralElement
+  use scale_element_operation_general, only: ElementOperationGeneral
+  use scale_localmeshfield_base, only: LocalMeshField3D, LocalMeshFieldBaseList
   use scale_localmesh_3d, only: LocalMesh3D
   use scale_mesh_cubedom3d, only: MeshCubeDom3D
   use scale_mesh_cubedspheredom3d, only: MeshCubedSphereDom3D
   use scale_atm_phy_bl_dgm_mynn_lv2, only: &
     atm_phy_bl_dgm_mynn_lv2_Init, atm_phy_bl_dgm_mynn_lv2_cal_VViscDiffCoef
+  use scale_atm_phy_bl_dgm_common, only: &
+    atm_phy_bl_dgm_common_calc_tendency
   implicit none
   private
 
@@ -39,15 +47,15 @@ module compare_bl_turbulence_f
 contains
 
   subroutine felib_cmp_bl_f_init( porder_h, porder_v, NeGX, NeGY, NeGZ, xmax, ymax, zmax, nlocal, &
-      RPlanet, ok ) bind(C, name="felib_cmp_bl_f_init")
-    integer(c_int), value :: porder_h, porder_v, NeGX, NeGY, NeGZ, nlocal
+      RPlanet, lumped, ok ) bind(C, name="felib_cmp_bl_f_init")
+    integer(c_int), value :: porder_h, porder_v, NeGX, NeGY, NeGZ, nlocal, lumped
     real(c_double), value :: xmax, ymax, zmax, RPlanet
     integer(c_int), intent(out) :: ok
     !-------------------------------------------------------
     ok = 0
     if ( RP /= c_double ) return
 
-    call elem%Init( porder_h, porder_v, .true. )
+    call elem%Init( porder_h, porder_v, lumped == 1 )
     call Dx%Init( elem%Dx1 )
     call Dy%Init( elem%Dx2 )
     call Dz%Init( elem%Dx3 )
@@ -112,6 +120,49 @@ contains
     Nu(:,:) = NuA(:,1:Ne); Kh(:,:) = KhA(:,1:Ne); TKE(:,:) = TKEA(:,1:Ne)
     return
   end subroutine felib_cmp_bl_f_coef
+
+  subroutine felib_cmp_bl_f_tend( lcdomID, Np, Ne, NeA, NQ, DDENS, MOMX, MOMY, PT, DENS_hyd, QTRC, Nu, Kh, &
+      C_IP, dt, use_delta_form, RHOU_t, RHOV_t, RHOT_t, RHOQ_t ) bind(C, name="felib_cmp_bl_f_tend")
+    integer(c_int), value :: lcdomID, Np, Ne, NeA, NQ, use_delta_form
+    real(c_double), intent(in), dimension(Np,NeA) :: DDENS, MOMX, MOMY, PT, DENS_hyd, Nu, Kh
+    real(c_double), intent(in) :: QTRC(Np,NeA,NQ)
+    real(c_double), value :: C_IP, dt
+    real(c_double), intent(out), dimension(Np,Ne) :: RHOU_t, RHOV_t, RHOT_t
+    real(c_double), intent(out) :: RHOQ_t(Np,Ne,NQ)
+
+    type(LocalMesh3D), pointer :: lmesh
+    type(LineElement) :: elem1D
+    type(ElementOperationGeneral) :: op
+    type(LocalMeshField3D), target :: q(NQ), qt(NQ)
+    type(LocalMeshFieldBaseList) :: q_list(QA), qt_list(QA)
+    real(RP), allocatable, dimension(:,:) :: tu, tv, tt, zero
+    integer, allocatable, dimension(:,:) :: vmapM, vmapP
+    integer :: iq
+    !-------------------------------------------------------
+    if ( NQ /= QA ) stop 'felib_cmp_bl_f_tend: NQ /= QA'
+    call get_lcmesh( lcdomID, lmesh )
+    allocate( tu(Np,NeA), tv(Np,NeA), tt(Np,NeA), zero(Np,NeA) )
+    allocate( vmapM(elem%NfpTot,Ne), vmapP(elem%NfpTot,Ne) )
+    zero(:,:) = 0.0_RP   ! no effect on the results
+    call lmesh%GetVmapZ3D( vmapM, vmapP )
+    call elem1D%Init( elem%PolyOrder_v, .false. )
+    call op%Init( elem, Dx, Dy, Dz, Lift )
+    do iq=1, QA
+      call q (iq)%Init( lmesh ); q(iq)%val(:,:) = QTRC(:,:,iq); q_list(iq)%ptr => q(iq)
+      call qt(iq)%Init( lmesh ); qt_list(iq)%ptr => qt(iq)
+    end do
+    call atm_phy_bl_dgm_common_calc_tendency( tu, tv, tt, qt_list, &
+      DDENS, MOMX, MOMY, zero, q_list, PT, DENS_hyd, zero, Nu, Kh, op, C_IP, dt, lmesh, elem, elem1D, &
+      vmapM == vmapP, use_delta_form == 1 )
+    RHOU_t(:,:) = tu(:,1:Ne); RHOV_t(:,:) = tv(:,1:Ne); RHOT_t(:,:) = tt(:,1:Ne)
+    do iq=1, QA
+      RHOQ_t(:,:,iq) = qt(iq)%val(:,1:Ne)
+      call q(iq)%Final(); call qt(iq)%Final()
+    end do
+    call op%Final()
+    call elem1D%Final()
+    return
+  end subroutine felib_cmp_bl_f_tend
 
 !- private ------
 
