@@ -23,7 +23,7 @@ layout, how to build and test, and the conventions of the C++ code.
 | `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
 | `turbulence/` | `turbulence/` | Sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky on the regional domain, and Smagorinsky on the cubed sphere (shallow atmosphere), with the modal filter of the coefficients. Not ported: the quasi-global filters |
 | `surface/` | `surface/` | Regional and global surface fluxes of the momentum, the sensible and latent heat and the water vapor: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran) |
-| (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air. The moist processes are being ported |
+| (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air |
 | `cloud/` | `cloud/` | The negative fixer of the tracers, the sedimentation of the hydrometeors, and the tendencies of the cloud microphysics (`KESSLER` and `TOMITA08`: the phase changes by the SCALE library called through the C binding, also on GPUs; `LSCOND`: the large-scale condensation, whose cloud water is removed at once). Not ported: the macrophysics |
 | other physics | — | Not ported |
 
