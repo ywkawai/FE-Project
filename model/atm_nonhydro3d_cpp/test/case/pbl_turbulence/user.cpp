@@ -9,7 +9,7 @@
  *   PT = ENV_THETA_SFC + ENV_THETA_LAPS z + RANDOM_THETA r, r: uniform random numbers in [-1, 1),
  *   DDENS: the discrete hydrostatic balance with PT (hydrostatic::BuildRhoXYZ), where the pressure at
  *          the surface is that of DENS_hyd PT,
- *   U = ENV_U, and the other velocities zero.
+ *   U = ENV_U + RANDOM_U r, V = ENV_V + RANDOM_V r (r: other random numbers), W = 0.
  *
  * Difference from the Fortran version: the random numbers (common::Random).
  *
@@ -32,10 +32,10 @@ namespace {
 
 //! PARAM_EXP (the defaults are those of Fortran).
 struct ExpParams {
-    double ENV_U = 5.0;
+    double ENV_U = 5.0, ENV_V = 0.0;
     double ENV_THETA_SFC = 298.0, ENV_THETA_LAPS = 4.0e-3;
     double ENV_PRES_SFC = common::Const().Pstd;
-    double RANDOM_THETA = 1.0;
+    double RANDOM_THETA = 1.0, RANDOM_U = 0.0, RANDOM_V = 0.0;
 };
 
 ExpParams ReadExpParams(const std::string& conf)
@@ -44,7 +44,8 @@ ExpParams ReadExpParams(const std::string& conf)
 #define NML(v) {#v, p.v}
     common::ReadNamelist(
         conf, "PARAM_EXP",
-        {NML(ENV_U), NML(ENV_THETA_SFC), NML(ENV_THETA_LAPS), NML(ENV_PRES_SFC), NML(RANDOM_THETA)},
+        {NML(ENV_U), NML(ENV_V), NML(ENV_THETA_SFC), NML(ENV_THETA_LAPS), NML(ENV_PRES_SFC), NML(RANDOM_THETA),
+         NML(RANDOM_U), NML(RANDOM_V)},
         "PBL_TURBULENCE_setup");
 #undef NML
     return p;
@@ -63,6 +64,7 @@ void User::MkInit(const std::string& conf, AtmosComponent& atmos)
     const auto& mesh = atmos.Mesh().Mesh();
     auto& DDENS = atmos.Vars().PrgVars()[AtmosVars::DDENS];
     auto& MOMX = atmos.Vars().PrgVars()[AtmosVars::MOMX];
+    auto& MOMY = atmos.Vars().PrgVars()[AtmosVars::MOMY];
     auto& DRHOT = atmos.Vars().PrgVars()[AtmosVars::THERM];
     auto& DENS_hyd = atmos.Vars().AuxVars()[AtmosVars::DENS_hyd];
     auto& PRES_hyd = atmos.Vars().AuxVars()[AtmosVars::PRES_hyd];
@@ -105,9 +107,10 @@ void User::MkInit(const std::string& conf, AtmosComponent& atmos)
     for_each_node([&](int n, size_t p, size_t ke, double pt0) {
         const double dens_hyd = DENS_hyd.Local(n).val()(p, ke), dens = dens_hyd + DDENS.Local(n).val()(p, ke);
         DRHOT.Local(n).val()(p, ke) = dens * PT.Local(n).val()(p, ke) - dens_hyd * pt0;
-        MOMX.Local(n).val()(p, ke) = dens * e.ENV_U;
+        MOMX.Local(n).val()(p, ke) = dens * (e.ENV_U + (random.Uniform() * 2.0 - 1.0) * e.RANDOM_U);
+        MOMY.Local(n).val()(p, ke) = dens * (e.ENV_V + (random.Uniform() * 2.0 - 1.0) * e.RANDOM_V);
     });
-    for (auto* f : {&DDENS, &DRHOT, &MOMX}) f->UpdateDevice();
+    for (auto* f : {&DDENS, &DRHOT, &MOMX, &MOMY}) f->UpdateDevice();
 }
 
 }  // namespace

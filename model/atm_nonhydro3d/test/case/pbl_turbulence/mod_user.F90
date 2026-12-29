@@ -173,12 +173,16 @@ contains
 
     namelist /PARAM_EXP/ &
       ENV_U,            &
+      ENV_V,            &
       ENV_THETA_SFC,    &
       ENV_THETA_LAPS,   &
       ENV_PRES_SFC,     &
-      RANDOM_THETA
+      RANDOM_THETA,     &
+      RANDOM_U,         &
+      RANDOM_V
 
     real(RP) :: rndm(elem%Np,lcmesh%Ne) 
+    real(RP) :: rndm_v(elem%Np,lcmesh%Ne)
     real(RP) :: POT (elem%Np,lcmesh%NeZ,lcmesh%NeX,lcmesh%NeY)
     real(RP) :: DENS(elem%Np)
 
@@ -240,8 +244,9 @@ contains
       lcmesh, elem, bnd_SFC_PRES=bnd_SFC_PRES                             )
 
     call RANDOM_uniform( rndm )
+    call RANDOM_uniform( rndm_v )
 
-    !$parallel do private( ke, DENS, ke_x, ke_y )
+    !$omp parallel do private( ke, DENS, ke_x, ke_y )
     do ke_z=1, lcmesh%NeZ
     do ke_y=1, lcmesh%NeY
     do ke_x=1, lcmesh%NeX  
@@ -252,7 +257,7 @@ contains
                   - DENS_hyd(:,ke) * ( ENV_THETA_SFC + ENV_THETA_LAPS * z(:,ke) )
 
       MOMX(:,ke) = DENS(:) * (ENV_U + (rndm(:,ke) * 2.0_RP - 1.0_RP ) * RANDOM_U )
-      MOMY(:,ke) = DENS(:) * (ENV_V + (rndm(:,ke) * 2.0_RP - 1.0_RP ) * RANDOM_V )    
+      MOMY(:,ke) = DENS(:) * (ENV_V + (rndm_v(:,ke) * 2.0_RP - 1.0_RP ) * RANDOM_V )    
     end do
     end do
     end do

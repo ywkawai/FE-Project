@@ -22,7 +22,6 @@
  *    terrain-following coordinate (Gsqrt, G13, G23) are not taken into account. Only the tendency of
  *    RHOT is divided by Gsqrt.
  *  - The diffusive flux of the tracers through the walls is zero, whatever the thermal condition is.
- *  - A constant of the factor of the aspect ratio in CalcLambda (0.077) is in single precision.
  *
  * Differences from the Fortran version:
  *  - The gradients are kept in the fields of the output before the scheme overwrites them
