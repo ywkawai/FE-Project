@@ -69,16 +69,16 @@ void NegativeFixer::Apply(const std::vector<MeshField3D*>& q, MeshField3D& DDENS
             Real* const a = Val(*q[iq], n);
             const bool mass = thermo_[iq].mass;
             const Real cv = thermo_[iq].CV;
-            utility::ParallelFor(m.Ne, [=](size_t ke) {
-                Real m0 = 0.0, m1 = 0.0;
-                for (size_t p = 0; p < np; ++p) {
+            utility::ParallelForWithSums(
+                np, m.Ne,
+                [=](size_t p, size_t ke, Real& m0, Real& m1) {
                     const size_t i = p + np * ke;
                     const Real wj = gsqrt[i] * jac[i] * w[p], rhoq = (dens_hyd[i] + ddens0[i]) * a[i];
-                    m0 += wj * rhoq;
-                    m1 += wj * std::max(kEps, rhoq);
-                }
-                const Real fac = std::max(m0, 0.0) / m1;
-                for (size_t p = 0; p < np; ++p) {
+                    m0 = wj * rhoq;
+                    m1 = wj * std::max(kEps, rhoq);
+                },
+                [=](size_t p, size_t ke, Real m0, Real m1) {
+                    const Real fac = std::max(m0, 0.0) / m1;
                     const size_t i = p + np * ke;
                     const Real dens = dens_hyd[i] + ddens0[i], rhoq0 = dens * a[i];
                     const Real rhoq = fac * std::max(kEps, rhoq0);
@@ -87,8 +87,7 @@ void NegativeFixer::Apply(const std::vector<MeshField3D*>& q, MeshField3D& DDENS
                         ddens[i] += rhoq - rhoq0;
                         en[i] += (rhoq - rhoq0) * cv * (en0[i] / (dens * cvtot[i]));
                     }
-                }
-            });
+                });
         }
         for (MeshField3D* f : q) {
             Real* const a = Val(*f, n);
@@ -109,20 +108,19 @@ void NegativeFixer::Apply(const std::vector<MeshField3D*>& q, MeshField3D& DDENS
         const Real *const rtot = Val(Rtot, n), *const cvtot = Val(CVtot, n), *const cptot = Val(CPtot, n);
         const Real* const therm_hyd = Val(THERM_hyd, n);
         Real* const pres = Val(PRES, n);
-        utility::ParallelFor(m.Ne, [=](size_t ke) {
-            Real s0 = 0.0, s1 = 0.0;
-            for (size_t p = 0; p < np; ++p) {
+        utility::ParallelForWithSums(
+            np, m.Ne,
+            [=](size_t p, size_t ke, Real& s0, Real& s1) {
                 const size_t i = p + np * ke;
                 const Real wj = gsqrt[i] * jac[i] * w[p];
-                s0 += wj * en0[i];
-                s1 += wj * en[i];
-            }
-            const Real fac = s0 / s1;
-            for (size_t p = 0; p < np; ++p) {
+                s0 = wj * en0[i];
+                s1 = wj * en[i];
+            },
+            [=](size_t p, size_t ke, Real s0, Real s1) {
+                const Real fac = s0 / s1;
                 const size_t i = p + np * ke;
                 pres[i] = (fac * en[i] - (ddens[i] - ddens0[i]) * grav * zlev[i]) * rtot[i] / cvtot[i];
-            }
-        });
+            });
         if (DRHOT == nullptr) continue;
         Real* const drhot = Val(*DRHOT, n);
         utility::ParallelFor(np * m.Ne, [=](size_t i) {

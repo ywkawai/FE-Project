@@ -248,16 +248,16 @@ void Sedimentation::Step(const SedimentationState& s, const SedimentationFluxes&
             });
 
             // the new state: without negative values, and with the same mass in the element
-            utility::ParallelFor(ne, [=](size_t ke) {
-                Real m0 = 0.0, m1 = 0.0;
-                for (size_t p = 0; p < np; ++p) {
+            utility::ParallelForWithSums(
+                np, ne,
+                [=](size_t p, size_t ke, Real& m0, Real& m1) {
                     const size_t i = p + np * ke;
                     const Real wj = gsqrt[i] * jac[i] * w3[p], q = rhoq[i] + dq[i];
-                    m0 += wj * q;
-                    m1 += wj * std::max(0.0, q);
-                }
-                const Real fac = m0 / (m1 + 1.0e-32);
-                for (size_t p = 0; p < np; ++p) {
+                    m0 = wj * q;
+                    m1 = wj * std::max(0.0, q);
+                },
+                [=](size_t p, size_t ke, Real m0, Real m1) {
+                    const Real fac = m0 / (m1 + 1.0e-32);
                     const size_t i = p + np * ke;
                     const Real q0 = rhoq[i], d = fac * std::max(0.0, q0 + dq[i]) - q0;
                     rhoq[i] = q0 + d;
@@ -265,8 +265,7 @@ void Sedimentation::Step(const SedimentationState& s, const SedimentationFluxes&
                     cptot[i] += cp * d;
                     cvtot[i] += cv * d;
                     rhoe[i] += de[i];
-                }
-            });
+                });
         }
         utility::ParallelFor(np * ne, [=](size_t i) {
             cptot[i] /= dens[i];

@@ -19,6 +19,8 @@
  *                             (OpenACC: gang vector collapse over all loops).
  *   - ParallelForGangVector:  hierarchical. Gangs over the outer indices,
  *                             vector lanes over the first index.
+ * For sums over the first index (e.g. integrals over the elements) which are
+ * then used at its points, there is ParallelForWithSums (hierarchical).
  *
  * Rules for the lambda:
  *   - Capture by value ([=]). Views must be DeviceSpace views (or raw device
@@ -340,6 +342,77 @@ void ParallelForGangVector(std::integral_constant<std::size_t, N0>, std::size_t 
 // ---------------------------------------------------------------------------
 // Reduction
 // ---------------------------------------------------------------------------
+
+namespace detail {
+
+//! The two lambdas of ParallelForWithSums, copied to the device together.
+template <typename F, typename G>
+struct SumsKernel {
+    F term;
+    G apply;
+};
+
+}  // namespace detail
+
+//! For every i1: the sums s0 and s1 over i0 of the terms which term(i0, i1, t0, t1) sets (zero if it does not
+//! set them), then apply(i0, i1, s0, s1) for every i0, e.g. to scale the nodes of an element by a ratio of two
+//! integrals over it. In the same kernel, apply may change what term has read for the same i1.
+//!
+//! OpenACC: gangs over i1, vector lanes over i0 (a ParallelFor over i1 with sequential loops inside uses only
+//! n1 threads); the order of the summation is not fixed, so the results differ by roundoff.
+//! Host: one thread for each i1, the terms are added in the order of i0.
+template <typename F, typename G>
+void ParallelForWithSums(std::size_t n0, std::size_t n1, F term, G apply, Queue q = kQueueDefault)
+{
+    const detail::SumsKernel<F, G> k{term, apply};
+#ifdef _OPENACC
+    const int aq = ToAccQueue(q);
+    if (const auto* const kp = detail::StageLaunchArg(k, aq)) {
+#pragma acc parallel loop gang deviceptr(kp) async(aq)
+        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+            double s0 = 0.0, s1 = 0.0;
+#pragma acc loop vector reduction(+ : s0, s1)
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                double t0 = 0.0, t1 = 0.0;
+                kp->term(i0, i1, t0, t1);
+                s0 += t0;
+                s1 += t1;
+            }
+#pragma acc loop vector
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                kp->apply(i0, i1, s0, s1);
+            }
+        }
+    } else {
+#pragma acc parallel loop gang copyin(k) async(aq)
+        for (std::size_t i1 = 0; i1 < n1; ++i1) {
+            double s0 = 0.0, s1 = 0.0;
+#pragma acc loop vector reduction(+ : s0, s1)
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                double t0 = 0.0, t1 = 0.0;
+                k.term(i0, i1, t0, t1);
+                s0 += t0;
+                s1 += t1;
+            }
+#pragma acc loop vector
+            for (std::size_t i0 = 0; i0 < n0; ++i0) {
+                k.apply(i0, i1, s0, s1);
+            }
+        }
+    }
+#else
+    ParallelFor(n1, [=](std::size_t i1) {
+        double s0 = 0.0, s1 = 0.0;
+        for (std::size_t i0 = 0; i0 < n0; ++i0) {
+            double t0 = 0.0, t1 = 0.0;
+            k.term(i0, i1, t0, t1);
+            s0 += t0;
+            s1 += t1;
+        }
+        for (std::size_t i0 = 0; i0 < n0; ++i0) k.apply(i0, i1, s0, s1);
+    }, q);
+#endif
+}
 
 //! The number of the index points (i0, i1) at which the lambda returns true (flat
 //! mapping). Waits for queue q, and returns the number when it is on the host.

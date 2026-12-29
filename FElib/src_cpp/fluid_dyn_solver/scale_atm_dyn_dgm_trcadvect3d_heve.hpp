@@ -118,6 +118,7 @@ public:
 private:
     utility::DualArray<Real> face_int_weight_;  //!< (NfpTot): the nonzero element of FaceIntWeight for each face node
     utility::DualArray<Real> del_flux_, work_, net_outward_flux_;
+    utility::DualArray<Real> face_outflux_;  //!< (Nfaces, Ne): the outward flux of each face (OpenACC only)
 };
 
 extern template void TrcAdvect3DHeve::CalTend<element::ElementOperationTensorProd3D>(
