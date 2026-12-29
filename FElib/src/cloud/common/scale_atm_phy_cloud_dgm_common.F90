@@ -367,7 +367,7 @@ contains
     do_evap_precip, tau_evap_precip,           & ! (in, optional)
     RHOQV                                      ) ! (inout, optional)
     use scale_atmos_saturation, only: &
-      ATMOS_SATURATION_pres2qsat_liq
+      ATMOS_SATURATION_dens2qsat_liq
     implicit none
     class(LocalMesh3D), intent(in) :: lcmesh
     class(ElementBase3D), intent(in) :: elem
@@ -504,7 +504,7 @@ contains
               if ( l_do_evap_precip .and. iq <= QLA ) then
                 if ( precip_mass_lc(p2D) > 0.0_RP ) then
                   dens_work = DENS(p,ke_z,ke2D) + dDENS(p)
-                  call ATMOS_SATURATION_pres2qsat_liq( &
+                  call ATMOS_SATURATION_dens2qsat_liq( &
                     TEMP(p,ke_z,ke2D), dens_work, &
                     qsat_work )
                   
