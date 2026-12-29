@@ -440,6 +440,9 @@ contains
       TEMP0, PRES00,                                             & ! (in)
       x, y, z, lcmesh, elem                                      ) ! (in)
 
+    ! The following calculation is performed on the host.
+    !$acc update host( DENS_hyd, PRES_hyd )
+
     !--
     call TRACER_inq_id( "QV", iq )
 !    tracer_field_list(iq)%ptr%val(:,ke),         &
@@ -469,11 +472,15 @@ contains
           - ( PRES_hyd(:,ke) / PRES00 )**(CVdry/CPdry) / Rdry )
     end do
 
+    !$acc update device( DDENS, DRHOT, tracer_field_list(iq)%ptr%val )
+
+    !$acc data copyin( MOMX_met, MOMY_met )
     call CubedSphereCoordCnv_LonLat2CSVec( &
       lcmesh%panelID, lcmesh%pos_en(:,:,1), lcmesh%pos_en(:,:,2),    & ! (in)
       lcmesh%gam(:,lcmesh%NeS:lcmesh%NeE), elem%Np * lcmesh%Ne,      & ! (in)
       MOMX_met(:,:), MOMY_met(:,:),                                  & ! (in)
       MOMX(:,lcmesh%NeS:lcmesh%NeE), MOMY(:,lcmesh%NeS:lcmesh%NeE)   ) ! (out)
+    !$acc end data
 
     return
   end subroutine exp_SetInitCond_Held_Suarez

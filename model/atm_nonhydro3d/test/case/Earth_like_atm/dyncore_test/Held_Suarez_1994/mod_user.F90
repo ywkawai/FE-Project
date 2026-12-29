@@ -160,21 +160,12 @@ contains
     class(LocalMeshFieldBase), pointer :: DENS_hyd, PRES_hyd
     class(LocalMeshFieldBase), pointer :: PRES, PT
     class(LocalMeshFieldBase), pointer :: Rtot, CVtot, CPtot
-    type(ElementBase3D), pointer :: elem3D
 
     integer :: n
-    integer :: ke, ke2D
-
-    real(RP), allocatable :: DENS(:), T(:), Teq(:), sig(:), PRES_sfc(:)
-    real(RP), allocatable :: rtauT(:), rtauV(:)
-    real(RP), allocatable :: lat(:)
-
     real(DP) :: dt
-    real(RP) :: Gamm
     !----------------------------------------------------------
 
     dt = atm%time_manager%dtsec
-    gamm = CpDry / CvDry 
 
     do n=1, atm%mesh%ptr_mesh%LOCAL_MESH_NUM
       call AtmosVars_GetLocalMeshPrgVars( n, atm%mesh%ptr_mesh,  &
@@ -185,60 +176,85 @@ contains
       call AtmosVars_GetLocalMeshPhyAuxVars( n, atm%mesh%ptr_mesh, &
         atm%vars%AUXVARS_manager, PRES, PT                         )
       
-      elem3D => lcmesh%refElem3D
+      call apply_forcing( MOMX%val, MOMY%val, DRHOT%val,         & ! (inout)
+        DDENS%val, DENS_hyd%val, PRES%val, PT%val, lcmesh%lat2D, & ! (in)
+        dt, lcmesh, lcmesh%refElem3D                             ) ! (in)
+    end do
 
-      allocate( DENS(elem3D%Np), T(elem3D%Np), Teq(elem3D%Np), sig(elem3D%Np) )
-      allocate( PRES_sfc(elem3D%Nnode_h1D**2) )
-      allocate( rtauT(elem3D%Np), rtauV(elem3D%Np) )
-      allocate( lat(elem3D%Np) )
+    return
+  end subroutine USER_update
 
-      !$omp parallel do private(DENS, T, Teq, PRES_sfc, sig, lat, rtauT, rtauV, ke2D)
-      do ke=lcmesh%NeS, lcmesh%NeE
-        ke2D = lcmesh%EMap3Dto2D(ke)
+  !> Update the momentum with the Rayleigh damping and DRHOT with the Newtonian cooling implicitly
+!OCL SERIAL
+  subroutine apply_forcing( MOMX, MOMY, DRHOT, & ! (inout)
+    DDENS, DENS_hyd, PRES, PT, lat2D,          & ! (in)
+    dt, lcmesh, elem                           ) ! (in)
+    implicit none
+    type(LocalMesh3D), intent(in) :: lcmesh
+    class(ElementBase3D), intent(in) :: elem
+    real(RP), intent(inout) :: MOMX(elem%Np,lcmesh%NeA)
+    real(RP), intent(inout) :: MOMY(elem%Np,lcmesh%NeA)
+    real(RP), intent(inout) :: DRHOT(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: DDENS(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: DENS_hyd(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: PRES(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: PT(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: lat2D(elem%Nnode_h1D**2,lcmesh%Ne2D)
+    real(DP), intent(in) :: dt
 
-        PRES_sfc(:) = PRES%val(elem3D%Hslice(:,1),ke2D)
-        sig(:) = PRES%val(:,ke) / PRES_sfc(elem3D%IndexH2Dto3D)
-        lat(:) = lcmesh%lat2D(elem3D%IndexH2Dto3D,ke2D)
+    integer :: ke, ke2D, p, ph
+    real(RP) :: DENS, T, Teq, sig, lat
+    real(RP) :: rtauT, rtauV
+    real(RP) :: gamm
+    !----------------------------------------------------------
 
-        rtauT(:) = ka + (ks - ka) * max( 0.0_RP, (sig(:) - sigb)/(1.0_RP - sigb) ) * cos(lat(:))**4
-        rtauV(:) = kf * max( 0.0_RP, (sig(:) - sigb)/(1.0_RP - sigb) )
+    gamm = CpDry / CvDry
 
-        Teq(:) = max( TEMP_strato, &
-          ( SFCTEMP_eq - DelT_y * sin(lat(:))**2 - DelPT_z * log(PRES%val(:,ke)/PRES00) * cos(lat(:))**2 ) &
-          * (PRES%val(:,ke)/PRES00)**(Rdry/CPDry)                                                        )
-        
-        DENS(:) = DENS_hyd%val(:,ke) + DDENS%val(:,ke)
-        T(:) =  PRES%val(:,ke) / ( Rdry * DENS(:) )
+    !$omp parallel do private(ke2D, ph, DENS, T, Teq, sig, lat, rtauT, rtauV)
+    !$acc parallel loop gang present(MOMX, MOMY, DRHOT, DDENS, DENS_hyd, PRES, PT, lcmesh, elem) copyin(lat2D)
+    do ke=lcmesh%NeS, lcmesh%NeE
+      ke2D = lcmesh%EMap3Dto2D(ke)
+      !$acc loop vector
+      do p=1, elem%Np
+        ph = elem%IndexH2Dto3D(p)
+        sig = PRES(p,ke) / PRES(elem%Hslice(ph,1),ke2D)
+        lat = lat2D(ph,ke2D)
 
-        MOMX%val(:,ke) = MOMX%val(:,ke) / ( 1.0_RP + dt * rtauV )
-        MOMY%val(:,ke) = MOMY%val(:,ke) / ( 1.0_RP + dt * rtauV )
+        rtauT = ka + (ks - ka) * max( 0.0_RP, (sig - sigb)/(1.0_RP - sigb) ) * cos(lat)**4
+        rtauV = kf * max( 0.0_RP, (sig - sigb)/(1.0_RP - sigb) )
+
+        Teq = max( TEMP_strato, &
+          ( SFCTEMP_eq - DelT_y * sin(lat)**2 - DelPT_z * log(PRES(p,ke)/PRES00) * cos(lat)**2 ) &
+          * (PRES(p,ke)/PRES00)**(Rdry/CPDry) )
+
+        DENS = DENS_hyd(p,ke) + DDENS(p,ke)
+        T = PRES(p,ke) / ( Rdry * DENS )
+
+        MOMX(p,ke) = MOMX(p,ke) / ( 1.0_RP + dt * rtauV )
+        MOMY(p,ke) = MOMY(p,ke) / ( 1.0_RP + dt * rtauV )
 
         !-- For the case where diabatic heating is calculated by Q = dens * CVtot * ( Teq - T ) / tauT  <- ( Ullrich and Jablonowski (2012, JCP) )
         !  D(DRHOT)/Dt = 1/(CPtot * EXNER) * Q
         !           = dens / (GamTot * EXNER ) * ( Teq - T ) / tauT
         !           = dens PT / GamTot * ( Teq/T - 1 ) / tauT
         ! Then,
-        ! DRHOT%val(:,ke) = DRHOT%val(:,ke) &
-        !                 - dt * rtauT(:) / gamm * ( 1.0_RP - Teq(:) / T(:) ) * DENS(:) * PT%val(:,ke)     &
-        !                 / ( 1.0_RP + dt * rtauT(:) / gamm * ( 1.0_RP + (gamm - 1.0_RP) * Teq(:) / T(:) ) )
+        ! DRHOT(p,ke) = DRHOT(p,ke) &
+        !                 - dt * rtauT / gamm * ( 1.0_RP - Teq / T ) * DENS * PT(p,ke)     &
+        !                 / ( 1.0_RP + dt * rtauT / gamm * ( 1.0_RP + (gamm - 1.0_RP) * Teq / T ) )
 
         !- For the case where diabatic heating is calculated by Q = dens * CPtot * ( Teq - T ) / tauT
         !  It is based on the forcing form in Held-Suarez test in which the temperature evolution equation is assumed to be dT/dt = R/Cp * T/p * dp/dt + (Teq - T) / tauT
         !  D(DRHOT)/Dt = 1/(CPtot * EXNER) * Q
         !           = dens / EXNER * ( Teq - T ) / tauT
         !           = dens PT * ( Teq/T - 1 ) / tauT
-        DRHOT%val(:,ke) = DRHOT%val(:,ke) &
-                        - dt * rtauT(:) * ( 1.0_RP - Teq(:) / T(:) ) * DENS(:) * PT%val(:,ke)     &
-                        / ( 1.0_RP + dt * rtauT(:) * ( 1.0_RP + (gamm - 1.0_RP) * Teq(:) / T(:) ) )  
+        DRHOT(p,ke) = DRHOT(p,ke) &
+                    - dt * rtauT * ( 1.0_RP - Teq / T ) * DENS * PT(p,ke)     &
+                    / ( 1.0_RP + dt * rtauT * ( 1.0_RP + (gamm - 1.0_RP) * Teq / T ) )
       end do
-
-      deallocate( DENS, T, Teq, sig, PRES_sfc )
-      deallocate( rtauT, rtauV )
-      deallocate( lat )
     end do
-    
+
     return
-  end subroutine USER_update
+  end subroutine apply_forcing
 
   !------
 
@@ -307,6 +323,9 @@ contains
       TEMP0, PRES00,                                             & ! (in)
       x, y, z, lcmesh, elem                                      ) ! (in)
 
+    ! The following calculation is performed on the host.
+    !$acc update host( DENS_hyd, PRES_hyd )
+
     !$omp parallel do private( p_h, p_v, p, ke2D, &
     !$omp DENS_ini, PRES_ini                      )
     do ke=lcmesh%NeS, lcmesh%NeE
@@ -324,6 +343,8 @@ contains
       DRHOT(:,ke) = PRES00 / Rdry * (  ( PRES_ini   (:) / PRES00 )**(CVdry/CPdry) &
                                      - ( PRES_hyd(:,ke) / PRES00 )**(CVdry/CPdry) )
     end do
+
+    !$acc update device( DDENS, DRHOT )
 
     return
   end subroutine exp_SetInitCond_Held_Suarez

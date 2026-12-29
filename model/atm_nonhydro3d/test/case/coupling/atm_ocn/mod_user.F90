@@ -268,6 +268,9 @@ contains
       call TRACER_inq_id( "QV", iq_QV )
       call ATMOS_SATURATION_psat_all( TEMP0, psat0 )
 
+      ! The following calculation is performed on the host.
+      !$acc update host( DENS_hyd, PRES_hyd )
+
       do itr=1, NITER_RH
         LOG_INFO("COUPLING_setup",*) 'RH iteration: ', itr
 
@@ -319,6 +322,8 @@ contains
       end do
       end do
 
+      !$acc update device( DDENS, DRHOT, tracer_field_list(iq_QV)%ptr%val )
+
     end if
 
     !- Set surface radiation fluxes
@@ -331,6 +336,8 @@ contains
       SFLX_LW_dn%local(ildom)%val(:,ke) = 0.0_RP
       SFLX_LW_up%local(ildom)%val(:,ke) = 0.0_RP
     end do
+    !$acc update device( SFLX_SW_dn%local(ildom)%val, SFLX_SW_up%local(ildom)%val )
+    !$acc update device( SFLX_LW_dn%local(ildom)%val, SFLX_LW_up%local(ildom)%val )
     return
   end subroutine exp_SetInitCond_coupling_atm
 
@@ -380,6 +387,7 @@ contains
       SFC_ALB_IR_dif(:,ke) = 0.0_RP
     end do
     !$omp end parallel
+    !$acc update device( TEMP, SFC_TEMP, SFC_ALB_IR_dif )
     return
   end subroutine exp_SetInitCond_coupling_ocn
 

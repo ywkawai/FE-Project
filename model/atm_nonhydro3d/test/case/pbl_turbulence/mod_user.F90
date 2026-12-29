@@ -213,6 +213,9 @@ contains
       ENV_THETA_LAPS, ENV_THETA_SFC, ENV_PRES_SFC,                        &
       lcmesh%pos_en(:,:,1), lcmesh%pos_en(:,:,2), lcmesh%pos_en(:,:,3),   &
       lcmesh, elem )
+
+    ! The following calculation is performed on the host.
+    !$acc update host( DENS_hyd, PRES_hyd )
     
     !---
 
@@ -261,6 +264,8 @@ contains
     end do
     end do
     end do
+
+    !$acc update device( DDENS, MOMX, MOMY, DRHOT )
 
     return
   end subroutine exp_SetInitCond_pbl_turblence
