@@ -322,8 +322,11 @@ contains
     lcmesh%GI3   (:,:,1)   = 0.0_RP
     lcmesh%GI3   (:,:,2)   = 0.0_RP
     lcmesh%gam   (:,:)     = 1.0_RP
+    ! The cubed-sphere mesh sets lon2D and lat2D after this
+    lcmesh%lon2D (:,:)     = 0.0_RP
+    lcmesh%lat2D (:,:)     = 0.0_RP
     !$omp end workshare
-    !$acc update device(lcmesh%Gsqrt, lcmesh%GsqrtH, lcmesh%GIJ, lcmesh%G_ij, lcmesh%GI3, lcmesh%gam)
+    !$acc update device(lcmesh%Gsqrt, lcmesh%GsqrtH, lcmesh%GIJ, lcmesh%G_ij, lcmesh%GI3, lcmesh%gam, lcmesh%lon2D, lcmesh%lat2D)
     
     !$omp end parallel
 
