@@ -24,9 +24,10 @@ namespace {
 //! @param do_phy_rd (out) ATMOS_PHY_RD_DO
 //! @param do_phy_sfc (out) ATMOS_PHY_SF_DO
 //! @param do_phy_tb (out) ATMOS_PHY_TB_DO
+//! @param do_phy_bl (out) ATMOS_PHY_BL_DO
 common::TimeManagerComponent ReadAtmosParams(const std::string& conf, AtmosComponent::Mode mode,
                                              std::string& mesh_type, bool& do_phy_rd, bool& do_phy_sfc,
-                                             bool& do_phy_tb)
+                                             bool& do_phy_tb, bool& do_phy_bl)
 {
     const double undef = Const().UNDEF8;
     bool ACTIVATE_FLAG = true, ATMOS_DYN_DO = true;
@@ -42,9 +43,9 @@ common::TimeManagerComponent ReadAtmosParams(const std::string& conf, AtmosCompo
                   NML(ATMOS_PHY_BL_DO), NML(ATMOS_USE_QV)},
                  "AtmosComponent_setup");
 #undef NML
-    if (!ACTIVATE_FLAG || !ATMOS_DYN_DO || ATMOS_PHY_MAC_DO || ATMOS_PHY_CP_DO || ATMOS_PHY_BL_DO) {
+    if (!ACTIVATE_FLAG || !ATMOS_DYN_DO || ATMOS_PHY_MAC_DO || ATMOS_PHY_CP_DO) {
         throw std::invalid_argument("PARAM_ATMOS: only the dynamics, the cloud microphysics, the radiation, the "
-                                    "surface process and the turbulence are supported");
+                                    "surface process, the turbulence and the boundary layer are supported");
     }
     if (ATMOS_PHY_RD_DO && !ATMOS_PHY_SF_DO) {
         throw std::invalid_argument("PARAM_ATMOS: ATMOS_PHY_RD_DO needs ATMOS_PHY_SF_DO, for the surface temperature");
@@ -53,6 +54,7 @@ common::TimeManagerComponent ReadAtmosParams(const std::string& conf, AtmosCompo
     do_phy_rd = ATMOS_PHY_RD_DO;
     do_phy_sfc = ATMOS_PHY_SF_DO;
     do_phy_tb = ATMOS_PHY_TB_DO;
+    do_phy_bl = ATMOS_PHY_BL_DO;
     if (mode == AtmosComponent::Mode::Preprocess) return common::TimeManagerComponent("ATMOS");
     std::optional<double> dt, dt_restart;
     if (TIME_DT != undef) dt = common::CalendarUnitToSec(TIME_DT, TIME_DT_UNIT);
@@ -90,7 +92,7 @@ AtmosComponent::Water AtmosComponent::RegisterTracers(const std::string& conf)
 AtmosComponent::AtmosComponent(const common::ProcContext& proc, const std::string& conf, const Water& water,
                                file::FileRestartMeshField& restart, Mode mode)
     : proc_(proc),
-      tm_(ReadAtmosParams(conf, mode, mesh_type_, do_phy_rd_, do_phy_sfc_, do_phy_tb_)),
+      tm_(ReadAtmosParams(conf, mode, mesh_type_, do_phy_rd_, do_phy_sfc_, do_phy_tb_, do_phy_bl_)),
       mesh_(MakeMesh(mesh_type_, proc, conf)),
       vars_(*mesh_, conf, water.hydro, restart)
 {
@@ -103,10 +105,9 @@ AtmosComponent::AtmosComponent(const common::ProcContext& proc, const std::strin
     if (water.mp_tracers) phy_mp_.emplace(*mesh_, conf, water.hydro, *water.mp_tracers, tm_);
     if (do_phy_rd_) phy_rd_.emplace(*mesh_, conf, *phy_rd_vars_, tm_);
     if (do_phy_sfc_) phy_sfc_.emplace(*mesh_, conf, water.hydro, tm_);
-    if (do_phy_tb_) {
-        vars_.SetupPhysics();
-        phy_tb_.emplace(proc, *mesh_, conf, dyn_->BoundaryCond(), tm_);
-    }
+    if (do_phy_tb_ || do_phy_bl_) vars_.SetupPhysics();
+    if (do_phy_tb_) phy_tb_.emplace(proc, *mesh_, conf, dyn_->BoundaryCond(), tm_);
+    if (do_phy_bl_) phy_bl_.emplace(*mesh_, conf, tm_);
 }
 
 const AtmosMeshRM& AtmosComponent::MeshRM() const
@@ -151,6 +152,7 @@ void AtmosComponent::CalcTendency(bool force)
     }
     if (phy_sfc_) phy_sfc_->CalcTendency(vars_, force || tm_.DoProcess(phy_sfc_->TmProcessId()));
     if (phy_tb_) phy_tb_->CalcTendency(vars_, force || tm_.DoProcess(phy_tb_->TmProcessId()));
+    if (phy_bl_) phy_bl_->CalcTendency(vars_, force || tm_.DoProcess(phy_bl_->TmProcessId()));
 }
 
 void AtmosComponent::Update()
@@ -174,6 +176,7 @@ void AtmosComponent::History()
     if (phy_rd_) phy_rd_->History(Hist());
     if (phy_sfc_) phy_sfc_->History(Hist());
     if (phy_tb_) phy_tb_->History(Hist());
+    if (phy_bl_) phy_bl_->History(Hist());
 }
 
 void AtmosComponent::Monitor()
