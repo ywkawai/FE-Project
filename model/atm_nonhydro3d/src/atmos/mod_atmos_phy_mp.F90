@@ -1032,6 +1032,8 @@ contains
               elem3D%Nnode_v*lcmesh%NeZ, 1, elem3D%Nnode_v*lcmesh%NeZ,          & ! (in)
               DENS2_tmp(:,:), TEMP2_tmp(:,:), RHOQ2_tmp(:,:,:), PRES2_tmp(:,:), & ! (in)
               vterm_tmp(:,:,:)                                                  ) ! (out)
+          case( MP_TYPEID_LSCOND )
+            vterm_tmp(:,:,:) = 0.0_RP ! The condensate does not fall but is removed at once.
           end select   
 
           do iq = this%vars%QS+1, this%vars%QE
@@ -1057,16 +1059,17 @@ contains
 
       !- Sedimentation of hydrometers
 
-      do step = 1, this%nstep_sedimentation
+      if ( lscond_flag ) then
+        ! All the condensate is removed at once, so that the substeps are not used.
+        call atm_phy_cloud_dgm_common_condensate_removal( &
+          DENS2_pri, RHOQ2_pri, CPtot2_pri, CVtot2_pri, RHOE2_pri, & ! (inout)
+          SFLX_rain, SFLX_snow, SFLX_ENGI,                         & ! (inout)
+          TEMP2_pri, this%dtsec,                                   & ! (in)
+          this%vars%QE - this%vars%QS, QLA, QIA, 1,                & ! (in)
+          lcmesh, elem3D, elem_v1D )                                 ! (in)
+      else
+        do step = 1, this%nstep_sedimentation
 
-        if ( lscond_flag ) then
-          call atm_phy_cloud_dgm_common_condensate_removal( &
-            DENS2_pri, RHOQ2_pri, CPtot2_pri, CVtot2_pri, RHOE2_pri, & ! (inout)
-            SFLX_rain, SFLX_snow, SFLX_ENGI,                         & ! (inout)
-            TEMP2_pri, this%dtsec_sedimentation,                     & ! (in)
-            this%vars%QE - this%vars%QS, QLA, QIA, 1,                & ! (in)
-            lcmesh, elem3D, elem_v1D )                                 ! (in)
-        else
           call atm_phy_cloud_dgm_common_sedimentation( &
             DENS2_pri, RHOQ2_pri, CPtot2_pri, CVtot2_pri, RHOE2_pri, & ! (inout)
             FLX_hydro, SFLX_rain, SFLX_snow, SFLX_ENGI,              & ! (inout)
@@ -1075,17 +1078,17 @@ contains
             this%Dz, this%Lift, nz, vmapM, vmapP, FaceIntWeight,     & ! (in)
             this%vars%QE - this%vars%QS, QLA, QIA,                   & ! (in)
             lcmesh, elem3D )                                           ! (in)
-        end if
 
-        !$omp parallel do private(ke2D, ke_z, ke) collapse(2)
-        do ke2D = 1, lcmesh%Ne2D
-        do ke_z = 1, lcmesh%NeZ
-          ke = ke2D + (ke_z-1)*lcmesh%Ne2D
-          TEMP2_pri(:,ke_z,ke2D) = RHOE2_pri(:,ke_z,ke2D) / ( DENS2_pri(:,ke_z,ke2D) * CVtot2_pri(:,ke_z,ke2D) )
-        end do
-        end do 
-        
-      end do ! end loop for step
+          !$omp parallel do private(ke2D, ke_z, ke) collapse(2)
+          do ke2D = 1, lcmesh%Ne2D
+          do ke_z = 1, lcmesh%NeZ
+            ke = ke2D + (ke_z-1)*lcmesh%Ne2D
+            TEMP2_pri(:,ke_z,ke2D) = RHOE2_pri(:,ke_z,ke2D) / ( DENS2_pri(:,ke_z,ke2D) * CVtot2_pri(:,ke_z,ke2D) )
+          end do
+          end do
+
+        end do ! end loop for step
+      end if
 
       !$omp parallel private(ke2D, ke_z, iq, ke, CP_t, CV_t)
       !$omp workshare

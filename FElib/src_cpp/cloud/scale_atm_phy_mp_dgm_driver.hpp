@@ -14,15 +14,15 @@
  * The precipitation: the hydrometeors after the phase changes fall (Sedimentation) during dt, in
  * nstep_sedimentation steps with the terminal velocities at the beginning. The tendencies of the density,
  * rho q and the momentum, and RHOH, from the changes of the internal energy and the specific heats with the
- * formula above, are added. For LSCOND, the cloud water is removed at once instead (CondensateRemoval).
+ * formula above, are added. For LSCOND, the cloud water is removed at once instead (CondensateRemoval),
+ * for which nstep_sedimentation has no effect; EVAPORATE and the terminal velocity are zero.
  *
  * Differences from the Fortran version:
  *  - For TOMITA08, the nodes are not reordered into columns, as the scheme treats each node alone.
  *  - There is one set of the variables of the atmosphere (Fortran: also filtered ones for the scheme).
  *  - Without the precipitation, the tendencies of the density and the momentum and the fluxes at the surface
  *    are set to zero (Fortran: not changed).
- *  - For LSCOND, nstep_sedimentation has no effect (see CondensateRemoval), and EVAPORATE and the terminal velocity
- *    are zero (Fortran: not set). The mask of the cumulus parameterization is not supported.
+ *  - The mask of the cumulus parameterization for LSCOND is not supported.
  *
  * @author Yuta Kawai, Team SCALE
  */

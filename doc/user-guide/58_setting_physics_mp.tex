@@ -25,6 +25,7 @@ Several options common to cloud microphysics schemes can be specified in \nameli
 \nmitem{do_precipitation} controls whether sedimentation of precipitation particles is calculated.
 When precipitation is calculated, 
 \nmitem{ntmax_sedimentation} specifies the number of substeps with which sedimentation is calculated.
+It has no effect for \verb|LSCOND|, in which the condensed water is removed at once.
 Negative values of water substances are fixed after the tracer advection, unless \nmitem{TRACERADV_DISABLE_LIMITER} in \namelist{PARAM_ATMOS_DYN} is \verb|.true.|.
 Although \nmitem{do_negative_fixer}, \nmitem{max_term_vel}, and \nmitem{cldfrac_threshold} are also accepted in \namelist{PARAM_ATMOS_PHY_MP},
 they have no effect in the present version, and a warning is displayed if they are specified

@@ -170,7 +170,7 @@ adds the water vapor QV, which changes the specific heats and the pressure of th
 adds the tracers of the cloud microphysics `MP_TYPE` in `PARAM_ATMOS_PHY_MP` (`KESSLER`, `TOMITA08` or
 `LSCOND`), in both `init.conf` and `run.conf`. The surface fluxes of the precipitation (`PREC`, `RAIN`, `MP_SFLX_RAIN`, ...) are negative for
 rain, as in Fortran. Choose `ntmax_sedimentation` so that the rain falls not more than about half the node spacing in
-each of the steps. It has no effect for `LSCOND`, where Fortran gives fluxes too large by this number.
+each of the steps. It has no effect for `LSCOND`.
 
 The tracer advection is always explicit, and its stabilization term has the speed of sound (with HEVI, only in the
 horizontal direction), so `TINTEG_TYPE_TRACER` needs to be stable for `TIME_DT`. With HEVE, use the same scheme as

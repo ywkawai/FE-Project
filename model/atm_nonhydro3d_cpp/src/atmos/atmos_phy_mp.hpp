@@ -8,7 +8,6 @@
  * Differences from the Fortran version:
  *  - The schemes other than KESSLER, TOMITA08 and LSCOND, and the filters of the tendencies
  *    (PostGLFilter_Type, PostModalFilter_ALPHA_*) are not supported (std::invalid_argument).
- *  - ntmax_sedimentation has no effect for LSCOND (see cloud::CondensateRemoval).
  *  - do_negative_fixer, max_term_vel and cldfrac_threshold have no effect, as in Fortran; there is a warning
  *    (standard output) if they are given. The negative fixer of the dynamical core is always used.
  *

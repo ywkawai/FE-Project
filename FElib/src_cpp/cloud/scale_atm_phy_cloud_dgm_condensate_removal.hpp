@@ -5,14 +5,12 @@
  * FElib/src/cloud/common/scale_atm_phy_cloud_dgm_common.F90.
  *
  * The density, the specific heats and the internal energy change by those of the removed water, which has the
- * temperature of the air. The fluxes at the surface are the vertical integrals of the removed mass and internal
- * energy divided by the time step. The water carries the momentum of the air away: the velocity does not change.
+ * temperature of the air. This is done once in the time step of the microphysics. The fluxes at the surface are
+ * the vertical integrals of the removed mass and internal energy divided by the time step. The water carries the
+ * momentum of the air away: the velocity does not change.
  *
  * Differences from the Fortran version:
  *  - The evaporation of the precipitation (do_evap_precip), which the model does not use, is not ported.
- *  - It is to be called once in the time step of the microphysics. Fortran calls it in each step of the
- *    sedimentation with the fluxes for the time of the step: they are too large by the number of the steps, as
- *    the first step removes all the water. For one step, the results are the same.
  *
  * @author Yuta Kawai, Team SCALE
  */
