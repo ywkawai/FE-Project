@@ -138,10 +138,12 @@ void AtmPhySfDGMDriver::AddTendency(MeshField3D& MOMX_tp, MeshField3D& MOMY_tp, 
         const auto m = mesh_->LocalMesh(n).DeviceData();
         const auto fscale = m.Fscale;
         const auto normal = m.normal_fn;
+        const auto gsqrt = m.Gsqrt, gsqrth = m.GsqrtH, gam = m.gam;
         const size_t ne2d = static_cast<size_t>(mesh_->LocalMesh(n).Ne2D());
         utility::ParallelFor(elem.Np, ne2d, [=](size_t p, size_t ke) {
             const size_t h = static_cast<size_t>(h2d(p));
-            const Real c = lift[p] * fscale(fp_btm + h, ke) * normal(fp_btm + h, ke, 2);
+            const Real rgv = 1.0 / (gsqrt(p, ke) / (gsqrth(h, ke) * (gam(p, ke) * gam(p, ke))));  // 1 / GsqrtV
+            const Real c = lift[p] * fscale(fp_btm + h, ke) * normal(fp_btm + h, ke, 2) * rgv;
             momx(p, ke) -= c * mu(h, ke);
             momy(p, ke) -= c * mv(h, ke);
             rhoh(p, ke) -= c * sh(h, ke);
@@ -174,10 +176,12 @@ void AtmPhySfDGMDriver::AddVaporTendency(MeshField3D& DENS_tp, MeshField3D& RHOQ
         const auto m = mesh_->LocalMesh(n).DeviceData();
         const auto fscale = m.Fscale;
         const auto normal = m.normal_fn;
+        const auto gsqrt = m.Gsqrt, gsqrth = m.GsqrtH, gam = m.gam;
         const size_t ne2d = static_cast<size_t>(mesh_->LocalMesh(n).Ne2D());
         utility::ParallelFor(elem.Np, ne2d, [=](size_t p, size_t ke) {
             const size_t h = static_cast<size_t>(h2d(p));
-            const Real c = lift[p] * fscale(fp_btm + h, ke) * normal(fp_btm + h, ke, 2);
+            const Real rgv = 1.0 / (gsqrt(p, ke) / (gsqrth(h, ke) * (gam(p, ke) * gam(p, ke))));  // 1 / GsqrtV
+            const Real c = lift[p] * fscale(fp_btm + h, ke) * normal(fp_btm + h, ke, 2) * rgv;
             const Real qv_t = -c * fqv(h, ke);
             const Real cp_t = (hydro.CP_VAPOR - cptot(p, ke)) * qv_t, cv_t = (hydro.CV_VAPOR - cvtot(p, ke)) * qv_t;
             const Real temp = pres(p, ke) / (rtot(p, ke) * (dens_hyd(p, ke) + ddens(p, ke)));

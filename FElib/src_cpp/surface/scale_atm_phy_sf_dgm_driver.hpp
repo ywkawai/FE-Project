@@ -9,7 +9,7 @@
  * air are those at the surface. On the cubed sphere, the components of the wind in the coordinates of the
  * panel are converted to those of a local orthogonal basis for the scheme, and the momentum fluxes back.
  * AddTendency: in the elements at the surface,
- *   tendency = - Lift(Fscale nz flux) of the bottom face
+ *   tendency = - Lift(Fscale nz flux) / GsqrtV of the bottom face, with the metric of the topography GsqrtV,
  * for MOMX, MOMY (the momentum fluxes) and RHOH_p (the sensible heat flux), which is the heating of the
  * dynamical core.
  * AddVaporTendency: in the same way, the water vapor flux for RHOQV_tp and DENS_tp, and for RHOH_p
@@ -17,8 +17,6 @@
  * where F is the tendency due to a flux, and CP_t = (CP_VAPOR - CPtot) DENS_tp and CV_t (the same with CV)
  * are DENS times the changes of the specific heats. The former is the internal energy which the vapor
  * carries, less its latent heat; the latter is the part of the change of RHOT due to the composition.
- *
- * As in Fortran, the tendencies are not divided by Gsqrt: the metric of the topography is ignored.
  *
  * Differences from the Fortran version:
  *  - CalcFlux and AddTendency are separate, so that the fluxes calculated at an interval longer than

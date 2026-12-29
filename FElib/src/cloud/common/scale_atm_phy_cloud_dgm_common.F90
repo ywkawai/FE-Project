@@ -131,6 +131,7 @@ contains
 
     real(RP) :: Fz(elem%Np), LiftDelFlx(elem%Np)
     real(RP) :: RHOQ_save(elem%Np)
+    real(RP) :: GsqrtV(elem%Np), RGsqrtV(elem%Np)
 
     integer :: ke2D
     integer :: ke_z
@@ -187,12 +188,13 @@ contains
         nz(:,:,:), vmapM(:,:), vmapP(:,:), lcmesh%VMapM(:,:), IntWeight(:,:), & ! (in)
         lcmesh, elem                                                          ) ! (in)
       
-      !$omp parallel do collapse(2) private(ke, Q)
+      !$omp parallel do collapse(2) private(ke, GsqrtV, Q)
       do ke2D = 1, lcmesh%Ne2D
       do ke_z = 1, lcmesh%NeZ
         ke = ke2D + (ke_z-1)*lcmesh%Ne2D
 
-        Q = sum( lcmesh%J(:,ke) * elem%IntWeight_lgl(:) * RHOQ(:,ke_z,ke2D,iq) ) / dt      
+        GsqrtV(:) = lcmesh%Gsqrt(:,ke) / ( lcmesh%GsqrtH(elem%IndexH2Dto3D(:),ke2D) * lcmesh%gam(:,ke)**2 )
+        Q = sum( GsqrtV(:) * lcmesh%J(:,ke) * elem%IntWeight_lgl(:) * RHOQ(:,ke_z,ke2D,iq) ) / dt
         fct_coef(:,ke_z,ke2D) = max( 0.0_RP, min( 1.0_RP, Q / ( netOutwardFlux(ke_z,ke2D) + 1.0E-10_RP ) ) )  
       end do ! end loop for ke_z
       end do ! end loop for ke2D
@@ -209,11 +211,13 @@ contains
       !$omp parallel do collapse(2) private( &
       !$omp ke2D, ke_z, ke,                            &
       !$omp qflx, eflx, dDENS, RHOQ_tmp, RHOQ0, RHOQ1, &
-      !$omp RHOQ_save, &
+      !$omp RHOQ_save, RGsqrtV, &
       !$omp Fz, LiftDelFlx )
       do ke2D = 1, lcmesh%Ne2D
       do ke_z = 1, lcmesh%NeZ
         ke = ke2D + (ke_z-1)*lcmesh%Ne2D
+
+        RGsqrtV(:) = 1.0_RP / ( lcmesh%Gsqrt(:,ke) / ( lcmesh%GsqrtH(elem%IndexH2Dto3D(:),ke2D) * lcmesh%gam(:,ke)**2 ) )
 
         !--- update falling tracer 
 
@@ -225,7 +229,7 @@ contains
         call sparsemat_matmul( Lift, lcmesh%Fscale(:,ke) * del_flux(:,ke_z,ke2D,1), LiftDelFlx )
         
         dDENS(:) =  - dt * ( &
-          lcmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:) )
+          lcmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:) ) * RGsqrtV(:)
         RHOQ_tmp(:) = max( 0.0_RP, RHOQ(:,ke_z,ke2D,iq) + dDENS(:) )
 !        RHOQ_tmp(:) = RHOQ(:,ke_z,ke2D,iq) + dDENS(:)
 
@@ -269,8 +273,8 @@ contains
         call sparsemat_matmul( Lift, lcmesh%Fscale(:,ke) * del_flux(:,ke_z,ke2D,2), LiftDelFlx )
 
         RHOE(:,ke_z,ke2D) = RHOE(:,ke_z,ke2D) - dt * ( &
-          + lcmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:) &
-          + qflx(:) * Grav                                  )
+          + ( lcmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:) ) * RGsqrtV(:) &
+          + qflx(:) * Grav                                                   )
 
         if ( ke_z == 1 ) then
           esflx(:,ke2D) = esflx(:,ke2D) &
@@ -324,6 +328,7 @@ contains
     real(RP) :: del_flux(elem%NfpTot,lcmesh%NeZ,lcmesh%Ne2D,3)
 
     real(RP) :: RDENS(elem%Np)
+    real(RP) :: RGsqrtV(elem%Np)
     !-------------------------------------------------------
 
     call atm_phy_cloud_dgm_sedimentation_momentum_get_delflux( &
@@ -334,23 +339,24 @@ contains
       lcmesh, elem                                        ) ! (in)
 
     !$omp parallel do collapse(2) private( &
-    !$omp ke2D, ke_z, ke, RDENS, Fz, LiftDelFlx )
+    !$omp ke2D, ke_z, ke, RDENS, RGsqrtV, Fz, LiftDelFlx )
     do ke2D = 1, lcmesh%Ne2D
     do ke_z = 1, lcmesh%NeZ
       ke = ke2D + (ke_z-1)*lcmesh%Ne2D
       RDENS(:) = 1.0_RP / DENS(:,ke_z,ke2D)
+      RGsqrtV(:) = 1.0_RP / ( lcmesh%Gsqrt(:,ke) / ( lcmesh%GsqrtH(elem%IndexH2Dto3D(:),ke2D) * lcmesh%gam(:,ke)**2 ) )
 
       call sparsemat_matmul( Dz, mflx(:,ke_z,ke2D) * MOMU(:,ke_z,ke2D) * RDENS(:), Fz )
       call sparsemat_matmul( Lift, lcmesh%Fscale(:,ke) * del_flux(:,ke_z,ke2D,1), LiftDelFlx )
-      MOMU_t(:,ke) = - ( lcmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:) )
+      MOMU_t(:,ke) = - ( lcmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:) ) * RGsqrtV(:)
 
       call sparsemat_matmul( Dz, mflx(:,ke_z,ke2D) * MOMV(:,ke_z,ke2D) * RDENS(:), Fz )
       call sparsemat_matmul( Lift, lcmesh%Fscale(:,ke) * del_flux(:,ke_z,ke2D,2), LiftDelFlx )
-      MOMV_t(:,ke) = - ( lcmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:) )
+      MOMV_t(:,ke) = - ( lcmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:) ) * RGsqrtV(:)
 
       call sparsemat_matmul( Dz, mflx(:,ke_z,ke2D) * MOMZ(:,ke_z,ke2D) * RDENS(:), Fz )
       call sparsemat_matmul( Lift, lcmesh%Fscale(:,ke) * del_flux(:,ke_z,ke2D,3), LiftDelFlx )
-      MOMZ_t(:,ke) = - ( lcmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:) )
+      MOMZ_t(:,ke) = - ( lcmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:) ) * RGsqrtV(:)
     end do
     end do
 

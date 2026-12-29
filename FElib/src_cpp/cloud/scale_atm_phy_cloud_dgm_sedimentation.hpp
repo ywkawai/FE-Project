@@ -7,6 +7,7 @@
  * Step: for each hydrometeor, one Euler step of
  *   d(rho q)/dt = - dF/dz,  F = w rho q - nu d(rho q)/dz,  nu = |w| dz / 2,
  * where w is the terminal velocity (negative downward) and dz is the mean node spacing of the element. The
+ * vertical derivative of F is divided by GsqrtV, the metric of the topography (it cancels in F). The
  * numerical flux is the Lax-Friedrichs one, multiplied by a factor of the element from which the water
  * flows out, so that no more than the mass of the element flows out. Then the negative values are removed,
  * keeping the mass of the element. The density and the specific heats change with rho q, and the internal
@@ -14,7 +15,6 @@
  * CalcMomentumTendency: the momentum carried by the falling water.
  *
  * As in Fortran:
- *  - the vertical derivatives are not divided by Gsqrt: the metric of the topography is ignored;
  *  - the fluxes at the surface are the numerical ones, with the factor above, and agree with the change of the
  *    mass of the column. FLX_hydro, for the momentum, is the flux in the element, without the factor;
  *  - in a test with rain of 8 m/s, the scheme was unstable for |w| dt / dz = 2;

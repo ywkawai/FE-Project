@@ -469,6 +469,7 @@ contains
 
     real(RP) :: dens
     real(RP) :: LiftDelFlx(elem%Np), LiftDelFlx_c(elem%Np)
+    real(RP) :: RGsqrtV(elem%Np)
     real(RP) :: del_flux(elem%NfpTot,lcmesh%Ne,6)
 
     real(RP) :: TEMP(elem%Np)
@@ -561,15 +562,17 @@ contains
 
     if ( .not. ATMOS_HYDROMETEOR_dry ) then
     
-      !$omp parallel do private(ke, iq, LiftDelFlx, &
+      !$omp parallel do private(ke, iq, LiftDelFlx, RGsqrtV, &
       !$omp RHOCP_t, RHOCV_t, DENS_t_SF, work,      &
       !$omp CP_t_x_dens, CV_t_x_dens )
       do ke2D=1, lcmesh2D%Ne
         ke = ke2D
+        RGsqrtV(:) = 1.0_RP / ( lcmesh%Gsqrt(:,ke) / ( lcmesh%GsqrtH(elem%IndexH2Dto3D(:),ke2D) * lcmesh%gam(:,ke)**2 ) )
         RHOCP_t(:) = 0.0_RP; RHOCV_t(:) = 0.0_RP
         DENS_t_SF(:) = 0.0_RP
 
         call sparsemat_matmul( Lift, lcmesh%Fscale(:,ke)*del_flux(:,ke,6), LiftDelFlx )
+        LiftDelFlx(:) = LiftDelFlx(:) * RGsqrtV(:)
         SFLX_RHOH_trc(:,ke) = - LiftDelFlx(:)
 
 !       do iq=1, QA
@@ -577,6 +580,7 @@ contains
           SFLX_QTRC(:,ke2D,iq) = SFLX_QV(:,ke2D)
 
           call sparsemat_matmul( Lift, lcmesh%Fscale(:,ke)*del_flux(:,ke,5), LiftDelFlx )
+          LiftDelFlx(:) = LiftDelFlx(:) * RGsqrtV(:)
           RHOQv_tp(:,ke) = RHOQv_tp(:,ke) - LiftDelFlx(:)
 
           do p=1, elem%Np
@@ -599,20 +603,25 @@ contains
       end do
     end if
 
-    !$omp parallel do private(ke, iq, LiftDelFlx)
+    !$omp parallel do private(ke, iq, LiftDelFlx, RGsqrtV)
     do ke2D=1, lcmesh2D%Ne
       ke = ke2D
+      RGsqrtV(:) = 1.0_RP / ( lcmesh%Gsqrt(:,ke) / ( lcmesh%GsqrtH(elem%IndexH2Dto3D(:),ke2D) * lcmesh%gam(:,ke)**2 ) )
 
       call sparsemat_matmul( Lift, lcmesh%Fscale(:,ke)*del_flux(:,ke,1), LiftDelFlx )
+      LiftDelFlx(:) = LiftDelFlx(:) * RGsqrtV(:)
       MOMX_tp(:,ke) = MOMX_tp(:,ke) - LiftDelFlx(:) 
 
       call sparsemat_matmul( Lift, lcmesh%Fscale(:,ke)*del_flux(:,ke,2), LiftDelFlx )
+      LiftDelFlx(:) = LiftDelFlx(:) * RGsqrtV(:)
       MOMY_tp(:,ke) = MOMY_tp(:,ke) - LiftDelFlx(:) 
 
       call sparsemat_matmul( Lift, lcmesh%Fscale(:,ke)*del_flux(:,ke,3), LiftDelFlx )
+      LiftDelFlx(:) = LiftDelFlx(:) * RGsqrtV(:)
       MOMZ_tp(:,ke) = MOMZ_tp(:,ke) - LiftDelFlx(:) 
       
       call sparsemat_matmul( Lift, lcmesh%Fscale(:,ke)*del_flux(:,ke,4), LiftDelFlx )
+      LiftDelFlx(:) = LiftDelFlx(:) * RGsqrtV(:)
       RHOH_p (:,ke) = RHOH_p (:,ke) - LiftDelFlx(:) 
 
       if ( .not. ATMOS_HYDROMETEOR_dry ) then

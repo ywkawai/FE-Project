@@ -46,6 +46,27 @@ struct Column {
     }
 };
 
+//! 1 / GsqrtV, GsqrtV = Gsqrt / (GsqrtH gam^2), at the node p of the element ke.
+struct RGsqrtV {
+    const Real *gsqrt, *gsqrth, *gam;
+    size_t Nh, Np, Ne2D;
+
+    explicit RGsqrtV(const mesh::LocalMesh3DData<utility::DeviceSpace>& m, const Column& col)
+        : gsqrt(m.Gsqrt.data()),
+          gsqrth(m.GsqrtH.data()),
+          gam(m.gam.data()),
+          Nh(col.Nh),
+          Np(col.Nh * col.Nv),
+          Ne2D(col.Ne2D)
+    {
+    }
+    Real operator()(size_t p, size_t ke) const
+    {
+        const size_t i = p + Np * ke;
+        return 1.0 / (gsqrt[i] / (gsqrth[p % Nh + Nh * (ke % Ne2D)] * (gam[i] * gam[i])));
+    }
+};
+
 //! The numerical fluxes through a face, and the fluxes in the element at the face, times nz.
 struct FaceFlux {
     Real q, e, q_in, e_in;
@@ -151,6 +172,7 @@ void Sedimentation::Step(const SedimentationState& s, const SedimentationFluxes&
         const Real *const jac = m.J.data(), *const gsqrt = m.Gsqrt.data();
         const size_t ne = m.Ne, ne2d = m.Ne2D;
         const Column col{nh, nv, ne2d, m.NeZ};
+        const RGsqrtV rgsqrtv(m, col);
         LocalWork& wk = work_[static_cast<size_t>(n)];
         const Real* const dz = wk.dz.DeviceData();
         Real *const dzq = wk.dzq.DeviceData(), *const dze = wk.dze.DeviceData(), *const nu = wk.nu.DeviceData();
@@ -209,7 +231,9 @@ void Sedimentation::Step(const SedimentationState& s, const SedimentationFluxes&
                 });
             utility::ParallelForWithSums(
                 np, ne,
-                [=](size_t p, size_t ke, Real& mass, Real&) { mass = jac[p + np * ke] * w3[p] * rhoq[p + np * ke]; },
+                [=](size_t p, size_t ke, Real& mass, Real&) {
+                    mass = jac[p + np * ke] * w3[p] * rhoq[p + np * ke] / rgsqrtv(p, ke);
+                },
                 [=](size_t p, size_t ke, Real mass, Real) {
                     if (p > 0) return;
                     const Real out = std::max(0.0, outflux[2 * ke]) + std::max(0.0, outflux[1 + 2 * ke]);
@@ -247,8 +271,9 @@ void Sedimentation::Step(const SedimentationState& s, const SedimentationFluxes&
                     q += c * delq[h + nh * (f + 2 * ke)];
                     e += c * dele[h + nh * (f + 2 * ke)];
                 }
-                dq[i] = -dt * q;
-                de[i] = -dt * (e + qflx * grav);
+                const Real rgv = rgsqrtv(p, ke);
+                dq[i] = -dt * q * rgv;
+                de[i] = -dt * (e * rgv + qflx * grav);
                 flx[i] += qflx * flux_weight;
             });
 
@@ -295,6 +320,7 @@ void Sedimentation::CalcMomentumTendency(MeshField3D& MOMX_t, MeshField3D& MOMY_
         const auto fscale = m.Fscale;
         const auto normal = m.normal_fn;
         const Column col{nh, nv, m.Ne2D, m.NeZ};
+        const RGsqrtV rgsqrtv(m, col);
         const Real *const dens = Val(DENS, n), *const flx = Val(FLX_hydro, n);
         MeshField3D* const out[3] = {&MOMX_t, &MOMY_t, &MOMZ_t};
         const MeshField3D* const in[3] = {&MOMX, &MOMY, &MOMZ};
@@ -316,7 +342,7 @@ void Sedimentation::CalcMomentumTendency(MeshField3D& MOMX_t, MeshField3D& MOMY_
                     t += lift[v + nv * f] * fscale(fp, ke) * 0.5 *
                          (mom[ip] * vP - mom[im] * vM - alpha * (mom[ip] - mom[im]));
                 }
-                mom_t[p + np * ke] = -t;
+                mom_t[p + np * ke] = -t * rgsqrtv(p, ke);
             });
         }
     }
