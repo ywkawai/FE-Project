@@ -74,6 +74,8 @@ module scale_file_common_meshfield
     module procedure File_common_meshfield_get_axis3D_cubedsphere
   end interface
   public :: FILE_common_meshfield_get_axis
+  public :: File_common_meshfield_has_stacked_y
+  public :: File_common_meshfield_get_stacked_y
 
   public :: File_common_meshfield_put_field1D_cartesbuf
   public :: File_common_meshfield_put_field2D_cartesbuf
@@ -119,6 +121,8 @@ module scale_file_common_meshfield
 
   private :: get_uniform_grid1D
   private :: set_dimension
+
+  character(len=*), private, parameter :: DIM_NAME_Y_STACKED = 'y_stacked' !< Name of the y dimension of 2D fields with several panels per process
 
 contains
 
@@ -961,6 +965,8 @@ contains
     integer :: i, j, k, n
 
     integer :: i_size, j_size, k_size
+    integer :: j_size_field2D
+    character(len=H_SHORT) :: dim_name_y_field2D
 
     type(MeshDimInfo), pointer :: diminfo
     type(MeshDimInfo), pointer :: diminfo_x
@@ -1005,22 +1011,34 @@ contains
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_Z),           &
       diminfo_z, "Z", 1, (/ diminfo_z%name /), (/ k_size /),        &
       dim_name_postfix, positive_down=(/ diminfo_z%positive_down /) )
+    ! The value of the axis is shifted for each panel (see File_common_meshfield_get_axis3D_cubedsphere).
+    dimsinfo(MeshBase3D_DIMTYPEID_Z)%desc = trim(diminfo_z%desc) // ' + (panel ID - 1)*(zmax - zmin)'
   
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_ZT)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_ZT),  &
       diminfo, "ZT", 1, (/ diminfo_z%name /), (/ k_size /), &
       dim_name_postfix )
 
+    ! The panels of a process are stacked in z. If there are several panels, the 2D fields have their own y dimension,
+    ! in which the panels are stacked, as in the files of MeshCubedSphereDom2D.
+    if ( File_common_meshfield_has_stacked_y( mesh3D ) ) then
+      dim_name_y_field2D = DIM_NAME_Y_STACKED
+      j_size_field2D = j_size * size(mesh3D%rcdomIJKP2LCMeshID,4)
+    else
+      dim_name_y_field2D = diminfo_y%name
+      j_size_field2D = j_size
+    end if
+
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_XY)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_XY),     &
-      diminfo, "XY", 2, (/ diminfo_x%name, diminfo_y%name  /), &
-      (/ i_size, j_size /), &
+      diminfo, "XY", 2, (/ character(len=H_SHORT) :: diminfo_x%name, dim_name_y_field2D /), &
+      (/ i_size, j_size_field2D /), &
       dim_name_postfix )
   
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_XYT)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_XYT),     &
-      diminfo, "XY", 2, (/ diminfo_x%name, diminfo_y%name  /),  &
-      (/ i_size, j_size /), &
+      diminfo, "XY", 2, (/ character(len=H_SHORT) :: diminfo_x%name, dim_name_y_field2D /), &
+      (/ i_size, j_size_field2D /), &
       dim_name_postfix )
   
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_XYZ)
@@ -1201,6 +1219,48 @@ contains
 
     return
   end subroutine File_common_meshfield_get_axis3D_cubedsphere
+
+  !> Check whether the 2D fields in the files of a 3D cubed-sphere mesh have their own y dimension,
+  !! because the process has several panels
+!OCL SERIAL
+  function File_common_meshfield_has_stacked_y( mesh3D ) result(has_stacked_y)
+    implicit none
+    class(MeshCubedSphereDom3D), intent(in) :: mesh3D
+    logical :: has_stacked_y
+    !-------------------------------------------------
+
+    has_stacked_y = ( size(mesh3D%rcdomIJKP2LCMeshID,4) > 1 )
+    return
+  end function File_common_meshfield_has_stacked_y
+
+  !> Get the y dimension and axis of the 2D fields in the files of a 3D cubed-sphere mesh with several panels per process
+!OCL SERIAL
+  subroutine File_common_meshfield_get_stacked_y( mesh3D, dim_name_postfix, & ! (in)
+    diminfo_y_stacked, y_stacked                                          ) ! (out)
+    implicit none
+    class(MeshCubedSphereDom3D), target, intent(in) :: mesh3D
+    character(len=H_SHORT), intent(in) :: dim_name_postfix
+    type(FILE_common_meshfield_diminfo), intent(out) :: diminfo_y_stacked
+    real(RP), intent(out), allocatable :: y_stacked(:)
+
+    type(FILE_common_meshfield_diminfo) :: dimsinfo2D(MeshBase2D_DIMTYPE_NUM)
+    real(RP), allocatable :: x2D(:)
+    !-------------------------------------------------
+
+    call File_common_meshfield_get_dims2D_cubedsphere( mesh3D%mesh2D, dim_name_postfix, & ! (in)
+      dimsinfo2D ) ! (out)
+
+    allocate( x2D(dimsinfo2D(MeshBase2D_DIMTYPEID_X)%size), y_stacked(dimsinfo2D(MeshBase2D_DIMTYPEID_Y)%size) )
+    call File_common_meshfield_get_axis2D_cubedsphere( mesh3D%mesh2D, dimsinfo2D, & ! (in)
+      x2D, y_stacked ) ! (out)
+
+    diminfo_y_stacked = dimsinfo2D(MeshBase2D_DIMTYPEID_Y)
+    diminfo_y_stacked%name = trim(DIM_NAME_Y_STACKED) // trim(dim_name_postfix)
+    diminfo_y_stacked%desc = trim(diminfo_y_stacked%desc) // ' + (panel ID - 1)*pi/2'
+    diminfo_y_stacked%dims(1) = diminfo_y_stacked%name
+
+    return
+  end subroutine File_common_meshfield_get_stacked_y
 
 !OCL_SERIAL
   subroutine File_common_meshfield_put_field3D_cartesbuf( mesh3D, field3D, &

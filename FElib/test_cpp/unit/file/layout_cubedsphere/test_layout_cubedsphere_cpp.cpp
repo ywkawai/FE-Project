@@ -142,24 +142,22 @@ void CheckRank(int nprocs, int nlocal, int rank)
         data::MeshField2D fh("fh", "1", mesh3.Mesh2D()), gh("gh", "1", mesh3.Mesh2D());
         Fill(fh);
         std::vector<double> bufh(nx * ny * npz, -1.0);
-        if (np == 1) {
-            layout.PutField(fh, bufh.data());
-            double dh = 0.0;
-            for (std::size_t j = 0; j < ny; ++j) {
-                for (std::size_t i = 0; i < nx; ++i) {
-                    dh = std::max(dh, std::fabs(bufh[i + j * nx] -
-                                                Value(panel0, layout.Axis(0)[i], layout.Axis(1)[j], 0.0)));
-                }
+        const auto dh = layout.Dims2DSize();
+        const std::vector<double>& yh = layout.HasStackedY() ? layout.StackedYAxis() : layout.Axis(1);
+        Check(dh[0] == nx && dh[1] == ny * npz && yh.size() == dh[1] && layout.HasStackedY() == (npz > 1),
+              w + ": sizes of the horizontal plane");
+        layout.PutField(fh, bufh.data());
+        dmax = 0.0;
+        for (std::size_t j = 0; j < dh[1]; ++j) {
+            const int panel = panel0 + static_cast<int>(j / ny);
+            const double y = layout.HasStackedY() ? Decode(yh[j], panel, 0.5 * pi).v : yh[j];
+            for (std::size_t i = 0; i < nx; ++i) {
+                dmax = std::max(dmax, std::fabs(bufh[i + j * nx] - Value(panel, layout.Axis(0)[i], y, 0.0)));
             }
-            Check(dh < tol, w + ": horizontal plane, difference " + std::to_string(dh));
-            layout.SetField(bufh.data(), gh);
-            Check(MaxDiff(fh, gh) == 0.0, w + ": SetField on the horizontal plane");
-        } else {
-            CheckThrows([&] { layout.PutField(fh, bufh.data()); },
-                        w + ": PutField on the horizontal plane, several panels");
-            CheckThrows([&] { layout.SetField(bufh.data(), gh); },
-                        w + ": SetField on the horizontal plane, several panels");
         }
+        Check(dmax < tol, w + ": horizontal plane, difference " + std::to_string(dmax));
+        layout.SetField(bufh.data(), gh);
+        Check(MaxDiff(fh, gh) == 0.0, w + ": SetField on the horizontal plane");
     }
 }
 

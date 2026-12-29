@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "mesh/scale_mesh_cubedspheredom3d.hpp"
+
 namespace FElib {
 namespace file {
 
@@ -185,14 +187,6 @@ void MeshFieldFileLayout::ArrangeLocalMeshes(const mesh::MeshBase2D& mesh)
     dims_size_[1] = g.ys[g.nj];
 }
 
-void MeshFieldFileLayout::CheckField2D(const char* what) const
-{
-    if (grid_.nk > 1) {
-        throw std::invalid_argument(std::string("MeshFieldFileLayout::") + what +
-                                    ": a 2D field can be in the files of a 3D mesh only if each process has one panel");
-    }
-}
-
 MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix)
     : mesh2D_(&mesh), postfix_(dim_name_postfix), ndim_(2)
 {
@@ -248,7 +242,7 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase2D& mesh, const std
 void MeshFieldFileLayout::PutField(const data::MeshField2D& field, double* buf) const
 {
     CheckMesh(field, mesh2D_, "PutField");
-    CheckField2D("PutField");
+    if (layout2D_) return layout2D_->PutField(field, buf);
     // File_common_meshfield_put_field2D_cartesbuf (without the uniform grid):
     // node (i2, j2) of element (i1, j1) of the local mesh at column i, row j
     // goes to (xs[i] + i2 + i1*Nfp, ys[j] + j2 + j1*Nfp).
@@ -280,7 +274,7 @@ void MeshFieldFileLayout::PutField(const data::MeshField2D& field, double* buf) 
 void MeshFieldFileLayout::SetField(const double* buf, data::MeshField2D& field) const
 {
     CheckMesh(field, mesh2D_, "SetField");
-    CheckField2D("SetField");
+    if (layout2D_) return layout2D_->SetField(buf, field);
     // File_common_meshfield_set_cartesbuf_field2D
     const LocalGrid& g = grid_;
     for (int j = 0; j < g.nj; ++j) {
@@ -343,11 +337,28 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std
     SetDimension(MeshBase3D::kDimTypeID_X, dx, "X", {0}, xyz);
     SetDimension(MeshBase3D::kDimTypeID_Y, dy, "Y", {1}, xyz);
     SetDimension(MeshBase3D::kDimTypeID_Z, dz, "Z", {2}, xyz, dz.positive_down);
+    if (dynamic_cast<const mesh::MeshCubedSphereDom3D*>(&mesh)) {
+        // The value of the axis is shifted for each panel (see below).
+        dimsinfo_[static_cast<std::size_t>(MeshBase3D::kDimTypeID_Z)].desc += " + (panel ID - 1)*(zmax - zmin)";
+    }
     SetDimension(MeshBase3D::kDimTypeID_ZT, mesh.DimInfo(MeshBase3D::kDimTypeID_ZT), "ZT", {2}, xyz);
     SetDimension(MeshBase3D::kDimTypeID_XY, mesh.DimInfo(MeshBase3D::kDimTypeID_XY), "XY", {0, 1}, xyz);
     SetDimension(MeshBase3D::kDimTypeID_XYT, mesh.DimInfo(MeshBase3D::kDimTypeID_XYT), "XY", {0, 1}, xyz);
     SetDimension(MeshBase3D::kDimTypeID_XYZ, mesh.DimInfo(MeshBase3D::kDimTypeID_XYZ), "XYZ", {0, 1, 2}, xyz);
     SetDimension(MeshBase3D::kDimTypeID_XYZT, mesh.DimInfo(MeshBase3D::kDimTypeID_XYZT), "XYZT", {0, 1, 2}, xyz);
+    if (g.nk > 1) {
+        layout2D_ = std::make_shared<const MeshFieldFileLayout>(mesh.Mesh2D(), postfix_);
+        y_stacked_info_ = layout2D_->DimsInfo()[static_cast<std::size_t>(mesh::MeshBase2D::kDimTypeID_Y)];
+        y_stacked_info_.name = "y_stacked" + postfix_;
+        y_stacked_info_.desc += " + (panel ID - 1)*pi/2";
+        y_stacked_info_.dims[0] = y_stacked_info_.name;
+        for (const int id : {MeshBase3D::kDimTypeID_XY, MeshBase3D::kDimTypeID_XYT}) {
+            FileDimInfo& d = dimsinfo_[static_cast<std::size_t>(id)];
+            d.dims[1] = y_stacked_info_.name;
+            d.count[1] = y_stacked_info_.count[0];
+            d.size = dims_size_[0] * y_stacked_info_.size;
+        }
+    }
 
     // Axes (File_common_meshfield_get_axis3D): x of the bottom nodes on the
     // south face of the elements of the first row and layer, y of those on

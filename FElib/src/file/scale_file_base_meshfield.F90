@@ -30,11 +30,13 @@ module scale_file_base_meshfield
   use scale_mesh_base2d, only: &
     MF2D_DIMTYPE_X => MeshBase2D_DIMTYPEID_X, &
     MF2D_DIMTYPE_Y => MeshBase2D_DIMTYPEID_Y, &
+    MF2D_DIMTYPE_XY => MeshBase2D_DIMTYPEID_XY, &
     MF2D_DTYPE_NUM => MeshBase2D_DIMTYPE_NUM 
   use scale_mesh_base3d, only: &
     MF3D_DIMTYPE_X => MeshBase3D_DIMTYPEID_X, &
     MF3D_DIMTYPE_Y => MeshBase3D_DIMTYPEID_Y, &
     MF3D_DIMTYPE_Z => MeshBase3D_DIMTYPEID_Z, &
+    MF3D_DIMTYPE_XY => MeshBase3D_DIMTYPEID_XY, &
     MF3D_DTYPE_NUM => MeshBase3D_DIMTYPE_NUM
 
   use scale_element_base, only: ElementBase1D, ElementBase2D, ElementBase3D
@@ -75,6 +77,7 @@ module scale_file_base_meshfield
     class(MeshCubeDom3D), pointer :: mesh3D           !< Pointer to 3D cube mesh object
     class(MeshCubedSphereDom3D), pointer :: meshCS3D  !< Pointer to 3D cubed-sphere mesh object
     type(FILE_common_meshfield_diminfo), allocatable :: dimsinfo(:)
+    integer :: dims2D_size(2)                         !< Size of 2D variables
 
     logical :: force_uniform_grid
   end type FileBaseMeshFieldComp
@@ -283,6 +286,7 @@ contains
       allocate( comp_ptr%dimsinfo(MF2D_DTYPE_NUM) )
       call File_common_meshfield_get_dims( mesh2D, comp_ptr%dim_name_postfix, & ! (in)
         comp_ptr%dimsinfo(:) ) ! (out)
+      comp_ptr%dims2D_size(:) = comp_ptr%dimsinfo(MF2D_DIMTYPE_XY)%count(1:2)
     end if
     if (present(meshCubedSphere2D)) then
       comp_ptr%meshCS2D => meshCubedSphere2D
@@ -292,6 +296,7 @@ contains
       allocate( comp_ptr%dimsinfo(MF2D_DTYPE_NUM) )
       call File_common_meshfield_get_dims( meshCubedSphere2D, comp_ptr%dim_name_postfix, & ! (in)
         comp_ptr%dimsinfo(:) ) ! (out)
+      comp_ptr%dims2D_size(:) = comp_ptr%dimsinfo(MF2D_DIMTYPE_XY)%count(1:2)
     end if
     if (present(mesh3D)) then
       comp_ptr%mesh3D => mesh3D
@@ -302,6 +307,7 @@ contains
       allocate( comp_ptr%dimsinfo(MF3D_DTYPE_NUM) )
       call File_common_meshfield_get_dims( mesh3D, comp_ptr%dim_name_postfix, & ! (in)
         comp_ptr%dimsinfo(:) ) ! (out)
+      comp_ptr%dims2D_size(:) = comp_ptr%dimsinfo(MF3D_DIMTYPE_XY)%count(1:2)
     end if
     if (present(meshCubedSphere3D)) then
       comp_ptr%meshCS3D => meshCubedSphere3D
@@ -312,6 +318,7 @@ contains
       allocate( comp_ptr%dimsinfo(MF3D_DTYPE_NUM) )
       call File_common_meshfield_get_dims( meshCubedSphere3D, comp_ptr%dim_name_postfix, & ! (in)
         comp_ptr%dimsinfo(:) ) ! (out)
+      comp_ptr%dims2D_size(:) = comp_ptr%dimsinfo(MF3D_DIMTYPE_XY)%count(1:2)
     end if
 
     if ( present(force_uniform_grid) ) then
@@ -591,8 +598,7 @@ contains
     
     if ( this%fid /= -1 ) then
       start(:) = 1
-      dims(1) = comp_ptr%dimsinfo(MF2D_DIMTYPE_X)%size
-      dims(2) = comp_ptr%dimsinfo(MF2D_DIMTYPE_Y)%size
+      dims(:) = comp_ptr%dims2D_size(:)
       allocate( buf(dims(1),dims(2)) )
 
 #ifdef _OPENACC
@@ -875,8 +881,7 @@ contains
         comp_ptr ) ! (out)
       
       start(:) = 1
-      dims(1) = comp_ptr%dimsinfo(MF2D_DIMTYPE_X)%size
-      dims(2) = comp_ptr%dimsinfo(MF2D_DIMTYPE_Y)%size
+      dims(:) = comp_ptr%dims2D_size(:)
       allocate( buf(dims(1),dims(2)) )
   
       call FILE_Read( this%fid, varname,                       & ! (in)
@@ -932,8 +937,7 @@ contains
         comp_ptr ) ! (out)
       
       start(:) = 1
-      dims(1) = comp_ptr%dimsinfo(MF2D_DIMTYPE_X)%size
-      dims(2) = comp_ptr%dimsinfo(MF2D_DIMTYPE_Y)%size
+      dims(:) = comp_ptr%dims2D_size(:)
       allocate( buf(dims(1),dims(2)) )
   
       call FILE_Read( this%fid, varname,                       & ! (in)
@@ -1148,6 +1152,9 @@ contains
       FILE_Set_Attribute,            &
       FILE_Def_AssociatedCoordinate, &
       FILE_Add_AssociatedVariable
+    use scale_file_common_meshfield, only: &
+      File_common_meshfield_has_stacked_y, &
+      File_common_meshfield_get_stacked_y
 
     implicit none
 
@@ -1158,6 +1165,9 @@ contains
     integer :: d
     integer :: i_dtype
     integer :: ndim
+
+    type(FILE_common_meshfield_diminfo) :: diminfo_y_stacked
+    real(RP), allocatable :: y_stacked(:)
     !------------
 
     i_dtype = get_dtype( dtype )
@@ -1177,6 +1187,15 @@ contains
         this%dimsinfo(d)%name, this%dimsinfo(d)%desc, this%dimsinfo(d)%unit, &
         this%dimsinfo(d)%name, i_dtype, this%dimsinfo(d)%size                )
     end do
+    if ( this%mesh_type_id == MESHTYPE_3D_CUBEDSPHERE ) then
+      if ( File_common_meshfield_has_stacked_y( this%meshCS3D ) ) then
+        call File_common_meshfield_get_stacked_y( this%meshCS3D, this%dim_name_postfix, & ! (in)
+          diminfo_y_stacked, y_stacked ) ! (out)
+        call FILE_Def_Axis( fid, &
+          diminfo_y_stacked%name, diminfo_y_stacked%desc, diminfo_y_stacked%unit, &
+          diminfo_y_stacked%name, i_dtype, diminfo_y_stacked%size                 )
+      end if
+    end if
     return
   end subroutine def_axes
 
@@ -1188,13 +1207,17 @@ contains
       FILE_Write_Axis, &
       FILE_Set_Attribute
     use scale_file_common_meshfield, only: &
-      File_common_meshfield_get_axis
+      File_common_meshfield_get_axis, &
+      File_common_meshfield_has_stacked_y,  &
+      File_common_meshfield_get_stacked_y
     implicit none
 
     class(FileBaseMeshFieldComp), intent(in) :: this
     integer, intent(in) :: fid
     integer, intent(in) :: start(3)
 
+    type(FILE_common_meshfield_diminfo) :: diminfo_y_stacked
+    real(RP), allocatable :: y_stacked(:)
     real(RP), allocatable :: x(:)
     real(RP), allocatable :: y(:)
     real(RP), allocatable :: z(:)
@@ -1237,6 +1260,13 @@ contains
       if ( this%dimsinfo(3)%positive_down(1) ) &
         call FILE_Set_Attribute( fid, this%dimsinfo(3)%name, "positive", "down" )
     end select
+    if ( this%mesh_type_id == MESHTYPE_3D_CUBEDSPHERE ) then
+      if ( File_common_meshfield_has_stacked_y( this%meshCS3D ) ) then
+        call File_common_meshfield_get_stacked_y( this%meshCS3D, this%dim_name_postfix, & ! (in)
+          diminfo_y_stacked, y_stacked ) ! (out)
+        call FILE_Write_Axis( fid, diminfo_y_stacked%name, y_stacked(:), start(2:2) )
+      end if
+    end if
 
     return
   end subroutine write_axes
