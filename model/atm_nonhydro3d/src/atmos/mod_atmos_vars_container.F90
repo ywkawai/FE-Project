@@ -59,6 +59,12 @@ module mod_atmos_vars_container
   !++ Public type & procedures
   !
 
+  !> Derived type with a pointer to the data of a tracer in a local mesh
+  !! A table of this type is kept on the device, so that all the tracers can be accessed in a kernel.
+  type, private :: TracerPtr
+    real(RP), pointer, contiguous :: val(:,:) => null()
+  end type TracerPtr
+
   !> Derived type to manage a set of variables (prognostic variables, tracer variables, auxiliary variables, and tendencies of physical processes) with atmospheric component
   type, public :: AtmosVarsContainer
     class(AtmosMesh), pointer :: mesh              !< Pointer to an object to manage mesh for atmospheric component
@@ -72,6 +78,7 @@ module mod_atmos_vars_container
     type(MeshField3D), allocatable :: QTRC_VARS(:) !< Array of 3D tracer variables
     type(ModelVarManager) :: QTRCVARS_manager      !< Object to manage 3D tracer variables
     integer :: QTRC_VARS_commID 
+    type(TracerPtr), allocatable :: QTRC_PTR(:,:)  !< Table of the pointers to the tracers (tracer, local mesh)
 
     !- auxiliary variables    
     type(MeshField3D), allocatable :: AUX_VARS(:)  !< Array of 3D auxiliary variables
@@ -229,6 +236,7 @@ contains
         this%QTRC_VARS(1:QA),            & ! (in)
         this%QTRC_VARS_commID            ) ! (out)
     end if
+    call AtmosVarsContainer_setup_tracer_table( this )
 
     call atm_mesh%Create_communicator( &
       AUXVAR_NUM, 0, 0,                & ! (in)
@@ -284,7 +292,13 @@ contains
   subroutine AtmosVarsContainer_Final( this )
     implicit none
     class(AtmosVarsContainer), intent(inout) :: this
+    integer :: n
     !----------------------------------------
+
+    do n=1, size(this%QTRC_PTR,2)
+      call tracer_table_delete( this%QTRC_PTR(:,n), size(this%QTRC_PTR,1) )
+    end do
+    deallocate( this%QTRC_PTR )
 
     !$acc exit data delete( this%PROG_VARS, this%QTRC_VARS, this%AUX_VARS )
 
@@ -334,8 +348,6 @@ contains
 
     class(MeshField3D), pointer :: field
     class(ElementBase3D), pointer :: elem3D
-
-    type(LocalMeshFieldBaseList) :: QTRC(QA)
     !-------------------------------------------------------
 
     ! Calculate specific heat
@@ -345,9 +357,7 @@ contains
     do varid=AUXVAR_THERMHYDRO_ID+1, AUXVAR_PT_ID
       field => this%AUX_VARS(varid)
       do n=1, field%mesh%LOCAL_MESH_NUM
-        call AtmosVars_GetLocalMeshQTRCVarList( n, &
-          field%mesh, this%QTRCVARS_manager,       &
-          1, QTRC, lcmesh3D )
+        lcmesh3D => field%mesh%lcmesh_list(n)
 
         elem3D => lcmesh3D%refElem3D
 
@@ -359,7 +369,7 @@ contains
           this%PROG_VARS(PRGVAR_MOMZ_ID)%local(n)%val,             &
           this%AUX_VARS(AUXVAR_PRES_ID)%local(n)%val,              &
           this%AUX_VARS(AUXVAR_QDRY_ID)%local(n)%val,              &
-          QTRC,                                                    &
+          this%QTRC_PTR(:,n),                                      &
           this%AUX_VARS(AUXVAR_DENSHYDRO_ID)%local(n)%val,         & 
           this%AUX_VARS(AUXVAR_PRESHYDRO_ID)%local(n)%val,         &
           this%AUX_VARS(AUXVAR_Rtot_ID )%local(n)%val,             & 
@@ -397,8 +407,6 @@ contains
     type(MeshField3D) :: field_work_UVmet(2)
     logical :: is_UVmet
     integer :: UVmet_i
-
-    type(LocalMeshFieldBaseList) :: QTRC(QA)
     !--------------------------------------------------
 
     is_UVmet = .false.
@@ -411,9 +419,7 @@ contains
     field_work%varname = field_name
 
     do n=1, field_work%mesh%LOCAL_MESH_NUM
-      call AtmosVars_GetLocalMeshQTRCVarList( n, &
-        field_work%mesh, this%QTRCVARS_manager,  &
-        1, QTRC, lcmesh3D )
+      lcmesh3D => field_work%mesh%lcmesh_list(n)
       
       if ( .not. is_UVmet ) then
         call vars_calc_diagnoseVar_lc( field_name, field_work%local(n)%val,  &
@@ -423,7 +429,7 @@ contains
           this%PROG_VARS(PRGVAR_MOMZ_ID)%local(n)%val,                &
           this%AUX_VARS(AUXVAR_PRES_ID)%local(n)%val,                 &
           this%AUX_VARS(AUXVAR_QDRY_ID)%local(n)%val,                 &
-          QTRC,                                                       &
+          this%QTRC_PTR(:,n),                                         &
           this%AUX_VARS(AUXVAR_DENSHYDRO_ID)%local(n)%val,            & 
           this%AUX_VARS(AUXVAR_PRESHYDRO_ID)%local(n)%val,            &
           this%AUX_VARS(AUXVAR_Rtot_ID )%local(n)%val,                & 
@@ -478,76 +484,112 @@ contains
   !> Calculate specific heat coefficients which are weighted by the mass of dry air and tracers
 !OCL SERIAL  
   subroutine AtmosVarsContainer_calc_specific_heat( this )
-    use scale_const, only: &
-      Rdry => CONST_Rdry,      &
-      CPdry => CONST_CPdry,    &
-      CVdry => CONST_CVdry,    &
-      PRES00 => CONST_PRE00
-    use scale_tracer, only: &
-      TRACER_MASS, TRACER_R, TRACER_CV, TRACER_CP    
-    use scale_atmos_thermodyn, only: &
-      ATMOS_THERMODYN_specific_heat
     implicit none
     class(AtmosVarsContainer), intent(inout), target :: this
 
     class(MeshBase3D), pointer :: mesh3D
     class(LocalMesh3D), pointer :: lcmesh3D
     integer :: n
-    integer :: ke, p
-    integer :: iq
-
-    class(ElementBase3D), pointer :: elem3D
-
-    real(RP), allocatable :: q_tmp(:,:)
-    class(LocalMeshFieldBase), pointer :: Qdry, Rtot, CVtot, CPtot
-    type(LocalMeshFieldBaseList) :: QTRC(QA)    
     !-------------------------------------------------------
 
     mesh3D => this%AUX_VARS(1)%mesh
 
-    ! Calculate specific heat
     do n=1, mesh3D%LOCAL_MESH_NUM
       lcmesh3D => mesh3D%lcmesh_list(n)
-      elem3D => lcmesh3D%refElem3D
-      !$acc enter data attach(lcmesh3D, elem3D)
 
-      allocate( q_tmp(elem3D%Np,QA) )
-
-      call AtmosVars_GetLocalMeshQTRCVarList( n, &
-        mesh3D, this%QTRCVARS_manager,  &
-        1, QTRC, lcmesh3D )
-#ifdef _OPENACC
-      do iq=1, QA
-        !$acc enter data attach(QTRC(iq)%ptr)
-      end do
-#endif        
-
-      Qdry => this%AUX_VARS(AUXVAR_QDRY_ID )%local(n)
-      Rtot => this%AUX_VARS(AUXVAR_Rtot_ID )%local(n)
-      CVtot => this%AUX_VARS(AUXVAR_CVtot_ID)%local(n)
-      CPtot => this%AUX_VARS(AUXVAR_CPtot_ID)%local(n)
-      !$acc enter data attach(Qdry, Rtot, CVtot, CPtot)
-
-      !$omp parallel do private(ke, iq, q_tmp)
-      !$acc parallel loop gang private(q_tmp) present(Qdry%val, Rtot%val, CVtot%val, CPtot%val, TRACER_MASS, TRACER_R, TRACER_CV, TRACER_CP, lcmesh3D,elem3D)
-      do ke = lcmesh3D%NeS, lcmesh3D%NeE
-        do iq = 1, QA
-        !$acc loop vector
-        do p=1, elem3D%Np
-          q_tmp(p,iq) = QTRC(iq)%ptr%val(p,ke)
-        end do
-        end do
-
-        call ATMOS_THERMODYN_specific_heat( &
-          elem3D%Np, 1, elem3D%Np, QA,                                       & ! (in)
-          q_tmp, TRACER_MASS, TRACER_R, TRACER_CV, TRACER_CP,                & ! (in)
-          Qdry%val(:,ke), Rtot%val(:,ke), CVtot%val(:,ke), CPtot%val(:,ke)   ) ! (out)
-      end do
-
-      deallocate(q_tmp)
+      call calc_specific_heat_lc( &
+        this%AUX_VARS(AUXVAR_QDRY_ID )%local(n)%val, this%AUX_VARS(AUXVAR_Rtot_ID )%local(n)%val, & ! (inout)
+        this%AUX_VARS(AUXVAR_CVtot_ID)%local(n)%val, this%AUX_VARS(AUXVAR_CPtot_ID)%local(n)%val, & ! (inout)
+        this%QTRC_PTR(:,n), lcmesh3D%refElem3D%Np, lcmesh3D%NeS, lcmesh3D%NeE                     ) ! (in)
     end do
     return
   end subroutine AtmosVarsContainer_calc_specific_heat
+
+  !> Calculate specific heat coefficients in the elements NeS:NeE of a local mesh
+!OCL SERIAL
+  subroutine calc_specific_heat_lc( Qdry, Rtot, CVtot, CPtot, & ! (inout)
+    QTRC, Np, NeS, NeE                                        ) ! (in)
+    use scale_tracer, only: &
+      TRACER_MASS, TRACER_R, TRACER_CV, TRACER_CP
+    use scale_atmos_thermodyn, only: &
+      ATMOS_THERMODYN_specific_heat
+    implicit none
+    real(RP), intent(inout) :: Qdry (:,:)
+    real(RP), intent(inout) :: Rtot (:,:)
+    real(RP), intent(inout) :: CVtot(:,:)
+    real(RP), intent(inout) :: CPtot(:,:)
+    type(TracerPtr), intent(in) :: QTRC(max(QA,1))
+    integer, intent(in) :: Np, NeS, NeE
+
+    integer :: ke, p
+    integer :: iq
+    real(RP) :: q_tmp(Np,QA)
+    !-------------------------------------------------------
+
+    !$omp parallel do private(ke, iq, p, q_tmp)
+    !$acc parallel loop gang private(q_tmp) present(Qdry, Rtot, CVtot, CPtot, QTRC, TRACER_MASS, TRACER_R, TRACER_CV, TRACER_CP) async(1)
+    do ke = NeS, NeE
+      !$acc loop seq
+      do iq = 1, QA
+        !$acc loop vector
+        do p=1, Np
+          q_tmp(p,iq) = QTRC(iq)%val(p,ke)
+        end do
+      end do
+
+      call ATMOS_THERMODYN_specific_heat( &
+        Np, 1, Np, QA,                                      & ! (in)
+        q_tmp, TRACER_MASS, TRACER_R, TRACER_CV, TRACER_CP, & ! (in)
+        Qdry(:,ke), Rtot(:,ke), CVtot(:,ke), CPtot(:,ke)    ) ! (out)
+    end do
+    !$acc wait(1)
+    return
+  end subroutine calc_specific_heat_lc
+
+  !> Set up the table of the pointers to the tracers
+!OCL SERIAL
+  subroutine AtmosVarsContainer_setup_tracer_table( this )
+    implicit none
+    class(AtmosVarsContainer), intent(inout), target :: this
+
+    integer :: n, iq
+    !-------------------------------------------------------
+    allocate( this%QTRC_PTR(max(QA,1),this%AUX_VARS(1)%mesh%LOCAL_MESH_NUM) )
+    do n=1, size(this%QTRC_PTR,2)
+      do iq=1, QA
+        this%QTRC_PTR(iq,n)%val => this%QTRC_VARS(iq)%local(n)%val
+      end do
+      call tracer_table_create( this%QTRC_PTR(:,n), size(this%QTRC_PTR,1) )
+    end do
+    return
+  end subroutine AtmosVarsContainer_setup_tracer_table
+
+  !> Put the table of the pointers to the tracers in a local mesh on the device
+!OCL SERIAL
+  subroutine tracer_table_create( table, num )
+    implicit none
+    integer, intent(in) :: num
+    type(TracerPtr), intent(inout) :: table(num)
+
+    integer :: iq
+    !-------------------------------------------------------
+    !$acc enter data copyin(table)
+    do iq = 1, QA
+      !$acc enter data attach(table(iq)%val)
+    end do
+    return
+  end subroutine tracer_table_create
+
+  !> Remove the table of the pointers to the tracers from the device
+!OCL SERIAL
+  subroutine tracer_table_delete( table, num )
+    implicit none
+    integer, intent(in) :: num
+    type(TracerPtr), intent(inout) :: table(num)
+    !-------------------------------------------------------
+    !$acc exit data delete(table)
+    return
+  end subroutine tracer_table_delete
 
   !> Perform preprocessing operation for variables used in physics
 !OCL SERIAL  
@@ -1150,7 +1192,7 @@ contains
     real(RP), intent(in) :: MOMZ_(elem%Np,lcmesh%NeA)
     real(RP), intent(in) :: PRES_(elem%Np,lcmesh%NeA)
     real(RP), intent(in) :: QDRY_(elem%Np,lcmesh%NeA)
-    type(LocalMeshFieldBaseList), intent(in) :: QTRC(QA)
+    type(TracerPtr), intent(in) :: QTRC(max(QA,1))
     real(RP), intent(in) :: DENS_hyd(elem%Np,lcmesh%NeA)
     real(RP), intent(in) :: PRES_hyd(elem%Np,lcmesh%NeA)
     real(RP), intent(in) :: Rtot (elem%Np,lcmesh%NeA)
@@ -1275,7 +1317,7 @@ contains
         call TRACER_inq_id( "QV", iq_QV )
 
         !$omp parallel do private (TEMP, PSAT)
-        !$acc parallel loop gang private(TEMP, PSAT) present(PRES_, Rtot, DDENS_, DENS_hyd, var_out) async(1)
+        !$acc parallel loop gang private(TEMP, PSAT) present(PRES_, Rtot, DDENS_, DENS_hyd, QTRC, var_out) async(1)
         do ke=1, Ne
           !$acc loop vector
           do p=1, Np
@@ -1294,7 +1336,7 @@ contains
 
           !$acc loop vector
           do p=1, Np
-            var_out(p,ke) = ( DDENS_(p,ke) + DENS_hyd(p,ke) ) * QTRC(iq_QV)%ptr%val(p,ke) &
+            var_out(p,ke) = ( DDENS_(p,ke) + DENS_hyd(p,ke) ) * QTRC(iq_QV)%val(p,ke) &
                           / PSAT(p) * Rvap * TEMP(p) * 100.0_RP
           end do
         end do 
@@ -1333,7 +1375,7 @@ contains
     
     case('ENGI')
       !$omp parallel do private (DENS, iq)
-      !$acc parallel loop collapse(2) present(DDENS_, DENS_hyd, PRES_, Rtot, QDRY_, var_out) async(1)
+      !$acc parallel loop collapse(2) present(DDENS_, DENS_hyd, PRES_, Rtot, QDRY_, QTRC, TRACER_CV, TRACER_ENGI0, var_out) async(1)
       do ke=1, Ne
       do p=1, Np
         DENS = DDENS_(p,ke) + DENS_hyd(p,ke)
@@ -1341,7 +1383,7 @@ contains
         !$acc loop seq
         do iq = 1, QA
           var_out(p,ke) = var_out(p,ke) &
-            + QTRC(iq)%ptr%val(p,ke) * ( PRES_(p,ke) / Rtot(p,ke) * TRACER_CV(iq) + DENS * TRACER_ENGI0(iq) )
+            + QTRC(iq)%val(p,ke) * ( PRES_(p,ke) / Rtot(p,ke) * TRACER_CV(iq) + DENS * TRACER_ENGI0(iq) )
         end do
       end do
       end do
@@ -1350,7 +1392,8 @@ contains
       IndexH2Dto3D(:) = elem%IndexH2Dto3D(:)
 
       !$omp parallel do private (ke2D, DENS, mom_u1, mom_u2, iq, G_11, G_12, G_22)
-      !$acc parallel loop collapse(2) present(DDENS_, DENS_hyd, MOMX_, MOMY_, MOMZ_, PRES_, Rtot, QDRY_, var_out, lcmesh, elem) copyin(IndexH2Dto3D) async(1)
+      !$acc parallel loop collapse(2) present(DDENS_, DENS_hyd, MOMX_, MOMY_, MOMZ_, PRES_, Rtot, QDRY_, QTRC, &
+      !$acc   TRACER_CV, TRACER_ENGI0, var_out, lcmesh, elem) copyin(IndexH2Dto3D) async(1)
       do ke=1, Ne
       do p=1, Np
         ke2D = lcmesh%EMap3Dto2D(ke)
@@ -1368,7 +1411,7 @@ contains
         !$acc loop seq
         do iq = 1, QA
           var_out(p,ke) = var_out(p,ke) &
-            + QTRC(iq)%ptr%val(p,ke) * ( PRES_(p,ke) / Rtot(p,ke) * TRACER_CV(iq) + DENS * TRACER_ENGI0(iq) )
+            + QTRC(iq)%val(p,ke) * ( PRES_(p,ke) / Rtot(p,ke) * TRACER_CV(iq) + DENS * TRACER_ENGI0(iq) )
         end do
         ! ENGT
         var_out(p,ke) = &
