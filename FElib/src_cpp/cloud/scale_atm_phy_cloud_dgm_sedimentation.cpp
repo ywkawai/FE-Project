@@ -198,20 +198,23 @@ void Sedimentation::Step(const SedimentationState& s, const SedimentationFluxes&
 
             // the factor of the element, by which its outflow does not exceed its mass
             const FaceFluxKernel face{col, rhoq, temp, vt, dzq, dze, nu, cv};
-            utility::ParallelFor(ne, [=](size_t ke) {
-                Real out = 0.0, mass = 0.0;
-                for (size_t f = 0; f < 2; ++f) {
-                    Real sum = 0.0;
-                    for (size_t h = 0; h < nh; ++h) {
-                        const size_t fp = fp_btm + h + nh * f;
-                        sum += wh[h] * jac[col.Inner(h, f, ke)] * fscale(fp, ke) * face(h, f, ke, normal(fp, ke, 2)).q;
-                    }
-                    outflux[f + 2 * ke] = sum;
-                    out += std::max(0.0, sum);
-                }
-                for (size_t p = 0; p < np; ++p) mass += jac[p + np * ke] * w3[p] * rhoq[p + np * ke];
-                fct[ke] = std::max(0.0, std::min(1.0, mass * rdt / (out + 1.0e-10)));
-            });
+            utility::ParallelForWithSums(
+                nh, 2 * ne,
+                [=](size_t h, size_t kf, Real& out, Real&) {  // of the bottom or top face, outward
+                    const size_t f = kf % 2, ke = kf / 2, fp = fp_btm + h + nh * f;
+                    out = wh[h] * jac[col.Inner(h, f, ke)] * fscale(fp, ke) * face(h, f, ke, normal(fp, ke, 2)).q;
+                },
+                [=](size_t h, size_t kf, Real out, Real) {
+                    if (h == 0) outflux[kf] = out;
+                });
+            utility::ParallelForWithSums(
+                np, ne,
+                [=](size_t p, size_t ke, Real& mass, Real&) { mass = jac[p + np * ke] * w3[p] * rhoq[p + np * ke]; },
+                [=](size_t p, size_t ke, Real mass, Real) {
+                    if (p > 0) return;
+                    const Real out = std::max(0.0, outflux[2 * ke]) + std::max(0.0, outflux[1 + 2 * ke]);
+                    fct[ke] = std::max(0.0, std::min(1.0, mass * rdt / (out + 1.0e-10)));
+                });
             utility::ParallelFor(nh, size_t(2), ne, [=](size_t h, size_t f, size_t ke) {
                 const FaceFlux r = face(h, f, ke, normal(fp_btm + h + nh * f, ke, 2));
                 const size_t ke_out = col.Outer(h, f, ke) / np;
