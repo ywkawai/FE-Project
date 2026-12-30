@@ -6,8 +6,6 @@
  */
 #include "atmos/atmos_mesh_gm.hpp"
 
-#include <stdexcept>
-
 #include "felib/meshfield_comm.hpp"
 #include "mesh/scale_meshutil_vcoord.hpp"
 #include "utility/parallel_for.hpp"
@@ -17,35 +15,16 @@ namespace ScaleDG {
 using namespace FElib;
 using data::MeshField3D;
 
-MeshParamsGM AtmosMeshGM::ReadParams(const std::string& conf, int nprocs)
-{
-    MeshParamsGM p;
-    common::NamelistVars vars = NamelistVarsOf(p);
-#define NML(v) {#v, p.v}
-    vars.insert(vars.begin(),
-                {NML(SHALLOW_ATM_APPROX_FLAG), NML(NeGX), NML(NeGY), NML(NLocalMeshPerPrc), NML(Nprc)});
-#undef NML
-    common::ReadNamelist(conf, "PARAM_ATMOS_MESH", vars, "ATMOS_MESH_setup");
-    CheckParams(p);
-    if (!p.SHALLOW_ATM_APPROX_FLAG) {
-        throw std::invalid_argument("PARAM_ATMOS_MESH: the deep atmosphere (SHALLOW_ATM_APPROX_FLAG = .false.) is "
-                                    "not supported");
-    }
-    if (p.isPeriodicZ) throw std::invalid_argument("PARAM_ATMOS_MESH: isPeriodicZ is not supported on the sphere");
-    if (p.Nprc != nprocs) throw std::invalid_argument("PARAM_ATMOS_MESH: Nprc must be the number of processes");
-    return p;
-}
-
 AtmosMeshGM::AtmosMeshGM(const common::ProcContext& proc, const std::string& conf)
-    : AtmosMeshGM(proc, ReadParams(conf, proc.nprocs))
+    : AtmosMeshGM(proc, ReadMeshParamsGM(conf, {"PARAM_ATMOS_MESH", "SHALLOW_ATM_APPROX_FLAG", "ATMOS_MESH_setup"},
+                                         proc.nprocs))
 {
 }
 
 AtmosMeshGM::AtmosMeshGM(const common::ProcContext& proc, const MeshParamsGM& prm)
     : AtmosMesh(proc, prm),
       prm_(prm),
-      mesh_(prm_.NeGX, prm_.NeGY, prm_.NeZ, common::Const().RADIUS, prm_.dom_zmin, prm_.dom_zmax, Elem(),
-            prm_.NLocalMeshPerPrc, proc.nprocs, proc.myrank, prm_.FZ)
+      mesh_(MakeMesh(prm_, Elem(), proc))
 {
     SetupTopography();
 }

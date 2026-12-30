@@ -14,15 +14,6 @@
 
 namespace ScaleDG {
 
-//! PARAM_ATMOS_MESH of the regional mode (mod_atmos_mesh_rm; the defaults are those of Fortran).
-struct MeshParamsRM : MeshParams {
-    Real dom_xmin = 0.0, dom_xmax = 100.0e3;
-    Real dom_ymin = 0.0, dom_ymax = 100.0e3;
-    bool isPeriodicX = true, isPeriodicY = true;
-    int NeX = 2, NeY = 2;
-    int NprcX = 1, NprcY = 1;
-};
-
 class AtmosMeshRM final : public AtmosMesh {
 public:
     //! Reads PARAM_ATMOS_MESH and makes the mesh.
@@ -39,7 +30,6 @@ public:
 
 private:
     AtmosMeshRM(const FElib::common::ProcContext& proc, const MeshParamsRM& prm);
-    static MeshParamsRM ReadParams(const std::string& conf, int nprocs);
 
     MeshParamsRM prm_;
     FElib::mesh::MeshCubeDom3D mesh_;

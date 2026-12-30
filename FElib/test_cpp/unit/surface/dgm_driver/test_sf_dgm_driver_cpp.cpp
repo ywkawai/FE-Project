@@ -14,6 +14,8 @@
  *  - these integrals are also the fluxes over a topography, where the depth of the elements changes;
  *  - on the cubed sphere, for a wind given by its eastward and northward components, the momentum flux
  *    is that calculated by hand for them, and so is the sensible heat flux;
+ *  - SfSimpleFlux2D gives the fluxes of the driver for the same state, on the plane and the cubed sphere, and the
+ *    vertical wind contributes to the wind speed;
  *  - the argument checks.
  *
  * @author Yuta Kawai, Team SCALE
@@ -33,6 +35,7 @@
 #include "mesh/scale_mesh_cubedom3d.hpp"
 #include "mesh/scale_mesh_cubedspheredom3d.hpp"
 #include "surface/scale_atm_phy_sf_dgm_driver.hpp"
+#include "surface/scale_atm_phy_sf_simple_2d.hpp"
 
 using namespace FElib::test;
 using FElib::data::MeshField2D;
@@ -97,6 +100,10 @@ void TestFlux()
     const sf::SfNodeFlux f = sf::SfSimpleFlux(sp, kHydro, sat)(s);
     CheckFlux(f, -0.0198, -0.0264, 0.0528 * FElib::common::Const().CPdry, "SIMPLE");
     const Real lhv = kHydro.CalcLHV(302.0), qv = 0.002 * 6.0 * 0.5 * (sat.Pres2QsatAll(302.0, 1.0e5) - 0.01);
+    // sqrt(3^2 + 4^2 + 12^2) = 13
+    const sf::SfNodeFlux fw = sf::SfSimpleFlux(sp, kHydro, sat)({3.0, 4.0, 300.0, 1.2, 302.0, 0.01, 1.0e5, 12.0});
+    CheckFlux(fw, -0.05148, -0.06864, 0.13728 * FElib::common::Const().CPdry, "SIMPLE: vertical wind");
+    Check(f.MW == 0.0 && std::abs(fw.MW + 0.20592) <= 1e-15, "SIMPLE: flux of the vertical momentum");
     Check(std::abs(f.QV - qv) <= 1e-15 && std::abs(f.LH - lhv * qv) <= 1e-9, "SIMPLE: latent heat and vapor");
     const sf::SfNodeFlux g = sf::SfConstFlux(p, kHydro, 0.0)(s);
     Check(g.LH == 115.0 && std::abs(g.QV - 115.0 / lhv) <= 1e-18, "CONST: latent heat and vapor");
@@ -308,6 +315,9 @@ void TestVapor(bool topo)
     Check(c.FQV.Local(0).val()(0, 0) > moist_flux, name + "the flux without QV");
 }
 
+void TestSimple2D(const FElib::mesh::MeshBase3D& mesh, const sf::SfInput& in, const MeshField2D& SFC_TEMP,
+                  const std::string& name);
+
 void TestCubedSphere()
 {
     using FElib::common::CubedSphereCoordCnv;
@@ -376,8 +386,73 @@ void TestCubedSphere()
         const Real sh = 0.0044 * a * FElib::common::Const().CPdry * (kSfcTemp - kTemp);
         err_sh = std::max(err_sh, std::abs(SH.Local(n).val()(h, ke) / sh - 1.0));
     });
+    TestSimple2D(mesh, {DDENS, MOMX, MOMY, DENS_hyd, PRES, Rtot, Rtot, Rtot, nullptr}, SFC_TEMP, "cubed sphere: ");
     Check(err <= 1e-13, "cubed sphere: the momentum fluxes: max error " + Str(err));
     Check(err_sh <= 1e-12, "cubed sphere: the sensible heat flux: max relative error " + Str(err_sh));
+}
+
+//! The fluxes of SfSimpleFlux2D are those of the driver, for the 2D fields made from the 3D state in.
+void TestSimple2D(const FElib::mesh::MeshBase3D& mesh, const sf::SfInput& in, const MeshField2D& SFC_TEMP,
+                  const std::string& name)
+{
+    const auto& mesh2d = mesh.Mesh2D();
+    const auto make = [&](const char* var, int num) {
+        std::vector<MeshField2D> f;
+        for (int i = 0; i < num; ++i) f.emplace_back(var, "1", mesh2d);
+        return f;
+    };
+    auto air = make("air", 8), f3 = make("f3", 5), f2 = make("f2", 6);
+    const auto hs = mesh.RefElem3D().Hslice();
+    for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+        for (size_t ke = 0; ke < static_cast<size_t>(mesh.LocalMesh(n).Ne2D()); ++ke) {
+            for (size_t h = 0; h < hs.extent(0); ++h) {
+                const size_t p0 = static_cast<size_t>(hs(h, 0)), p1 = static_cast<size_t>(hs(h, 1));
+                const auto at = [&](const MeshField3D& f, size_t p) { return f.Local(n).val()(p, ke); };
+                const Real dens0 = at(in.DENS_hyd, p0) + at(in.DDENS, p0);
+                const Real dens1 = at(in.DENS_hyd, p1) + at(in.DDENS, p1);
+                const Real v[] = {at(in.MOMX, p1) / dens1, at(in.MOMY, p1) / dens1, 0.0,
+                                  at(in.PRES, p0) / (at(in.Rtot, p0) * dens0), in.QV ? at(*in.QV, p0) : 0.0, dens0,
+                                  at(in.PRES, p0), mesh.LocalMesh(n).zlev()(p1, ke)};
+                for (size_t i = 0; i < air.size(); ++i) air[i].Local(n).val()(h, ke) = v[i];
+            }
+        }
+    }
+    for (auto& f : air) f.UpdateDevice();
+    sf::DriverSfParams prm;
+    prm.sfcflx_type = "SIMPLE";
+    prm.simple.Ch = 0.003;
+    prm.simple.beta = 0.7;
+    sf::AtmPhySfDGMDriver(mesh, prm).CalcFlux({f3[0], f3[1], f3[2], f3[3], f3[4]}, SFC_TEMP, in, 0.0);
+    sf::SfSimpleFlux2D(mesh2d, prm.simple, prm.hydro, prm.saturation)
+        .CalcFlux({f2[0], f2[1], f2[2], f2[3], f2[4]}, f2[5], SFC_TEMP,
+                  {air[0], air[1], air[2], air[3], air[4], air[5], air[6], air[7]});
+    for (size_t i = 0; i < f3.size(); ++i) {
+        f2[i].UpdateHost();
+        f3[i].UpdateHost();
+        Real err = 0.0, fmax = 0.0;
+        for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
+            for (size_t ke = 0; ke < static_cast<size_t>(mesh.LocalMesh(n).Ne2D()); ++ke) {
+                for (size_t h = 0; h < hs.extent(0); ++h) {
+                    const Real a = f2[i].Local(n).val()(h, ke), b = f3[i].Local(n).val()(h, ke);
+                    err = std::max(err, std::abs(a - b));
+                    fmax = std::max(fmax, std::abs(b));
+                }
+            }
+        }
+        Check(fmax > 0.0 && err <= 1e-14 * fmax,
+              name + "SfSimpleFlux2D, flux " + std::to_string(i) + ": max relative error " + Str(err / fmax));
+    }
+}
+
+void TestSimple2DArgs()
+{
+    Case a, b;
+    const sf::SfSimpleFlux2D s(a.mesh.Mesh2D(), {}, kHydro, {});
+    MeshField2D &x = a.SFC_TEMP, &y = b.SFC_TEMP;
+    const char* const name = "SfSimpleFlux2D: a field on a different mesh";
+    CheckThrows([&] { s.CalcFlux(a.flux, a.MU, x, {x, x, x, x, y, x, x, x}); }, name);
+    CheckThrows([&] { s.CalcFlux(a.flux, a.MU, y, {x, x, x, x, x, x, x, x}); }, name);
+    CheckThrows([&] { s.CalcFlux(a.flux, b.MU, x, {x, x, x, x, x, x, x, x}); }, name);
 }
 
 void TestArgs()
@@ -411,6 +486,9 @@ int main(int argc, char** argv)
         TestVapor(false);
     TestVapor(true);
         TestCubedSphere();
+        const Case plane;
+        TestSimple2D(plane.mesh, plane.in, plane.SFC_TEMP, "plane: ");
+        TestSimple2DArgs();
         TestArgs();
     });
 }

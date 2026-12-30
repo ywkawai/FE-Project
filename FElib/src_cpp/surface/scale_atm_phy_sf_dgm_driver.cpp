@@ -3,7 +3,6 @@
 #include <cmath>
 #include <stdexcept>
 
-#include "common/scale_cubedsphere_coord_cnv.hpp"
 #include "mesh/scale_localmesh_3d.hpp"
 #include "mesh/scale_mesh_cubedspheredom3d.hpp"
 #include "utility/device.hpp"
@@ -67,21 +66,12 @@ void AtmPhySfDGMDriver::CalcFluxImpl(const Scheme& scheme, const SfFluxes& flux,
         utility::ParallelFor(elem.Nfp_v, ne2d, [=](size_t h, size_t ke) {
             const size_t p0 = static_cast<size_t>(hslice(h, 0)), p1 = static_cast<size_t>(hslice(h, 1));
             const Real dens0 = dens_hyd(p0, ke) + ddens(p0, ke), dens1 = dens_hyd(p1, ke) + ddens(p1, ke);
-            SfNodeState s{momx(p1, ke) / dens1, momy(p1, ke) / dens1, pres(p0, ke) / (rtot(p0, ke) * dens0),
-                          dens0, sfc_temp(h, ke), moist ? qv(p0, ke) : 0.0, pres(p0, ke)};
-            if (cubed_sphere) {
-                const common::Vec2 v = common::CS2LocalOrthVecAlpha(pos_en(p1, ke, 0), pos_en(p1, ke, 1),
-                                                                    rplanet + zlev(p1, ke), {s.U, s.V});
-                s.U = v.v1;
-                s.V = v.v2;
-            }
-            SfNodeFlux f = scheme(s);
-            if (cubed_sphere) {
-                const common::Vec2 v = common::LocalOrth2CSVecAlpha(pos_en(p1, ke, 0), pos_en(p1, ke, 1),
-                                                                    rplanet + zlev(p1, ke), {f.MU, f.MV});
-                f.MU = v.v1;
-                f.MV = v.v2;
-            }
+            const SfNodeState s{momx(p1, ke) / dens1, momy(p1, ke) / dens1, pres(p0, ke) / (rtot(p0, ke) * dens0),
+                                dens0, sfc_temp(h, ke), moist ? qv(p0, ke) : 0.0, pres(p0, ke)};
+            const SfNodeFlux f = cubed_sphere
+                                     ? CalcSfFluxCubedSphere(scheme, s, pos_en(p1, ke, 0), pos_en(p1, ke, 1),
+                                                             rplanet + zlev(p1, ke))
+                                     : scheme(s);
             mu(h, ke) = f.MU;
             mv(h, ke) = f.MV;
             sh(h, ke) = f.SH;

@@ -45,6 +45,7 @@ CXXINC    = -I. -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common
 SUB_SRCS = \
 	admin/dg_driver.cpp       \
 	admin/dg_prep.cpp         \
+	admin/mesh_params.cpp     \
 	atmos/atmos_component.cpp \
 	atmos/atmos_dyn.cpp       \
 	atmos/atmos_mesh.cpp      \

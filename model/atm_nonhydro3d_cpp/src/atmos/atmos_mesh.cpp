@@ -6,8 +6,6 @@
  */
 #include "atmos/atmos_mesh.hpp"
 
-#include <stdexcept>
-
 #include "felib/file.hpp"
 
 namespace ScaleDG {
@@ -22,28 +20,6 @@ AtmosMesh::AtmosMesh(const common::ProcContext& proc, const MeshParams& prm)
         op_tp_ = std::make_unique<element::ElementOperationTensorProd3D>(elem_);
     } else {
         op_gen_ = std::make_unique<element::ElementOperationGeneral>(elem_);
-    }
-}
-
-common::NamelistVars AtmosMesh::NamelistVarsOf(MeshParams& p)
-{
-#define NML(v) {#v, p.v}
-    return {NML(dom_zmin), NML(dom_zmax), NML(FZ), NML(isPeriodicZ), NML(NeZ), NML(PolyOrder_h), NML(PolyOrder_v),
-            NML(LumpedMassMatFlag), NML(Element_operation_type), NML(SpMV_storage_format), NML(TOPO_IN_BASENAME),
-            NML(TOPO_IN_VARNAME), NML(VERTICAL_COORD_NAME), NML(COMM_USE_MPI_PC), NML(COMM_USE_MPI_PC_FUJITSU_EXT)};
-#undef NML
-}
-
-void AtmosMesh::CheckParams(MeshParams& p)
-{
-    if (!p.FZ.empty()) {
-        if (p.FZ.size() < static_cast<std::size_t>(p.NeZ) + 1) {
-            throw std::invalid_argument("PARAM_ATMOS_MESH: FZ must have NeZ+1 values");
-        }
-        p.FZ.resize(static_cast<std::size_t>(p.NeZ) + 1);
-    }
-    if (p.Element_operation_type != "TensorProd3D" && p.Element_operation_type != "General") {
-        throw std::invalid_argument("PARAM_ATMOS_MESH: unknown Element_operation_type " + p.Element_operation_type);
     }
 }
 
