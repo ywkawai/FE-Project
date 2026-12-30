@@ -88,6 +88,11 @@ public:
     //! Rtot, CVtot, CPtot and Qdry from the tracers (Fortran Calc_SpecificHeat; interior). They are exactly
     //! those of the dry air if all the tracers are passive or zero.
     void CalcSpecificHeat();
+    //! THERM_hyd from PRES_hyd and DENS_hyd (Fortran update_therm_hyd; interior).
+    void CalcThermHyd();
+    //! PRES from the prognostic variables, the specific heats and the hydrostatic state with THERM_hyd
+    //! (Fortran calc_pressure; interior).
+    void CalcPressure();
 
     //! Sets the tendencies of the physics, with those of the tracers, to zero (interior).
     void ClearTendencies();
@@ -141,7 +146,7 @@ public:
     }
 
 private:
-    //! VALCHECK of DDENS, MOMZ, MOMX, MOMY on the interior.
+    //! VALCHECK of DDENS, MOMZ, MOMX, MOMY, PRES and the temperature on the interior. PRES must be up to date.
     //! @throws std::runtime_error with a value out of range or NaN.
     void CheckRange() const;
 
@@ -180,6 +185,8 @@ private:
     std::vector<DiagItem> hist_diag_, monit_diag_;
     int monit_qtot_ = 0;  //!< the ID of the monitor item QTOT; > 0 if it is requested
     bool check_range_ = false;
+    //! The ranges of PRES [Pa] and the temperature [K] in CheckRange
+    Real pres_check_min_ = 0.0, pres_check_max_ = 1.0e8, temp_check_min_ = 0.0, temp_check_max_ = 1.0e4;
 };
 
 }  // namespace ScaleDG

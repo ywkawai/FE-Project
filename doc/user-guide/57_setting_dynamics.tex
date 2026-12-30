@@ -352,6 +352,30 @@ If the Coriolis force is not considered, you should set \nmitem{CONST_OHM} to be
 
 
 %————————————————————————
+\section{Checking the range of variables}
+\label{sec:check_range}
+%%
+The values of the atmospheric variables can be checked at each time step by \nmitem{CHECK_RANGE} in \namelist{PARAM_ATMOS_VARS}.
+
+\editboxtwo{
+\verb|&PARAM_ATMOS_VARS | & \\
+\verb|CHECK_RANGE = .false.,| & ; Check the range of the variables at each time step? \\
+\verb|PRES_CHECK_MIN = 0D0,| & ; Lower limit of the pressure [Pa] \\
+\verb|PRES_CHECK_MAX = 1D8,| & ; Upper limit of the pressure [Pa] \\
+\verb|TEMP_CHECK_MIN = 0D0,| & ; Lower limit of the temperature [K] \\
+\verb|TEMP_CHECK_MAX = 1D4,| & ; Upper limit of the temperature [K] \\
+\verb|/ | & \\
+}
+
+The density perturbation, momentum, pressure, and temperature are checked. 
+If a value is out of the range or not a number, the execution stops, and the name and location of the variable are written to the log file. 
+The maximum and minimum of the velocity are also written to the log file at each check.
+The ranges of the pressure and temperature can be set as above. The default ranges are wide, so that they detect only negative values and numerical instability.
+Set narrower ranges suitable for your experiment if necessary. The ranges of the other variables are fixed in the source code.
+The same check with these ranges is always applied when restart files, including the initial data, are read or written, even if \nmitem{CHECK_RANGE} is \verb|.false.|.
+
+
+%————————————————————————
 \section{Setting for shallow-atmosphere approximation}
 \label{sec:shallow_atmosphere_approx}
 %%

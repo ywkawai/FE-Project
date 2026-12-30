@@ -570,27 +570,33 @@ contains
     real(RP), intent(in) :: Rtot(elem3D%Np,lcmesh%NeA)
     real(RP), intent(in) :: CVtot(elem3D%Np,lcmesh%NeA)
 
-    integer :: ke, ke2D
+    integer :: ke, ke2D, p, ph
 
-    real(RP) :: DENS(elem3D%Np)
-    real(RP) :: mom_u1(elem3D%Np), mom_u2(elem3D%Np)
+    real(RP) :: DENS
+    real(RP) :: mom_u1, mom_u2
     !---------------------------------------------------------------
 
-    !$omp parallel do private( ke2D, DENS, mom_u1, mom_u2 )
+    !$omp parallel do private( ke2D, p, ph, DENS, mom_u1, mom_u2 )
+    !$acc parallel loop gang present( PRES, DPRES, DDENS, MOMX, MOMY, MOMZ, EnTot, PRES_hyd, DENS_hyd, Rtot, CVtot, lcmesh, elem3D )
     do ke=lcmesh%NeS, lcmesh%NeE
       ke2D = lcmesh%EMap3Dto2D(ke)
 
-      DENS(:) = DENS_hyd(:,ke) + DDENS(:,ke)
-      mom_u1(:) = lcmesh%G_ij(lcmesh%refElem3D%IndexH2Dto3D,ke2D,1,1) * MOMX(:,ke) + lcmesh%G_ij(lcmesh%refElem3D%IndexH2Dto3D,ke2D,2,1) * MOMY(:,ke)
-      mom_u2(:) = lcmesh%G_ij(lcmesh%refElem3D%IndexH2Dto3D,ke2D,2,1) * MOMX(:,ke) + lcmesh%G_ij(lcmesh%refElem3D%IndexH2Dto3D,ke2D,2,2) * MOMY(:,ke)
+      !$acc loop vector
+      do p=1, elem3D%Np
+        ph = elem3D%IndexH2Dto3D(p)
 
-      PRES(:,ke) = (  EnTot(:,ke) - Grav * DENS(:) * lcmesh%zlev(:,ke)                                        &
-                  - 0.5_RP * ( MOMX(:,ke) * mom_u1(:) + MOMY(:,ke) * mom_u2(:) + MOMZ(:,ke)**2 ) / DENS(:) &
-                ) * Rtot(:,ke) / CVtot(:,ke)
-      
-      DPRES(:,ke) = PRES(:,ke) - PRES_hyd(:,ke)
+        DENS = DENS_hyd(p,ke) + DDENS(p,ke)
+        mom_u1 = lcmesh%G_ij(ph,ke2D,1,1) * MOMX(p,ke) + lcmesh%G_ij(ph,ke2D,2,1) * MOMY(p,ke)
+        mom_u2 = lcmesh%G_ij(ph,ke2D,2,1) * MOMX(p,ke) + lcmesh%G_ij(ph,ke2D,2,2) * MOMY(p,ke)
+
+        PRES(p,ke) = (  EnTot(p,ke) - Grav * DENS * lcmesh%zlev(p,ke)                                     &
+                      - 0.5_RP * ( MOMX(p,ke) * mom_u1 + MOMY(p,ke) * mom_u2 + MOMZ(p,ke)**2 ) / DENS     &
+                     ) * Rtot(p,ke) / CVtot(p,ke)
+
+        DPRES(p,ke) = PRES(p,ke) - PRES_hyd(p,ke)
+      end do
     end do
-    
+
     return
   end subroutine atm_dyn_dgm_nonhydro3d_common_EnTot2PRES
 

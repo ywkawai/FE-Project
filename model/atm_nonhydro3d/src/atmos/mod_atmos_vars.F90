@@ -110,6 +110,10 @@ module mod_atmos_vars
 
     logical :: check_range
     logical :: check_total
+    real(RP) :: PRES_check_min !< Lower limit of pressure in the check of the range [Pa]
+    real(RP) :: PRES_check_max !< Upper limit of pressure in the check of the range [Pa]
+    real(RP) :: TEMP_check_min !< Lower limit of temperature in the check of the range [K]
+    real(RP) :: TEMP_check_max !< Upper limit of temperature in the check of the range [K]
 
   contains
     procedure :: Init => AtmosVars_Init
@@ -237,13 +241,20 @@ contains
 
     logical :: CHECK_RANGE    = .false.  !< Flag whether the range of values is checked
     logical :: CHECK_TOTAL    = .false.
+    ! The default ranges are wide, because planetary atmospheres and nondimensional experiments are also calculated.
+    real(RP) :: PRES_CHECK_MIN = 0.0_RP    !< Lower limit of pressure in the check of the range [Pa]
+    real(RP) :: PRES_CHECK_MAX = 1.0E8_RP  !< Upper limit of pressure in the check of the range [Pa]
+    real(RP) :: TEMP_CHECK_MIN = 0.0_RP    !< Lower limit of temperature in the check of the range [K]
+    real(RP) :: TEMP_CHECK_MAX = 1.0E4_RP  !< Upper limit of temperature in the check of the range [K]
 
     character(len=H_MID) :: PHY_PREPROC_FILE_BASENAME = 'phy_preoperation' !< Basename of configuration file for preprocesses before physics
 
     namelist / PARAM_ATMOS_VARS / &
       PHY_PREPROC_FILE_BASENAME, &
       CHECK_RANGE, &
-      CHECK_TOTAL
+      CHECK_TOTAL, &
+      PRES_CHECK_MIN, PRES_CHECK_MAX, &
+      TEMP_CHECK_MIN, TEMP_CHECK_MAX
 
     character(len=H_LONG) :: IN_BASENAME           = ''        !< Basename of the input  file
     logical :: IN_POSTFIX_TIMELABEL                = .false.   !< Add timelabel to the basename of input  file?
@@ -374,6 +385,13 @@ contains
     this%check_total = CHECK_TOTAL
     LOG_INFO("ATMOS_vars_setup",*) 'Check value range of variables?     : ', CHECK_RANGE
     LOG_INFO("ATMOS_vars_setup",*) 'Check total value of variables?     : ', CHECK_TOTAL
+
+    if ( PRES_CHECK_MIN > PRES_CHECK_MAX .or. TEMP_CHECK_MIN > TEMP_CHECK_MAX ) then
+      LOG_ERROR("ATMOS_vars_setup",*) 'The lower limit of PRES or TEMP is larger than the upper limit in PARAM_ATMOS_VARS. Check!'
+      call PRC_abort
+    end if
+    this%PRES_check_min = PRES_CHECK_MIN; this%PRES_check_max = PRES_CHECK_MAX
+    this%TEMP_check_min = TEMP_CHECK_MIN; this%TEMP_check_max = TEMP_CHECK_MAX
 
     !-- Set the pointer of 2D auxiliary variable manager with MP and CP components to output precipitation fluxes
 
@@ -746,6 +764,8 @@ contains
 
 !> Check the range of values with atmospheric variables
 !!
+!! The pressure in the container must be consistent with the prognostic variables.
+!!
 !OCL SERIAL
   subroutine AtmosVars_Check( this, force )
 
@@ -759,17 +779,9 @@ contains
 
     integer :: iv
     integer :: iv_diag
-    integer :: n
     logical  :: check
 
     class(MeshBase3D), pointer :: mesh3D
-    class(LocalMeshBase), pointer :: lcmesh
-    class(LocalMeshFieldBase), pointer :: lcfield
-    type(ElementBase), pointer :: elem
-    character(len=H_MID) :: varname
-    real(RP), pointer, contiguous :: val3D(:,:,:)
-
-    type(MeshField3D), pointer :: var    
     type(MeshField3D) :: vel_fields(3)
     type(MeshField3D) :: work
 
@@ -785,28 +797,18 @@ contains
     if (check) then
       mesh3D => this%container%PROG_VARS(1)%mesh
 
+      ! The thermodynamic variable (DRHOT or ETOT) is checked by means of the pressure and temperature
       do iv=1, PRGVAR_NUM
         if ( iv == PRGVAR_THERM_ID ) cycle
-        
-        var => this%container%PROG_VARS(iv)        
-        do n=1, mesh3D%LOCAL_MESH_NUM
-          lcmesh => mesh3D%lcmesh_list(n)
-          elem => lcmesh%refElem
-
-          call var%GetLocalMeshField(n, lcfield)
-
-          write(varname,'(a,i3.3,a)') var%varname//'(domID=', n, ')' 
-
-          ! Note : The array is passed as a 3D array to call VALCHECK_3D of SCALE library, which checks the values 
-          !        on the device and updates the host only if there is an invalid value (VALCHECK_2D always updates it). 
-          !        The pointer must be contiguous: with a temporary array, the old values on the host would be checked. 
-          !        With nvfortran (24.11), VALCHECK_3D does not detect NaN on the device, because its condition 
-          !        var*0 /= 0 is optimized away. The values out of the range and infinity are detected. 
-          val3D(1:elem%Np,1:1,1:lcmesh%NeA) => lcfield%val
-          call VALCHECK( elem%Np, 1, elem%Np, 1, 1, 1, lcmesh%NeA, lcmesh%NeS, lcmesh%NeE, val3D, &
-            PROGVARS_check_min(iv), PROGVARS_check_max(iv), trim(varname), __FILE__, __LINE__  )
-        end do
+        call check_field( this%container%PROG_VARS(iv), PROGVARS_check_min(iv), PROGVARS_check_max(iv) )
       end do
+
+      call check_field( this%container%AUX_VARS(AUXVAR_PRES_ID), this%PRES_check_min, this%PRES_check_max )
+
+      call work%Init( ATMOS_DIAGVARS3D_VINFO(ATMOS_DIAGVARS_T_ID)%NAME, "", mesh3D )
+      call AtmosVars_CalcDiagvar( this, ATMOS_DIAGVARS3D_VINFO(ATMOS_DIAGVARS_T_ID)%NAME, work )
+      call check_field( work, this%TEMP_check_min, this%TEMP_check_max )
+      call work%Final()
 
       do iv=1, 3
         iv_diag = ATMOS_DIAGVARS_U_ID + iv - 1
@@ -829,6 +831,41 @@ contains
     end if
 
     return
+  contains
+!OCL SERIAL
+    subroutine check_field( var, val_min, val_max )
+      implicit none
+      class(MeshField3D), intent(in), target :: var
+      real(RP), intent(in) :: val_min
+      real(RP), intent(in) :: val_max
+
+      class(LocalMeshBase), pointer :: lcmesh
+      class(LocalMeshFieldBase), pointer :: lcfield
+      type(ElementBase), pointer :: elem
+      character(len=H_MID) :: varname
+      real(RP), pointer, contiguous :: val3D(:,:,:)
+      integer :: n
+      !------------------------------------------------------------------------
+
+      do n=1, mesh3D%LOCAL_MESH_NUM
+        lcmesh => mesh3D%lcmesh_list(n)
+        elem => lcmesh%refElem
+
+        call var%GetLocalMeshField(n, lcfield)
+
+        write(varname,'(a,i3.3,a)') trim(var%varname)//'(domID=', n, ')' 
+
+        ! Note : The array is passed as a 3D array to call VALCHECK_3D of SCALE library, which checks the values 
+        !        on the device and updates the host only if there is an invalid value (VALCHECK_2D always updates it). 
+        !        The pointer must be contiguous: with a temporary array, the old values on the host would be checked. 
+        !        With nvfortran (24.11), VALCHECK_3D does not detect NaN on the device, because its condition 
+        !        var*0 /= 0 is optimized away. The values out of the range and infinity are detected. 
+        val3D(1:elem%Np,1:1,1:lcmesh%NeA) => lcfield%val
+        call VALCHECK( elem%Np, 1, elem%Np, 1, 1, 1, lcmesh%NeA, lcmesh%NeS, lcmesh%NeE, val3D, &
+          val_min, val_max, trim(varname), __FILE__, __LINE__  )
+      end do
+      return
+    end subroutine check_field
   end subroutine AtmosVars_Check
 
 !> Put the stastics with atmospheric variables

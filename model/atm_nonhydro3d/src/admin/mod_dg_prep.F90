@@ -361,6 +361,8 @@ contains
   end subroutine set_total_energy
 
   subroutine restart_write
+    use scale_atm_dyn_dgm_nonhydro3d_common, only: &
+      AUXVAR_PRES_ID
     implicit none
     
     logical :: is_restart_write_atmos
@@ -372,6 +374,13 @@ contains
 
     !- Preprocess
     if ( is_restart_write_atmos ) then
+      ! Calculate specific heat, a basic state of thermodynamics variable, and pressure from the initial data, 
+      ! because the pressure and temperature are checked before the output
+      call atmos%vars%container%Calc_SpecificHeat()
+      call atmos%dyn_proc%dyncore_driver%update_therm_hyd( atmos%vars%container%AUXVARS_manager )
+      call atmos%dyn_proc%dyncore_driver%calc_pressure( atmos%vars%container%AUX_VARS(AUXVAR_PRES_ID), &
+        atmos%vars%container%PROGVARS_manager, atmos%vars%container%AUXVARS_manager )
+
       call atmos%vars%Write_restart_file_prep()
       if ( atmos%phy_rd_proc%IsActivated() ) call atmos%phy_rd_proc%vars%Write_restart_file_prep()
     end if
