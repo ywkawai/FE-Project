@@ -8,8 +8,8 @@
  *  - The parameters are given (SolarInsParams) instead of read from the namelist, and the orbit is given
  *    (SolarOrbit), so that this file does not need the SCALE library; GetSolarOrbit
  *    (scale_cbind_atmos_solarins.hpp) makes it with the SCALE library.
- *  - The insolation does not depend on the time: the caller calculates it once and keeps it. Fortran calculates
- *    the annual mean at each call of the radiation; CACHE_ANNUAL_MEAN is not used there, and is not here.
+ *  - The insolation does not depend on the time: the caller calculates it once and keeps it, as Fortran
+ *    does with CACHE_ANNUAL_MEAN = .true. (default). The case of .false., which gives the same values, is left out.
  *  - The cosine of the solar zenith angle, which is always UNDEF, is left out.
  *
  * @par Reference
