@@ -72,6 +72,7 @@ model/atm_nonhydro3d_cpp/
                         boundary layer)
   src/                  the model; user/user_base.hpp: the interface of the user part
   test/case/            test cases, each with its user part (user.cpp)
+  test/unit/            unit tests of the model (make && make run in each directory)
 ```
 
 ## Requirements and supported systems
@@ -252,6 +253,8 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   Fortran version for 10 minutes of a baroclinic wave. No test case uses the radiation or the boundary layer
   in the global mode; they are compared for 1 day of `moist_Held_Suarez_TJ2016` with both of them, `LSCOND` and the
   surface process, without the forcing of the case (`USER_do = .false.`, coarse mesh).
+- The slab ocean (`PARAM_OCEAN`) is supported only in `scale-dg_cpp_init`: `scale-dg_cpp` stops with an error, because
+  the coupler is not ported yet.
 - If all the tracers are passive and coupled with the dynamical core with the limiter on, the negative
   values are removed in a different way from Fortran (which always uses the negative fixer of the
   cloud processes), but the results agree to rounding (`tracer_advection`).

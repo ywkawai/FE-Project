@@ -77,8 +77,11 @@ public:
 
     //! Reads the restart data and sets the state of the processes.
     void ReadRestart();
-    //! Writes the restart data at the current time.
+    //! Writes the restart data at the current time. Each of the three is called for all the components in the
+    //! file before the next one.
+    void WriteRestartPrep();
     void WriteRestart();
+    void WriteRestartPost();
     //! Sets the tendencies of the physics to zero, and prepares the variables which the processes
     //! of the physics refer to (Fortran calc_tendency). The processes add their tendencies here,
     //! and the user part after it.

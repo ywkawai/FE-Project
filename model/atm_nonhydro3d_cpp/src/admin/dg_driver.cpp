@@ -8,11 +8,13 @@
 
 #include <memory>
 #include <optional>
+#include <stdexcept>
 
 #include "admin/dg_version.hpp"
 #include "atmos/atmos_component.hpp"
 #include "felib/common.hpp"
 #include "felib/file.hpp"
+#include "ocean/ocean_component.hpp"
 #include "user/user_base.hpp"
 
 namespace ScaleDG {
@@ -57,7 +59,11 @@ void MainLoop(const FileRestartMeshField& restart, AtmosComponent& atmos, UserBa
 
         // the monitor and the restart data
         atmos.Monitor();
-        if (restart.FlagOutput() && tm.DoRestart()) atmos.WriteRestart();
+        if (restart.FlagOutput() && tm.DoRestart()) {
+            atmos.WriteRestartPrep();
+            atmos.WriteRestart();
+            atmos.WriteRestartPost();
+        }
         FileMonitorMeshField::Write("MAIN", TimeManagerState().nowstep);
 
         // The tendencies and the history. The user part adds its tendencies to the existing ones, so that
@@ -96,6 +102,9 @@ int DgDriver(const std::string& conf)
             const auto water = AtmosComponent::RegisterTracers(conf);
             user->RegisterTracers();  // before the variables are made
             atmos.emplace(proc, conf, water, *restart, AtmosComponent::Mode::Integration);
+            if (ReadOceanParams(conf).ACTIVATE_FLAG) {
+                throw std::invalid_argument("PARAM_OCEAN: the time integration with the ocean is not supported yet");
+            }
             user->SetupVars(*atmos);
             user->RegisterOutput(*atmos);
             TimeManagerReportIntervals();

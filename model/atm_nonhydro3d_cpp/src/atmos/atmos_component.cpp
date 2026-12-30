@@ -129,13 +129,23 @@ void AtmosComponent::ReadRestart()
     if (dyn_) dyn_->SetHydrostaticState(vars_);
 }
 
-void AtmosComponent::WriteRestart()
+void AtmosComponent::WriteRestartPrep()
 {
     ProfScope prof("ATM_restart_write", 1);
     vars_.WriteRestartPrep(proc_.comm);
     if (phy_rd_vars_) phy_rd_vars_->WriteRestartPrep();
+}
+
+void AtmosComponent::WriteRestart()
+{
+    ProfScope prof("ATM_restart_write", 1);
     vars_.WriteRestart();
     if (phy_rd_vars_) phy_rd_vars_->WriteRestart();
+}
+
+void AtmosComponent::WriteRestartPost()
+{
+    ProfScope prof("ATM_restart_write", 1);
     vars_.WriteRestartPost();
     if (phy_rd_vars_) phy_rd_vars_->WriteRestartPost();
 }

@@ -23,6 +23,9 @@
 
 namespace ScaleDG {
 
+//! PARAM_ATMOS_PHY_SF_SIMPLE.
+FElib::surface::SfSimpleParams ReadSfSimpleParams(const std::string& conf);
+
 class AtmosPhySfc {
 public:
     //! Registers the process ATMOS_PHY_SFC and the history items.

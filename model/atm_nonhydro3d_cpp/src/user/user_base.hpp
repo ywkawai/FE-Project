@@ -29,6 +29,7 @@
 #include <string>
 
 #include "atmos/atmos_component.hpp"
+#include "ocean/ocean_component.hpp"
 
 namespace ScaleDG {
 
@@ -50,6 +51,9 @@ public:
     //! dry air and the other variables, including the tracers, are zero. The values must be set on the device.
     //! @throws std::logic_error if it is not overridden.
     virtual void MkInit(const std::string& conf, AtmosComponent& atmos);
+    //! Preprocess, only with the ocean (PARAM_OCEAN): sets its initial state after MkInit (Fortran mkinit_ocn).
+    //! All the variables are zero. The values must be set on the device.
+    virtual void MkInitOcean(const std::string&, OceanComponent&) {}
 
     //! Time integration, once after the setup of the atmosphere: sets the variables of the processes, such
     //! as the surface temperature (Fortran setup_vars). The restart data are not read yet.

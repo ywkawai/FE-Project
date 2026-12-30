@@ -6,10 +6,13 @@
  */
 #include "admin/dg_prep.hpp"
 
+#include <optional>
+
 #include "admin/dg_version.hpp"
 #include "atmos/atmos_component.hpp"
 #include "felib/common.hpp"
 #include "felib/file.hpp"
+#include "ocean/ocean_component.hpp"
 #include "preprocess/mkinit.hpp"
 #include "preprocess/mktopo.hpp"
 #include "user/user_base.hpp"
@@ -32,6 +35,11 @@ int DgPrep(const std::string& conf)
         const auto water = AtmosComponent::RegisterTracers(conf);
         user->RegisterTracers();  // before the variables are made
         AtmosComponent atmos(proc, conf, water, restart, AtmosComponent::Mode::Preprocess);
+        std::optional<OceanComponent> ocean;
+        const OceanParams ocean_params = ReadOceanParams(conf);
+        if (ocean_params.ACTIVATE_FLAG) {
+            ocean.emplace(proc, conf, ocean_params, water.hydro, restart, OceanComponent::Mode::Preprocess);
+        }
         bool output_topo = false, output = false;
         {
             ProfScope prof("MkTopo", 1);
@@ -39,10 +47,17 @@ int DgPrep(const std::string& conf)
         }
         {
             ProfScope prof("MkInit", 1);
-            output = MkInit(conf, atmos, *user);
+            output = MkInit(conf, atmos, ocean ? &*ocean : nullptr, *user);
         }
         if (output_topo) MkTopoWrite(conf, atmos.Mesh(), proc.myrank);
-        if (output && restart.FlagOutput()) atmos.WriteRestart();
+        if (output && restart.FlagOutput()) {
+            atmos.WriteRestartPrep();
+            if (ocean) ocean->WriteRestartPrep();
+            atmos.WriteRestart();
+            if (ocean) ocean->WriteRestart();
+            atmos.WriteRestartPost();
+            if (ocean) ocean->WriteRestartPost();
+        }
         TimeManagerFinal();
         return 0;
     });

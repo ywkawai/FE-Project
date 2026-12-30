@@ -68,6 +68,8 @@ model/atm_nonhydro3d_cpp/test/case/**/*.nc
 model/atm_nonhydro3d_cpp/test/case/**/scale-dg_cpp
 model/atm_nonhydro3d_cpp/test/case/**/scale-dg_cpp_init
 
+model/atm_nonhydro3d_cpp/test/unit/*/test_*_cpp
+
 # executables of the C++ tests (FElib/test_cpp)
 FElib/test_cpp/unit/*/*/test_*_cpp
 FElib/test_cpp/cbind/*/test_*_cbind

@@ -54,17 +54,23 @@ sf::DriverSfParams ReadSfParams(const std::string& conf, const atmosphere::Hydro
                       {"ATMOS_PHY_SF_Const_FREQ", c.freq}},
                      "ATMOS_PHY_SF_const_setup");
     } else if (p.sfcflx_type == "SIMPLE") {
-        auto& s = p.simple;
-        ReadNamelist(conf, "PARAM_ATMOS_PHY_SF_SIMPLE",
-                     {{"ATMOS_PHY_SF_U_minM", s.U_min}, {"ATMOS_PHY_SF_Const_Cm", s.Cm},
-                      {"ATMOS_PHY_SF_Const_Ch", s.Ch}, {"ATMOS_PHY_SF_Const_Ce", s.Ce},
-                      {"ATMOS_PHY_SF_BULK_beta", s.beta}},
-                     "ATMOS_PHY_SF_simple_setup");
+        p.simple = ReadSfSimpleParams(conf);
     }
     return p;
 }
 
 }  // namespace
+
+sf::SfSimpleParams ReadSfSimpleParams(const std::string& conf)
+{
+    sf::SfSimpleParams s;
+    ReadNamelist(conf, "PARAM_ATMOS_PHY_SF_SIMPLE",
+                 {{"ATMOS_PHY_SF_U_minM", s.U_min}, {"ATMOS_PHY_SF_Const_Cm", s.Cm},
+                  {"ATMOS_PHY_SF_Const_Ch", s.Ch}, {"ATMOS_PHY_SF_Const_Ce", s.Ce},
+                  {"ATMOS_PHY_SF_BULK_beta", s.beta}},
+                 "ATMOS_PHY_SF_simple_setup");
+    return s;
+}
 
 AtmosPhySfc::AtmosPhySfc(const AtmosMesh& mesh, const std::string& conf,
                          const atmosphere::HydrometeorTable& hydro, common::TimeManagerComponent& tm)
