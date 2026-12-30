@@ -249,8 +249,7 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   test case uses the turbulence in the global mode; it is compared with the
   Fortran version for 10 minutes of a baroclinic wave. No test case uses the radiation or the boundary layer
   in the global mode; they are compared for 1 day of `moist_Held_Suarez_TJ2016` with both of them, `LSCOND` and the
-  surface process, without the forcing of the case (coarse mesh; the Fortran case applies the forcing also with
-  `USER_do = .false.`, so it was changed for the comparison).
+  surface process, without the forcing of the case (`USER_do = .false.`, coarse mesh).
 - If all the tracers are passive and coupled with the dynamical core with the limiter on, the negative
   values are removed in a different way from Fortran (which always uses the negative fixer of the
   cloud processes), but the results agree to rounding (`tracer_advection`).

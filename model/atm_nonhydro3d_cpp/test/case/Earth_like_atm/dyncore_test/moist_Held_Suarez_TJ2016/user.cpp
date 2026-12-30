@@ -15,7 +15,6 @@
  * but with other parameters.
  *
  * Differences from the Fortran version:
- *  - Nothing is forced if USER_do = .false. (Fortran forces also in that case).
  *  - The filter (APPLY_NewFilter) and other variables for the mixing (BL_VARS_CONTAINER_ID) are not supported
  *    (std::invalid_argument).
  *
