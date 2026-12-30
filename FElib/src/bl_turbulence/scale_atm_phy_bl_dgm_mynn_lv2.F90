@@ -207,6 +207,7 @@ contains
 
     integer :: ke, ke2D
     integer :: p, ph, pz
+    real(RP) :: G11, G12, G22 ! Covariant components of horizontal metric tensor (without the factor gam^2)
     class(LocalMesh2D), pointer :: lmesh2D
     class(ElementBase2D), pointer :: elem2D
 
@@ -242,7 +243,8 @@ contains
 
     !$omp parallel &
     !$omp private( ke2D, Fz, LiftDelFlx, DENS, RDENS, RHOT, Q, DdensDz, DVelDz, DptDz, DrtotDz, &
-    !$omp N2, S2, Ri, Rf, discriminant, denom_m, denom_h, S_M, S_H, mixlen, kz                  )
+    !$omp N2, S2, Ri, Rf, discriminant, denom_m, denom_h, S_M, S_H, mixlen, kz, &
+    !$omp ph, G11, G12, G22                                                                     )
 
     !$omp do
     do ke2D=lmesh2D%NeS, lmesh2D%NeE
@@ -285,10 +287,15 @@ contains
       DrtotDz(:) = lmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:)
 
      ! Calculate flux Richardson number: Rf
+      ke2D = lmesh%EMap3Dto2D(ke)
       do p=1, elem%Np
         N2 = GRAV * ( DptDz(p) / PT(p,ke) + DrtotDz(p) / Rtot(p,ke) )
 
-        S2(p) = DVelDz(p,1)**2 + DVelDz(p,2)**2
+        ! MOMX and MOMY are the contravariant components in the horizontal coordinates
+        ph = elem%IndexH2Dto3D(p)
+        G11 = lmesh%G_ij(ph,ke2D,1,1); G12 = lmesh%G_ij(ph,ke2D,1,2); G22 = lmesh%G_ij(ph,ke2D,2,2)
+        S2(p) = lmesh%gam(p,ke)**2 * ( G11 * DVelDz(p,1)**2 + 2.0_RP * G12 * DVelDz(p,1) * DVelDz(p,2) &
+                                     + G22 * DVelDz(p,2)**2 )
         Ri = N2 / max(S2(p), EPS)
 
         discriminant = Ri * Ri &
@@ -317,7 +324,6 @@ contains
 
       ! Calculate mixing length
 
-      ke2D = lmesh%EMap3Dto2D(ke)
       do pz=1, elem%Nnode_v
       do ph=1, elem%Nnode_h1D**2
         p = ph + (pz-1)*elem%Nnode_h1D**2

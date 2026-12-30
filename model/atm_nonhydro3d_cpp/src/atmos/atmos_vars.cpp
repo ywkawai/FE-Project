@@ -398,7 +398,7 @@ void AtmosVars::ClearTendencies()
     utility::Fence();
 }
 
-void AtmosVars::WriteRestart(MPI_Comm comm)
+void AtmosVars::WriteRestartPrep(MPI_Comm comm)
 {
     CheckRange();
     restart_.Create();
@@ -408,12 +408,15 @@ void AtmosVars::WriteRestart(MPI_Comm comm)
     for (int i = 0; i < kPrgNum; ++i) restart_.DefVar(prg_[i], prg_.Info(i).DESC, vid++, kDimXYZ);
     for (int i = PRES_hyd; i <= DENS_hyd; ++i) restart_.DefVar(aux_[i], aux_.Info(i).DESC, vid++, kDimXYZ);
     for (int iq = 0; iq < trc_.Num(); ++iq) restart_.DefVar(trc_[iq], trc_.Info(iq).DESC, vid++, kDimXYZ);
+}
+
+void AtmosVars::WriteRestart()
+{
     restart_.EndDef();
-    vid = 0;
+    int vid = 0;
     for (int i = 0; i < kPrgNum; ++i) restart_.WriteVar(vid++, prg_[i]);
     for (int i = PRES_hyd; i <= DENS_hyd; ++i) restart_.WriteVar(vid++, aux_[i]);
     for (const auto& q : trc_) restart_.WriteVar(vid++, q);
-    restart_.Close();
 }
 
 void AtmosVars::ReadRestart()

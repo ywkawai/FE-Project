@@ -50,7 +50,7 @@ bool IsHevi(const std::string& eqs_type, const std::string& prefix)
     if (eqs_type == prefix + "NONHYDRO3D_HEVI" || eqs_type == prefix + "NONHYDRO3D_RHOT_HEVI") return true;
     Invalid("EQS_TYPE " + eqs_type + " is not supported on the " + (prefix.empty() ? "regional" : "global") +
             " domain (only " + prefix + "NONHYDRO3D_HEVE, " + prefix + "NONHYDRO3D_RHOT_HEVE, " + prefix +
-            "NONHYDRO3D_HEVI and " + prefix + "NONHYDRO3D_RHOT_HEVI)");
+            "NONHYDRO3D_HEVI, " + prefix + "NONHYDRO3D_RHOT_HEVI and NONE)");
 }
 
 //! dst = src in the interior of local mesh n.
@@ -68,6 +68,7 @@ void CopyInterior(MeshField3D& dst, const MeshField3D& src, int n)
 AtmDynDGMDriverNonhydro3D::Scheme AtmDynDGMDriverNonhydro3D::MakeScheme(const DriverNonhydro3DParams& p,
                                                                         const mesh::MeshCubeDom3D& mesh)
 {
+    if (p.eqs_type == "NONE") return nonhydro3d::NoDynamics();
     if (IsHevi(p.eqs_type, "")) return Scheme(std::in_place_type<nonhydro3d::RhotHevi>, mesh, p.vi_reuse_lu);
     return Scheme(std::in_place_type<nonhydro3d::RhotHeve>, mesh);
 }
@@ -75,6 +76,7 @@ AtmDynDGMDriverNonhydro3D::Scheme AtmDynDGMDriverNonhydro3D::MakeScheme(const Dr
 AtmDynDGMDriverNonhydro3D::Scheme AtmDynDGMDriverNonhydro3D::MakeScheme(const DriverNonhydro3DParams& p,
                                                                         const mesh::MeshCubedSphereDom3D& mesh)
 {
+    if (p.eqs_type == "NONE") return nonhydro3d::NoDynamics();
     if (IsHevi(p.eqs_type, "GLOBAL")) {
         return Scheme(std::in_place_type<nonhydro3d::GlobalRhotHevi>, mesh, p.vi_reuse_lu);
     }
@@ -141,7 +143,7 @@ AtmDynDGMDriverNonhydro3D::AtmDynDGMDriverNonhydro3D(const common::ProcContext& 
     const bool hevi = ImplicitScheme() != nullptr;
     if (!tint_.empty() && tint_.front().ImexFlag() != hevi) {
         Invalid("TINTEG_TYPE " + params_.tint_type + " cannot be used with EQS_TYPE " + params_.eqs_type +
-                (hevi ? " (HEVI needs an IMEX scheme)" : " (HEVE needs an explicit scheme)"));
+                (hevi ? " (HEVI needs an IMEX scheme)" : " (an explicit scheme is needed)"));
     }
 
     if (params_.modal_filter_flag) {
@@ -247,6 +249,7 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
     };
 
     nonhydro3d::RhotHevi* const hevi = ImplicitScheme();
+    const bool no_dyn = std::holds_alternative<nonhydro3d::NoDynamics>(scheme_);
     if (hevi != nullptr) {
         ProfScope prof("ATM_DYN_update_pre");
         for (int n = 0; n < nlocal; ++n) {
@@ -316,12 +319,19 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
                                                tint.TendBufEx(kPrgVarTHERM, slot)};
                 std::visit(
                     [&](auto& scheme) {
-                        scheme.CalTend(dt, prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n),
-                                       prg.THERM.Local(n), DPRES_.Local(n), aux.DENS_hyd.Local(n),
-                                       aux.PRES_hyd.Local(n), aux.THERM_hyd.Local(n), coriolis.Local(n),
-                                       aux.Rtot.Local(n), aux.CPtot.Local(n), DPhydDx_.Local(n), DPhydDy_.Local(n),
-                                       tp.DENS_tp.Local(n), tp.MOMX_tp.Local(n), tp.MOMY_tp.Local(n),
-                                       tp.MOMZ_tp.Local(n), tp.RHOT_tp.Local(n), tp.RHOH_p.Local(n), op);
+                        if constexpr (std::is_same_v<std::decay_t<decltype(scheme)>, nonhydro3d::NoDynamics>) {
+                            scheme.CalTend(dt, prg.THERM.Local(n), DPRES_.Local(n), aux.PRES_hyd.Local(n),
+                                           aux.THERM_hyd.Local(n), aux.Rtot.Local(n), aux.CPtot.Local(n),
+                                           tp.DENS_tp.Local(n), tp.MOMX_tp.Local(n), tp.MOMY_tp.Local(n),
+                                           tp.MOMZ_tp.Local(n), tp.RHOT_tp.Local(n), tp.RHOH_p.Local(n));
+                        } else {
+                            scheme.CalTend(dt, prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n),
+                                           prg.MOMZ.Local(n), prg.THERM.Local(n), DPRES_.Local(n), aux.DENS_hyd.Local(n),
+                                           aux.PRES_hyd.Local(n), aux.THERM_hyd.Local(n), coriolis.Local(n),
+                                           aux.Rtot.Local(n), aux.CPtot.Local(n), DPhydDx_.Local(n), DPhydDy_.Local(n),
+                                           tp.DENS_tp.Local(n), tp.MOMX_tp.Local(n), tp.MOMY_tp.Local(n),
+                                           tp.MOMZ_tp.Local(n), tp.RHOT_tp.Local(n), tp.RHOH_p.Local(n), op);
+                        }
                     },
                     scheme_);
             }
@@ -331,7 +341,7 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
                                  tint.TendBufEx(kPrgVarMOMZ, slot), prg.MOMX.Local(n), prg.MOMY.Local(n),
                                  prg.MOMZ.Local(n));
             }
-            if (trc_mflx != nullptr) {
+            if (trc_mflx != nullptr && !no_dyn) {
                 ProfScope prof("ATM_DYN_tavg_mflx");
                 trcadvect3d::SaveMassFlux(
                     trc_mflx->MFLX_x_tavg.Local(n), trc_mflx->MFLX_y_tavg.Local(n), trc_mflx->MFLX_z_tavg.Local(n),

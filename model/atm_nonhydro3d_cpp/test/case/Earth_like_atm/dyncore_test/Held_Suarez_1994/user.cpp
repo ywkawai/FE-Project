@@ -13,7 +13,6 @@
  * temperature equation is dT/dt = R/Cp T/p dp/dt + (Teq - T) / tauT.
  *
  * Differences from the Fortran version:
- *  - Nothing is forced if USER_do = .false. (Fortran forces also in that case).
  *  - A NaN in Newton's method is also an error (Fortran takes it as converged).
  *
  * @author Yuta Kawai, Team SCALE

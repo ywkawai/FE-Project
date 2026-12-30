@@ -248,6 +248,8 @@ contains
     class(AtmosVarsContainer), pointer :: vars_container_BL
     !----------------------------
 
+    if ( .not. this%USER_do ) return
+
     call atm%vars%Get_container( ATM_VARS_CONTAINER_PRIMARY_ID, vars_container )
 
     if ( .not. is_setup_bl_vars_container )  then
@@ -292,6 +294,8 @@ contains
     real(DP) :: dt
     real(RP) :: Gamm
     !----------------------------------------------------------
+
+    if ( .not. this%USER_do ) return
 
     dt = atm%time_manager%dtsec
     gamm = CpDry / CvDry 

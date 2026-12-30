@@ -250,9 +250,12 @@ contains
     lcmesh%G_ij  (:,:,2,1) = 0.0_RP
     lcmesh%G_ij  (:,:,1,2) = 0.0_RP
     lcmesh%G_ij  (:,:,2,2) = 1.0_RP
+    ! The cubed-sphere mesh sets lon and lat after this
+    lcmesh%lon   (:,:)     = 0.0_RP
+    lcmesh%lat   (:,:)     = 0.0_RP
     !$omp end workshare
     !$omp end parallel
-    !$acc update device(lcmesh%Gsqrt, lcmesh%GIJ, lcmesh%G_ij)
+    !$acc update device(lcmesh%Gsqrt, lcmesh%GIJ, lcmesh%G_ij, lcmesh%lon, lcmesh%lat)
 
     return
   end subroutine MeshBase2D_setGeometricInfo

@@ -14,7 +14,7 @@ include $(TOPDIR)/Mkinclude
 LIBNAME = libScaleFECoreCpp$(POSTFIX).a
 
 VPATH = \
-	common:element:mesh:data:atmosphere:cloud:fluid_dyn_solver:turbulence:surface:file:
+	common:element:mesh:data:atmosphere:cloud:fluid_dyn_solver:turbulence:bl_turbulence:surface:radiation:file:
 
 OBJS_NAME_COMMON = \
 	scale_sparsemat.o   \
@@ -85,6 +85,7 @@ OBJS_NAME_CLOUD = \
 
 OBJS_NAME_FLUID_DYN_SOLVER = \
 	scale_atm_dyn_dgm_nonhydro3d_common.o \
+	scale_atm_dyn_dgm_none.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_heve.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.o \
 	scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_vi.o \
@@ -105,8 +106,18 @@ OBJS_NAME_TURBULENCE = \
 	scale_atm_phy_tb_dgm_globalsmg.o \
 	scale_atm_phy_tb_dgm_driver.o
 
+OBJS_NAME_BL_TURBULENCE = \
+	scale_atm_phy_bl_dgm_mynn_lv2.o \
+	scale_atm_phy_bl_dgm_common.o
+
 OBJS_NAME_SURFACE = \
 	scale_atm_phy_sf_dgm_driver.o
+
+OBJS_NAME_RADIATION = \
+	scale_cbind_atmos_solarins.o \
+	scale_atm_phy_rd_solarins_simple.o \
+	scale_atm_phy_rd_dgm_simple.o \
+	scale_atm_phy_rd_dgm_common.o
 
 OBJS_NAME_FILE = \
 	scale_file_common_meshfield.o \
@@ -124,7 +135,9 @@ OBJS_NAME = \
 	$(OBJS_NAME_CLOUD) \
 	$(OBJS_NAME_FLUID_DYN_SOLVER) \
 	$(OBJS_NAME_TURBULENCE) \
+	$(OBJS_NAME_BL_TURBULENCE) \
 	$(OBJS_NAME_SURFACE) \
+	$(OBJS_NAME_RADIATION) \
 	$(OBJS_NAME_FILE)
 
 # Tests of the C++ library: FElib/test_cpp/{unit,cbind,compare,bench}/<group>/<name>

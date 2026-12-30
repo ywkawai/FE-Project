@@ -173,6 +173,8 @@ subroutine USER_mkinit ( this, atm )
     real(DP) :: dt
     !----------------------------------------------------------
 
+    if ( .not. this%USER_do ) return
+
     dt = atm%time_manager%dtsec
 
     do n=1, atm%mesh%ptr_mesh%LOCAL_MESH_NUM

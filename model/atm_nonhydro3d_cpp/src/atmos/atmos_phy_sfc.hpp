@@ -38,6 +38,8 @@ public:
     int TmProcessId() const noexcept { return tm_process_id_; }
     //! The surface temperature [K], DEFAULT_SFC_TEMP unless the user part sets it (also on the device).
     FElib::data::MeshField2D& SfcTemp() { return vars_[SFC_TEMP]; }
+    //! The surface albedo for the shortwave radiation, 0 unless the user part sets it (also on the device).
+    FElib::data::MeshField2D& SfcAlb() { return vars_[SFC_ALB]; }
 
     //! Calculates the fluxes if is_update, and adds the tendencies due to them to those of vars.
     //! The latent heat and water vapor fluxes are also calculated without QV, but do not act on the atmosphere.
