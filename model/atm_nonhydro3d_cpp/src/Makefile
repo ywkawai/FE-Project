@@ -57,6 +57,7 @@ SUB_SRCS = \
 	atmos/atmos_phy_sfc.cpp   \
 	atmos/atmos_phy_tb.cpp    \
 	atmos/atmos_vars.cpp      \
+	coupler/coupler.cpp       \
 	ocean/ocean_component.cpp \
 	ocean/ocean_dyn.cpp       \
 	ocean/ocean_mesh.cpp      \

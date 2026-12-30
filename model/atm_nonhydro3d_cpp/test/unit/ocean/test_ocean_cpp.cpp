@@ -6,15 +6,16 @@
 #include <cmath>
 #include <cstddef>
 #include <fstream>
-#include <sstream>
 #include <string>
 
+#include "../model_test_util.hpp"
 #include "cpp_test_harness.hpp"
 #include "ocean/ocean_component.hpp"
 
 using namespace FElib;
 using namespace FElib::common;
 using namespace FElib::test;
+using namespace ScaleDG::test;
 using namespace ScaleDG;
 using V = OceanVars;
 using std::size_t;
@@ -27,15 +28,6 @@ const std::string kMeshRM = "&PARAM_OCEAN_MESH dom_zmin=-30D0, dom_zmax=0D0, NeX
                             "PolyOrder_v=2, FZ=-30D0,-10D0,0D0 /\n";
 const std::string kMeshGM = "&PARAM_OCEAN_MESH dom_zmin=-30D0, dom_zmax=0D0, NeGX=2, NeGY=2, NeZ=2, Nprc=1, "
                             "NLocalMeshPerPrc=6, PolyOrder_h=3, PolyOrder_v=2 /\n";
-
-//! Writes a configuration file and returns its name.
-std::string Conf(const std::string& groups)
-{
-    static int num = 0;
-    const std::string name = "ocean_" + std::to_string(num++) + ".conf";
-    std::ofstream(name) << groups;
-    return name;
-}
 
 struct Fixture {
     ProcContext proc;
@@ -53,50 +45,6 @@ struct Ocean {
     }
     ~Ocean() { file::FileHistoryMeshField::Finalize(); }  // the SCALE library has a maximum number of dimensions
 };
-
-//! f(n, p, ke) at the nodes of the interior elements.
-template <typename FieldT, typename F>
-void SetField(FieldT& field, F&& f)
-{
-    for (int n = 0; n < field.LocalMeshNum(); ++n) {
-        const auto v = field.Local(n).val();
-        for (size_t ke = 0; ke < static_cast<size_t>(field.Local(n).Mesh().Ne()); ++ke) {
-            for (size_t p = 0; p < v.extent(0); ++p) v(p, ke) = f(n, p, ke);
-        }
-    }
-    field.UpdateDevice();
-}
-
-//! The maximum of |field - f(n, p, ke)|.
-template <typename FieldT, typename F>
-double MaxError(FieldT& field, F&& f)
-{
-    field.UpdateHost();
-    double m = 0.0;
-    for (int n = 0; n < field.LocalMeshNum(); ++n) {
-        const auto v = field.Local(n).val();
-        for (size_t ke = 0; ke < static_cast<size_t>(field.Local(n).Mesh().Ne()); ++ke) {
-            for (size_t p = 0; p < v.extent(0); ++p) {
-                const double e = std::abs(v(p, ke) - f(n, p, ke));
-                m = e <= m ? m : e;  // NaN is an error
-            }
-        }
-    }
-    return m;
-}
-
-//! Checks err < tol, and writes err if it is not.
-void CheckError(double err, double tol, const std::string& what)
-{
-    std::ostringstream os;
-    if (!(err < tol)) os << " (error " << err << ", tolerance " << tol << ")";
-    Check(err < tol, what + os.str());
-}
-
-double Noise(int n, size_t p, size_t ke)
-{
-    return std::sin(1.3 * n + 0.7 * static_cast<double>(p) + 2.9 * static_cast<double>(ke));
-}
 
 // THERM = THERM(0) + RHOH t / (CV_WATER DWATR), for the steps of the process longer and shorter than the main loop.
 void TestConstantHeating(const Fixture& fx, const std::string& mesh, const std::string& mesh_type)
