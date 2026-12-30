@@ -152,6 +152,7 @@ make compare         # compare the init, topography, restart and history files w
 The other test cases are `rising_thermal_bubble/dry` (8 processes), `rising_thermal_bubble/moist_mp_kessler`
 and `moist_mp_tomita08` (10 processes; with the cloud microphysics and the Smagorinsky scheme), `baroclinic_wave`
 (8 processes; HEVI), `density_current` (4 processes; with the numerical diffusion),
+`sound_wave` (1 process) and `isentropic_vortex` (4 processes), both without gravity,
 `radiation` (1 process; the radiative equilibrium of the air at rest, with `EQS_TYPE = 'NONE'`),
 `boundary_layer` (1 process; the vertical mixing of the wind and the water vapor, with `EQS_TYPE = 'NONE'`),
 `tracer_advection` (4 processes; a passive tracer in a prescribed wind),
@@ -163,9 +164,10 @@ and `moist_mp_tomita08` (10 processes; with the cloud microphysics and the Smago
 The cases `*_global` are those of the global mode (`ATMOS_MESH_TYPE = 'GLOBAL'`):
 `sound_wave_global`, `inertia_gravity_wave_global`, `mountain_wave_global` and
 `tracer_advection_global` (6 processes, one for each panel of the cubed sphere), and
-`baroclinic_wave_global` and `equatorial_wave_global` (24 processes), and `Held_Suarez_1994` and
+`baroclinic_wave_global` and `equatorial_wave_global` (24 processes), `Held_Suarez_1994`, `Menou_Rauscher_2009` and
 `moist_Held_Suarez_TJ2016` (with the surface fluxes, the large-scale condensation and a boundary layer mixing) in
-`Earth_like_atm/dyncore_test` (24 processes). `Nprc` in the configuration files must be the number of processes.
+`Earth_like_atm/dyncore_test` (24 processes), and `Heng_et_al_2011` (a tidally locked planet) in
+`tidally_locked_planet_atm/dyncore_test` (24 processes). `Nprc` in the configuration files must be the number of processes.
 
 The random numbers in the initial state of `Kelvin_Helmholtz_wave` differ from those of Fortran. To
 compare the two, set `RANDOM_U = 0` in both `init.conf`, or use the same initial data.
