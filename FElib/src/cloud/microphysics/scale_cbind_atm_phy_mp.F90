@@ -215,11 +215,7 @@ contains
   subroutine FElib_cbind_ATMOS_PHY_MP_terminal_velocity( mp_typeid, KA, IA, QHA_MP, &
       DENS, TEMP, RHOQ, vterm )                                                     &
       bind(C, name="felib_cbind_atmos_phy_mp_terminal_velocity")
-#ifdef _OPENACC
-    use scale_atmos_phy_mp_tomita08, only: ATMOS_PHY_MP_TOMITA08_terminal_velocity_3D
-#else
     use scale_atmos_phy_mp_tomita08, only: ATMOS_PHY_MP_TOMITA08_terminal_velocity
-#endif
     implicit none
     integer(c_int), value :: mp_typeid
     integer(c_int), value :: KA, IA, QHA_MP
@@ -229,21 +225,13 @@ contains
     real(RP), intent(inout) :: vterm(KA,QHA_MP,IA)
 
     integer :: KA_, IA_
-#ifndef _OPENACC
     integer :: i
-#endif
     !--------------------------------------------------
     KA_ = KA; IA_ = IA
 
     select case( mp_typeid )
     case( MP_TYPEID_TOMITA08 )
-#ifdef _OPENACC
-      call ATMOS_PHY_MP_TOMITA08_terminal_velocity_3D( &
-        KA_, 1, KA_, IA_, 1, IA_, 1, 1, 1, & ! (in)
-        DENS, TEMP, RHOQ,                  & ! (in)
-        vterm                              ) ! (inout)
-      !$acc wait
-#else
+      !$acc parallel loop gang present(DENS, TEMP, RHOQ, vterm)
       !$omp parallel do
       do i=1, IA_
         call ATMOS_PHY_MP_TOMITA08_terminal_velocity( &
@@ -251,7 +239,6 @@ contains
           DENS(:,i), TEMP(:,i), RHOQ(:,:,i), & ! (in)
           vterm(:,:,i)                       ) ! (inout)
       end do
-#endif
     case default
       call unknown_type( 'FElib_cbind_ATMOS_PHY_MP_terminal_velocity', mp_typeid )
     end select
