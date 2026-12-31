@@ -65,8 +65,7 @@ module scale_meshfieldcomm_base
     integer :: bufsize_per_field !< Buffer size per a field data
 
     class(MeshBase), pointer :: mesh
-    real(RP), allocatable :: send_buf(:,:,:) !< Buffer for sending data
-    real(RP), allocatable :: recv_buf(:,:,:) !< Buffer for receiving data
+    real(RP), allocatable :: send_buf(:,:,:) !< Buffer for sending data of all faces (allocated only if use_send_buf is .true. in MeshFieldCommBase_Init)
     integer, allocatable :: request_send(:)
     integer, allocatable :: request_recv(:)
 
@@ -79,7 +78,7 @@ module scale_meshfieldcomm_base
     integer, allocatable :: request_pc(:)
 
     integer :: req_counter
-    logical :: call_wait_flag_sub_get     !< Flag whether MPI_wait need to be called before getting halo data from recv_buf
+    logical :: call_wait_flag_sub_get     !< Flag whether the completion of the data communication started in Exchange must be waited in Get
 
     integer :: obj_ind
 
@@ -106,16 +105,15 @@ module scale_meshfieldcomm_base
   public :: MeshFieldCommBase_Init, MeshFieldCommBase_Final
   public :: MeshFieldCommBase_exchange_core
   public :: MeshFieldCommBase_wait_core
+  public :: MeshFieldCommBase_set_halo
+  public :: MeshFieldCommBase_check_call_order
   public :: MeshFieldCommBase_put_facebuf
   public :: MeshFieldCommBase_exchange_start
   public :: MeshFieldCommBase_get_facebuf
-  private :: check_call_order
   public :: MeshFieldCommBase_extract_bounddata
   public :: MeshFieldCommBase_extract_bounddata2
   public :: MeshFieldCommBase_extract_bounddata_2
   public :: MeshFieldCommBase_extract_bounddata_3
-  public :: MeshFieldCommBase_set_bounddata
-  public :: MeshFieldCommBase_set_bounddata_3
 
   !> Container to save a pointer of MeshField(1D, 2D, 3D) object
   type, public :: MeshFieldContainer
@@ -183,11 +181,12 @@ contains
   !! @param Nnode_LCMeshFace Array to store the number of nodes  
   !! @param mesh Object to manage the computational mesh
   !! @param use_vmap_wide_flag Flag to indicate whether to use wide halo mapping
+  !! @param use_send_buf Flag whether send_buf, the sending buffer of all faces, is used (default: .false.)
 !OCL SERIAL
   subroutine MeshFieldCommBase_Init( this, &
     sfield_num, hvfield_num, htensorfield_num,          &
     bufsize_per_field, comm_face_num, Nnode_LCMeshFace, &
-    mesh, use_vmap_wide_flag )
+    mesh, use_vmap_wide_flag, use_send_buf )
 
     implicit none    
     class(MeshFieldCommBase), intent(inout) :: this
@@ -199,8 +198,10 @@ contains
     integer, intent(in) :: comm_face_num
     integer, intent(in) :: Nnode_LCMeshFace(comm_face_num,mesh%LOCAL_MESH_NUM)
     logical, intent(in) :: use_vmap_wide_flag
+    logical, intent(in), optional :: use_send_buf
 
     integer :: n, f
+    logical :: use_send_buf_
     class(LocalMeshBase), pointer :: lcmesh
     !-----------------------------------------------------------------------------
 
@@ -220,11 +221,15 @@ contains
     !$acc enter data attach(this%mesh)
 
     if (this%field_num_tot > 0) then
-      allocate( this%send_buf(bufsize_per_field, this%field_num_tot, mesh%LOCAL_MESH_NUM) )
-      allocate( this%recv_buf(bufsize_per_field, this%field_num_tot, mesh%LOCAL_MESH_NUM) )
+      use_send_buf_ = .false.
+      if ( present(use_send_buf) ) use_send_buf_ = use_send_buf
+      if ( use_send_buf_ ) then
+        allocate( this%send_buf(bufsize_per_field, this%field_num_tot, mesh%LOCAL_MESH_NUM) )
+        !$acc enter data create(this%send_buf)
+      end if
       allocate( this%request_send(comm_face_num*mesh%LOCAL_MESH_NUM) )
       allocate( this%request_recv(comm_face_num*mesh%LOCAL_MESH_NUM) )
-      !$acc enter data create(this%send_buf, this%recv_buf, this%request_send, this%request_recv)
+      !$acc enter data create(this%request_send, this%request_recv)
 
       allocate( this%commdata_list(comm_face_num,mesh%LOCAL_MESH_NUM) )
       allocate( this%is_f(comm_face_num,mesh%LOCAL_MESH_NUM) ) 
@@ -292,8 +297,10 @@ contains
 
     if (this%field_num_tot > 0) then
       
-      !$acc exit data delete(this%send_buf, this%recv_buf)
-      deallocate( this%send_buf, this%recv_buf )
+      if ( allocated(this%send_buf) ) then
+        !$acc exit data delete(this%send_buf)
+        deallocate( this%send_buf )
+      end if
       !$acc exit data delete(this%request_send, this%request_recv)
       deallocate( this%request_send, this%request_recv )
 
@@ -432,12 +439,13 @@ contains
     return
   end function get_pc_tag
 
-!> Exchange halo data
+!> Start to exchange halo data
+!!
+!! Its completion is waited in MeshFieldCommBase_wait_core.
 !!
 !! @param commdata_list Array of LocalMeshCommData objects which manage information and halo data 
-!! @param do_wait Flag whether MPI_waitall is called and move tmp data of LocalMeshCommData object to a recv buffer
 !OCL SERIAL
-  subroutine MeshFieldCommBase_exchange_core( this, commdata_list, do_wait )
+  subroutine MeshFieldCommBase_exchange_core( this, commdata_list )
 #ifdef __FUJITSU
     use mpi_ext, only: &
       FJMPI_prequest_startall
@@ -449,22 +457,14 @@ contains
   
     class(MeshFieldCommBase), intent(inout) :: this
     type(LocalMeshCommData), intent(inout), target :: commdata_list(this%nfaces_comm, this%mesh%LOCAL_MESH_NUM)
-    logical, intent(in), optional :: do_wait
   
     integer :: n, f    
     integer :: ierr
-    logical :: do_wait_
 
     integer :: i
     type(LocalMeshCommData), pointer :: lcommdata
     !-----------------------------------------------------------------------------
 
-    if ( present(do_wait) ) then
-      do_wait_ = do_wait
-    else
-      do_wait_ = .true.
-    end if    
-    
 !    call PROF_rapstart( 'meshfiled_comm_ex_core', 3)
     !
     if ( this%MPI_pc_flag ) then
@@ -533,22 +533,18 @@ contains
 
 !    call PROF_rapend( 'meshfiled_comm_ex_core', 3)
 
-    if ( do_wait_ ) then
-      call MeshFieldCommBase_wait_core( this, commdata_list )
-      this%call_wait_flag_sub_get = .false.
-    else
-      this%call_wait_flag_sub_get = .true.
-    end if
+    this%call_wait_flag_sub_get = .true.
 
     return
   end subroutine MeshFieldCommBase_exchange_core
 
-!> Wait data communication and move tmp data of LocalMeshCommData object to a recv buffer
-!! 
+!> Wait for the completion of the data communication started in MeshFieldCommBase_exchange_core
+!!
+!! The halo data are stored in recv_buf of the LocalMeshCommData objects.
+!!
 !! @param commdata_list Array of LocalMeshCommData objects which manage information and halo data 
 !OCL SERIAL
-  subroutine MeshFieldCommBase_wait_core( this, commdata_list, &
-    field_list, dim, varid_s, lcmesh_list )
+  subroutine MeshFieldCommBase_wait_core( this, commdata_list )
     use mpi, only: &
 !      MPI_waitall,    &
       MPI_STATUS_SIZE
@@ -557,10 +553,6 @@ contains
   
     class(MeshFieldCommBase), intent(inout) :: this
     type(LocalMeshCommData), intent(inout), target :: commdata_list(this%nfaces_comm, this%mesh%LOCAL_MESH_NUM)
-    type(MeshFieldContainer), intent(inout), optional :: field_list(:)
-    integer, intent(in), optional :: dim
-    integer, intent(in), optional :: varid_s
-    class(LocalMeshBase), intent(in), optional, target :: lcmesh_list(:)
 
     integer :: ierr
     integer :: stat_send(MPI_STATUS_SIZE, this%req_counter)
@@ -568,12 +560,6 @@ contains
     integer :: stat_pc(MPI_STATUS_SIZE, this%req_counter)
 
     integer :: n, f
-    integer :: i, var_id
-    integer :: irs(this%nfaces_comm,this%mesh%LOCAL_MESH_NUM), ire(this%nfaces_comm,this%mesh%LOCAL_MESH_NUM)
-
-    class(LocalMeshBase), pointer :: lcmesh
-    integer :: val_size(this%mesh%LOCAL_MESH_NUM)
-    integer :: ofs
     !----------------------------
 
 !   call PROF_rapstart( 'meshfiled_comm_wait_core', 2)
@@ -599,94 +585,94 @@ contains
 #endif
 
 !   call PROF_rapend( 'meshfiled_comm_wait_core', 2)
-  
-    !---------------------
+
+    this%call_wait_flag_sub_get = .false.
+    return
+  end subroutine MeshFieldCommBase_wait_core
+
+!> Copy the halo data in recv_buf of the LocalMeshCommData objects into the fields
+!!
+!! @param commdata_list Array of LocalMeshCommData objects which manage information and halo data
+!OCL SERIAL
+  subroutine MeshFieldCommBase_set_halo( this, commdata_list, &
+    field_list, dim, varid_s, lcmesh_list )
+    use scale_prof
+    implicit none
+
+    class(MeshFieldCommBase), intent(inout) :: this
+    type(LocalMeshCommData), intent(inout), target :: commdata_list(this%nfaces_comm, this%mesh%LOCAL_MESH_NUM)
+    type(MeshFieldContainer), intent(inout) :: field_list(:)
+    integer, intent(in) :: dim
+    integer, intent(in) :: varid_s
+    class(LocalMeshBase), intent(in), target :: lcmesh_list(:)
+
+    integer :: n, f
+    integer :: i, var_id
+    integer :: irs(this%nfaces_comm,this%mesh%LOCAL_MESH_NUM), ire(this%nfaces_comm,this%mesh%LOCAL_MESH_NUM)
+
+    class(LocalMeshBase), pointer :: lcmesh
+    integer :: val_size(this%mesh%LOCAL_MESH_NUM)
+    integer :: ofs
+    !----------------------------
 
 !   call PROF_rapstart( 'meshfiled_comm_wait_post', 2)
 
-    if ( present(field_list) ) then
-      do n=1, this%mesh%LOCAL_MESH_NUM
-        lcmesh => lcmesh_list(n)
-        val_size(n) = lcmesh%refElem%Np * lcmesh%NeA
-        ofs = lcmesh%refElem%Np * lcmesh%Ne + 1
-        do f=1, this%nfaces_comm
-          irs(f,n) = ofs
-          ire(f,n) = ofs + commdata_list(f,n)%Nnode_LCMeshFace - 1
-          ofs = ire(f,n) + 1
-        end do
+    do n=1, this%mesh%LOCAL_MESH_NUM
+      lcmesh => lcmesh_list(n)
+      val_size(n) = lcmesh%refElem%Np * lcmesh%NeA
+      ofs = lcmesh%refElem%Np * lcmesh%Ne + 1
+      do f=1, this%nfaces_comm
+        irs(f,n) = ofs
+        ire(f,n) = ofs + commdata_list(f,n)%Nnode_LCMeshFace - 1
+        ofs = ire(f,n) + 1
       end do
+    end do
 
 #ifdef _OPENACC
-      ! field_list and MeshField objects themselves are not present on the device
-      ! (only local(n) and their val arrays are). Thus, the val array of each field
-      ! is passed from the host to a kernel as an actual argument.
-      ! irs and ire depend only on the mesh, so they are kept on the device and sent again only when they change.
-      if ( .not. allocated(this%irs_fld) ) then
-        allocate( this%irs_fld(this%nfaces_comm,this%mesh%LOCAL_MESH_NUM) )
-        allocate( this%ire_fld(this%nfaces_comm,this%mesh%LOCAL_MESH_NUM) )
-        this%irs_fld(:,:) = irs(:,:); this%ire_fld(:,:) = ire(:,:)
-        !$acc enter data copyin(this%irs_fld, this%ire_fld)
-      else if ( any(this%irs_fld(:,:) /= irs(:,:)) .or. any(this%ire_fld(:,:) /= ire(:,:)) ) then
-        this%irs_fld(:,:) = irs(:,:); this%ire_fld(:,:) = ire(:,:)
-        !$acc update device(this%irs_fld, this%ire_fld)
-      end if
-      do n=1, this%mesh%LOCAL_MESH_NUM
-      do i=1, size(field_list)
-        var_id = varid_s + i - 1
-        select case( dim )
-        case (1)
-          call scatter_faces_gpu( field_list(i)%field1d%local(n)%val, val_size(n), n, var_id )
-        case (2)
-          call scatter_faces_gpu( field_list(i)%field2d%local(n)%val, val_size(n), n, var_id )
-        case (3)
-          call scatter_faces_gpu( field_list(i)%field3d%local(n)%val, val_size(n), n, var_id )
-        end select
-      end do
-      end do
-#else
-      !$omp parallel do private(var_id,n,i,f) collapse(3)
-      do n=1, this%mesh%LOCAL_MESH_NUM
-      do i=1, size(field_list)
-      do f=1, this%nfaces_comm
-        var_id = varid_s + i - 1
-
-        if (dim==1) then
-          call set_bounddata( field_list(i)%field1d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
-        else if (dim==2) then
-          call set_bounddata( field_list(i)%field2d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
-        else if (dim==3) then
-          call set_bounddata( field_list(i)%field3d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
-        end if
-      end do ! end loop for face
-      end do
-      end do
-#endif
-
-    else
-      
-      do n=1, this%mesh%LOCAL_MESH_NUM
-        ofs = 1
-        do f=1, this%nfaces_comm
-          irs(f,n) = ofs
-          ire(f,n) = ofs + commdata_list(f,n)%Nnode_LCMeshFace - 1
-          ofs = ire(f,n) + 1
-        end do
-      end do
-
-      !$omp parallel do private(n,var_id,f) collapse(3)
-      !$acc parallel loop gang collapse(3) present(this%recv_buf, commdata_list) copyin(irs, ire) async(1)
-      do n=1, this%mesh%LOCAL_MESH_NUM
-      do var_id=1, this%field_num_tot
-      do f=1, this%nfaces_comm
-#ifdef _OPENACC
-        call set_bounddata( this%recv_buf(:,var_id,n), size(this%recv_buf(:,var_id,n)), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
-#else        
-        this%recv_buf(irs(f,n):ire(f,n),var_id,n) = commdata_list(f,n)%recv_buf(:,var_id)
-#endif
-      end do ! end loop for face
-      end do
-      end do
+    ! field_list and MeshField objects themselves are not present on the device
+    ! (only local(n) and their val arrays are). Thus, the val array of each field
+    ! is passed from the host to a kernel as an actual argument.
+    ! irs and ire depend only on the mesh, so they are kept on the device and sent again only when they change.
+    if ( .not. allocated(this%irs_fld) ) then
+      allocate( this%irs_fld(this%nfaces_comm,this%mesh%LOCAL_MESH_NUM) )
+      allocate( this%ire_fld(this%nfaces_comm,this%mesh%LOCAL_MESH_NUM) )
+      this%irs_fld(:,:) = irs(:,:); this%ire_fld(:,:) = ire(:,:)
+      !$acc enter data copyin(this%irs_fld, this%ire_fld)
+    else if ( any(this%irs_fld(:,:) /= irs(:,:)) .or. any(this%ire_fld(:,:) /= ire(:,:)) ) then
+      this%irs_fld(:,:) = irs(:,:); this%ire_fld(:,:) = ire(:,:)
+      !$acc update device(this%irs_fld, this%ire_fld)
     end if
+    do n=1, this%mesh%LOCAL_MESH_NUM
+    do i=1, size(field_list)
+      var_id = varid_s + i - 1
+      select case( dim )
+      case (1)
+        call scatter_faces_gpu( field_list(i)%field1d%local(n)%val, val_size(n), n, var_id )
+      case (2)
+        call scatter_faces_gpu( field_list(i)%field2d%local(n)%val, val_size(n), n, var_id )
+      case (3)
+        call scatter_faces_gpu( field_list(i)%field3d%local(n)%val, val_size(n), n, var_id )
+      end select
+    end do
+    end do
+#else
+    !$omp parallel do private(var_id,n,i,f) collapse(3)
+    do n=1, this%mesh%LOCAL_MESH_NUM
+    do i=1, size(field_list)
+    do f=1, this%nfaces_comm
+      var_id = varid_s + i - 1
+
+      if (dim==1) then
+        call set_bounddata( field_list(i)%field1d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
+      else if (dim==2) then
+        call set_bounddata( field_list(i)%field2d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
+      else if (dim==3) then
+        call set_bounddata( field_list(i)%field3d%local(n)%val, val_size(n), irs(f,n), ire(f,n), commdata_list(f,n)%recv_buf(:,var_id) )
+      end if
+    end do ! end loop for face
+    end do
+    end do
+#endif
 
     !$acc wait(1)
 !   call PROF_rapend( 'meshfiled_comm_wait_post', 2)
@@ -750,7 +736,7 @@ contains
       end do
       return
     end subroutine set_bounddata
-  end subroutine MeshFieldCommBase_wait_core
+  end subroutine MeshFieldCommBase_set_halo
 
 !> Put field data directly into the sending buffers of LocalMeshCommData objects
 !!
@@ -770,7 +756,7 @@ contains
     class(LocalMeshBase), pointer :: lcmesh
     !-----------------------------------------------------------------------------
 
-    call check_call_order( this, .false., "MeshFieldCommBase_put_facebuf" )
+    call MeshFieldCommBase_check_call_order( this, .false., "MeshFieldCommBase_put_facebuf" )
 
 #ifdef _OPENACC
     ! field_list and MeshField objects themselves are not present on the device
@@ -917,10 +903,10 @@ contains
     class(MeshFieldCommBase), intent(inout) :: this
     !-----------------------------------------------------------------------------
 
-    call check_call_order( this, .false., "MeshFieldCommBase_exchange_start" )
+    call MeshFieldCommBase_check_call_order( this, .false., "MeshFieldCommBase_exchange_start" )
 
     ! (call_wait_flag_sub_get is set to .true. in exchange_core)
-    call MeshFieldCommBase_exchange_core( this, this%commdata_list, do_wait=.false. )
+    call MeshFieldCommBase_exchange_core( this, this%commdata_list )
 
     return
   end subroutine MeshFieldCommBase_exchange_start
@@ -937,18 +923,19 @@ contains
     class(LocalMeshBase), intent(in), target :: lcmesh_list(:) !< Array of local meshes
     !-----------------------------------------------------------------------------
 
-    call check_call_order( this, .true., "MeshFieldCommBase_get_facebuf" )
+    call MeshFieldCommBase_check_call_order( this, .true., "MeshFieldCommBase_get_facebuf" )
 
-    call MeshFieldCommBase_wait_core( this, this%commdata_list, &
+    ! (call_wait_flag_sub_get is set to .false. in wait_core)
+    call MeshFieldCommBase_wait_core( this, this%commdata_list )
+    call MeshFieldCommBase_set_halo( this, this%commdata_list, &
       field_list, dim, varid_s, lcmesh_list )
-    this%call_wait_flag_sub_get = .false.
 
     return
   end subroutine MeshFieldCommBase_get_facebuf
 
 !> Check the order of calls in the data communication (put_facebuf, exchange_start, and get_facebuf)
 !OCL SERIAL
-  subroutine check_call_order( this, wait_pending, proc_name )
+  subroutine MeshFieldCommBase_check_call_order( this, wait_pending, proc_name )
     implicit none
     class(MeshFieldCommBase), intent(in) :: this
     logical, intent(in) :: wait_pending      !< Whether the completion of a data communication should be pending
@@ -964,7 +951,7 @@ contains
       call PRC_abort
     end if
     return
-  end subroutine check_call_order
+  end subroutine MeshFieldCommBase_check_call_order
 
   !> Extract halo data from data array with MeshField object and set it to the receiving buffer
 !OCL SERIAL
@@ -1165,46 +1152,6 @@ contains
     end subroutine extract_bounddata_var2
   end subroutine MeshFieldCommBase_extract_bounddata_3
 
-  !> Extract halo data from the receiving buffer and set it to data array with MeshField object
-  subroutine MeshFieldCommBase_set_bounddata(buf, refElem, mesh, var)
-    implicit none
-    
-    class(ElementBase), intent(in) :: refElem
-    class(LocalMeshBase), intent(in) :: mesh
-    real(RP), intent(in) :: buf(size(mesh%VmapB))
-    real(RP), intent(inout) :: var(refElem%Np * mesh%NeA)
-
-    integer :: ii, iis
-    !-----------------------------------------------------------------------------
-
-#ifdef _OPENACC
-     iis = refElem%Np*mesh%NeE
-     !$acc parallel loop present(buf, var) async(1)
-     do ii=1, size(buf)
-       var(iis+ii) = buf(ii)
-     end do
-#else
-    var(refElem%Np*mesh%NeE+1:refElem%Np*mesh%NeE+size(buf)) = buf(:)
-#endif
-    return
-  end subroutine MeshFieldCommBase_set_bounddata  
-
-  !> Extract halo data from the receiving buffer and set it to data array with MeshField object
-  subroutine MeshFieldCommBase_set_bounddata_3(buf, refElem, mesh, vmapB, vmapB_size, var)
-    implicit none
-    
-    class(ElementBase), intent(in) :: refElem
-    class(LocalMeshBase), intent(in) :: mesh
-    integer, intent(in) :: vmapB_size
-    integer, intent(in) :: vmapB(vmapB_size)
-    real(RP), intent(in) :: buf(vmapB_size)
-    real(RP), intent(inout) :: var(refElem%Np * mesh%NeA)
-    !-----------------------------------------------------------------------------
-
-    var(refElem%Np*mesh%NeE+1:refElem%Np*mesh%NeE+size(buf)) = buf(:)
-    return
-  end subroutine MeshFieldCommBase_set_bounddata_3
-  
   !-------------------------------------------
   
   !> Initialize an object to manage data communication of fields for a face on a local mesh
