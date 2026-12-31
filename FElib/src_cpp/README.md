@@ -158,7 +158,9 @@ and `moist_mp_tomita08` (10 processes; with the cloud microphysics and the Smago
 `boundary_layer` (1 process; the vertical mixing of the wind and the water vapor, with `EQS_TYPE = 'NONE'`),
 `coupling/atm_ocn` (1 process; the radiation over a slab ocean, with `EQS_TYPE = 'NONE'`),
 `tracer_advection` (4 processes; a passive tracer in a prescribed wind),
-`Kelvin_Helmholtz_wave` (8 processes; with the Smagorinsky scheme) and the three of
+`Kelvin_Helmholtz_wave` (8 processes; with the Smagorinsky scheme),
+`RB_convection` (16 processes; with the heat fluxes at the bottom and the top, given by `user.cpp`, and the
+Smagorinsky scheme) and the three of
 `mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case` and
 `Schaer_case`: 8 processes; one `user.cpp` for the three). In `mountain_wave`,
 `scale-dg_cpp_init` also makes the topography file (`PARAM_MKTOPO`).
@@ -256,7 +258,9 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   surface process, without the forcing of the case (`USER_do = .false.`, coarse mesh).
 - The slab ocean (`PARAM_OCEAN`) needs the surface process, the radiation and QV of the atmosphere, and the same
   horizontal mesh as the atmosphere; other settings stop with an error. As in the Fortran version, the energy of the
-  precipitation is not given to the ocean, and the fluxes are those of constant bulk coefficients.
+  precipitation is not given to the ocean, and the fluxes are those of constant bulk coefficients. No test case uses
+  the ocean in the global mode; it is compared for 1 day with the radiation, the boundary layer, `LSCOND` and the surface
+  process.
 - If all the tracers are passive and coupled with the dynamical core with the limiter on, the negative
   values are removed in a different way from Fortran (which always uses the negative fixer of the
   cloud processes), but the results agree to rounding (`tracer_advection`).

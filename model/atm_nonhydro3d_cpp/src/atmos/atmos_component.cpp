@@ -126,6 +126,11 @@ void AtmosComponent::ReadRestart()
 {
     ProfScope prof("ATM_restart_read", 1);
     vars_.ReadRestart();
+    UpdateHydrostaticState();
+}
+
+void AtmosComponent::UpdateHydrostaticState()
+{
     if (dyn_) dyn_->SetHydrostaticState(vars_);
 }
 

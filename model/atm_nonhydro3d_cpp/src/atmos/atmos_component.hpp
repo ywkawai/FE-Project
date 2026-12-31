@@ -78,6 +78,9 @@ public:
 
     //! Reads the restart data and sets the state of the processes.
     void ReadRestart();
+    //! Sets the hydrostatic state of the dynamical core again. The user part calls it after it changes PRES_hyd_REF of
+    //! AtmosVars (0 after ReadRestart), whose horizontal gradient is subtracted from that of PRES_hyd.
+    void UpdateHydrostaticState();
     //! Writes the restart data at the current time. Each of the three is called for all the components in the
     //! file before the next one.
     void WriteRestartPrep();
