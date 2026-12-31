@@ -586,6 +586,7 @@ contains
     real(RP) :: R
     real(RP) :: OM1, OM2, OM3
     real(RP) :: cor1, cor2
+    real(RP) :: GsqrtH_
 
     real(RP) :: s
     logical :: is_panel1to4
@@ -701,6 +702,7 @@ contains
         u_ = momx * RDENS_
         v_ = momy * RDENS_
 
+        GsqrtH_ = GsqrtH(ph,ke2d) * gam(ph,pz,ke)**2
         cor1 = OM2 * momz - OM3 * momy
         cor2 = OM1 * momz - OM3 * momx
 
@@ -712,14 +714,14 @@ contains
                             ( X * Y * u_ - ( 1.0_RP + Y**2 ) * v_ ) * momx                   & !
                           - 2.0_RP * u_ * momz / R                                           & !<-
                           - ( G11 * DPhydDx(ph,pz,ke) + G12 * DPhydDy(ph,pz,ke) )            & !-> gradient hydrostatic pressure
-                          - Gsqrt(ph,pz,ke) * ( G11 * cor1 - G12 * cor2 )                      !-> Coriolis term
+                          - GsqrtH_ * ( G11 * cor1 - G12 * cor2 )                              !-> Coriolis term
 
         MOMY_dt(ph,pz,ke) = - tend_tmp(ph,MOMY_VID,pz,ke)                                    &
                           - twoOVdel2 * X *                                                  & !-> metric terms
                             ( - ( 1.0_RP + X**2 ) * u_ + X * Y * v_ ) * momy                 & !
                           - 2.0_RP * v_ * momz / R                                           & !<-
                           - ( G12 * DPhydDx(ph,pz,ke) + G22 * DPhydDy(ph,pz,ke) )            & !-> gradient hydrostatic pressure
-                          - Gsqrt(ph,pz,ke) * ( G12 * cor1 - G22 * cor2 )                      !-> Coriolis term
+                          - GsqrtH_ * ( G12 * cor1 - G22 * cor2 )                              !-> Coriolis term
 
         MOMZ_dt(ph,pz,ke) = - tend_tmp(ph,MOMZ_VID,pz,ke)                                    &
                           - 0.25_RP * R * twoOVdel2**2 * ( 1.0_RP + X**2 ) * ( 1.0_RP + Y**2 ) & !-> metric terms
@@ -727,7 +729,7 @@ contains
                                 + 2.0_RP * X * Y * momx * v_                                 & !
                                 - ( 1.0_RP + Y**2 ) * momy * v_ )                            & !<-
                           + 2.0_RP * DPRES_(ph,pz,ke) / R                                    & !-> metric term with gradient of pressure deviation
-                          - Gsqrt(ph,pz,ke) * ( OM1 * momy - OM2 * momx )                    & !-> Coriolis term
+                          - GsqrtH_ * ( OM1 * momy - OM2 * momx )                            & !-> Coriolis term
                           - Grav * Rgam2 * drho(ph,pz,ke)                                      !-> buoyancy term
       end do
     end do

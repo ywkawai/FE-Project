@@ -6,9 +6,9 @@
  * and coupled with the dynamical core (HEVE and HEVI), without the Fortran version:
  *  - a prescribed uniform wind translates a smooth tracer, and the error converges with the
  *    horizontal resolution (at least third order with p = 3);
- *  - a uniform tracer stays uniform (HEVE: to rounding, the consistency with the continuity
- *    equation; HEVI: approximately, because the vertical stabilization term of the tracers
- *    does not include the sound speed, as in Fortran, while that of the density does);
+ *  - a uniform tracer stays uniform to rounding (the consistency with the continuity equation) with HEVE
+ *    and HEVI, also with the modal filters of the density and of the tracers, with different parameters,
+ *    and with that of the density only;
  *  - the tracer mass is conserved and, with the limiter, no value is negative (with a
  *    discontinuous tracer, which becomes negative without the limiter), also with the modal
  *    filters of the dynamical core and of the tracers;
@@ -233,7 +233,8 @@ void Run(Case& c, const Layout& lay, const Opt& opt)
     tp.only_traceradv = opt.eqs.empty();
     tp.disable_limiter = !opt.limiter;
     tp.modal_filter_flag = opt.trc_filter;
-    tp.mf_h = tp.mf_v = {2.0 / 3.0, 1.0, 16};
+    tp.mf_h = tp.mf_v = {2.0 / 3.0, 0.3, 12};  // differs from that of the dynamical core
+    tp.dyn_modal_filter_flag = opt.dyn_filter;
     fd::AtmDynDGMDriverTrcAdv3D trc(proc, c.mesh, &op, dyn.BoundaryCond(), tp,
                                     opt.specs.empty() ? kTracers : opt.specs);
 
@@ -291,24 +292,25 @@ void TestConservation()
 {
     std::cout << "TestConservation\n";
     for (const char* eqs : {"", "NONHYDRO3D_HEVE", "NONHYDRO3D_HEVI"}) {
-        for (const int k : {0, 1, 2}) {  // limiter; no limiter; limiter with the modal filters
+        for (const int k : {0, 1, 2, 3}) {  // limiter; no limiter; limiter with the modal filters, of the density only
             const bool coupled = std::string(eqs) != "";
-            Opt opt{eqs, k != 1, k == 2 && coupled, k == 2};
+            if (!coupled && k == 3) continue;
+            Opt opt{eqs, k != 1, k >= 2 && coupled, k == 2};
             Case c(Layout{2, 2, 4}, coupled);
             const Real m0 = c.Mass(0), m1 = c.Mass(1);
             Run(c, Layout{2, 2, 4}, opt);
             const std::string s = std::string(coupled ? eqs : "prescribed wind") +
-                                  (k == 0 ? ", limiter" : (k == 1 ? ", no limiter" : ", limiter and modal filters"));
+                                  std::array<const char*, 4>{", limiter", ", no limiter", ", limiter and modal filters",
+                                                             ", limiter and modal filter of the dynamics only"}[static_cast<size_t>(k)];
             const Real dm = std::max(std::abs(c.Mass(0) / m0 - 1.0), std::abs(c.Mass(1) / m1 - 1.0));
             Check(dm <= 1e-13, Str(s + ": the tracer mass is conserved, relative change", dm));
             const Real mn = std::min(c.Min(0), c.Min(1));
             // TMAR leaves the rounding error of an element whose tracer mass is 0
             Check(opt.limiter ? mn >= -1e-15 : mn < -1e-3,
                   Str(s + (opt.limiter ? ": no negative value" : ": negative values appear"), mn));
-            if (coupled && k < 2) {
+            if (coupled) {
                 const Real d1 = c.MaxDiff(2, [](Real, Real, Real) { return 1.0; });
-                const Real tol = std::string(eqs) == "NONHYDRO3D_HEVI" ? 5e-3 : 1e-12;
-                Check(d1 <= tol, Str(s + ": the uniform tracer stays uniform", d1));
+                Check(d1 <= 1e-12, Str(s + ": the uniform tracer stays uniform", d1));
             }
         }
     }

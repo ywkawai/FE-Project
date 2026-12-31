@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "mesh/scale_mesh_cubedspheredom2d.hpp"
 #include "mesh/scale_mesh_cubedspheredom3d.hpp"
 
 namespace FElib {
@@ -30,7 +31,24 @@ void CheckMesh(const FieldT& field, const MeshT* mesh, const char* what)
     }
 }
 
+constexpr std::size_t kPanelNum = 6;  // panels of the cubed sphere
+
 }  // namespace
+
+int MeshFieldFileLayout::AxisStart(int d) const
+{
+    if (!aggregate_) return 1;
+    for (int n = 0; n < ndim_; ++n) {
+        if (n != d && dims_start_[static_cast<std::size_t>(n)] > 0) return -1;
+    }
+    return ToInt(dims_start_.at(static_cast<std::size_t>(d))) + 1;
+}
+
+int MeshFieldFileLayout::StackedYAxisStart() const
+{
+    // The layout of the 2D fields of the horizontal plane, where the panels are stacked in y.
+    return layout2D_->AxisStart(1);
+}
 
 void MeshFieldFileLayout::SetDimension(int id, const mesh::MeshDimInfo& di, const std::string& type,
                                        const std::vector<int>& axes,
@@ -48,20 +66,28 @@ void MeshFieldFileLayout::SetDimension(int id, const mesh::MeshDimInfo& di, cons
         d.dims[n] = xyz[a]->name + postfix_;
         d.count[n] = ToInt(dims_size_[a]);
         d.size *= dims_size_[a];
+        d.gsize[n] = ToInt(dims_gsize_[a]);
+        d.start[n] = ToInt(dims_start_[a]) + 1;
         d.positive_down[n] = positive_down;
     }
 }
 
 // ---- 1D ------------------------------------------------------------------------
 
-MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase1D& mesh, const std::string& dim_name_postfix)
-    : mesh1D_(&mesh), postfix_(dim_name_postfix), ndim_(1)
+MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase1D& mesh, const std::string& dim_name_postfix, bool aggregate)
+    : mesh1D_(&mesh), postfix_(dim_name_postfix), ndim_(1), aggregate_(aggregate)
 {
     using mesh::MeshBase1D;
     const std::size_t np = static_cast<std::size_t>(mesh.RefElem().Np());
     // The size of the X dimension is that of the global mesh, as in Fortran
     // (File_common_meshfield_get_dims1D: NeG * Np).
     dims_size_[0] = static_cast<std::size_t>(mesh.NeG()) * np;
+    // The aggregated file is supported only with a single process.
+    dims_gsize_[0] = (mesh.PrcNum() == 1) ? dims_size_[0] : 0;
+    if (aggregate && dims_gsize_[0] == 0) {
+        throw std::invalid_argument(
+            "MeshFieldFileLayout: the aggregated file is not supported for the 1D mesh with several processes");
+    }
 
     const mesh::MeshDimInfo& dx = mesh.DimInfo(MeshBase1D::kDimTypeID_X);
     const std::array<const mesh::MeshDimInfo*, 3> xyz{&dx, nullptr, nullptr};
@@ -185,10 +211,23 @@ void MeshFieldFileLayout::ArrangeLocalMeshes(const mesh::MeshBase2D& mesh)
     }
     dims_size_[0] = g.xs[g.ni];
     dims_size_[1] = g.ys[g.nj];
+
+    // Position in the global domain. On the cubed sphere, the panels are stacked in y in 2D (in z in 3D: see the
+    // constructor), as in the file of a process with all the panels.
+    const std::size_t nx = static_cast<std::size_t>(mesh.LocalMesh(0).NeX()) * nfp;
+    const std::size_t ny = static_cast<std::size_t>(mesh.LocalMesh(0).NeY()) * nfp;
+    dims_gsize_[0] = static_cast<std::size_t>(nprcx) * nx;
+    dims_gsize_[1] = static_cast<std::size_t>(nprcy) * ny;
+    dims_start_[0] = static_cast<std::size_t>(lo.i) * nx;
+    dims_start_[1] = static_cast<std::size_t>(lo.j) * ny;
+    if (ndim_ == 2 && dynamic_cast<const mesh::MeshCubedSphereDom2D*>(&mesh)) {
+        dims_start_[1] += static_cast<std::size_t>(lo.p) * dims_gsize_[1];
+        dims_gsize_[1] *= kPanelNum;
+    }
 }
 
-MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix)
-    : mesh2D_(&mesh), postfix_(dim_name_postfix), ndim_(2)
+MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix, bool aggregate)
+    : mesh2D_(&mesh), postfix_(dim_name_postfix), ndim_(2), aggregate_(aggregate)
 {
     using mesh::MeshBase2D;
     ArrangeLocalMeshes(mesh);
@@ -306,8 +345,8 @@ void MeshFieldFileLayout::SetLocal(const mesh::LocalMesh2D& lc, const double* bu
 
 // ---- 3D ------------------------------------------------------------------------
 
-MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std::string& dim_name_postfix)
-    : mesh2D_(&mesh.Mesh2D()), mesh3D_(&mesh), postfix_(dim_name_postfix), ndim_(3)
+MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std::string& dim_name_postfix, bool aggregate)
+    : mesh2D_(&mesh.Mesh2D()), mesh3D_(&mesh), postfix_(dim_name_postfix), ndim_(3), aggregate_(aggregate)
 {
     using mesh::MeshBase3D;
     // x and y: the local meshes on their tiles, as in 2D (the 2D reference
@@ -326,6 +365,9 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std
         g.zs[k + 1] = g.zs[k] + static_cast<std::size_t>(mesh.LocalMesh(g.At(0, 0, k)).NeZ()) * nv;
     }
     dims_size_[2] = g.zs[g.nk];
+    const bool is_cubedsphere = dynamic_cast<const mesh::MeshCubedSphereDom3D*>(&mesh) != nullptr;
+    dims_gsize_[2] = is_cubedsphere ? kPanelNum * g.zs[1] : dims_size_[2];
+    dims_start_[2] = static_cast<std::size_t>(mesh.LocalMesh(g.At(0, 0)).PanelID()) * g.zs[1];
 
     // Dimension types (File_common_meshfield_get_dims3D, which gives the type
     // XY to XYT).
@@ -337,7 +379,7 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std
     SetDimension(MeshBase3D::kDimTypeID_X, dx, "X", {0}, xyz);
     SetDimension(MeshBase3D::kDimTypeID_Y, dy, "Y", {1}, xyz);
     SetDimension(MeshBase3D::kDimTypeID_Z, dz, "Z", {2}, xyz, dz.positive_down);
-    if (dynamic_cast<const mesh::MeshCubedSphereDom3D*>(&mesh)) {
+    if (is_cubedsphere) {
         // The value of the axis is shifted for each panel (see below).
         dimsinfo_[static_cast<std::size_t>(MeshBase3D::kDimTypeID_Z)].desc += " + (panel ID - 1)*(zmax - zmin)";
     }
@@ -346,8 +388,8 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std
     SetDimension(MeshBase3D::kDimTypeID_XYT, mesh.DimInfo(MeshBase3D::kDimTypeID_XYT), "XY", {0, 1}, xyz);
     SetDimension(MeshBase3D::kDimTypeID_XYZ, mesh.DimInfo(MeshBase3D::kDimTypeID_XYZ), "XYZ", {0, 1, 2}, xyz);
     SetDimension(MeshBase3D::kDimTypeID_XYZT, mesh.DimInfo(MeshBase3D::kDimTypeID_XYZT), "XYZT", {0, 1, 2}, xyz);
-    if (g.nk > 1) {
-        layout2D_ = std::make_shared<const MeshFieldFileLayout>(mesh.Mesh2D(), postfix_);
+    if (g.nk > 1 || (is_cubedsphere && aggregate)) {
+        layout2D_ = std::make_shared<const MeshFieldFileLayout>(mesh.Mesh2D(), postfix_, aggregate);
         y_stacked_info_ = layout2D_->DimsInfo()[static_cast<std::size_t>(mesh::MeshBase2D::kDimTypeID_Y)];
         y_stacked_info_.name = "y_stacked" + postfix_;
         y_stacked_info_.desc += " + (panel ID - 1)*pi/2";
@@ -356,6 +398,8 @@ MeshFieldFileLayout::MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std
             FileDimInfo& d = dimsinfo_[static_cast<std::size_t>(id)];
             d.dims[1] = y_stacked_info_.name;
             d.count[1] = y_stacked_info_.count[0];
+            d.gsize[1] = y_stacked_info_.gsize[0];
+            d.start[1] = y_stacked_info_.start[0];
             d.size = dims_size_[0] * y_stacked_info_.size;
         }
     }

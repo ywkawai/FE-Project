@@ -140,7 +140,9 @@ double CalendarUnitToSec(double value, const std::string& unit);
 //!        (a preprocess: TIME_DT and TIME_DURATION are not needed).
 //! @param restart_in_basename if not empty, the restart file from which the
 //!        start time is read when TIME_STARTDATE is not given.
-void TimeManagerInit(bool setup_time_integration = true, const std::string& restart_in_basename = "");
+//! restart_in_aggregate: whether the restart data of all processes are in one file.
+void TimeManagerInit(bool setup_time_integration = true, const std::string& restart_in_basename = "",
+                     bool restart_in_aggregate = false);
 //! TIME_manager_Final.
 void TimeManagerFinal();
 //! TIME_manager_checkstate: log the current time and set doresume.

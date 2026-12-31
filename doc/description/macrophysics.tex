@@ -16,7 +16,6 @@ In SCALE-DG, two schemes are available.
 The large-scale condensation scheme removes the grid-mean supersaturation without predicting cloud water.
 It is useful to investigate a feedback mechanism between the equations of motion and moisture within simplified physics.
 The Sundqvist-type cloud scheme, which is an experimental option, considers partial cloud cover and predicts cloud water.
-In the current version, the large-scale condensation scheme is configured as one of the cloud microphysics schemes.
 
 
 \subsection{Large-scale condensation scheme}
@@ -98,6 +97,8 @@ Then, $\delta q_c$ simplifies to
 %which corresponds to Eq.\,(2) in \cite{thatcher2016}.
 Here, $\delta q_c$ is introduced as an intermediate quantity representing the amount of condensed water.
 The condensate is subsequently removed as precipitation and is not retained as prognostic cloud water in this scheme.
+A part of the precipitation can evaporate in the subsaturated layers below in the same way as in the Sundqvist-type cloud scheme (Eq.\,\eqref{eq:sundqvist_precip_flux}).
+The source terms below do not include this evaporation.
 
 Finally, the condensation rate is defined as
 %%

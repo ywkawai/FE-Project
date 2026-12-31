@@ -1,7 +1,9 @@
 #include "scale_atm_dyn_dgm_modalfilter.hpp"
 
 #include <algorithm>
+#include <initializer_list>
 #include <stdexcept>
+#include <string>
 
 #include "mesh/scale_localmesh_3d.hpp"
 #include "utility/omp_pragma.hpp"
@@ -9,6 +11,21 @@
 
 namespace FElib {
 namespace fluid_dyn_solver {
+
+namespace {
+
+void CheckTracerFields(const char* who, std::initializer_list<const LocalMeshField3D*> fields)
+{
+    const mesh::LocalMesh3D* const m = &(*fields.begin())->Mesh();
+    for (const LocalMeshField3D* f : fields) {
+        if (&f->Mesh() != m || f->DataType() != data::LocalMeshFieldType::kNodesVal) {
+            throw std::invalid_argument(std::string("AtmDynModalFilter::") + who +
+                                        ": the fields must be kNodesVal fields on one local mesh");
+        }
+    }
+}
+
+}  // namespace
 
 #ifndef _OPENACC
 namespace {
@@ -47,8 +64,8 @@ inline void TracerToFilter(std::size_t np, const Real* __restrict w, const Real*
     avg *= 0.125;  // the volume of the reference element is 8
     FELIB_OMP_SIMD(omp simd)
     for (std::size_t p = 0; p < np; ++p) {
-        ref[p] = gsqrt[p] * avg * (dens_hyd[p] + ddens[p] - ddens0[p]);
-        a[p] = gsqrt[p] * (dens_hyd[p] + ddens0[p]) * q[p] - ref[p];
+        ref[p] = gsqrt[p] * (dens_hyd[p] + ddens[p]) * avg;
+        a[p] = gsqrt[p] * (dens_hyd[p] + ddens0[p]) * (q[p] - avg);
     }
 }
 
@@ -63,6 +80,29 @@ inline void TracerFromFilter(std::size_t np, const Real* __restrict gsqrt, const
 
 }  // namespace
 #endif
+
+void AtmDynModalFilter::AdjustTracer(LocalMeshField3D& QTRC, const LocalMeshField3D& DENS_hyd,
+                                     const LocalMeshField3D& DDENS0, const LocalMeshField3D& DDENS)
+{
+    CheckTracerFields("AdjustTracer", {&QTRC, &DENS_hyd, &DDENS0, &DDENS});
+    const mesh::LocalMesh3D& lc = QTRC.Mesh();
+    const std::size_t np = static_cast<std::size_t>(lc.RefElem3D().Np()), ne = static_cast<std::size_t>(lc.Ne());
+    if (ne == 0) return;
+    Real* const q = QTRC.DeviceData().val.data();
+    const Real* const w = lc.RefElem3D().DeviceData().IntWeightLgl.data();
+    const Real* const dens_hyd = DENS_hyd.DeviceData().val.data();
+    const Real* const ddens0 = DDENS0.DeviceData().val.data();
+    const Real* const ddens = DDENS.DeviceData().val.data();
+    utility::ParallelForWithSums(
+        np, ne, [=](std::size_t p, std::size_t ke, Real& sum, Real&) { sum = w[p] * q[p + np * ke]; },
+        [=](std::size_t p, std::size_t ke, Real sum, Real) {
+            const Real avg = 0.125 * sum;  // the volume of the reference element is 8
+            const std::size_t i = p + np * ke;
+            const Real dens0 = dens_hyd[i] + ddens0[i];
+            q[i] = ((dens_hyd[i] + ddens[i]) * avg + dens0 * (q[i] - avg)) / dens0;
+        });
+    utility::Fence();
+}
 
 void AtmDynModalFilter::Reserve(std::size_t n)
 {
@@ -147,13 +187,7 @@ void AtmDynModalFilter::ApplyTracer(LocalMeshField3D& QTRC, const LocalMeshField
                                     const LocalMeshField3D& DDENS0, const LocalMeshField3D& DDENS, const Filter& filter)
 {
     const mesh::LocalMesh3D& lc = QTRC.Mesh();
-    const LocalMeshField3D* const fields[] = {&QTRC, &DENS_hyd, &DDENS0, &DDENS};
-    for (const LocalMeshField3D* f : fields) {
-        if (&f->Mesh() != &lc || f->DataType() != data::LocalMeshFieldType::kNodesVal) {
-            throw std::invalid_argument(
-                "AtmDynModalFilter::ApplyTracer: the fields must be kNodesVal fields on one local mesh");
-        }
-    }
+    CheckTracerFields("ApplyTracer", {&QTRC, &DENS_hyd, &DDENS0, &DDENS});
     const auto op = filter.DeviceOp();
     const std::size_t np = static_cast<std::size_t>(lc.RefElem3D().Np()), ne = static_cast<std::size_t>(lc.Ne());
     if (op.Np() != np) {
@@ -195,8 +229,8 @@ void AtmDynModalFilter::ApplyTracer(LocalMeshField3D& QTRC, const LocalMeshField
         [=](std::size_t p, std::size_t ke, Real sum, Real) {
             const Real avg = 0.125 * sum;  // the volume of the reference element is 8
             const std::size_t i = p + np * ke;
-            ref[i] = gsqrt[i] * avg * (dens_hyd[i] + ddens[i] - ddens0[i]);
-            a[i] = gsqrt[i] * (dens_hyd[i] + ddens0[i]) * q[i] - ref[i];
+            ref[i] = gsqrt[i] * (dens_hyd[i] + ddens[i]) * avg;
+            a[i] = gsqrt[i] * (dens_hyd[i] + ddens0[i]) * (q[i] - avg);
         });
     element::ApplyModalFilter(op, utility::DeviceView<const Real, 2>(in), out, work);
     utility::ParallelFor(np * ne, [=](std::size_t i) {

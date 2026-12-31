@@ -60,8 +60,8 @@ Various idealized test cases are provided in [model/atm_nonhydro3d/test/case](mo
 | Process | Schemes |
 |---|---|
 | Turbulence | Smagorinsky-Lilly-type SGS model, MYNN level 2.0 boundary layer scheme |
-| Cloud microphysics | Kessler-type warm rain scheme, 6-class single-moment bulk scheme (Tomita, 2008), large-scale condensation |
-| Cloud macrophysics | Sundqvist-type cloud scheme (experimental) |
+| Cloud microphysics | Kessler-type warm rain scheme, 6-class single-moment bulk scheme (Tomita, 2008) |
+| Cloud macrophysics | Large-scale condensation, Sundqvist-type cloud scheme (experimental) |
 | Cumulus convection | Moist convective adjustment |
 | Radiation | Simplified (gray / two-band) schemes for idealized experiments |
 | Surface | Simplified bulk surface flux, slab ocean or fixed SST |

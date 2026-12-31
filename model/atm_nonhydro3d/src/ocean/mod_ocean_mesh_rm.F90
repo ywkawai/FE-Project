@@ -271,7 +271,8 @@ contains
   subroutine OceanMeshRM_setup_restartfile2( this, restart_file, &
     in_basename, in_postfix_timelabel,                           &
     out_basename, out_postfix_timelabel,                         &
-    out_dtype, out_title, var_num, dim_name_postfix              )
+    out_dtype, out_title, var_num, dim_name_postfix,              &
+    in_aggregate, out_aggregate                                  )
     implicit none
     class(OceanMeshRM), target, intent(inout) :: this
     class(FILE_restart_meshfield_component), intent(inout) :: restart_file
@@ -283,12 +284,14 @@ contains
     character(*), intent(in) :: out_dtype  
     integer, intent(in) :: var_num
     character(*), intent(in) :: dim_name_postfix
+    logical, intent(in), optional :: in_aggregate
+    logical, intent(in), optional :: out_aggregate
     !-----------------------------------------------------------
 
     call restart_file%Init( 'OCEAN', in_basename, in_postfix_timelabel, &
       out_basename, out_postfix_timelabel, out_dtype, out_title,       &
       var_num, dim_name_postfix,                                       &
-      mesh3D=this%mesh )
+      mesh3D=this%mesh, in_aggregate=in_aggregate, out_aggregate=out_aggregate )
 
     return
   end subroutine OceanMeshRM_setup_restartfile2

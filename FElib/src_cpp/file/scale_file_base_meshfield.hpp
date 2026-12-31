@@ -40,6 +40,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -94,14 +95,17 @@ public:
                      const std::string& dim_name_postfix);
 
     //! Open the file of the process for reading (FILE_open).
-    void Open(const std::string& basename, int myrank);
-    //! Create the file of the process (FILE_Create, not aggregated) and, if it
+    //! @param aggregate whether the data of all processes are in one file (then all the processes must call the
+    //!        functions of this class).
+    void Open(const std::string& basename, int myrank, bool aggregate = false);
+    //! Create the file of the process (FILE_Create) and, if it
     //! did not exist, define the axes of all the components with the data
     //! type dtype ('REAL4', 'REAL8' or 'DEFAULT').
     //! @param time_units, calendar given to FILE_Create if not empty.
+    //! @param aggregate whether the data of all processes are aggregated to one file.
     //! @return whether the file had already been created (fileexisted).
     bool Create(const std::string& basename, const std::string& title, const std::string& dtype, int myrank,
-                const std::string& time_units = "", const std::string& calendar = "");
+                const std::string& time_units = "", const std::string& calendar = "", bool aggregate = false);
 
     //! Define the variable vid (0-based) of a component, on the dimension type
     //! dim_type_id of its mesh (Fortran Def_Var). With timeinv, the variable
@@ -181,6 +185,7 @@ private:
         std::string name;
         std::vector<int> vars_ncid;  //< the variable IDs of the SCALE library (-1: not defined)
         std::unique_ptr<MeshFieldFileLayout> layout;
+        std::int64_t write_buf_amount = 0;  //< size of the buffer to write the variables to the aggregated file [byte]
     };
 
     int fid_ = -1;
@@ -192,11 +197,16 @@ private:
     Component& Comp(int comp_id);
     //! The variable ID of the SCALE library of the variable vid of a component.
     int VarNcid(int vid, const Component& c) const;
+    //! Set the layouts for the aggregated file or not.
+    void SetAggregate(bool aggregate);
+    //! The start indices of the data of the process in the file (1 if not aggregated).
+    static std::array<int, 3> Start(const Component& c, const FileDimInfo& di);
     void DefAxes(const Component& c, const std::string& dtype) const;
     void WriteAxes(const Component& c) const;
-    void Read(const std::string& varname, double* buf, const std::vector<int>& shape, std::optional<int> step,
-              std::optional<bool> allow_missing) const;
-    void Write(int vid, const Component& c, const double* buf, const std::vector<int>& shape, double sec_str,
+    //! Read / write the data of the process of a variable on the dimension type di.
+    void Read(const std::string& varname, const Component& c, const FileDimInfo& di, double* buf,
+              std::optional<int> step, std::optional<bool> allow_missing) const;
+    void Write(int vid, const Component& c, const FileDimInfo& di, const double* buf, double sec_str,
                double sec_end) const;
 };
 

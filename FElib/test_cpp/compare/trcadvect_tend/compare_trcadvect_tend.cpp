@@ -49,7 +49,7 @@ void felib_cmp_trc_f_save_massflux(int Np, int NeA, int NfpTot, int Ne, double* 
                                    double* MFLX_z, double* alph_M, double* alph_P, const double* DDENS,
                                    const double* MOMX, const double* MOMY, const double* MOMZ, const double* DPRES,
                                    const double* DENS_hyd, const double* PRES_hyd, int rkstage, double wh, double wv,
-                                   int is_hevi);
+                                   int is_hevi, double* alph_vi);
 void felib_cmp_trc_f_alphdens_advtest(int Np, int NeA, int NfpTot, int Ne, double* alph_M, double* alph_P,
                                       const double* DDENS, const double* MOMX, const double* MOMY,
                                       const double* MOMZ, const double* DENS_hyd);
@@ -68,7 +68,7 @@ void felib_cmp_trc_f_cal_tend(int Np, int NeA, int NfpTot, int Ne, double* QTRC_
                               const double* fct_coef, const double* RHOQ_tp);
 void felib_cmp_trc_f_tmar(int Np, int NeA, double* QTRC, const double* DENS_hyd, const double* DDENS);
 void felib_cmp_trc_f_modalfilter(int Np, int NeA, double* QTRC, const double* DENS_hyd, const double* DDENS0,
-                                 const double* DDENS);
+                                 const double* DDENS, int apply_filter);
 void felib_cmp_trc_f_negative_fixer(int Np, int NeA, int nq, double* Q, double* DDENS, double* PRES, double* CVtot,
                                     double* CPtot, double* Rtot, double* DRHOT, const double* DENS_hyd,
                                     const double* PRES_hyd);
@@ -206,19 +206,19 @@ void RunCase(const std::string& name, int ph, int pv, bool tensorprod)
 
     // --- mass flux averaged over two stages ------------------------------------------
     MeshField3D mx("MFLX_x", "", mesh), my("MFLX_y", "", mesh), mz("MFLX_z", "", mesh);
-    Arr aM(nfp, ne), aP(nfp, ne);
+    Arr aM(nfp, ne), aP(nfp, ne), aVi(nfp, ne);
     for (const bool hevi : {false, true}) {
         std::vector<Real> fx(np * nea), fy(np * nea), fz(np * nea);
         for (int stage = 0; stage < 2; ++stage) {
             // the second stage: other momenta
             const int u = stage == 0 ? MOMX : MOMY, v = stage == 0 ? MOMY : MOMX;
             const Real wh = stage == 0 ? 0.4 : 0.6, wv = stage == 0 ? 0.3 : 0.7;
-            trc::SaveMassFlux(mx.Local(0), my.Local(0), mz.Local(0), aM.V(), aP.V(), L(DDENS), L(u), L(v), L(MOMZ),
-                              L(DPRES), L(DENS_hyd), L(PRES_hyd), stage, wh, wv, hevi);
+            trc::SaveMassFlux(mx.Local(0), my.Local(0), mz.Local(0), aM.V(), aP.V(), aVi.V(), L(DDENS), L(u), L(v),
+                              L(MOMZ), L(DPRES), L(DENS_hyd), L(PRES_hyd), stage, wh, wv, hevi);
             felib_cmp_trc_f_save_massflux(fnp, fnea, fnfp, fne, fx.data(), fy.data(), fz.data(), aM.f.data(),
                                           aP.f.data(), H(f[DDENS]), H(f[static_cast<size_t>(u)]),
                                           H(f[static_cast<size_t>(v)]), H(f[MOMZ]), H(f[DPRES]), H(f[DENS_hyd]),
-                                          H(f[PRES_hyd]), stage + 1, wh, wv, hevi ? 1 : 0);
+                                          H(f[PRES_hyd]), stage + 1, wh, wv, hevi ? 1 : 0, aVi.f.data());
         }
         for (auto* x : {&mx, &my, &mz}) x->UpdateHost();
         const std::string s = hevi ? "SaveMassFlux (HEVI) " : "SaveMassFlux (HEVE) ";
@@ -227,6 +227,7 @@ void RunCase(const std::string& name, int ph, int pv, bool tensorprod)
         Compare(s + "MFLX_z", H(mz), fz.data(), np * ne);
         aM.Cmp(s + "alph_dens_M", nfp * ne);
         aP.Cmp(s + "alph_dens_P", nfp * ne);
+        if (hevi) aVi.Cmp(s + "alph_vi", nfp * ne);
     }
     {
         Arr bM(nfp, ne), bP(nfp, ne);
@@ -282,24 +283,29 @@ void RunCase(const std::string& name, int ph, int pv, bool tensorprod)
     }
 
     // --- TMAR and the modal filter -----------------------------------------------------
-    for (const bool filter : {false, true}) {
+    for (const int k : {0, 1, 2}) {  // TMAR; the modal filter; the adjustment to the filter of the density
         MeshField3D q("Q", "1", mesh);
         std::copy(H(f[QTRC]), H(f[QTRC]) + np * nea, q.Local(0).val().data());
         q.UpdateDevice();
         std::vector<Real> fq(H(q), H(q) + np * nea);
-        if (filter) {
+        if (k > 0) {
             fd::AtmDynModalFilter mf;
-            mf.ApplyTracer(q.Local(0), L(DENS_hyd), L(DDENS0), L(DDENS), Filter(elem, mfp, mfp));
-            felib_cmp_trc_f_modalfilter(fnp, fnea, fq.data(), H(f[DENS_hyd]), H(f[DDENS0]), H(f[DDENS]));
+            if (k == 1) {
+                mf.ApplyTracer(q.Local(0), L(DENS_hyd), L(DDENS0), L(DDENS), Filter(elem, mfp, mfp));
+            } else {
+                mf.AdjustTracer(q.Local(0), L(DENS_hyd), L(DDENS0), L(DDENS));
+            }
+            felib_cmp_trc_f_modalfilter(fnp, fnea, fq.data(), H(f[DENS_hyd]), H(f[DDENS0]), H(f[DDENS]),
+                                        k == 1 ? 1 : 0);
         } else {
             trc::Tmar(q.Local(0), L(DENS_hyd), L(DDENS));
             felib_cmp_trc_f_tmar(fnp, fnea, fq.data(), H(f[DENS_hyd]), H(f[DDENS]));
         }
         q.UpdateHost();
-        Compare(filter ? "ApplyTracer (modal filter)" : "Tmar", H(q), fq.data(), np * nea);
+        Compare(k == 0 ? "Tmar" : (k == 1 ? "ApplyTracer (modal filter)" : "AdjustTracer"), H(q), fq.data(), np * nea);
         Real change = 0.0;
         for (size_t i = 0; i < np * ne; ++i) change = std::max(change, std::abs(H(q)[i] - H(f[QTRC])[i]));
-        Check(change > 1.0e-2, "the tracer is changed");
+        Check(change > 1.0e-3, "the tracer is changed");
     }
 
     // --- negative fixer: vapor, a passive tracer, liquid; one element has only negative vapor ----------

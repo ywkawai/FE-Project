@@ -64,8 +64,8 @@ General formulation of IMEX RK scheme \citep[e.g.,][]{ASCHER1997IMEX} with $\nu$
 where 
 $a_{ss'}$, $b_s$, and $c_{s}$ define the explicit temporal integrator, 
 while $\tilde{a}_{ss'}$, $\tilde{b}_s$, and $\tilde{c}_{s'}$ define the implicit temporal integrator; 
-$c_s=\sum_{s'=1}^{s-1} a_{ss'}$ and $\tilde{c}_s = \sum_{s'=1}^{s-1} \tilde{a}_{ss'}$ 
-represents time when slow and fast terms are evaluated, respectively. 
+$c_s=\sum_{s'=1}^{s-1} a_{ss'}$ and $\tilde{c}_s = \sum_{s'=1}^{s} \tilde{a}_{ss'}$ 
+represent the times when slow and fast terms are evaluated, respectively. 
 These coefficients are compactly represented using ``double Butcher tableaux'', 
 as shown in Table \ref{tb:Butcher_tbl_IMEXRK}.  
 Note that, in the table of the explicit part, 
@@ -85,7 +85,7 @@ whereas the other terms were treated as slow terms.
 
 
 In SCALE-DG, 
-several implicit and explicit (IMEX) RK schemes in Table \ref{tb:HEVI_temporal_integ_choice} can be available. 
+several implicit and explicit (IMEX) RK schemes in Table \ref{tb:HEVI_temporal_integ_choice} are available. 
 To minimize contaminating the spatial accuracy of high-order DGM by temporal errors present in low-order HEVI scheme, 
 a third-order scheme proposed by \cite{kennedy2003additive} was adopted in our previous studies \citep{KT2025SCALEDG};  
 it includes four explicit and three implicit evaluations. 
@@ -125,11 +125,12 @@ because the horizontal dependency between all nodes within an element vanishes,
 the vertical implicit evaluation can be parallelly performed at each horizontal node. 
 
 
-For the case of HEVI, 
+For the case of HEVI, mass lumping is available as an option. 
+When it is applied, 
 the volume and surface integrations in Eqs.~(\ref{eq:differential_and_lifting_matrix}) and (\ref{eq:mass_matrix}) 
-were evaluated using inexact integration with the LGL nodes. 
-Consequently, $\bm{M}$ and $\bm{L}_{\partial \Omega_{e,3}}$ became diagonal matrices, 
-which further simplified the matrix structure associated with the vertical spatial operator. 
+are evaluated using inexact integration with the LGL nodes. 
+Consequently, $M$ and $L_{\partial \Omega_{e,3}}$ become diagonal matrices, 
+which further simplifies the matrix structure associated with the vertical spatial operator. 
 
 
 \subsubsection{HEVE approach}
@@ -144,7 +145,7 @@ it is suitable to adopt a fully explicit temporal approach,
 referred to as HEVE approach. 
 In such cases, 
 RK schemes with a strong stability preserving (SSP) property \citep{gottlieb2001} are often used in combination with DGM. 
-In SCALE-DG, several RK schemes in Table \ref{tb:HEVE_temporal_integ_choice} can be available. 
+In SCALE-DG, several RK schemes in Table \ref{tb:HEVE_temporal_integ_choice} are available. 
 The corresponding Butcher table and coefficients with Shu-Osher form are shown in Appendix \ref{sec:appendix_RK}. 
 In our previous studies \citep{KT2023NumAccuracyDG,KT2025SCALEDG}, 
 we adopted a ten-stage RK scheme with the fourth-order accuracy proposed by \cite{Ketcheson2008RK4o10s}. 
@@ -176,6 +177,6 @@ ERK\_SSP\_10s4o\_2N & 4 & 10 & SSP & \cite{Ketcheson2008RK4o10s} \\
 \end{table}
 
 
-When using the HEVE approach, 
+When mass lumping is not applied, 
 entries of the matrices in Eqs.\,\eqref{eq:differential_and_lifting_matrix} and \eqref{eq:mass_matrix}
-were directly calculated following Sect.\,3.2 in \cite{hesthaven2007nodal}. 
+are directly calculated following Sect.\,3.2 in \cite{hesthaven2007nodal}. 

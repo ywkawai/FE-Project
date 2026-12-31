@@ -235,7 +235,7 @@ void CompareTracer(Case& c)
         for (int n = 0; n < c.mesh.LocalMeshNum(); ++n) {
             const auto L = [&](int i) -> const trc::LocalMeshField3D& { return c.F(i).Local(n); };
             const size_t ne = static_cast<size_t>(c.mesh.LocalMesh(n).Ne()), nea = static_cast<size_t>(c.NeA(n));
-            enum { alphM, alphP, mflxM, mflxP, nflx, JFs, sgn, kNumFace };
+            enum { alphM, alphP, mflxM, mflxP, nflx, JFs, sgn, alphVi, kNumFace };
             const char* const name[] = {"alph_dens_M", "alph_dens_P", "momflx_M", "momflx_P", "numflux"};
             std::vector<FElib::utility::DualArray<Real>> face, vol;
             for (int i = 0; i < kNumFace; ++i) face.emplace_back(nfp * ne);
@@ -246,8 +246,8 @@ void CompareTracer(Case& c)
             std::vector<Real> ffct(fct.Local(n).val().data(), fct.Local(n).val().data() + np * nea), ftend(np * nea);
 
             if (mode == 0) {
-                trc::SaveMassFlux(mx.Local(n), my.Local(n), mz.Local(n), B(alphM), B(alphP), L(DDENS), L(MOMX), L(MOMY),
-                                  L(MOMZ), L(DPRES), L(DENS_hyd), L(PRES_hyd), 0, wh, wv, c.opt.hevi);
+                trc::SaveMassFlux(mx.Local(n), my.Local(n), mz.Local(n), B(alphM), B(alphP), B(alphVi), L(DDENS), L(MOMX),
+                                  L(MOMY), L(MOMZ), L(DPRES), L(DENS_hyd), L(PRES_hyd), 0, wh, wv, c.opt.hevi);
             } else {
                 trc::CalAlphDensAdvtest(B(alphM), B(alphP), L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DENS_hyd));
             }

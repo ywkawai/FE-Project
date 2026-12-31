@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "common/scale_const.hpp"
@@ -53,12 +54,80 @@ void Grow(utility::DualArray<Real>& a, std::size_t n)
     if (a.size() < n) a = utility::DualArray<Real>(n);
 }
 
+//! Fortran cal_alphdens_dyn: adds the terms of an RK stage to alph_dens_M and alph_dens_P (kFirst, the first
+//! stage: overwrites them), beta -/+ hdif.
+//!  - beta = alpha {Gsqrt rho} is the diffusion of the tracers. With kHevi, alpha at the top and bottom faces does not
+//!    include the sound speed, so that the time step of the tracer advection, explicit also in the vertical, is
+//!    not limited by the vertical propagation of the sound waves.
+//!  - hdif = alpha_dens [Gsqrt DDENS] / 2 is the stabilization term in the numerical flux of the density. A
+//!    uniform tracer stays uniform only if it is the same as in the dynamical core: the jump is that of DDENS,
+//!    and with kHevi alpha_dens at the top and bottom faces includes the sound speed and is that at the
+//!    beginning of the step (alph_vi, stored at the first stage).
+//! The flags are template arguments because GCC does not vectorize the loop with tests of them.
+template <bool kHevi, bool kFirst>
+void AddAlphDens(BndView alph_dens_M, BndView alph_dens_P, BndView alph_vi, const LocalMeshField3D& DDENS,
+                 const LocalMeshField3D& MOMX, const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ,
+                 const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
+                 Real wh, Real wv)
+{
+    const mesh::LocalMesh3D& lc = DDENS.Mesh();
+    const auto m = lc.DeviceData();
+    const Real *ddens = Val(DDENS), *momx = Val(MOMX), *momy = Val(MOMY), *momz = Val(MOMZ), *dpres = Val(DPRES);
+    const Real *dens_hyd = Val(DENS_hyd), *pres_hyd = Val(PRES_hyd);
+    const Real gamm = common::Const().CPdry / common::Const().CVdry;
+    const auto h2d = lc.RefElem3D().DeviceData().IndexH2Dto3D_bnd;
+    const Real *gsqrt = m.Gsqrt.data(), *gam = m.gam.data(), *g13 = &m.GI3(0, 0, 0), *g23 = &m.GI3(0, 0, 1);
+    utility::ParallelFor(NfpTotOf(lc), m.Ne, [=](std::size_t fp, std::size_t ke) {
+        const std::size_t im = static_cast<std::size_t>(m.VMapM(fp, ke)), ip = static_cast<std::size_t>(m.VMapP(fp, ke));
+        const std::size_t ij = static_cast<std::size_t>(h2d(fp)), ke2d = static_cast<std::size_t>(m.EMap3Dto2D(ke));
+        const Real nx = m.normal_fn(fp, ke, 0), ny = m.normal_fn(fp, ke, 1), nz = m.normal_fn(fp, ke, 2);
+        const Real densM = ddens[im] + dens_hyd[im], densP = ddens[ip] + dens_hyd[ip];
+        const Real G11 = m.GIJ(ij, ke2d, 0, 0), G12 = m.GIJ(ij, ke2d, 0, 1), G22 = m.GIJ(ij, ke2d, 1, 1);
+        const Real gh = m.GsqrtH(ij, ke2d);
+        const Real rgam2M = 1.0 / (gam[im] * gam[im]), rgam2P = 1.0 / (gam[ip] * gam[ip]);
+        const Real rgvM = gh / (gsqrt[im] * rgam2M), rgvP = gh / (gsqrt[ip] * rgam2P);  // 1 / GsqrtV
+        const Real g13M = g13[im], g13P = g13[ip], g23M = g23[im], g23P = g23[ip];
+        const Real gh_nn = G11 * std::abs(nx) + G22 * std::abs(ny);
+        const Real gv_M = rgvM * rgvM + rgam2M * (g13M * (G11 * g13M + G12 * g23M) + g23M * (G12 * g13M + G22 * g23M));
+        const Real gv_P = rgvP * rgvP + rgam2P * (g13P * (G11 * g13P + G12 * g23P) + g23P * (G12 * g13P + G22 * g23P));
+        const Real snd_v = kHevi ? 0.0 : std::abs(nz);  // the sound speed in the vertical direction
+        const Real gnnM = rgam2M * gh_nn + gv_M * snd_v, gnnP = rgam2P * gh_nn + gv_P * snd_v;
+        const Real velM = std::abs(momx[im] * nx + momy[im] * ny +
+                                   (momz[im] * rgvM + g13M * momx[im] + g23M * momy[im]) * nz) / densM;
+        const Real velP = std::abs(momx[ip] * nx + momy[ip] * ny +
+                                   (momz[ip] * rgvP + g13P * momx[ip] + g23P * momy[ip]) * nz) / densP;
+        const Real cs2M = gamm * (pres_hyd[im] + dpres[im]) / densM, cs2P = gamm * (pres_hyd[ip] + dpres[ip]) / densP;
+        const Real alpha = std::max(std::sqrt(gnnM * cs2M) + velM, std::sqrt(gnnP * cs2P) + velP);
+        Real alpha_dens = alpha;
+        if constexpr (kHevi) {
+            Real vi;
+            if constexpr (kFirst) {
+                vi = std::max(std::sqrt(gv_M * cs2M) + velM, std::sqrt(gv_P * cs2P) + velP);
+                alph_vi(fp, ke) = vi;
+            } else {
+                vi = alph_vi(fp, ke);
+            }
+            alpha_dens = std::abs(nz) > 0.5 ? vi : alpha;
+        }
+        const Real w = wh * (std::abs(nx) + std::abs(ny)) + wv * std::abs(nz);
+        const Real beta = 0.5 * alpha * (gsqrt[ip] * densP + gsqrt[im] * densM);
+        const Real hdif = 0.5 * alpha_dens * (gsqrt[ip] * ddens[ip] - gsqrt[im] * ddens[im]);
+        if constexpr (kFirst) {
+            alph_dens_M(fp, ke) = w * (beta - hdif);
+            alph_dens_P(fp, ke) = w * (beta + hdif);
+        } else {
+            alph_dens_M(fp, ke) += w * (beta - hdif);
+            alph_dens_P(fp, ke) += w * (beta + hdif);
+        }
+    });
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
 
 void SaveMassFlux(LocalMeshField3D& MFLX_x_tavg, LocalMeshField3D& MFLX_y_tavg, LocalMeshField3D& MFLX_z_tavg,
-                  BndView alph_dens_M, BndView alph_dens_P, const LocalMeshField3D& DDENS,
+                  BndView alph_dens_M, BndView alph_dens_P, BndView alph_vi, const LocalMeshField3D& DDENS,
                   const LocalMeshField3D& MOMX, const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ,
                   const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
                   int rkstage, Real tavg_weight_h, Real tavg_weight_v, bool is_hevi)
@@ -69,10 +138,10 @@ void SaveMassFlux(LocalMeshField3D& MFLX_x_tavg, LocalMeshField3D& MFLX_y_tavg, 
     const auto m = lc.DeviceData();
     const std::size_t np = NpOf(lc), nfptot = NfpTotOf(lc), ne = m.Ne;
     CheckViews("SaveMassFlux", nfptot, ne, {alph_dens_M, alph_dens_P});
+    if (is_hevi) CheckViews("SaveMassFlux", nfptot, ne, {alph_vi});
     if (ne == 0) return;
 
-    const Real *ddens = Val(DDENS), *momx = Val(MOMX), *momy = Val(MOMY), *momz = Val(MOMZ), *dpres = Val(DPRES);
-    const Real *dens_hyd = Val(DENS_hyd), *pres_hyd = Val(PRES_hyd);
+    const Real *momx = Val(MOMX), *momy = Val(MOMY), *momz = Val(MOMZ);
     Real *mx = Val(MFLX_x_tavg), *my = Val(MFLX_y_tavg), *mz = Val(MFLX_z_tavg);
     const Real wh = tavg_weight_h, wv = tavg_weight_v;
     const bool first = (rkstage == 0);
@@ -90,54 +159,22 @@ void SaveMassFlux(LocalMeshField3D& MFLX_x_tavg, LocalMeshField3D& MFLX_y_tavg, 
         });
     }
 
-    const Real gamm = common::Const().CPdry / common::Const().CVdry;
-    const Real snd_v = is_hevi ? 0.0 : 1.0;  // the sound speed in the vertical direction
-    const auto h2d = lc.RefElem3D().DeviceData().IndexH2Dto3D_bnd;
-    const Real *gsqrt = m.Gsqrt.data(), *gam = m.gam.data(), *g13 = &m.GI3(0, 0, 0), *g23 = &m.GI3(0, 0, 1);
-    // Fortran cal_alphdens_dyn: the terms (termM, termP) to be added to alph_dens_M, alph_dens_P.
-    // The wave speed must be the same as that in the numerical flux of the density (HEVE).
-    const auto alph_dens = [=](std::size_t fp, std::size_t ke, Real& termM, Real& termP) {
-        const std::size_t im = static_cast<std::size_t>(m.VMapM(fp, ke)), ip = static_cast<std::size_t>(m.VMapP(fp, ke));
-        const std::size_t ij = static_cast<std::size_t>(h2d(fp)), ke2d = static_cast<std::size_t>(m.EMap3Dto2D(ke));
-        const Real nx = m.normal_fn(fp, ke, 0), ny = m.normal_fn(fp, ke, 1), nz = m.normal_fn(fp, ke, 2);
-        const Real densM = ddens[im] + dens_hyd[im], densP = ddens[ip] + dens_hyd[ip];
-        const Real G11 = m.GIJ(ij, ke2d, 0, 0), G12 = m.GIJ(ij, ke2d, 0, 1), G22 = m.GIJ(ij, ke2d, 1, 1);
-        const Real gh = m.GsqrtH(ij, ke2d);
-        const Real rgam2M = 1.0 / (gam[im] * gam[im]), rgam2P = 1.0 / (gam[ip] * gam[ip]);
-        const Real rgvM = gh / (gsqrt[im] * rgam2M), rgvP = gh / (gsqrt[ip] * rgam2P);  // 1 / GsqrtV
-        const Real g13M = g13[im], g13P = g13[ip], g23M = g23[im], g23P = g23[ip];
-        const Real gh_nn = G11 * std::abs(nx) + G22 * std::abs(ny);
-        const Real gnnM = rgam2M * gh_nn +
-                          snd_v * (rgvM * rgvM + rgam2M * (g13M * (G11 * g13M + G12 * g23M) +
-                                                           g23M * (G12 * g13M + G22 * g23M))) * std::abs(nz);
-        const Real gnnP = rgam2P * gh_nn +
-                          snd_v * (rgvP * rgvP + rgam2P * (g13P * (G11 * g13P + G12 * g23P) +
-                                                           g23P * (G12 * g13P + G22 * g23P))) * std::abs(nz);
-        const Real velM = (momx[im] * nx + momy[im] * ny +
-                           (momz[im] * rgvM + g13M * momx[im] + g23M * momy[im]) * nz) / densM;
-        const Real velP = (momx[ip] * nx + momy[ip] * ny +
-                           (momz[ip] * rgvP + g13P * momx[ip] + g23P * momy[ip]) * nz) / densP;
-        const Real alpha = std::max(std::sqrt(gnnM * gamm * (pres_hyd[im] + dpres[im]) / densM) + std::abs(velM),
-                                    std::sqrt(gnnP * gamm * (pres_hyd[ip] + dpres[ip]) / densP) + std::abs(velP));
-        const Real w = (wh * (std::abs(nx) + std::abs(ny)) + wv * std::abs(nz)) * alpha;
-        termM = w * densM * gsqrt[im];
-        termP = w * densP * gsqrt[ip];
+    const auto add = [&](auto hevi_c, auto first_c) {
+        AddAlphDens<decltype(hevi_c)::value, decltype(first_c)::value>(alph_dens_M, alph_dens_P, alph_vi, DDENS, MOMX,
+                                                                       MOMY, MOMZ, DPRES, DENS_hyd, PRES_hyd, wh, wv);
     };
-    // Two kernels: with a test of `first` around the loads, GCC does not vectorize the loop
-    if (first) {
-        utility::ParallelFor(nfptot, ne, [=](std::size_t fp, std::size_t ke) {
-            Real termM, termP;
-            alph_dens(fp, ke, termM, termP);
-            alph_dens_M(fp, ke) = termM;
-            alph_dens_P(fp, ke) = termP;
-        });
+    if (is_hevi) {
+        if (first) {
+            add(std::bool_constant<true>(), std::bool_constant<true>());
+        } else {
+            add(std::bool_constant<true>(), std::bool_constant<false>());
+        }
     } else {
-        utility::ParallelFor(nfptot, ne, [=](std::size_t fp, std::size_t ke) {
-            Real termM, termP;
-            alph_dens(fp, ke, termM, termP);
-            alph_dens_M(fp, ke) += termM;
-            alph_dens_P(fp, ke) += termP;
-        });
+        if (first) {
+            add(std::bool_constant<false>(), std::bool_constant<true>());
+        } else {
+            add(std::bool_constant<false>(), std::bool_constant<false>());
+        }
     }
     utility::Fence();
 }

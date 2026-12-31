@@ -373,6 +373,8 @@ contains
 
     integer :: iq, iqa
     type(MeshField3DPtr) :: QTRC_list(QA), RHOQ_tp_list(QA)
+
+    logical :: apply_mf
     !-----------------------------------------------------------------------------
     
     !-- prepairation
@@ -469,6 +471,10 @@ contains
 
     dt = this%tint(1)%Get_deltime()
 
+    ! When only the density is filtered, the tracers are also adjusted so that a uniform tracer remains uniform
+    apply_mf = this%MODALFILTER_FLAG &
+      .or. ( dyn_driver%MODALFILTER_FLAG .and. ( .not. this%ONLY_TRACERADV_FLAG ) )
+
     !* Advected tracers
     !  The RK stages are advanced for all the advected tracers together,
     !  so that the halo data of the tracers and FCT coefficients are exchanged at once at each stage.
@@ -552,12 +558,13 @@ contains
               DDENS_TRC%local(n)%val, DDENS0_TRC%local(n)%val, DENS_hyd%local(n)%val ) 
             call PROF_rapend( 'ATM_DYN_update_advance_trc', 3)
 
-            if ( rkstage == this%tint(1)%nstage .and. this%MODALFILTER_FLAG ) then
+            if ( rkstage == this%tint(1)%nstage .and. apply_mf ) then
               call PROF_rapstart( 'ATM_DYN_update_qtrc_modalfilter', 3)
               call atm_dyn_dgm_tracer_modalfilter_apply( &
                 this%QTRC_ADV(iqa)%local(n)%val,                                   & ! (inout)
                 DENS_hyd%local(n)%val, DDENS_TRC%local(n)%val, DDENS%local(n)%val, & ! (in)
-                lcmesh3D, lcmesh3D%refElem3D, element_operation                    ) ! (in)
+                lcmesh3D, lcmesh3D%refElem3D, element_operation,                   & ! (in)
+                apply_filter=this%MODALFILTER_FLAG                                 ) ! (in)
               call PROF_rapend( 'ATM_DYN_update_qtrc_modalfilter', 3)
             end if
 
@@ -627,12 +634,13 @@ contains
             DDENS_TRC%local(n)%val, DDENS0_TRC%local(n)%val, DENS_hyd%local(n)%val ) 
           call PROF_rapend( 'ATM_DYN_update_advance_trc', 3)
 
-          if ( rkstage == this%tint(1)%nstage .and. this%MODALFILTER_FLAG ) then
+          if ( rkstage == this%tint(1)%nstage .and. apply_mf ) then
             call PROF_rapstart( 'ATM_DYN_update_qtrc_modalfilter', 3)
             call atm_dyn_dgm_tracer_modalfilter_apply( &
               QTRC_tmp%local(n)%val,                                             & ! (inout)
               DENS_hyd%local(n)%val, DDENS_TRC%local(n)%val, DDENS%local(n)%val, & ! (in)
-              lcmesh3D, lcmesh3D%refElem3D, element_operation                    ) ! (in)
+              lcmesh3D, lcmesh3D%refElem3D, element_operation,                   & ! (in)
+              apply_filter=this%MODALFILTER_FLAG                                 ) ! (in)
             call PROF_rapend( 'ATM_DYN_update_qtrc_modalfilter', 3)
           end if
         end do

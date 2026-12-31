@@ -5,7 +5,8 @@
  *
  * The SCALE library cannot be called for each node in the kernels on the device, so that these
  * formulas are written in C++. The registration of the water substances is that of the SCALE
- * library (common::HydrometeorRegistQV and cloud::RegistMpTracers).
+ * library (common::HydrometeorRegistQV, cloud::RegistMpTracers and
+ * cloud::RegistMacTracers).
  *
  * @author Yuta Kawai, Team SCALE
  */

@@ -339,6 +339,9 @@ contains
 
     integer :: iv, rf_vid 
     !---------------------------------------
+
+    call this%restart_file%End_def()
+
     !- Write restart file
     do iv=ATMOS_PHY_RD_AUX2D_SFLX_LW_up_ID, ATMOS_PHY_RD_AUX2D_SFLX_SW_dn_ID
       rf_vid = iv

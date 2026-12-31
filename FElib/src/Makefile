@@ -184,9 +184,10 @@ OBJS_NAME_BL_TURBULENCE = \
 	scale_atm_phy_bl_dgm_common.o
 
 OBJS_NAME_MICROPHYS = \
-	scale_cbind_atm_phy_mp.o \
-	scale_atm_phy_mp_lscond.o
+	scale_cbind_atm_phy_mp.o
 OBJS_NAME_MACROPHYS = \
+	scale_cbind_atm_phy_mac.o \
+	scale_atm_phy_mac_lscond.o \
 	scale_atm_phy_mac_sundqvist.o
 OBJS_NAME_CLOUD_COMMON = \
 	scale_atm_phy_cloud_dgm_common.o

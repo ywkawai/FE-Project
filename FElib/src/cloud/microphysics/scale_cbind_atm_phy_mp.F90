@@ -41,7 +41,6 @@ module scale_cbind_atm_phy_mp
   !> Schemes. The values must match FElib::cloud::MpType (src_cpp/cloud/scale_cbind_atm_phy_mp.hpp).
   integer(c_int), parameter :: MP_TYPEID_KESSLER  = 1
   integer(c_int), parameter :: MP_TYPEID_TOMITA08 = 2
-  integer(c_int), parameter :: MP_TYPEID_LSCOND   = 4 !< only the registration and the setup
 
   logical :: tomita08_ready = .false. !< Is TOMITA08 set up?
 
@@ -69,12 +68,6 @@ contains
       ATMOS_PHY_MP_TOMITA08_tracer_names,        &
       ATMOS_PHY_MP_TOMITA08_tracer_descriptions, &
       ATMOS_PHY_MP_TOMITA08_tracer_units
-    use scale_atm_phy_mp_lscond, only: &
-      ATMOS_PHY_MP_lscond_nwaters,             &
-      ATMOS_PHY_MP_lscond_nices,               &
-      ATMOS_PHY_MP_lscond_tracer_names,        &
-      ATMOS_PHY_MP_lscond_tracer_descriptions, &
-      ATMOS_PHY_MP_lscond_tracer_units
     implicit none
     integer(c_int), value :: mp_typeid
     integer(c_int), intent(out) :: iqs, nwaters, nices
@@ -105,16 +98,6 @@ contains
         ATMOS_PHY_MP_TOMITA08_tracer_descriptions(:), & ! (in)
         ATMOS_PHY_MP_TOMITA08_tracer_units(:),        & ! (in)
         iq                                            ) ! (out)
-    case( MP_TYPEID_LSCOND )
-      nwaters = ATMOS_PHY_MP_lscond_nwaters
-      nices   = ATMOS_PHY_MP_lscond_nices
-      call ATMOS_HYDROMETEOR_regist( &
-        ATMOS_PHY_MP_lscond_nwaters,                & ! (in)
-        ATMOS_PHY_MP_lscond_nices,                  & ! (in)
-        ATMOS_PHY_MP_lscond_tracer_names(:),        & ! (in)
-        ATMOS_PHY_MP_lscond_tracer_descriptions(:), & ! (in)
-        ATMOS_PHY_MP_lscond_tracer_units(:),        & ! (in)
-        iq                                          ) ! (out)
     case default
       call unknown_type( 'FElib_cbind_ATMOS_PHY_MP_regist', mp_typeid )
     end select
@@ -130,7 +113,6 @@ contains
     use scale_atmos_phy_mp_tomita08, only: &
       ATMOS_PHY_MP_TOMITA08_setup, &
       ATMOS_PHY_MP_TOMITA08_finalize
-    use scale_atm_phy_mp_lscond, only: ATMOS_PHY_MP_lscond_setup
     implicit none
     integer(c_int), value :: mp_typeid
     integer(c_int), value :: KA, IA, JA
@@ -150,8 +132,6 @@ contains
       if ( tomita08_ready ) call ATMOS_PHY_MP_TOMITA08_finalize
       call ATMOS_PHY_MP_TOMITA08_setup( KA_, 1, KA_, IA_, 1, IA_, JA_, 1, JA_ )
       tomita08_ready = .true.
-    case( MP_TYPEID_LSCOND )
-      call ATMOS_PHY_MP_lscond_setup
     case default
       call unknown_type( 'FElib_cbind_ATMOS_PHY_MP_setup', mp_typeid )
     end select

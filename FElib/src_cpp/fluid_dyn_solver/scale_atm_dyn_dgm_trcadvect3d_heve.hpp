@@ -61,17 +61,19 @@ struct MassFluxViews {
 };
 
 //! Adds the contribution of an RK stage of the dynamical core to the averaged mass flux and to
-//! the coefficients of the stabilization term of the numerical flux, |wave speed| * density * Gsqrt
+//! the coefficients of the stabilization term of the numerical flux, for the mixing ratios
 //! on both sides of the faces (Fortran atm_dyn_dgm_trcadvect3d_save_massflux). The first stage
 //! (rkstage = 0) overwrites them. tavg_weight_h and _v are the weights of the stage for the
-//! horizontal and the vertical parts. With is_hevi, the wave speed in the vertical direction does
-//! not include the sound speed, as in Fortran (the tracers are advanced explicitly also in the vertical).
-//! The stabilization term then differs from that of the density in the implicit part, so that a uniform
-//! tracer is kept only approximately with HEVI (to rounding with HEVE). The halos of the inputs must be filled.
+//! horizontal and the vertical parts. The coefficients are such that the numerical flux of a uniform tracer
+//! is that of the density, and the diffusion of the tracers in the vertical direction does not include the sound
+//! speed with is_hevi (the tracers are advanced explicitly also in the vertical).
+//! alph_vi (used only with is_hevi) keeps the wave speed at the beginning of the step, which the implicit
+//! solver of the dynamical core uses in all the stages: written at the first stage and read at the others.
+//! The halos of the inputs must be filled.
 //! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh or a
 //!         view has another shape (also for the functions below).
 void SaveMassFlux(LocalMeshField3D& MFLX_x_tavg, LocalMeshField3D& MFLX_y_tavg, LocalMeshField3D& MFLX_z_tavg,
-                  BndView alph_dens_M, BndView alph_dens_P, const LocalMeshField3D& DDENS,
+                  BndView alph_dens_M, BndView alph_dens_P, BndView alph_vi, const LocalMeshField3D& DDENS,
                   const LocalMeshField3D& MOMX, const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ,
                   const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
                   int rkstage, Real tavg_weight_h, Real tavg_weight_v, bool is_hevi);

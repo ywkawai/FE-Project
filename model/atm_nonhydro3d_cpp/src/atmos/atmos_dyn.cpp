@@ -98,6 +98,7 @@ fd::DriverNonhydro3DParams ReadDynParams(const std::string& conf, common::TimeMa
     trc.only_traceradv = ONLY_TRACERADV_FLAG;
     trc.disable_limiter = TRACERADV_DISABLE_LIMITER;
     trc.modal_filter_flag = TRACERADV_MODALFILTER_FLAG;
+    trc.dyn_modal_filter_flag = MODALFILTER_FLAG;
     if (TRACERADV_MODALFILTER_FLAG) {
         ReadModalFilter(conf, "PARAM_ATMOS_DYN_TRACER_MODALFILTER", "ATMOS_DYN_TRCADV3D_setup_modalfilter", trc.mf_h,
                         trc.mf_v);

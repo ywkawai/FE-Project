@@ -665,7 +665,7 @@ contains
     call FILE_HISTORY_meshfield_in( this%AUX_VARS(AUXVAR_PRES_ID), "" )
     this%AUX_VARS(AUXVAR_PRES_ID)%varname = varname_ori
 
-    do iv=1, 3
+    do iv=1, min(3, QA)
       varname_ori = this%QTRC_VARS(iv)%varname
       this%QTRC_VARS(iv)%varname = trim(varname_ori) // "_"//trim(typeid_s)
       call FILE_HISTORY_meshfield_in( this%QTRC_VARS(iv), "" )

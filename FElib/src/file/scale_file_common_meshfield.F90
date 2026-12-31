@@ -75,6 +75,8 @@ module scale_file_common_meshfield
   end interface
   public :: FILE_common_meshfield_get_axis
   public :: File_common_meshfield_has_stacked_y
+  public :: File_common_meshfield_get_axis_start
+  public :: File_common_meshfield_check_aggregate
   public :: File_common_meshfield_get_stacked_y
 
   public :: File_common_meshfield_put_field1D_cartesbuf
@@ -102,6 +104,8 @@ module scale_file_common_meshfield
     character(len=H_SHORT) :: unit
     integer :: count(3)
     integer :: size
+    integer :: gsize(3)  !< Size of each dimension in the file to which the data of all processes are aggregated (0: not supported)
+    integer :: start(3)  !< Start position of the data of this process in the aggregated file
     logical :: positive_down(3)
   end type FILE_common_meshfield_diminfo
 
@@ -123,6 +127,7 @@ module scale_file_common_meshfield
   private :: set_dimension
 
   character(len=*), private, parameter :: DIM_NAME_Y_STACKED = 'y_stacked' !< Name of the y dimension of 2D fields with several panels per process
+  integer, parameter :: PANEL_NUM = 6  !< Number of panels of the cubed sphere
 
 contains
 
@@ -137,21 +142,23 @@ contains
     type(FILE_common_meshfield_diminfo), intent(out) :: dimsinfo(MeshBase1D_DIMTYPE_NUM)
 
     integer :: i_size
+    integer :: gsize(1)
     type(MeshDimInfo), pointer :: diminfo
     type(MeshDimInfo), pointer :: diminfo_x
     !-------------------------------------------------
 
     i_size = mesh1D%NeG * mesh1D%refElem1D%Np
+    gsize(:) = merge( i_size, 0, mesh1D%PRC_NUM == 1 ) ! the aggregated file is supported only with a single process
 
     dimInfo_x => mesh1D%dimInfo(MeshBase1D_DIMTYPEID_X)
     call set_dimension( dimsinfo(MeshBase1D_DIMTYPEID_X),    &
       dimInfo_x, "X", 1, (/ dimInfo_x%name /), (/ i_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize )
 
     dimInfo => mesh1D%dimInfo(MeshBase1D_DIMTYPEID_XT)
     call set_dimension( dimsinfo(MeshBase1D_DIMTYPEID_XT),   &
       dimInfo, "XT", 1, (/ diminfo_x%name /), (/ i_size  /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize )
 
     return
   end subroutine File_common_meshfield_get_dims1D
@@ -355,6 +362,7 @@ contains
     integer :: i, j, n
 
     integer :: i_size, j_size
+    integer :: gsize(2), start(2)
     type(MeshDimInfo), pointer :: diminfo
     type(MeshDimInfo), pointer :: diminfo_x
     type(MeshDimInfo), pointer :: diminfo_y
@@ -373,26 +381,32 @@ contains
       lcmesh => mesh2D%lcmesh_list(n)
       j_size = j_size + lcmesh%NeY * lcmesh%refElem2D%Nfp
     end do
+
+    ! Position in the global domain (the first local mesh is at the lower left corner of those of this process)
+    lcmesh => mesh2D%lcmesh_list(1)
+    gsize(:) = (/ mesh2D%NprcX * lcmesh%NeX, mesh2D%NprcY * lcmesh%NeY /) * lcmesh%refElem2D%Nfp
+    start(:) = (/ mod(lcmesh%tileID-1, mesh2D%NprcX) * lcmesh%NeX, &
+                  (lcmesh%tileID-1) / mesh2D%NprcX   * lcmesh%NeY  /) * lcmesh%refElem2D%Nfp + 1
   
     diminfo_x => mesh2D%dimInfo(MeshBase2D_DIMTYPEID_X)
     call set_dimension( dimsinfo(MeshBase2D_DIMTYPEID_X),    &
       dimInfo_x, "X", 1, (/ diminfo_x%name /), (/ i_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize(1:1), start=start(1:1) )
 
     diminfo_y => mesh2D%dimInfo(MeshBase2D_DIMTYPEID_Y)
     call set_dimension( dimsinfo(MeshBase2D_DIMTYPEID_Y),    &
       diminfo_y, "Y", 1, (/ diminfo_y%name /), (/ j_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize(2:2), start=start(2:2) )
 
     diminfo => mesh2D%dimInfo(MeshBase2D_DIMTYPEID_XY)
     call set_dimension( dimsinfo(MeshBase2D_DIMTYPEID_XY),    &
       diminfo, "XY", 2, (/ diminfo_x%name, diminfo_y%name /), &
-      (/ i_size, j_size /), dim_name_postfix )
+      (/ i_size, j_size /), dim_name_postfix, gsize=gsize, start=start )
 
     diminfo => mesh2D%dimInfo(MeshBase2D_DIMTYPEID_XYT)
     call set_dimension( dimsinfo(MeshBase2D_DIMTYPEID_XYT),    &
       diminfo, "XYT", 2, (/ diminfo_x%name, diminfo_y%name /), &
-      (/ i_size, j_size /), dim_name_postfix )
+      (/ i_size, j_size /), dim_name_postfix, gsize=gsize, start=start )
   
     return
   end subroutine File_common_meshfield_get_dims2D
@@ -410,6 +424,8 @@ contains
     integer :: i, j, n
 
     integer :: i_size, j_size
+    integer :: gsize(2), start(2)
+    integer :: NprcX, NprcY  ! number of tiles in each direction of a panel
 
     type(MeshDimInfo), pointer :: diminfo
     type(MeshDimInfo), pointer :: diminfo_x
@@ -431,26 +447,35 @@ contains
     end do
 
     j_size = j_size * size(mesh2D%rcdomIJP2LCMeshID,3)
+
+    ! Position in the global domain, where the panels are stacked in y as in the file of a process with all the panels
+    ! (the first local mesh is at the lower left corner of those of this process)
+    lcmesh => mesh2D%lcmesh_list(1)
+    NprcX = mesh2D%NeGX / lcmesh%NeX
+    NprcY = mesh2D%NeGY / lcmesh%NeY
+    gsize(:) = (/ mesh2D%NeGX, mesh2D%NeGY * PANEL_NUM /) * lcmesh%refElem2D%Nfp
+    start(:) = (/ mod(lcmesh%tileID-1, NprcX) * lcmesh%NeX, &
+                  (lcmesh%tileID-1) / NprcX   * lcmesh%NeY  /) * lcmesh%refElem2D%Nfp + 1
   
     diminfo_x => mesh2D%dimInfo(MeshBase2D_DIMTYPEID_X)
     call set_dimension( dimsinfo(MeshBase2D_DIMTYPEID_X),    &
       diminfo_x, "X", 1, (/ diminfo_x%name /), (/ i_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize(1:1), start=start(1:1) )
 
     diminfo_y => mesh2D%dimInfo(MeshBase2D_DIMTYPEID_Y)
     call set_dimension( dimsinfo(MeshBase2D_DIMTYPEID_Y),   &
       diminfo_y, "Y", 1, (/ diminfo_y%name /), (/ j_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize(2:2), start=start(2:2) )
 
     diminfo => mesh2D%dimInfo(MeshBase2D_DIMTYPEID_XY)
     call set_dimension( dimsinfo(MeshBase2D_DIMTYPEID_XY),    &
       diminfo, "XY", 2, (/ diminfo_x%name, diminfo_y%name /), &
-      (/ i_size, j_size /), dim_name_postfix )
+      (/ i_size, j_size /), dim_name_postfix, gsize=gsize, start=start )
 
     diminfo => mesh2D%dimInfo(MeshBase2D_DIMTYPEID_XYT)
     call set_dimension( dimsinfo(MeshBase2D_DIMTYPEID_XYT),    &
       diminfo, "XYT", 2, (/ diminfo_x%name, diminfo_y%name /), &
-      (/ i_size, j_size /), dim_name_postfix )
+      (/ i_size, j_size /), dim_name_postfix, gsize=gsize, start=start )
 
     return
   end subroutine File_common_meshfield_get_dims2D_cubedsphere
@@ -881,6 +906,7 @@ contains
     type(LocalMesh3D), pointer :: lcmesh
     integer :: i, j, k, n
     integer :: i_size, j_size, k_size
+    integer :: gsize(3), start(3)
 
     type(MeshDimInfo), pointer :: dimInfo
     type(MeshDimInfo), pointer :: dimInfo_x
@@ -909,63 +935,78 @@ contains
       k_size = k_size + lcmesh%NeZ * lcmesh%refElem3D%Nnode_v
     end do  
 
+    ! Position in the global domain (the first local mesh is at the lower left corner of those of this process)
+    lcmesh => mesh3D%lcmesh_list(1)
+    gsize(:) = (/ mesh3D%NprcX * lcmesh%NeX * lcmesh%refElem3D%Nnode_h1D, &
+                  mesh3D%NprcY * lcmesh%NeY * lcmesh%refElem3D%Nnode_h1D, &
+                  mesh3D%NprcZ * lcmesh%NeZ * lcmesh%refElem3D%Nnode_v    /)
+    start(:) = (/ mod(lcmesh%tileID-1, mesh3D%NprcX)                * lcmesh%NeX * lcmesh%refElem3D%Nnode_h1D, &
+                  mod((lcmesh%tileID-1)/mesh3D%NprcX, mesh3D%NprcY) * lcmesh%NeY * lcmesh%refElem3D%Nnode_h1D, &
+                  (lcmesh%tileID-1) / (mesh3D%NprcX*mesh3D%NprcY)   * lcmesh%NeZ * lcmesh%refElem3D%Nnode_v    /) + 1
+
     diminfo_x => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_X)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_X),    &
       dimInfo_x, "X", 1, (/ diminfo_x%name /), (/ i_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize(1:1), start=start(1:1) )
 
     diminfo_y => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_Y)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_Y),    &
       diminfo_y, "Y", 1, (/ diminfo_y%name /), (/ j_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize(2:2), start=start(2:2) )
 
     diminfo_z => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_Z)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_Z),           &
       diminfo_z, "Z", 1, (/ diminfo_z%name /), (/ k_size /),        &
-      dim_name_postfix, positive_down=(/ dimInfo_z%positive_down /) )
+      dim_name_postfix, positive_down=(/ dimInfo_z%positive_down /), &
+      gsize=gsize(3:3), start=start(3:3) )
   
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_ZT)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_ZT),  &
       diminfo, "ZT", 1, (/ diminfo_z%name /), (/ k_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize(3:3), start=start(3:3) )
 
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_XY)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_XY),     &
       diminfo, "XY", 2, (/ diminfo_x%name, diminfo_y%name  /), &
-      (/ i_size, j_size /), dim_name_postfix )
+      (/ i_size, j_size /), dim_name_postfix, gsize=gsize(1:2), start=start(1:2) )
   
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_XYT)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_XYT),     &
       diminfo, "XY", 2, (/ diminfo_x%name, diminfo_y%name  /),  &
-      (/ i_size, j_size /), dim_name_postfix )
+      (/ i_size, j_size /), dim_name_postfix, gsize=gsize(1:2), start=start(1:2) )
     
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_XYZ)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_XYZ),                    &
       diminfo, "XYZ", 3, (/ diminfo_x%name, diminfo_y%name, diminfo_z%name /), &
-      (/ i_size, j_size, k_size /), dim_name_postfix )
+      (/ i_size, j_size, k_size /), dim_name_postfix, gsize=gsize, start=start )
   
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_XYZT)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_XYZT),                    &
       diminfo, "XYZT", 3, (/ diminfo_x%name, diminfo_y%name, diminfo_z%name /), &
-      (/ i_size, j_size, k_size /), dim_name_postfix )
+      (/ i_size, j_size, k_size /), dim_name_postfix, gsize=gsize, start=start )
 
     return
   end subroutine File_common_meshfield_get_dims3D
 
 !OCL SERIAL
   subroutine File_common_meshfield_get_dims3D_cubedsphere( mesh3D, dim_name_postfix, & ! (in)
-    dimsinfo ) ! (out)
+    dimsinfo,                                                                         & ! (out)
+    aggregate                                                                         ) ! (in)
     implicit none
 
     class(MeshCubedSphereDom3D), target, intent(in) :: mesh3D
     character(len=H_SHORT), intent(in) :: dim_name_postfix
     type(FILE_common_meshfield_diminfo), intent(out) :: dimsinfo(MESHBASE3D_DIMTYPE_NUM)
+    logical, intent(in), optional :: aggregate !< Whether the data of all processes are aggregated to a file
 
     type(LocalMesh3D), pointer :: lcmesh
     integer :: i, j, k, n
 
     integer :: i_size, j_size, k_size
     integer :: j_size_field2D
+    integer :: gsize(3), start(3)
+    integer :: gsize_field2D(2), start_field2D(2)
+    integer :: NprcX, NprcY  ! number of tiles in each direction of a panel
     character(len=H_SHORT) :: dim_name_y_field2D
 
     type(MeshDimInfo), pointer :: diminfo
@@ -996,32 +1037,47 @@ contains
     end do
 
     k_size = k_size * size(mesh3D%rcdomIJKP2LCMeshID,4)
+
+    ! Position in the global domain, where the panels are stacked in z (in y for the 2D fields) as in the file of a process
+    ! with all the panels (the first local mesh is at the lower left corner of those of this process)
+    lcmesh => mesh3D%lcmesh_list(1)
+    NprcX = mesh3D%NeGX / lcmesh%NeX
+    NprcY = mesh3D%NeGY / lcmesh%NeY
+    gsize(:) = (/ mesh3D%NeGX * lcmesh%refElem3D%Nnode_h1D, &
+                  mesh3D%NeGY * lcmesh%refElem3D%Nnode_h1D, &
+                  mesh3D%NeGZ * lcmesh%refElem3D%Nnode_v * PANEL_NUM /)
+    start(:) = (/ mod(lcmesh%tileID-1, NprcX)         * lcmesh%NeX  * lcmesh%refElem3D%Nnode_h1D, &
+                  mod((lcmesh%tileID-1)/NprcX, NprcY) * lcmesh%NeY  * lcmesh%refElem3D%Nnode_h1D, &
+                  (lcmesh%panelID-1)                  * mesh3D%NeGZ * lcmesh%refElem3D%Nnode_v    /) + 1
+    gsize_field2D(:) = (/ gsize(1), gsize(2) * PANEL_NUM /)
+    start_field2D(:) = (/ start(1), start(2) + (lcmesh%panelID-1) * gsize(2) /)
   
     diminfo_x => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_X)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_X),    &
       diminfo_x, "X", 1, (/ diminfo_x%name /), (/ i_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize(1:1), start=start(1:1) )
 
     diminfo_y => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_Y)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_Y),    &
       diminfo_y, "Y", 1, (/ diminfo_y%name /), (/ j_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize(2:2), start=start(2:2) )
 
     diminfo_z => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_Z)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_Z),           &
       diminfo_z, "Z", 1, (/ diminfo_z%name /), (/ k_size /),        &
-      dim_name_postfix, positive_down=(/ diminfo_z%positive_down /) )
+      dim_name_postfix, positive_down=(/ diminfo_z%positive_down /), &
+      gsize=gsize(3:3), start=start(3:3) )
     ! The value of the axis is shifted for each panel (see File_common_meshfield_get_axis3D_cubedsphere).
     dimsinfo(MeshBase3D_DIMTYPEID_Z)%desc = trim(diminfo_z%desc) // ' + (panel ID - 1)*(zmax - zmin)'
   
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_ZT)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_ZT),  &
       diminfo, "ZT", 1, (/ diminfo_z%name /), (/ k_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize(3:3), start=start(3:3) )
 
-    ! The panels of a process are stacked in z. If there are several panels, the 2D fields have their own y dimension,
+    ! The panels of a process are stacked in z. If there are several panels in the file, the 2D fields have their own y dimension,
     ! in which the panels are stacked, as in the files of MeshCubedSphereDom2D.
-    if ( File_common_meshfield_has_stacked_y( mesh3D ) ) then
+    if ( File_common_meshfield_has_stacked_y( mesh3D, aggregate ) ) then
       dim_name_y_field2D = DIM_NAME_Y_STACKED
       j_size_field2D = j_size * size(mesh3D%rcdomIJKP2LCMeshID,4)
     else
@@ -1033,25 +1089,25 @@ contains
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_XY),     &
       diminfo, "XY", 2, (/ character(len=H_SHORT) :: diminfo_x%name, dim_name_y_field2D /), &
       (/ i_size, j_size_field2D /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize_field2D, start=start_field2D )
   
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_XYT)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_XYT),     &
       diminfo, "XY", 2, (/ character(len=H_SHORT) :: diminfo_x%name, dim_name_y_field2D /), &
       (/ i_size, j_size_field2D /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize_field2D, start=start_field2D )
   
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_XYZ)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_XYZ),                    &
       diminfo, "XYZ", 3, (/ diminfo_x%name, diminfo_y%name, diminfo_z%name /), &
       (/ i_size, j_size, k_size /), &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize, start=start )
   
     diminfo => mesh3D%dimInfo(MeshBase3D_DIMTYPEID_XYZT)
     call set_dimension( dimsinfo(MeshBase3D_DIMTYPEID_XYZT),                    &
       diminfo, "XYZT", 3, (/ diminfo_x%name, diminfo_y%name, diminfo_z%name /), &
       (/ i_size, j_size, k_size /),                                             &
-      dim_name_postfix )
+      dim_name_postfix, gsize=gsize, start=start )
 
     return
   end subroutine File_common_meshfield_get_dims3D_cubedsphere
@@ -1220,20 +1276,67 @@ contains
     return
   end subroutine File_common_meshfield_get_axis3D_cubedsphere
 
-  !> Check whether the 2D fields in the files of a 3D cubed-sphere mesh have their own y dimension,
-  !! because the process has several panels
+  !> Get the start position to write an axis
+  !!
+  !! In the aggregated file, each part of an axis is written only by the process at the start of the other dimensions.
+  !! The negative value means that this process does not write the axis.
 !OCL SERIAL
-  function File_common_meshfield_has_stacked_y( mesh3D ) result(has_stacked_y)
+  function File_common_meshfield_get_axis_start( d, diminfo, aggregate ) result(start)
+    implicit none
+    integer, intent(in) :: d                                   !< Index of the dimension of the axis in diminfo
+    type(FILE_common_meshfield_diminfo), intent(in) :: diminfo !< Dimension information with all the dimensions of the mesh
+    logical, intent(in) :: aggregate                           !< Whether the data of all processes are aggregated to a file
+    integer :: start
+
+    integer :: n
+    !-------------------------------------------------
+
+    start = 1
+    if ( .not. aggregate ) return
+
+    start = diminfo%start(d)
+    do n=1, diminfo%ndim
+      if ( n /= d .and. diminfo%start(n) > 1 ) start = -1
+    end do
+    return
+  end function File_common_meshfield_get_axis_start
+
+  !> Check whether the data of all processes can be aggregated to a file
+!OCL SERIAL
+  subroutine File_common_meshfield_check_aggregate( dimsinfo )
+    use scale_prc, only: &
+      PRC_abort
+    implicit none
+    type(FILE_common_meshfield_diminfo), intent(in) :: dimsinfo(:)
+
+    integer :: n
+    !-------------------------------------------------
+
+    do n=1, size(dimsinfo)
+      if ( any( dimsinfo(n)%gsize(1:dimsinfo(n)%ndim) < 1 ) ) then
+        LOG_ERROR("File_common_meshfield_check_aggregate",*) 'The aggregated file is not supported for the 1D mesh with several processes. Check!'
+        call PRC_abort
+      end if
+    end do
+    return
+  end subroutine File_common_meshfield_check_aggregate
+
+  !> Check whether the 2D fields in the files of a 3D cubed-sphere mesh have their own y dimension,
+  !! because the file has several panels (the process has several panels, or the data of all processes are aggregated)
+!OCL SERIAL
+  function File_common_meshfield_has_stacked_y( mesh3D, aggregate ) result(has_stacked_y)
     implicit none
     class(MeshCubedSphereDom3D), intent(in) :: mesh3D
+    logical, intent(in), optional :: aggregate !< Whether the data of all processes are aggregated to a file
     logical :: has_stacked_y
     !-------------------------------------------------
 
     has_stacked_y = ( size(mesh3D%rcdomIJKP2LCMeshID,4) > 1 )
+    if ( present(aggregate) ) has_stacked_y = has_stacked_y .or. aggregate
     return
   end function File_common_meshfield_has_stacked_y
 
-  !> Get the y dimension and axis of the 2D fields in the files of a 3D cubed-sphere mesh with several panels per process
+  !> Get the y dimension and axis of the 2D fields in the files of a 3D cubed-sphere mesh with several panels in the file
 !OCL SERIAL
   subroutine File_common_meshfield_get_stacked_y( mesh3D, dim_name_postfix, & ! (in)
     diminfo_y_stacked, y_stacked                                          ) ! (out)
@@ -1648,7 +1751,8 @@ contains
   !> Set dimension information for file output
   subroutine set_dimension( dim,           & ! (out)
     diminfo, dim_type, ndims, dims, count, & ! (in)
-    dim_postfix, positive_down             )  ! (in)
+    dim_postfix, positive_down,            & ! (in)
+    gsize, start                           ) ! (in)
     implicit none
 
     type(FILE_common_meshfield_diminfo), intent(out) :: dim
@@ -1659,6 +1763,8 @@ contains
     integer, intent(in) :: count(ndims)
     character(*), intent(in) :: dim_postfix
     logical, intent(in), optional :: positive_down(ndims)
+    integer, intent(in), optional :: gsize(ndims)
+    integer, intent(in), optional :: start(ndims)
 
     integer :: d
     !----------------------------------------------------
@@ -1679,6 +1785,11 @@ contains
         dim%positive_down(d) = .false.        
       end if
     end do
+
+    dim%gsize(:) = 0
+    dim%start(:) = 1
+    if ( present(gsize) ) dim%gsize(1:ndims) = gsize(:)
+    if ( present(start) ) dim%start(1:ndims) = start(:)
 
     return
   end subroutine set_dimension

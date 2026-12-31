@@ -57,8 +57,10 @@ namespace file {
 struct RestartFileInfo {
     bool flag_output = false;            //!< whether the restart files are written (main file only)
     std::string in_basename;             //!< basename of the input file
+    bool in_aggregate = false;           //!< whether the data of all processes are in one input file (PnetCDF)
     bool in_postfix_timelabel = false;   //!< whether the time label is added to in_basename
     std::string out_basename;            //!< basename of the output file (none if empty)
+    bool out_aggregate = false;          //!< whether the data of all processes are aggregated to one output file (PnetCDF)
     bool out_postfix_timelabel = true;   //!< whether the time label is added to out_basename
     std::string out_title;               //!< title of the output file
     std::string out_dtype = "DEFAULT";   //!< data type of the output (DEFAULT, REAL4 or REAL8)

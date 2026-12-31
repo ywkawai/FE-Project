@@ -297,9 +297,15 @@ void AtmDynDGMDriverTrcAdv3D::UpdateImpl(const ElemOp& op, const Filter* filter,
                                                             aux.DENS_hyd.Local(n).DeviceData().val);
     };
     const auto apply_filter = [&](MeshField3D& q, int n) {
-        if (filter == nullptr) return;
+        const bool adjust = params_.dyn_modal_filter_flag && !params_.only_traceradv;
+        if (filter == nullptr && !adjust) return;
         ProfScope prof("ATM_DYN_update_qtrc_modalfilter", 3);
-        filter_apply_.ApplyTracer(q.Local(n), aux.DENS_hyd.Local(n), ddens_trc_.Local(n), prg.DDENS.Local(n), *filter);
+        const auto &dens_hyd = aux.DENS_hyd.Local(n), &ddens = prg.DDENS.Local(n);
+        if (filter != nullptr) {
+            filter_apply_.ApplyTracer(q.Local(n), dens_hyd, ddens_trc_.Local(n), ddens, *filter);
+        } else {
+            filter_apply_.AdjustTracer(q.Local(n), dens_hyd, ddens_trc_.Local(n), ddens);
+        }
     };
     // The mixing ratio to the density after the modal filter of the dynamical core.
     const auto finish = [&](MeshField3D& out, const MeshField3D& in, int n) {

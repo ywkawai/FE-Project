@@ -1,22 +1,22 @@
 %------------------------------------------------------
 This section describes how to configure regional and global dynamical cores.
-For the parameters with mesh type and finite elements, 
+For the parameters of the mesh type and finite elements, 
 we note that \namelist{PARAM_ATMOS} and \namelist{PARAM_ATMOS_DYN} are used, as described in Section \ref{sec:domain}.
 
 
 \section{Temporal scheme}
 \label{sec:atmos_dynamics_temporal_scheme}
 
-The settings of temporal scheme are specified in \namelist{PARAM_ATMOS_DYN}. 
+The settings of the temporal scheme are specified in \namelist{PARAM_ATMOS_DYN}. 
 \editboxtwo{
  \verb|&PARAM_ATMOS_DYN  | & \\
- \verb|EQS_TYPE            = NONHYDRO3D_RHOT_HEVE,| & ; Choose from governing equations in Table \ref{tab:nml_atm_dyn_governeq}\\
- \verb|TINTEG_TYPE         = ERK_SSP_10s4o_2N,|     & ; Choose from temporal schemes in Table \ref{tb:HEVE_temporal_integ_choice} for HEVE \\
+ \verb|EQS_TYPE            = "NONHYDRO3D_RHOT_HEVE",| & ; Choose from governing equations in Table \ref{tab:nml_atm_dyn_governeq}\\
+ \verb|TINTEG_TYPE         = "ERK_SSP_10s4o_2N",|     & ; Choose from temporal schemes in Table \ref{tb:HEVE_temporal_integ_choice} for HEVE \\
                                                     & ; and Table \ref{tb:HEVI_temporal_integ_choice} for HEVI \\
- \verb|TINTEG_TYPE_TRACER  = ERK_SSP_10s4o_2N,|     & ; Choose from temporal schemes in Table \ref{tb:HEVE_temporal_integ_choice} \\
+ \verb|TINTEG_TYPE_TRACER  = "ERK_SSP_10s4o_2N",|     & ; Choose from temporal schemes in Table \ref{tb:HEVE_temporal_integ_choice} \\
  \verb|TIME_DT             = 5D-2,|           & ; Time step for calculation of dynamical process \\
- \verb|TIME_DT_UNIT        = sec,|            & ; Unit for \verb|TIME_DT| \\
- \verb|MODALFILTER_FLAG    = .false.,|         & ; Flag to set whether a modal filtering is used (see Section\ref{sec:modal_filter})\\
+ \verb|TIME_DT_UNIT        = "SEC",|            & ; Unit for \verb|TIME_DT| \\
+ \verb|MODALFILTER_FLAG    = .false.,|         & ; Flag to set whether modal filtering is used (see Section \ref{sec:modal_filter})\\
 \verb|/             | & \\
 }
 %%
@@ -39,7 +39,7 @@ and, in experiments with water vapor, the whole model then fails.
 \item \textbf{HEVI}:
 \nmitem{TINTEG_TYPE} needs to be specified from Table \ref{tb:HEVI_temporal_integ_choice}, 
 while an explicit scheme needs to be chosen for \nmitem{TINTEG_TYPE_TRACER}.
-In this case, the stabilization term for tracers includes the speed of sound only in the horizontal direction.
+In this case, the diffusion of tracers by the stabilization term includes the speed of sound only in the horizontal direction.
 The scheme for tracers therefore needs to be stable for \nmitem{TIME_DT}
 with respect to the horizontal speed of sound and the vertical velocity, 
 but not to the vertical propagation of sound waves.
@@ -69,6 +69,15 @@ The default, \verb|ERK_SSP_10s4o_2N|, allows a longer time step but needs more c
   \end{tabularx}
 \end{center}
 \end{table}
+
+The following options of \nmitem{EQS_TYPE} are also available for special purposes.
+\begin{itemize}
+\item \verb|NONE|: the dynamical core is not calculated, and only the physical processes change the atmospheric state. It is used in the tests of physical processes without dynamics (Table \ref{tab:available_test_cases_phys}).
+\item \verb|NONHYDRO3D_HEVE_GPU| and \verb|NONHYDRO3D_HEVI_GPU| (regional), and \\
+\verb|GLOBALNONHYDRO3D_HEVE_GPU| and \verb|GLOBALNONHYDRO3D_HEVI_GPU| (global): \\
+versions of the schemes with $\rho\theta$ for GPUs, which are available only when \scaledg is compiled with OpenACC.
+\item \verb|NONHYDRO3D_HEVE_CCO|: a version of \verb|NONHYDRO3D_RHOT_HEVE| that can overlap the MPI communication with the calculation. To enable it, set \nmitem{HIDE_MPI_COMM_FLAG} to \verb|.true.| in \namelist{PARAM_ATMOS_DYN}. The model stops with an error if this flag is used with other options.
+\end{itemize}
 
 %t
 \begin{table}[t]
@@ -141,8 +150,8 @@ the parameters are specified in \namelist{PARAM_ATMOS_DYN_MODALFILTER} and \name
 The flag for modal filtering is set as 
 \editboxtwo{
  \verb|&PARAM_ATMOS_DYN  | & \\
- \verb|MODALFILTER_FLAG           = .true.,|  & ; Flag to set whether a modal filtering is used \\
- \verb|TRACERADV_MODALFILTER_FLAG = .true.,| & ; Flag to set whether a modal filtering is used for tracer variables \\
+ \verb|MODALFILTER_FLAG           = .true.,|  & ; Flag to set whether modal filtering is used \\
+ \verb|TRACERADV_MODALFILTER_FLAG = .true.,| & ; Flag to set whether modal filtering is used for tracer variables \\
 \verb|/             | & \\
 }
 For the modal filtering of dynamical variables, the parameters are set as
@@ -163,6 +172,9 @@ while for the modal filtering of tracer variables, the parameters are set as
  \verb|MF_ORDER_v = 16, |  & ; Order of vertical modal filter \\
  \verb|/ | & \\
 }
+The parameters for tracer variables can be different from those for dynamical variables,
+and the modal filter can be applied only to dynamical variables.
+In both cases, a spatially uniform tracer remains uniform.
 
 We set the order $p_m$, and decay coefficient $\alpha_m$ such that 
 the filter is as weak as possible while maintaining numerical stability. 
@@ -285,15 +297,16 @@ The following points should be noted:
 
 \section{Setting for boundary condition} \label{sec:atm_dynamics_bc}
 
-Boundary conditions with atmospheric dynamical core are specified in \namelist{PARAM_ATMOS_DYN_BND}. 
-For the default, slip and adiabatic conditions are imposed at rigid walls for velocity and heat, respectively. 
-The boundary condition top and bottom boundaries are specified as 
+Boundary conditions of the atmospheric dynamical core are specified in \namelist{PARAM_ATMOS_DYN_BND}. 
+They need to be specified explicitly at rigid walls, because no condition is imposed by default. 
+Typically, slip and adiabatic conditions are used for velocity and heat, respectively. 
+The conditions at the top and bottom boundaries are specified as 
 \editboxtwo{
  \verb|&PARAM_ATMOS_DYN_BND  | & \\
-  \verb|btm_vel_bc       = SLIP,| &; Velocity BC at bottom boundary \\
-  \verb|top_vel_bc       = SLIP, | &; Velocity BC at top boundary \\
-  \verb|btm_thermal_bc   = ADIABATIC,| &; Thermal BC at bottom boundary  \\
-  \verb|top_thermal_bc   = ADIABATIC,|  &; Thermal BC at top boundary \\
+  \verb|btm_vel_bc       = "SLIP",| &; Velocity BC at bottom boundary \\
+  \verb|top_vel_bc       = "SLIP", | &; Velocity BC at top boundary \\
+  \verb|btm_thermal_bc   = "ADIABATIC",| &; Thermal BC at bottom boundary  \\
+  \verb|top_thermal_bc   = "ADIABATIC",|  &; Thermal BC at top boundary \\
 \verb|/             | & \\
 }
 
@@ -303,52 +316,82 @@ when lateral boundaries are not periodic,
 we should impose lateral boundary conditions as
 \editboxtwo{
  \verb|&PARAM_ATMOS_DYN_BND  | & \\
-  \verb|north_vel_bc       = SLIP,| &; Velocity BC at northern boundary \\
-  \verb|south_vel_bc       = SLIP,| &; Velocity BC at southern boundary \\
-  \verb|west_vel_bc       = SLIP,| &; Velocity BC at west boundary  \\
-  \verb|east_vel_bc       = SLIP,| &; Velocity BC at east boundary \\
-  \verb|north_thermal_bc   = ADIABATIC,| &; Thermal BC at northern boundary \\
-  \verb|south_thermal_bc   = ADIABATIC,|  &; Thermal BC at southern boundary \\
-  \verb|west_thermal_bc   = ADIABATIC,| &; Thermal BC at west boundary  \\
-  \verb|east_thermal_bc   = ADIABATIC,|  &; Thermal BC at east boundary  \\
+  \verb|north_vel_bc       = "SLIP",| &; Velocity BC at northern boundary \\
+  \verb|south_vel_bc       = "SLIP",| &; Velocity BC at southern boundary \\
+  \verb|west_vel_bc       = "SLIP",| &; Velocity BC at west boundary  \\
+  \verb|east_vel_bc       = "SLIP",| &; Velocity BC at east boundary \\
+  \verb|north_thermal_bc   = "ADIABATIC",| &; Thermal BC at northern boundary \\
+  \verb|south_thermal_bc   = "ADIABATIC",|  &; Thermal BC at southern boundary \\
+  \verb|west_thermal_bc   = "ADIABATIC",| &; Thermal BC at west boundary  \\
+  \verb|east_thermal_bc   = "ADIABATIC",|  &; Thermal BC at east boundary  \\
 \verb|/             | & \\
 }
+
+The velocity condition is selected from \verb|SLIP| and \verb|NOSLIP|,
+and the thermal condition from \verb|ADIABATIC| and \verb|FIXVAL|.
+\verb|FIXVAL| fixes the temperature at the boundary in the calculation of the turbulent diffusion terms.
+The temperature [K] is given by \nmitem{btm_thermal_fixval} for the bottom boundary,
+and by similar parameters for the other boundaries.
 
 
 \section{Setting for Coriolis force} \label{sec:coriolis}
 
 \subsection{Regional model}
 
-For regional model, 
-the Coriolis parameter is zero as the default. 
+For the regional model, 
+the Coriolis parameter is zero by default. 
 Thus, you should set the parameters to introduce the Coriolis force in simulations.
 There are two types of setting for the Coriolis parameter: $f$-/$\beta$-plane and sphere.
 The type can be specified by \nmitem{CORIOLIS_type} in \namelist{PARAM_ATMOS_DYN_CORIOLIS}.
 
 If \nmitem{CORIOLIS_type} is set to ``PLANE'', the Coriolis parameter $f$ is $f=f_0 + \beta (y-y_0)$.
 The plane for $\beta=0$ is called $f$-plane, otherwise it is called $\beta$-plane.
-The parameters of $f_0, \beta$ and $y_0$ is set with the parameters of \namelist{PARAM_ATMOS_DYN_CORIOLIS} as
+The parameters $f_0$, $\beta$, and $y_0$ are set in \namelist{PARAM_ATMOS_DYN_CORIOLIS} as
 
 \editboxtwo{
  \verb|&PARAM_ATMOS_DYN_CORIOLIS  | & \\
-  \verb|CORIOLIS_type    = NONE,| &; Type of coriolis force: NONE, PLANE, SPHERE\\
+  \verb|CORIOLIS_type    = "NONE",| &; Type of coriolis force: NONE, PLANE, SPHERE\\
   \verb|CORIOLIS_f0      = 0D0,| &; $f_0$  \\
-  \verb|CORIOLIS_beta    = 0D0,| &; $\beta_0$  \\
-  \verb|CORIOLIS_y0      = 0D0,| &; $y_0$ \\
+  \verb|CORIOLIS_beta    = 0D0,| &; $\beta$  \\
+  \verb|CORIOLIS_y0      = 0D0,| &; $y_0$ (default: the center of the domain in the $y$-direction) \\
 \verb|/             | & \\
 }
 
-On the other hand, CORIOLIS\_type=SPHERE, 
+On the other hand, if \nmitem{CORIOLIS_type} is set to ``SPHERE'', 
 the Coriolis parameter depends on the latitude as $f = 2\Omega \sin(\phi)$, 
-where $\Omega$ and $\phi$ are angular velocity of the sphere and latitude, respectively.
+where $\Omega$ and $\phi$ are the angular velocity of the sphere and latitude, respectively.
 The angular velocity of the sphere is set by \nmitem{CONST_OHM} parameter of \namelist{PARAM_CONST}.
 The latitude of the individual grids is determined depending on the map projection.
 
 \subsection{Global model}
 For the global model, 
-the Coriolis parameter is nonzero for the default and depends on the latitude. 
+the Coriolis parameter is nonzero by default and depends on the latitude. 
 The angular velocity of rotation is set by \nmitem{CONST_OHM} parameter of \namelist{PARAM_CONST}.
 If the Coriolis force is not considered, you should set \nmitem{CONST_OHM} to be zero. 
+
+
+%————————————————————————
+\section{Checking the range of variables}
+\label{sec:check_range}
+%%
+The values of the atmospheric variables can be checked at each time step by \nmitem{CHECK_RANGE} in \namelist{PARAM_ATMOS_VARS}.
+
+\editboxtwo{
+\verb|&PARAM_ATMOS_VARS | & \\
+\verb|CHECK_RANGE = .false.,| & ; Check the range of the variables at each time step? \\
+\verb|PRES_CHECK_MIN = 0D0,| & ; Lower limit of the pressure [Pa] \\
+\verb|PRES_CHECK_MAX = 1D8,| & ; Upper limit of the pressure [Pa] \\
+\verb|TEMP_CHECK_MIN = 0D0,| & ; Lower limit of the temperature [K] \\
+\verb|TEMP_CHECK_MAX = 1D4,| & ; Upper limit of the temperature [K] \\
+\verb|/ | & \\
+}
+
+The density perturbation, momentum, pressure, and temperature are checked. 
+If a value is out of the range or not a number, the execution stops, and the name and location of the variable are written to the log file. 
+The maximum and minimum of the velocity are also written to the log file at each check.
+The ranges of the pressure and temperature can be set as above. The default ranges are wide, so that they detect only negative values and numerical instability.
+Set narrower ranges suitable for your experiment if necessary. The ranges of the other variables are fixed in the source code.
+The same check with these ranges is always applied when restart files, including the initial data, are read or written, even if \nmitem{CHECK_RANGE} is \verb|.false.|.
 
 
 %————————————————————————
@@ -371,8 +414,7 @@ and the radial variation of the geometry is retained in the global dynamical cor
 
 
 Currently, the deep-atmosphere formulation is available only for
-\verb|GLOBALNONHYDRO3D_RHOT_HEVE| and
-\verb|GLOBALNONHYDRO3D_RHOT_HEVE_ASIS|.
+\verb|GLOBALNONHYDRO3D_RHOT_HEVE| and its version for GPUs, \verb|GLOBALNONHYDRO3D_HEVE_GPU|.
 When the other global dynamical-core options are used,
-\nmitem{SHALLOW_ATM_APPROX_FLAG} should be set to \verb|.true.|.
+\nmitem{SHALLOW_ATM_APPROX_FLAG} must be set to \verb|.true.|. Otherwise, the model stops with an error.
 

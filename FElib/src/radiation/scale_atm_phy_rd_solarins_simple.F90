@@ -36,6 +36,7 @@ module scale_atm_phy_rd_solarins_simple
   public :: atm_phy_rd_solarins_simple_setup
   public :: atm_phy_rd_solarins_simple_update
   public :: atm_phy_rd_solarins_simple_get
+  public :: atm_phy_rd_solarins_simple_is_cached
 
   !-----------------------------------------------------------------------------
   !++ Public parameters & variables
@@ -66,7 +67,7 @@ module scale_atm_phy_rd_solarins_simple
   integer :: ORBIT_REFERENCE_YEAR   = 2000   !< Reference year for orbital calculations
   integer :: ANNUAL_MEAN_YEAR       = 2000   !< Year for computing annual mean insolation
   integer :: ANNUAL_SAMPLES_PER_DAY = 1      !< Number of samples per day for annual mean calculation
-  logical :: CACHE_ANNUAL_MEAN      = .true. !< Flag to cache annual mean insolation
+  logical :: CACHE_ANNUAL_MEAN      = .true. !< Flag to calculate the annual mean insolation only once and keep it
 
   integer, parameter :: DATE_YEAR   = 1
   integer, parameter :: DATE_MONTH  = 2
@@ -163,6 +164,20 @@ contains
     end select
     return
   end subroutine atm_phy_rd_solarins_simple_get
+
+  !> Return whether the insolation given by atm_phy_rd_solarins_simple_get can be kept by the caller
+  !!
+  !! All types of the insolation in this module depend only on the latitude and the settings.
+  !! If CACHE_ANNUAL_MEAN is .false., the annual mean is calculated again at every call.
+!OCL SERIAL
+  function atm_phy_rd_solarins_simple_is_cached() result(is_cached)
+    implicit none
+    logical :: is_cached
+    !------------------------------------------------------------------------------
+
+    is_cached = CACHE_ANNUAL_MEAN .or. ( SOLARINS_TYPE_ID /= SOLARINS_SIMPLE_TYPE_ID_ANNUAL_MEAN )
+    return
+  end function atm_phy_rd_solarins_simple_is_cached
 
 !- Private subroutines ------------------------------------
   subroutine annual_mean_insol( solins, &

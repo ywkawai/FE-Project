@@ -1,8 +1,7 @@
-\section{Cloud macrophysics (experimental)} \label{sec:basic_usel_macrophys}
+\section{Cloud macrophysics} \label{sec:basic_usel_macrophys}
 %------------------------------------------------------
-The cloud macrophysics component represents clouds that cover only a part of a grid cell,
-which can form before the grid-mean relative humidity reaches 100~\%.
-This component is experimental: its formulation and parameters may change in future versions.
+The cloud macrophysics component represents condensation and precipitation on the scale of a grid cell
+without calculating the detailed microphysical conversions among hydrometeor categories.
 
 The component is activated by \nmitem{ATMOS_PHY_MAC_DO} in \namelist{PARAM_ATMOS}.
 The scheme and its calling interval are specified in \namelist{PARAM_ATMOS_PHY_MAC}.
@@ -36,13 +35,12 @@ The values of \nmitem{do_precipitation}, \nmitem{evap_precip}, and \nmitem{tau_e
 \rowcolor[gray]{0.9}
 \verb|MAC_TYPE| & Description & Reference \\
 \hline
+\verb|LSCOND|    & Large-scale condensation scheme & \\
 \verb|SUNDQVIST| & Sundqvist-type cloud scheme (experimental) & \cite{sundqvist1978,sundqvist1989} \\
 \hline
 \end{tabularx}
 \end{center}
 \end{table}
-
-The large-scale condensation scheme is currently configured as a cloud microphysics scheme (Section \ref{subsec:physics_mp_lscond}).
 
 Cloud macrophysics cannot be used together with cloud microphysics (Section \ref{sec:basic_usel_microphys}),
 because both components register the water substances.
@@ -52,9 +50,40 @@ specify the same \nmitem{ATMOS_PHY_MAC_DO} and \nmitem{MAC_TYPE} in the configur
 
 
 %------------------------------------------------------------------------
-\subsection{Sundqvist-type cloud scheme}
+\subsection{Large-scale condensation scheme}
+\label{subsec:physics_mac_lscond}
+%%
+The large-scale condensation scheme is a simplified moist-physics scheme.
+It represents condensation and the associated latent heating where the grid-mean water vapor exceeds the saturation value.
+This scheme is useful for idealized moist experiments where the feedback between moisture and atmospheric motion is required,
+but detailed cloud processes are not the main target.
+All the condensed water is removed from the atmosphere as precipitation in each call of the scheme,
+that is, with a timescale of \nmitem{TIME_DT}.
+The scheme has no parameters of its own.
+
+A part of the precipitation evaporates on the way to the surface if \nmitem{evap_precip} is \verb|.true.| (default).
+Specify \nmitem{evap_precip} = \verb|.false.| to remove all of it without evaporation.
+
+In version 1.2.0 and earlier, this scheme was one of the cloud microphysics schemes, and the precipitation did not evaporate.
+To use it in the same way, change the configuration files for these versions as follows, for both init and run executions:
+\begin{itemize}
+ \item replace \nmitem{ATMOS_PHY_MP_DO} in \namelist{PARAM_ATMOS} by \nmitem{ATMOS_PHY_MAC_DO};
+ \item replace \nmitem{MP_TYPE} = \verb|"LSCOND"| in \namelist{PARAM_ATMOS_PHY_MP} by \nmitem{MAC_TYPE} = \verb|"LSCOND"| in \namelist{PARAM_ATMOS_PHY_MAC},
+       and move \nmitem{TIME_DT}, \nmitem{TIME_DT_UNIT}, \nmitem{do_precipitation}, \nmitem{atm_var_container_typeid},
+       and the parameters whose names begin with \verb|Post| (Section \ref{sec:basic_usel_phys_filter}) there (the other parameters are not available there);
+ \item add \nmitem{evap_precip} = \verb|.false.| to \namelist{PARAM_ATMOS_PHY_MAC};
+ \item replace the prefix \verb|MP_| in the names of the output variables by \verb|MAC_| (Table \ref{tab:mac_history}).
+\end{itemize}
+
+
+%------------------------------------------------------------------------
+\subsection{Sundqvist-type cloud scheme (experimental)}
 \label{subsec:physics_mac_sundqvist}
 %%
+This scheme represents clouds that cover only a part of a grid cell,
+which can form before the grid-mean relative humidity reaches 100~\%.
+It is experimental: its formulation and parameters may change in future versions.
+
 This scheme diagnoses the cloud fraction from the grid-mean relative humidity and predicts cloud water,
 following the concept of \cite{sundqvist1978} and \cite{sundqvist1989}.
 Note that the condensation closure and the relaxation treatment are specific to \scaledg

@@ -1,6 +1,6 @@
 ################################################################################
 #
-# Makefile for the comparison with the Fortran version of the cloud microphysics (C++ main program
+# Makefile for the comparison with the Fortran version of the cloud microphysics and macrophysics (C++ main program
 # compare_microphysics.cpp, Fortran bind(C) wrappers compare_microphysics_f.F90).
 #
 # Like the C binding tests (FElib/test_cpp/cbind), it needs FElib (Fortran,

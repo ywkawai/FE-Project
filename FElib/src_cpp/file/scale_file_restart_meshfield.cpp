@@ -26,8 +26,10 @@ FileRestartMeshField::FileRestartMeshField(const std::string& conf_file, int myr
     common::ReadNamelist(conf_file, "PARAM_RESTART",
                          {{"OUTPUT_FLAG", info_.flag_output},
                           {"IN_BASENAME", info_.in_basename},
+                          {"IN_AGGREGATE", info_.in_aggregate},
                           {"IN_POSTFIX_TIMELABEL", info_.in_postfix_timelabel},
                           {"OUT_BASENAME", info_.out_basename},
+                          {"OUT_AGGREGATE", info_.out_aggregate},
                           {"OUT_POSTFIX_TIMELABEL", info_.out_postfix_timelabel},
                           {"OUT_TITLE", info_.out_title},
                           {"OUT_DTYPE", info_.out_dtype}},
@@ -123,7 +125,7 @@ void FileRestartMeshFieldComponent::Open()
     common::LogInfo(w, "Open restart file");
     // As in Fortran, the main file is opened again by each of its components
     // (SCALE FILE gives the file already opened).
-    file_->Open(basename, myrank_);
+    file_->Open(basename, myrank_, info_.in_aggregate);
 }
 
 void FileRestartMeshFieldComponent::Create()
@@ -144,7 +146,7 @@ void FileRestartMeshFieldComponent::Create()
     // Fortran gives uninitialized time units and calendar to FILE_Create; they
     // are only written as the attributes of the time variable, which restart
     // files do not have (no variable with a time interval): the defaults here.
-    const bool existed = file_->Create(basename, info_.out_title, info_.out_dtype, myrank_);
+    const bool existed = file_->Create(basename, info_.out_title, info_.out_dtype, myrank_, "", "", info_.out_aggregate);
     if (!existed) {
         const common::TimeState st = common::TimeManagerState();
         file_->PutGlobalAttributeTime({st.nowdate[0], st.nowdate[1], st.nowdate[2], st.nowdate[3], st.nowdate[4],

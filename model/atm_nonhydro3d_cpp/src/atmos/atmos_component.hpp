@@ -2,7 +2,7 @@
  * @par Description
  * The component of the atmosphere (mod_atmos_component of model/atm_nonhydro3d):
  * the settings of PARAM_ATMOS, the mesh, the variables and the processes: the
- * dynamics, the cloud microphysics, the radiation, the surface process, the sub-grid scale turbulence and the
+ * dynamics, the cloud microphysics and macrophysics, the radiation, the surface process, the sub-grid scale turbulence and the
  * turbulence of the planetary boundary layer. The others are not supported.
  *
  * There are no base classes of the components and the processes: a process is a
@@ -21,6 +21,7 @@
 #include "atmos/atmos_mesh_gm.hpp"
 #include "atmos/atmos_mesh_rm.hpp"
 #include "atmos/atmos_phy_bl.hpp"
+#include "atmos/atmos_phy_mac.hpp"
 #include "atmos/atmos_phy_mp.hpp"
 #include "atmos/atmos_phy_rd.hpp"
 #include "atmos/atmos_phy_sfc.hpp"
@@ -43,14 +44,16 @@ public:
     //! The water substances of the atmosphere.
     struct Water {
         FElib::atmosphere::HydrometeorTable hydro;
-        std::optional<FElib::cloud::MpTracers> mp_tracers;  //!< empty without ATMOS_PHY_MP_DO
+        std::optional<FElib::cloud::CloudTracers> mp_tracers;   //!< empty without ATMOS_PHY_MP_DO
+        std::optional<FElib::cloud::CloudTracers> mac_tracers;  //!< empty without ATMOS_PHY_MAC_DO
     };
 
     //! Registers the tracers of the atmosphere (Fortran: in setup): those of the scheme MP_TYPE with
-    //! ATMOS_PHY_MP_DO, otherwise QV with ATMOS_USE_QV. Both programs call it before
+    //! ATMOS_PHY_MP_DO or MAC_TYPE with ATMOS_PHY_MAC_DO, otherwise QV with ATMOS_USE_QV. Both programs call it before
     //! UserBase::RegisterTracers, so that the order of the tracers is that of Fortran, and before the
     //! component is made.
     //! @return the argument of the constructor.
+    //! @throws std::invalid_argument with both ATMOS_PHY_MP_DO and ATMOS_PHY_MAC_DO.
     static Water RegisterTracers(const std::string& conf);
 
     //! Fortran setup and setup_vars.
@@ -127,6 +130,7 @@ private:
     std::optional<FElib::file::FileHistoryMeshField> hist_;
     std::optional<AtmosDyn> dyn_;
     std::optional<AtmosPhyMp> phy_mp_;    // empty without ATMOS_PHY_MP_DO
+    std::optional<AtmosPhyMac> phy_mac_;  // empty without ATMOS_PHY_MAC_DO
     std::optional<AtmosPhyRdVars> phy_rd_vars_;  // empty without ATMOS_PHY_RD_DO; also made in the preprocess
     std::optional<AtmosPhyRd> phy_rd_;    // empty without ATMOS_PHY_RD_DO; used with phy_sfc_; refers to phy_rd_vars_
     std::optional<AtmosPhySfc> phy_sfc_;  // empty without ATMOS_PHY_SF_DO

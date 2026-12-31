@@ -171,9 +171,16 @@ AtmosVars::AtmosVars(const AtmosMesh& mesh, const std::string& conf, const atmos
     common::ReadNamelist(conf, "PARAM_ATMOS_VARS",
                          {{"PHY_PREPROC_FILE_BASENAME", PHY_PREPROC_FILE_BASENAME},
                           {"CHECK_RANGE", CHECK_RANGE},
-                          {"CHECK_TOTAL", CHECK_TOTAL}},
+                          {"CHECK_TOTAL", CHECK_TOTAL},
+                          {"PRES_CHECK_MIN", pres_check_min_},
+                          {"PRES_CHECK_MAX", pres_check_max_},
+                          {"TEMP_CHECK_MIN", temp_check_min_},
+                          {"TEMP_CHECK_MAX", temp_check_max_}},
                          "AtmosVars_Init");
     if (CHECK_TOTAL) throw std::invalid_argument("PARAM_ATMOS_VARS: CHECK_TOTAL is not supported");
+    if (pres_check_min_ > pres_check_max_ || temp_check_min_ > temp_check_max_) {
+        throw std::invalid_argument("PARAM_ATMOS_VARS: the lower limit of PRES or TEMP is larger than the upper limit");
+    }
     if (common::Namelist::FromFile(conf).HasGroup("PARAM_ATMOS_VARS_RESTART")) {
         throw std::invalid_argument("PARAM_ATMOS_VARS_RESTART is not supported (use PARAM_RESTART)");
     }
@@ -428,12 +435,10 @@ void AtmosVars::ReadRestart()
     for (int iq = 0; iq < trc_.Num(); ++iq) restart_.ReadVar(kDimXYZ, trc_.Info(iq).NAME, trc_[iq]);
     restart_.Close();
 
+    // The auxiliary variables from the data of the restart file
     CalcSpecificHeat();
-    fd::nonhydro3d::CalcThermPhyd(aux_[THERM_hyd], aux_[PRES_hyd], aux_[DENS_hyd], false);
-    MeshField3D dpres("DPRES", "Pa", mesh_->Mesh());
-    fd::nonhydro3d::CalcPressure(aux_[PRES], dpres, prg_[DDENS], prg_[MOMX], prg_[MOMY], prg_[MOMZ], prg_[THERM],
-                                 aux_[PRES_hyd], aux_[DENS_hyd], aux_[THERM_hyd], aux_[Rtot], aux_[CVtot],
-                                 aux_[CPtot], false);
+    CalcThermHyd();
+    CalcPressure();
     for (int n = 0; n < mesh_->Mesh().LocalMeshNum(); ++n) {
         const size_t ne = Sz(mesh_->Mesh().LocalMesh(n).Ne());
         const auto r = aux_[PRES_hyd_REF].Local(n).DeviceData().val;
@@ -446,6 +451,19 @@ void AtmosVars::ReadRestart()
     if (phy_comm_ && !moist_) {
         ExchangeHalo(*phy_comm_->heat, {&aux_[Rtot], &aux_[CVtot], &aux_[CPtot], &aux_[Qdry]});
     }
+}
+
+void AtmosVars::CalcThermHyd()
+{
+    fd::nonhydro3d::CalcThermPhyd(aux_[THERM_hyd], aux_[PRES_hyd], aux_[DENS_hyd], false);
+}
+
+void AtmosVars::CalcPressure()
+{
+    MeshField3D dpres("DPRES", "Pa", mesh_->Mesh());
+    fd::nonhydro3d::CalcPressure(aux_[PRES], dpres, prg_[DDENS], prg_[MOMX], prg_[MOMY], prg_[MOMZ], prg_[THERM],
+                                 aux_[PRES_hyd], aux_[DENS_hyd], aux_[THERM_hyd], aux_[Rtot], aux_[CVtot],
+                                 aux_[CPtot], false);
 }
 
 void AtmosVars::CalcDiagVar(const std::string& name, MeshField3D& out) const
@@ -553,6 +571,8 @@ void AtmosVars::CheckRange() const
         Real vmin, vmax;
     };
     const Range ranges[] = {{DDENS, -1.0, 1.0}, {MOMZ, -200.0, 200.0}, {MOMX, -200.0, 200.0}, {MOMY, -200.0, 200.0}};
+    const Real pres_min = pres_check_min_, pres_max = pres_check_max_;
+    const Real temp_min = temp_check_min_, temp_max = temp_check_max_;
 
     for (int n = 0; n < mesh_->Mesh().LocalMeshNum(); ++n) {
         const size_t ne = Sz(mesh_->Mesh().LocalMesh(n).Ne());
@@ -564,6 +584,9 @@ void AtmosVars::CheckRange() const
         const auto v1 = prg_[ranges[1].id].Local(n).DeviceData().val;
         const auto v2 = prg_[ranges[2].id].Local(n).DeviceData().val;
         const auto v3 = prg_[ranges[3].id].Local(n).DeviceData().val;
+        const auto pres = aux_[PRES].Local(n).DeviceData().val;
+        const auto rtot = aux_[Rtot].Local(n).DeviceData().val;
+        const auto densh = aux_[DENS_hyd].Local(n).DeviceData().val;
         const Range r0 = ranges[0], r1 = ranges[1], r2 = ranges[2], r3 = ranges[3];
         const size_t np = v0.extent(0);
         const size_t invalid = utility::ParallelCount(np, ne, [=](size_t p, size_t ke) {
@@ -571,26 +594,32 @@ void AtmosVars::CheckRange() const
             const bool ok1 = v1(p, ke) >= r1.vmin && v1(p, ke) <= r1.vmax;
             const bool ok2 = v2(p, ke) >= r2.vmin && v2(p, ke) <= r2.vmax;
             const bool ok3 = v3(p, ke) >= r3.vmin && v3(p, ke) <= r3.vmax;
-            return !(ok0 && ok1 && ok2 && ok3);
+            const Real pr = pres(p, ke), temp = pr / (rtot(p, ke) * (v0(p, ke) + densh(p, ke)));
+            const bool ok4 = pr >= pres_min && pr <= pres_max && temp >= temp_min && temp <= temp_max;
+            return !(ok0 && ok1 && ok2 && ok3 && ok4);
         });
         if (invalid == 0) continue;
 
         // There is one: find the first on the host for the message.
-        for (const auto& r : ranges) {
-            auto& f = const_cast<MeshField3D&>(prg_[r.id]);
+        const auto find = [&](MeshField3D& f, const std::string& name, Real vmin, Real vmax) {
             f.UpdateHost();
             const auto v = f.Local(n).val();
             for (size_t ke = 0; ke < ne; ++ke) {
                 for (size_t p = 0; p < np; ++p) {
                     const Real x = v(p, ke);
-                    if (x >= r.vmin && x <= r.vmax) continue;
+                    if (x >= vmin && x <= vmax) continue;
                     std::ostringstream os;
-                    os << "invalid value: " << prg_.Info(r.id).NAME << " = " << x << " at (p, ke, lcdomID) = (" << p
+                    os << "invalid value: " << name << " = " << x << " at (p, ke, lcdomID) = (" << p
                        << ", " << ke << ", " << n << ")";
                     throw std::runtime_error(os.str());
                 }
             }
-        }
+        };
+        for (const auto& r : ranges) find(const_cast<MeshField3D&>(prg_[r.id]), prg_.Info(r.id).NAME, r.vmin, r.vmax);
+        find(const_cast<MeshField3D&>(aux_[PRES]), "PRES", pres_min, pres_max);
+        MeshField3D temp("T", "K", mesh_->Mesh());
+        CalcDiagVar("T", temp);
+        find(temp, "T", temp_min, temp_max);
         throw std::logic_error("AtmosVars::CheckRange: invalid values on the device, but not on the host");
     }
 }

@@ -21,7 +21,7 @@ namespace {
 
 //! PARAM_ATMOS_PHY_MP. Registers the process ATMOS_PHY_MP.
 cloud::DriverMpParams ReadMpParams(const std::string& conf, const atmosphere::HydrometeorTable& hydro,
-                                   const cloud::MpTracers& tracers, common::TimeManagerComponent& tm, int& process_id)
+                                   const cloud::CloudTracers& tracers, common::TimeManagerComponent& tm, int& process_id)
 {
     cloud::DriverMpParams p;
     p.hydro = hydro;
@@ -68,7 +68,7 @@ cloud::DriverMpParams ReadMpParams(const std::string& conf, const atmosphere::Hy
 
 }  // namespace
 
-std::vector<data::VariableInfo> AtmosPhyMp::TendInfo(const cloud::MpTracers& tracers)
+std::vector<data::VariableInfo> AtmosPhyMp::TendInfo(const cloud::CloudTracers& tracers)
 {
     std::vector<data::VariableInfo> l{
         {DENS_t, "MP_DENS_t", "tendency of x-momentum in MP process", "kg/m3/s", 3, "XYZ", ""},  // as Fortran
@@ -87,7 +87,7 @@ std::vector<data::VariableInfo> AtmosPhyMp::TendInfo(const cloud::MpTracers& tra
 }
 
 AtmosPhyMp::AtmosPhyMp(const AtmosMesh& mesh, const std::string& conf, const atmosphere::HydrometeorTable& hydro,
-                       const cloud::MpTracers& tracers, common::TimeManagerComponent& tm)
+                       const cloud::CloudTracers& tracers, common::TimeManagerComponent& tm)
     : tm_process_id_(-1),
       tracers_(tracers),
       driver_(mesh.Mesh(), ReadMpParams(conf, hydro, tracers, tm, tm_process_id_)),
@@ -113,9 +113,9 @@ void AtmosPhyMp::CalcTendency(AtmosVars& vars, bool is_update)
         ProfScope prof_tend("ATM_PHY_MP_cal_tend", 2);
         auto& q = vars.PrgVars();
         auto& a = vars.AuxVars();
-        cloud::MpTends tend{tends_[DENS_t], tends_[MOMX_t], tends_[MOMY_t],    tends_[MOMZ_t],
+        cloud::CloudTends tend{tends_[DENS_t], tends_[MOMX_t], tends_[MOMY_t],    tends_[MOMZ_t],
                             tends_[RHOH],   tends_[EVAPORATE], {}};
-        cloud::MpInput in{q[AtmosVars::DDENS],    q[AtmosVars::MOMX], q[AtmosVars::MOMY],
+        cloud::CloudInput in{q[AtmosVars::DDENS],    q[AtmosVars::MOMX], q[AtmosVars::MOMY],
                           q[AtmosVars::MOMZ],     a[AtmosVars::DENS_hyd], a[AtmosVars::PRES],
                           a[AtmosVars::Rtot],     a[AtmosVars::CVtot], a[AtmosVars::CPtot], {}};
         for (int iq = 0; iq < tracers_.Num(); ++iq) {

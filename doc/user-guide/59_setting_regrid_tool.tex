@@ -2,12 +2,12 @@
 \section{Regrid tool} \label{sec:regrid_tool}
 %-------------------------------------------------------------------------------
 
-\regridTool has the following features to reduce the annoyance of handling netCDF files output from \scaledg.
+\regridTool has the following features to facilitate the handling of netCDF files output from \scaledg.
 \begin{itemize}
  \item Combine the decomposed multiple files into a single file.
  \item Convert a single file or multiple files into multiple files with different number of decomposition.
  \item Regrid data from the original resolution to different resolutions.
- \item Regrid data from the model-level to the different vertical coordinates such as hight-level and pressure-level.
+ \item Regrid data from the model levels to different vertical coordinates such as height and pressure levels.
  \item Regrid data from the model grid to the geodesic (latitude-longitude) coordinates.
 \end{itemize}
 
@@ -17,8 +17,8 @@ The mesh settings for \regridTool are specified in \namelist{PARAM_REGRID_MESH}.
 %
 \editboxtwo{
 \verb|&PARAM_REGRID_MESH | & \\
-\verb| in_MeshType     = CUBEDSPHERE3D, | & ; Mesh type of input data \\
-\verb| out_MeshType    = LONLAT3D,      | & ; Mesh type of output data \\
+\verb| in_MeshType     = "CUBEDSPHERE3D", | & ; Mesh type of input data \\
+\verb| out_MeshType    = "LONLAT3D",      | & ; Mesh type of output data \\
 \verb|/                           | & \\
 }
 
@@ -26,9 +26,9 @@ The settings of data interpolation for \regridTool are specified in \namelist{PA
 %
 \editboxtwo{
 \verb|&PARAM_REGRID_INTERP_FIELD | & \\
-\verb| in_basename     = history,     | & ; Base name of input file(s) \\
+\verb| in_basename     = "history",   | & ; Base name of input file(s) \\
 \verb| vars            = "W", "U", "V", | & ; Name of target variables \\
-\verb| out_tinterval   = 1, | & ; Time interval when outputing data (default: 1) \\
+\verb| out_tinterval   = 1, | & ; Time interval of data output (default: 1) \\
 \verb|/                           | & \\
 }
 
@@ -37,14 +37,14 @@ The settings of output data for \regridTool are specified in \namelist{PARAM_REG
 %
 \editboxtwo{
 \verb|&PARAM_REGRID_FILE | & \\
-\verb| out_basename     = history,    | & ; Base name of output file(s) \\
-\verb| out_UniformGrid  = .false.,    | & ; Flag whether data is interpolated to a uniform gird when outputing files \\
+\verb| out_basename     = "history",  | & ; Base name of output file(s) \\
+\verb| out_UniformGrid  = .false.,    | & ; Flag whether data is interpolated to a uniform grid in the output files \\
 \verb|/                           | & \\
 }
 
 
-The detail settings of input or output mesh for \regridTool are specified as follows:
-The items in namelists are similar with that in configuration files for running \scaledg.
+The detailed settings of the input or output mesh for \regridTool are specified as follows.
+The items in the namelists are similar to those in configuration files for running \scaledg.
 
 For the 3D cubed-sphere mesh, the settings are specified as
 %%
@@ -113,26 +113,26 @@ For the 2D structured mesh,
 }
 
 
-\subsection{Regrid data from model-level coordinate to other vertical coordinate}
+\subsection{Regrid data from the model-level coordinate to another vertical coordinate}
 
-For regriding data from model-level coordinate to other vertical coordinate, 
-we need add \namelist{PARAM_REGRID_VCOORD} to configuration files for \regridTool.
+To regrid data from the model-level coordinate to another vertical coordinate, 
+add \namelist{PARAM_REGRID_VCOORD} to the configuration file for \regridTool.
 
-If we want to interpolate data to pressure coordinate, 
+To interpolate data to the pressure coordinate, 
 the namelist is specified as 
 \editboxtwo{
 \verb|&PARAM_REGRID_VCOORD | & \\
 \verb|  vintrp_name     = 'PRESSURE',  | & ; \\ 
 \verb|  out_NeZ     = 10, | & ; \\ 
 \verb|  out_PolyOrder_v = 3,  | & ; \\
-\verb|  out_dom_vmin    = 1000D0,  | & ; \\
-\verb|  out_dom_vmax    = 20D2,    | & ; \\
+\verb|  out_dom_vmin    = 1000D2,  | & ; \\
+\verb|  out_dom_vmax    = 30D2,    | & ; \\
 \verb|  out_Fz          = 1000D2, 950D2, 850D2, 790D2, 680D2, 550D2, 400D2, 250D2, 100D2, 50D2, 30D2,  | & ; \\
 \verb|  extrapolate     = .true., | & ; \\
 \verb|/ | & \\
 }
 
-If we want to interpolate data to actual height coordinate, 
+To interpolate data to the actual height coordinate, 
 the namelist is specified as 
 \editboxtwo{
 \verb|&PARAM_REGRID_VCOORD | & \\
@@ -140,10 +140,10 @@ the namelist is specified as
 \verb|  out_NeZ         = 6, | & ; \\ 
 \verb|  out_PolyOrder_v = 7,  | & ; \\
 \verb|  out_dom_vmin    = 0D0,  | & ; \\
-\verb|  out_dom_vmax    = 40D2,    | & ; \\
+\verb|  out_dom_vmax    = 40D3,    | & ; \\
 \verb|  out_Fz          = 0D0, 4.0D3, 9.D3, 15D3, 22.D3, 30.D3, 40.D3,  | & ; \\
 \verb|  in_topofile_basename = "outdata/topo", | & ; \\
 \verb|  topo_varname         = "topo", | & ; \\
 \verb|/ | & \\
 }
-Note that topography data specified by in\_topofile\_basename need to be interpolated to a 2D mesh consistent to \namelist{PARAM_REGRID_(IN/OUT)MESH3D_*}. 
+Note that topography data specified by \nmitem{in_topofile_basename} need to be interpolated to a 2D mesh consistent with \namelist{PARAM_REGRID_(IN/OUT)MESH3D_*}. 

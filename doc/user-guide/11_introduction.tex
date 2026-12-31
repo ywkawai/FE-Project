@@ -14,8 +14,8 @@ A tutorial on realistic atmospheric experiments is planned to be added in the fu
 Parts \ref{part:basic_usel} and \ref{part:advance_use}
 describe how to change the model configuration 
 and explain data format and available functions and tools.
-Since each section is closed itself basically, 
-these chapter can be utilized as a dictionary.
+Since each section is basically self-contained, 
+these chapters can be used as a reference.
 
 % If you have any questions or comments, 
 % please contact us through the users’ mailing list\\ $\langle \verb|scale-users@ml.riken.jp|\rangle$.
@@ -26,7 +26,7 @@ these chapter can be utilized as a dictionary.
 
 FE-project provides a library and sample programs for the discontinuous Galerkin methods
 (DGM). Furthermore, we provide an atmospheric model with a regional/global dynamical
-core based on DGM, SCALE-DG. In FE-Project, we use scalable Computing for Advanced
+core based on DGM, SCALE-DG. In FE-Project, we use Scalable Computing for Advanced
 Library and Environment (SCALE) (\scaleweb), which is a basic software library of weather and
 climate models of the earth and planets intended for widespread use.
 
@@ -34,9 +34,9 @@ climate models of the earth and planets intended for widespread use.
 Our project has the following advantages:
 \begin{itemize}
 \item 
-FE-Project provides an open-source software under the `` MIT license''. It is free for use, modification, and redistribution, regardless of whether the user is a business or other enterprise.
+FE-Project provides an open-source software under the ``MIT license''. It is free for use, modification, and redistribution, regardless of whether the user is a business or other enterprise.
 \item 
-FE-Project contains a regional and global atmospheric model called the \scaledg ( SCALE regional/global model with discontinuous Galerkin method).
+FE-Project contains a regional and global atmospheric model called \scaledg (SCALE regional/global model with discontinuous Galerkin method).
 \item 
 In SCALE-DG, several physics processes are coupled to DG dynamical core using a framework for physical processes provided by SCALE library.
 \end{itemize}
@@ -44,7 +44,7 @@ For the details of the license, the interested reader can refer to the file \tex
 % This explanation of its use is also provided on the SCALE webpage (\scaleweb).
 The general references of SCALE-DG are \cite{KT2023NumAccuracyDG,KT2025SCALEDG}. 
 If SCALE-DG is used in your studies, 
-please cite two our papers in addition to the reference papers of SCALE library \citep{nishizawa2015influence,sato2015impacts}. 
+please cite our two papers in addition to the reference papers of SCALE library \citep{nishizawa2015influence,sato2015impacts}. 
 
 
 In this section, 
@@ -80,7 +80,7 @@ and computer science are cooperating.
 As shown in Fig. \ref{fig:scale-rm}, 
 \scalelib manages the parallel processes,
 file I/O, and inner-communication. 
-\scalelib also provides the solver for atmospheric flow ( dynamical core based on FVM with Arakawa C-grid)
+\scalelib also provides the solver for atmospheric flow (dynamical core based on FVM with Arakawa C-grid)
 and physical processes such as micro-physics and radiation processes.
 SCALE-RM is a regional atmospheric model that fully uses \scalelib.
 
@@ -92,7 +92,7 @@ SCALE-RM is a regional atmospheric model that fully uses \scalelib.
 
 
 Figure \ref{fig:FE-Project_relation} represents the relationship between the library \scalelib and FE-Project.
-FElib provides Fortran modules for DGM which mange finite element, data communication, various temporal schemes, 
+FElib provides Fortran modules for DGM which manage finite elements, data communication, various temporal schemes, 
 and many simple examples. 
 In FElib, \scalelib library is used for file IO, error handling, and physical processes, etc.
 \scaledg is constructed by combining functions provided by FElib.
@@ -158,7 +158,7 @@ framework, dynamical core, and physical processes.
       \item Stabilization mechanisms: Inherent numerical dissipation with numerical fluxes and explicit modal filtering.
         For the regional model, explicit numerical diffusion is also available as an option
     \end{itemize}
- \item Temporal discretization: various type of Runge--Kutta (RK) schemes
+ \item Temporal discretization: various types of Runge--Kutta (RK) schemes
     \begin{itemize}
       \item Horizontally and vertically explicit (HEVE) strategy with full explicit RK schemes
       \item Horizontally explicit and vertically implicit (HEVI) strategy with IMEX RK schemes
@@ -187,10 +187,10 @@ framework, dynamical core, and physical processes.
   \item 6-class 1 moment bulk scheme \citep{tomita_2008}
 % \item 6-class 2 moment bulk scheme \citep{sn_2014}
 %  \item spectral bin scheme \citep{suzuki_etal_2010}
-   \item Large-scale condensation scheme
   \end{itemize}
-\item Cloud macrophysics
+\item Cloud macrophysics: selectable from among the following
   \begin{itemize}
+  \item Large-scale condensation scheme
   \item Sundqvist-type cloud scheme (experimental) \citep{sundqvist1978,sundqvist1989}
   \end{itemize}
 \item Cumulus process

@@ -22,9 +22,11 @@
  *  - Cubed sphere: likewise on each panel; the panels of the process are stacked
  *    in y in 2D and in z in 3D, and the axis is shifted by the extent of a
  *    panel (PI/2; the depth of the domain) times the panel ID. In 3D, the
- *    dimensions X and Y are those of one panel. If the process has several panels, the
+ *    dimensions X and Y are those of one panel. If the file has several panels, the
  *    2D fields of the horizontal plane are on X and an additional dimension y_stacked, in which
  *    the panels are stacked, as in the files of the 2D mesh.
+ * If the data of all processes are aggregated to a file, FileDimInfo has the size of the global mesh and the position of
+ * the process in it. On the cubed sphere, all the panels are stacked, as in the file of a process with all the panels.
  * The buffers are column-major (x fastest), in host memory. The uniform grid
  * (force_uniform_grid) is not ported.
  *
@@ -57,6 +59,8 @@ struct FileDimInfo {
     std::string name, desc, unit;            //< of the MeshDimInfo of the dimension type
     std::array<int, 3> count{1, 1, 1};       //< sizes of the dimensions (ndim)
     std::size_t size = 1;                    //< product of count
+    std::array<int, 3> gsize{0, 0, 0};       //< sizes in the file aggregated over the processes (0: not supported)
+    std::array<int, 3> start{1, 1, 1};       //< start indices (from 1) of the process in the aggregated file
     std::array<bool, 3> positive_down{};     //< positive downward (the Z dimension type of a 3D mesh)
 };
 
@@ -65,19 +69,23 @@ class MeshFieldFileLayout {
 public:
     //! @param dim_name_postfix appended to the names of the dimensions and of
     //!        the dimension types (for several meshes in the same files).
-    MeshFieldFileLayout(const mesh::MeshBase1D& mesh, const std::string& dim_name_postfix);
+    //! @param aggregate whether the data of all processes are aggregated to a file.
+    //! @throws std::invalid_argument if aggregate with several processes in 1D (not supported).
+    MeshFieldFileLayout(const mesh::MeshBase1D& mesh, const std::string& dim_name_postfix, bool aggregate = false);
     //! @throws std::invalid_argument if the local meshes of the process do not
     //!         form a rectangle of tiles (the same one on each of their panels).
-    MeshFieldFileLayout(const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix);
+    MeshFieldFileLayout(const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix, bool aggregate = false);
     //! For a 3D mesh, the 2D fields of its horizontal plane (Mesh2D()) are
-    //! also on the X and Y dimensions (X and y_stacked with several panels per process).
+    //! also on the X and Y dimensions (X and y_stacked with several panels in the file).
     //! @throws std::invalid_argument if the local meshes of the process do not
     //!         form a rectangle of tiles (the same one on each of their panels).
-    MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std::string& dim_name_postfix);
+    MeshFieldFileLayout(const mesh::MeshBase3D& mesh, const std::string& dim_name_postfix, bool aggregate = false);
 
     //! Number of the dimensions of the mesh (1, 2 or 3).
     int NDim() const noexcept { return ndim_; }
     const std::string& Postfix() const noexcept { return postfix_; }
+    //! Whether the data of all processes are aggregated to a file.
+    bool Aggregate() const noexcept { return aggregate_; }
     //! Sizes of the X, Y (and Z) dimensions in the file (1 for the missing ones).
     const std::array<std::size_t, 3>& DimsSize() const noexcept { return dims_size_; }
     //! Size of a buffer of a field of the mesh (the product of DimsSize()).
@@ -98,6 +106,12 @@ public:
     //! The axis of dimension d (0: x, 1: y, 2: z; d < NDim()): the positions
     //! of the nodes along it (File_common_meshfield_get_axis*).
     const std::vector<double>& Axis(int d) const { return axis_.at(static_cast<std::size_t>(d)); }
+
+    //! The start index (from 1) to write the axis of dimension d, or y_stacked
+    //! (File_common_meshfield_get_axis_start). In the aggregated file, each part of an axis is written only by the
+    //! process at the start of the other dimensions; negative if this process does not write the axis.
+    int AxisStart(int d) const;
+    int StackedYAxisStart() const;
 
     const mesh::MeshBase1D* Mesh1D() const noexcept { return mesh1D_; }
     //! The 2D mesh, or the horizontal plane of the 3D mesh.
@@ -150,17 +164,20 @@ private:
     const mesh::MeshBase3D* mesh3D_ = nullptr;
     std::string postfix_;
     int ndim_ = 0;
+    bool aggregate_ = false;
     std::array<std::size_t, 3> dims_size_{1, 1, 1};
+    std::array<std::size_t, 3> dims_gsize_{0, 0, 0}, dims_start_{0, 0, 0};  //< in the aggregated file (from 0)
     std::vector<FileDimInfo> dimsinfo_;
     std::vector<std::vector<double>> axis_;
     LocalGrid grid_;
-    //! The layout of the horizontal plane of a 3D mesh, if the process has several panels.
+    //! The layout of the horizontal plane of a 3D mesh, if the file has several panels.
     std::shared_ptr<const MeshFieldFileLayout> layout2D_;
     FileDimInfo y_stacked_info_;
 
     //! Arrange the local meshes of the 2D mesh (or of the horizontal plane of
     //! the 3D mesh: local mesh n of the 3D mesh is on the tile of local mesh n
-    //! of the 2D mesh) on their tiles, and set grid_ (but zs) and dims_size_[0..1].
+    //! of the 2D mesh) on their tiles, and set grid_ (but zs), dims_size_[0..1],
+    //! dims_gsize_[0..1] and dims_start_[0..1].
     void ArrangeLocalMeshes(const mesh::MeshBase2D& mesh);
     //! Fortran set_dimension: the dimension type of the ID id, of the type
     //! type, along the axes (0: x, 1: y, 2: z), whose MeshDimInfo are xyz.

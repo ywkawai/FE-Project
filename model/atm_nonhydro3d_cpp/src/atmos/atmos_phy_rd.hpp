@@ -6,10 +6,10 @@
  * atmos_dyn.hpp for the conventions of the processes.
  *
  * Differences from the Fortran version:
- *  - The insolation, which does not depend on the time, is calculated once in the constructor.
+ *  - The insolation, which does not depend on the time, is always calculated once, in the constructor (Fortran: at
+ *    the first call, or at every call with CACHE_ANNUAL_MEAN = .false.).
  *  - The restart data (RD_SFLX_*) are written, for the Fortran model, but not read: the first step always calculates
  *    them again.
- *  - RD_TOMFLX_LW_dn, RD_TOMFLX_SW_up and RD_TOMFLX_SW_dn are set (they are always 0 in Fortran).
  *
  * @author Yuta Kawai, Team SCALE
  */

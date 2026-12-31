@@ -145,8 +145,8 @@ struct Setup {
     template <typename Op>
     void CalTend(const Op& op, Real dt, bool disable_limiter)
     {
-        trc::SaveMassFlux(mx.Local(0), my.Local(0), mz.Local(0), Bnd(3), Bnd(4), ddens.Local(0), momx.Local(0),
-                          momy.Local(0), momz.Local(0), dpres.Local(0), dens_hyd.Local(0), pres_hyd.Local(0), 0, 1.0,
+        trc::SaveMassFlux(mx.Local(0), my.Local(0), mz.Local(0), Bnd(3), Bnd(4), trc::BndView(), ddens.Local(0),
+                          momx.Local(0), momy.Local(0), momz.Local(0), dpres.Local(0), dens_hyd.Local(0), pres_hyd.Local(0), 0, 1.0,
                           1.0, false);
         for (auto* x : {&mx, &my, &mz}) x->UpdateHost();
         Exchange(mesh, {&mx, &my, &mz});
@@ -271,8 +271,7 @@ void TestLimiter(const std::string& name, int ph, int pv)
             Check(halo == 0.0, n + ": the halo is not changed");
             if (tmar) Check(qmin >= 0.0, Str(n + ": no negative value", qmin));
             if (!uniform) Check(dq > 1.0e-2, Str(n + ": q is changed", dq));
-            // the modal filter also filters the variation of ddens for a uniform q (dens_hyd is the reference)
-            if (uniform && tmar) Check(dq <= 1.0e-14, Str(n + ": q is kept", dq));
+            if (uniform) Check(dq <= 1.0e-14, Str(n + ": q is kept", dq));
         }
     }
 }

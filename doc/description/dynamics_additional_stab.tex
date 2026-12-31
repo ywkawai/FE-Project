@@ -15,11 +15,11 @@ a modal filter was used as an additional stabilization mechanism.
 The filter matrix for the three-dimensional problem can be obtained as 
 %%
 \begin{equation}
-  \mathscr{F} =  V^{\rm 3D} C^{\rm 3D} V^{\rm 3D},   
+  \mathscr{F} =  V^{\rm 3D} C^{\rm 3D} \left( V^{\rm 3D} \right)^{-1},   
 \end{equation}
 %%
 where 
-$V^{\rm 3D}$ represents the Vandermode matrix associated with the LGL interpolation nodes (in Eq.\,\eqref{eq:polynomial_expression}) 
+$V^{\rm 3D}$ represents the Vandermonde matrix associated with the LGL interpolation nodes (in Eq.\,\eqref{eq:polynomial_expression}) 
 and  
 $C^{\rm 3D}$ represents the diagonal cutoff matrix. 
 The entries of $C^{\rm 3D}$ are defined as

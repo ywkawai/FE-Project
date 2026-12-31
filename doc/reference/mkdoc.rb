@@ -442,10 +442,10 @@ EOL
 !> @section tracer_name TRACER_NAME
 !> <table>
 !>  <tr><th>Category</th><th>Scheme name</th><th>Tracers</th><th>File</th></tr>
-!>  <tr><td rowspan="3">Cloud microphysics</td><td>KESSLER</td><td>QV,QC,QR</td><td>scale_atmos_phy_mp_kessler (SCALE library)</td></tr>
+!>  <tr><td rowspan="2">Cloud microphysics</td><td>KESSLER</td><td>QV,QC,QR</td><td>scale_atmos_phy_mp_kessler (SCALE library)</td></tr>
 !>  <tr><td>TOMITA08</td><td>QV,QC,QR,QI,QS,QG</td><td>scale_atmos_phy_mp_tomita08 (SCALE library)</td></tr>
-!>  <tr><td>LSCOND</td><td>QV,QC</td><td>scale_atm_phy_mp_lscond</td></tr>
-!>  <tr><td rowspan="1">Cloud macrophysics</td><td>SUNDQVIST</td><td>QV,QC,QR</td><td>scale_atm_phy_mac_sundqvist</td></tr>
+!>  <tr><td rowspan="2">Cloud macrophysics</td><td>LSCOND</td><td>QV,QC</td><td>scale_atm_phy_mac_lscond</td></tr>
+!>  <tr><td>SUNDQVIST</td><td>QV,QC,QR</td><td>scale_atm_phy_mac_sundqvist</td></tr>
 !> </table>
 !> </p>
 EOL

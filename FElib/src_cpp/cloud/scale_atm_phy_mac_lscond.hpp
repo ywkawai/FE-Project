@@ -1,7 +1,7 @@
 /*
  * @par Description
- * Large-scale condensation at one node (ATMOS_PHY_MP_lscond_adjustment of
- * FElib/src/cloud/microphysics/scale_atm_phy_mp_lscond.F90): the vapor above the saturation over liquid water
+ * Large-scale condensation at one node (ATMOS_PHY_MAC_lscond_adjustment of
+ * FElib/src/cloud/macrophysics/scale_atm_phy_mac_lscond.F90): the vapor above the saturation over liquid water
  * condenses. The amount is one Newton step from the temperature before the condensation, at a constant density.
  *
  * @author Yuta Kawai, Team SCALE

@@ -277,7 +277,7 @@ void AtmPhyTbDgmCommon::CalTend(const ElemOp& op, int n, const std::array<MeshFi
         mx[i] = div[kMOMX_t] * gsqrt[i];
         my[i] = div[kMOMY_t] * gsqrt[i];
         mz[i] = div[kMOMZ_t] * gsqrt[i];
-        rt[i] = div[kRHOT_t];
+        rt[i] = div[kRHOT_t] * gsqrt[i];
     };
     element::FusedDiv<kTbTendNum1>(o, ne, flux, del, Metric(n), out, NodeWork(np, kTbTendNum1, ne));
 }

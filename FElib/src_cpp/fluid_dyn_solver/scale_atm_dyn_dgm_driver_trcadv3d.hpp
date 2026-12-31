@@ -23,7 +23,7 @@
  *     exchange the halos of the tracers; numerical flux and FCT coefficients (CalcFctCoef)
  *     exchange the halos of the FCT coefficients; tendencies (CalTend) and the stage update
  *     (TimeIntRK::AdvanceTracerVar)
- *     after the last stage: the modal filter, if enabled, and TMAR, if the limiter is enabled
+ *     after the last stage: the modal filter (or the adjustment to the modal filter of the density), if enabled, and TMAR, if the limiter is enabled
  *   convert the tracers to the mixing ratios to the final density (after the modal filter of
  *   the dynamical core)
  *   the tracers that are not advected: only the tendencies RHOQ_tp are applied
@@ -83,6 +83,9 @@ struct DriverTrcAdv3DParams {
     bool disable_limiter = false;            //< TRACERADV_DISABLE_LIMITER: neither FCT nor TMAR
     bool modal_filter_flag = false;          //< TRACERADV_MODALFILTER_FLAG
     element::ModalFilterParams mf_h{2.0 / 3.0, 36.0, 16}, mf_v{2.0 / 3.0, 36.0, 16};
+    //! MODALFILTER_FLAG of the dynamical core. If only the density is filtered, the tracers are adjusted so that a
+    //! uniform tracer stays uniform (not used with only_traceradv).
+    bool dyn_modal_filter_flag = false;
 };
 
 //! What the driver needs to know about a tracer.

@@ -475,10 +475,8 @@ contains
       call sparsemat_matmul( Dz, DENS(:) * DF3(:,ke), Fz )
       call sparsemat_matmul( Lift, lmesh%Fscale(:,ke) * bnd_flux_rhot(:,ke), LiftDelFlx )
 
-      RHOT_t(:,ke)  = ( lmesh%Escale(:,ke,1,1) * Fx(:) &
-                      + lmesh%Escale(:,ke,2,2) * Fy(:) &
-                      + lmesh%Escale(:,ke,3,3) * Fz(:) &
-                      + LiftDelFlx(:) ) / lmesh%Gsqrt(:,ke)
+      RHOT_t(:,ke) = lmesh%Escale(:,ke,1,1) * Fx(:) + lmesh%Escale(:,ke,2,2) * Fy(:) &
+                   + lmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:)
 
     end do
 

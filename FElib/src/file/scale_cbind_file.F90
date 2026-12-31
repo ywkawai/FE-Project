@@ -50,6 +50,7 @@ module scale_cbind_file
   public :: FElib_cbind_FILE_set_attribute_double
   public :: FElib_cbind_FILE_def_variable
   public :: FElib_cbind_FILE_enddef
+  public :: FElib_cbind_FILE_attach_buffer
   public :: FElib_cbind_FILE_write
   public :: FElib_cbind_FILE_read
   public :: FElib_cbind_FILE_close
@@ -71,37 +72,41 @@ module scale_cbind_file
 contains
 
   !> FILE_open of the file of a process (basename.peNNNNNN.nc), for reading.
+  !! @param aggregate 1 if the data of all processes are in one file (basename.nc), 0 otherwise
   !! @param fid [out] the file ID
-  subroutine FElib_cbind_FILE_open( basename, rankid, fid ) &
+  subroutine FElib_cbind_FILE_open( basename, rankid, aggregate, fid ) &
       bind(C, name="felib_cbind_file_open")
     use scale_file, only: FILE_open
     implicit none
     character(kind=c_char), intent(in) :: basename(*)
     integer(c_int), value :: rankid
+    integer(c_int), value :: aggregate
     integer(c_int), intent(out) :: fid
 
     character(len=H_LONG) :: basename_
     integer :: fid_
     !--------------------------------------------------
     call FElib_cbind_cstr_to_fstr( basename, basename_ )
-    call FILE_open( basename_, fid_, rankid=int(rankid) )
+    call FILE_open( basename_, fid_, rankid=int(rankid), aggregate=(aggregate /= 0) )
     fid = int( fid_, c_int )
     return
   end subroutine FElib_cbind_FILE_open
 
-  !> FILE_Create of the file of a process (not aggregated), with the source
+  !> FILE_Create of the file of a process, with the source
   !! H_SOURCE and the institution H_INSTITUTE, as FILE_base_meshfield_create.
+  !! @param aggregate             1 if the data of all processes are aggregated to one file, 0 otherwise
   !! @param time_units, calendar  NUL-terminated; if empty, not given to
   !!                              FILE_Create (which then uses 'seconds' and '')
   !! @param fid     [out] the file ID
   !! @param existed [out] 1 if the file was already created, 0 otherwise
-  subroutine FElib_cbind_FILE_create( basename, title, rankid, time_units, calendar, fid, existed ) &
+  subroutine FElib_cbind_FILE_create( basename, title, rankid, aggregate, time_units, calendar, fid, existed ) &
       bind(C, name="felib_cbind_file_create")
     use scale_file, only: FILE_Create
     implicit none
     character(kind=c_char), intent(in) :: basename(*)
     character(kind=c_char), intent(in) :: title(*)
     integer(c_int), value :: rankid
+    integer(c_int), value :: aggregate
     character(kind=c_char), intent(in) :: time_units(*)
     character(kind=c_char), intent(in) :: calendar(*)
     integer(c_int), intent(out) :: fid
@@ -120,16 +125,16 @@ contains
 
     if ( time_units_ /= '' .and. calendar_ /= '' ) then
       call FILE_Create( basename_, title_, H_SOURCE, H_INSTITUTE, fid_, existed_, &
-        rankid=int(rankid), time_units=time_units_, aggregate=.false., calendar=calendar_ )
+        rankid=int(rankid), time_units=time_units_, aggregate=(aggregate /= 0), calendar=calendar_ )
     else if ( time_units_ /= '' ) then
       call FILE_Create( basename_, title_, H_SOURCE, H_INSTITUTE, fid_, existed_, &
-        rankid=int(rankid), time_units=time_units_, aggregate=.false. )
+        rankid=int(rankid), time_units=time_units_, aggregate=(aggregate /= 0) )
     else if ( calendar_ /= '' ) then
       call FILE_Create( basename_, title_, H_SOURCE, H_INSTITUTE, fid_, existed_, &
-        rankid=int(rankid), aggregate=.false., calendar=calendar_ )
+        rankid=int(rankid), aggregate=(aggregate /= 0), calendar=calendar_ )
     else
       call FILE_Create( basename_, title_, H_SOURCE, H_INSTITUTE, fid_, existed_, &
-        rankid=int(rankid), aggregate=.false. )
+        rankid=int(rankid), aggregate=(aggregate /= 0) )
     end if
     fid = int( fid_, c_int )
     existed = merge( 1_c_int, 0_c_int, existed_ )
@@ -157,24 +162,28 @@ contains
     return
   end subroutine FElib_cbind_FILE_def_axis
 
-  !> FILE_Write_Axis of the values val(n) of an axis, from its beginning.
-  subroutine FElib_cbind_FILE_write_axis( fid, name, val, n ) &
+  !> FILE_Write_Axis of the values val(n) of an axis, from the index start.
+  !! For the aggregated file, all the processes must call it: the axis is written before the return.
+  !! @param start start index (negative: this process does not write the axis)
+  subroutine FElib_cbind_FILE_write_axis( fid, name, val, n, start ) &
       bind(C, name="felib_cbind_file_write_axis")
-    use scale_file, only: FILE_Write_Axis
+    use scale_file, only: FILE_Write_Axis, FILE_get_AGGREGATE, FILE_Flush
     implicit none
     integer(c_int), value :: fid
     character(kind=c_char), intent(in) :: name(*)
     integer(c_int), value :: n
     real(c_double), intent(in) :: val(n)
+    integer(c_int), value :: start
 
     character(len=H_SHORT) :: name_
     real(RP) :: val_(n)
-    integer :: start(1)
+    integer :: start_(1)
     !--------------------------------------------------
     call FElib_cbind_cstr_to_fstr( name, name_ )
     val_(:) = real( val(:), RP )
-    start(1) = 1
-    call FILE_Write_Axis( int(fid), name_, val_(:), start(:) )
+    start_(1) = start
+    if ( start > 0 ) call FILE_Write_Axis( int(fid), name_, val_(:), start_(:) )
+    if ( FILE_get_AGGREGATE( int(fid) ) ) call FILE_Flush( int(fid) )
     return
   end subroutine FElib_cbind_FILE_write_axis
 
@@ -280,15 +289,30 @@ contains
     return
   end subroutine FElib_cbind_FILE_enddef
 
-  !> FILE_Write of a variable var(shape(1), ..., shape(ndims)) from its
-  !! beginning, as FILE_base_meshfield_write_var1d/2d/3d.
-  subroutine FElib_cbind_FILE_write( vid, var, ndims, shape, sec_str, sec_end ) &
+  !> FILE_Attach_Buffer for the variables to be written to the aggregated file (nothing for the other files).
+  !! @param buf_amount size of the buffer [byte]
+  subroutine FElib_cbind_FILE_attach_buffer( fid, buf_amount ) &
+      bind(C, name="felib_cbind_file_attach_buffer")
+    use scale_file, only: FILE_get_AGGREGATE, FILE_Attach_Buffer
+    implicit none
+    integer(c_int), value :: fid
+    integer(c_int64_t), value :: buf_amount
+    !--------------------------------------------------
+    if ( FILE_get_AGGREGATE( int(fid) ) .and. buf_amount > 0 ) &
+      call FILE_Attach_Buffer( int(fid), int(buf_amount, 8) )
+    return
+  end subroutine FElib_cbind_FILE_attach_buffer
+
+  !> FILE_Write of a variable var(shape(1), ..., shape(ndims)) from the
+  !! indices start(ndims), as FILE_base_meshfield_write_var1d/2d/3d.
+  subroutine FElib_cbind_FILE_write( vid, var, ndims, shape, start, sec_str, sec_end ) &
       bind(C, name="felib_cbind_file_write")
     use scale_file, only: FILE_Write
     implicit none
     integer(c_int), value :: vid
     integer(c_int), value :: ndims
     integer(c_int), intent(in) :: shape(ndims)
+    integer(c_int), intent(in) :: start(ndims)
     real(c_double), intent(in), target :: var(*)
     real(c_double), value :: sec_str, sec_end
     !--------------------------------------------------
@@ -297,11 +321,11 @@ contains
     ! VALUE dummy arguments of this bind(C) procedure by host association.
     select case ( ndims )
     case ( 1 )
-      call write1d( int(vid), var, shape(1), real(sec_str, DP), real(sec_end, DP) )
+      call write1d( int(vid), var, shape(1), int(start(1:1)), real(sec_str, DP), real(sec_end, DP) )
     case ( 2 )
-      call write2d( int(vid), var, shape(1), shape(2), real(sec_str, DP), real(sec_end, DP) )
+      call write2d( int(vid), var, shape(1), shape(2), int(start(1:2)), real(sec_str, DP), real(sec_end, DP) )
     case ( 3 )
-      call write3d( int(vid), var, shape(1), shape(2), shape(3), real(sec_str, DP), real(sec_end, DP) )
+      call write3d( int(vid), var, shape(1), shape(2), shape(3), int(start(1:3)), real(sec_str, DP), real(sec_end, DP) )
     case default
       LOG_ERROR("FElib_cbind_FILE_write",*) 'ndims must be 1-3. Check!', ndims
       call PRC_abort
@@ -311,9 +335,10 @@ contains
 
   !> FILE_Read of a variable var(shape(1), ..., shape(ndims)), as
   !! FILE_base_meshfield_read_var1d/2d/3d.
+  !! @param start, gsize  start indices and global sizes, used for the aggregated file
   !! @param step          the time step to read (from 1); not given to FILE_Read if < 1
   !! @param allow_missing 1 / 0 for .true. / .false.; not given to FILE_Read if < 0
-  subroutine FElib_cbind_FILE_read( fid, varname, var, ndims, shape, step, allow_missing ) &
+  subroutine FElib_cbind_FILE_read( fid, varname, var, ndims, shape, start, gsize, step, allow_missing ) &
       bind(C, name="felib_cbind_file_read")
     use scale_file, only: FILE_Read
     implicit none
@@ -321,6 +346,8 @@ contains
     character(kind=c_char), intent(in) :: varname(*)
     integer(c_int), value :: ndims
     integer(c_int), intent(in) :: shape(ndims)
+    integer(c_int), intent(in) :: start(ndims)
+    integer(c_int), intent(in) :: gsize(ndims)
     real(c_double), intent(out), target :: var(*)
     integer(c_int), value :: step
     integer(c_int), value :: allow_missing
@@ -345,11 +372,11 @@ contains
     ! are absent there.
     select case ( ndims )
     case ( 1 )
-      call read1d( int(fid), varname_, var, shape(1), step_, allow_missing_ )
+      call read1d( int(fid), varname_, var, shape(1), int(start(1:1)), int(gsize(1:1)), step_, allow_missing_ )
     case ( 2 )
-      call read2d( int(fid), varname_, var, shape(1), shape(2), step_, allow_missing_ )
+      call read2d( int(fid), varname_, var, shape(1), shape(2), int(start(1:2)), int(gsize(1:2)), step_, allow_missing_ )
     case ( 3 )
-      call read3d( int(fid), varname_, var, shape(1), shape(2), shape(3), step_, allow_missing_ )
+      call read3d( int(fid), varname_, var, shape(1), shape(2), shape(3), int(start(1:3)), int(gsize(1:3)), step_, allow_missing_ )
     case default
       LOG_ERROR("FElib_cbind_FILE_read",*) 'ndims must be 1-3. Check!', ndims
       call PRC_abort
@@ -360,10 +387,14 @@ contains
   !> FILE_Close.
   subroutine FElib_cbind_FILE_close( fid ) &
       bind(C, name="felib_cbind_file_close")
-    use scale_file, only: FILE_Close
+    use scale_file, only: FILE_Close, FILE_get_AGGREGATE, FILE_Flush, FILE_Detach_Buffer
     implicit none
     integer(c_int), value :: fid
     !--------------------------------------------------
+    if ( FILE_get_AGGREGATE( int(fid) ) ) then
+      call FILE_Flush( int(fid) )
+      call FILE_Detach_Buffer( int(fid) )
+    end if
     call FILE_Close( int(fid) )
     return
   end subroutine FElib_cbind_FILE_close
@@ -482,107 +513,147 @@ contains
 
   !-- private ---------------------------------------------------------------
 
-  !> FILE_Write of v(n1) (from its beginning).
-  subroutine write1d( vid, v, n1, sec_str, sec_end )
+  !> FILE_Write of v(n1) from the indices start.
+  subroutine write1d( vid, v, n1, start, sec_str, sec_end )
     use scale_file, only: FILE_Write
     implicit none
     integer, intent(in) :: vid
     integer(c_int), intent(in) :: n1
     real(c_double), intent(in) :: v(n1)
     real(DP), intent(in) :: sec_str, sec_end
+    integer, intent(in) :: start(1)
     real(RP), allocatable :: buf(:)
-    integer :: start(1)
     allocate( buf(n1) )
     buf(:) = real( v(:), RP )
-    start(:) = 1
     call FILE_Write( vid, buf(:), sec_str, sec_end, start=start )
     return
   end subroutine write1d
 
   !> FILE_Write of v(n1,n2).
-  subroutine write2d( vid, v, n1, n2, sec_str, sec_end )
+  subroutine write2d( vid, v, n1, n2, start, sec_str, sec_end )
     use scale_file, only: FILE_Write
     implicit none
     integer, intent(in) :: vid
     integer(c_int), intent(in) :: n1, n2
     real(c_double), intent(in) :: v(n1,n2)
     real(DP), intent(in) :: sec_str, sec_end
+    integer, intent(in) :: start(2)
     real(RP), allocatable :: buf(:,:)
-    integer :: start(2)
     allocate( buf(n1,n2) )
     buf(:,:) = real( v(:,:), RP )
-    start(:) = 1
     call FILE_Write( vid, buf(:,:), sec_str, sec_end, start=start )
     return
   end subroutine write2d
 
   !> FILE_Write of v(n1,n2,n3).
-  subroutine write3d( vid, v, n1, n2, n3, sec_str, sec_end )
+  subroutine write3d( vid, v, n1, n2, n3, start, sec_str, sec_end )
     use scale_file, only: FILE_Write
     implicit none
     integer, intent(in) :: vid
     integer(c_int), intent(in) :: n1, n2, n3
     real(c_double), intent(in) :: v(n1,n2,n3)
     real(DP), intent(in) :: sec_str, sec_end
+    integer, intent(in) :: start(3)
     real(RP), allocatable :: buf(:,:,:)
-    integer :: start(3)
     allocate( buf(n1,n2,n3) )
     buf(:,:,:) = real( v(:,:,:), RP )
-    start(:) = 1
     call FILE_Write( vid, buf(:,:,:), sec_str, sec_end, start=start )
     return
   end subroutine write3d
 
   !> FILE_Read into v(n1).
-  subroutine read1d( fid, varname, v, n1, step, allow_missing )
-    use scale_file, only: FILE_Read
+  subroutine read1d( fid, varname, v, n1, start, gsize, step, allow_missing )
+    use scale_file, only: FILE_Read, FILE_get_AGGREGATE, FILE_Flush
     implicit none
     integer, intent(in) :: fid
     character(*), intent(in) :: varname
     integer(c_int), intent(in) :: n1
     real(c_double), intent(out) :: v(n1)
+    integer, intent(in) :: start(1), gsize(1)
     integer, intent(in), optional :: step
     logical, intent(in), optional :: allow_missing
     real(RP), allocatable :: buf(:)
     allocate( buf(n1) )
-    call FILE_Read( fid, varname, buf(:), step=step, allow_missing=allow_missing )
+    if ( FILE_get_AGGREGATE(fid) ) then
+      call check_gsize( fid, varname, gsize(:) )
+      call FILE_Read( fid, varname, buf(:), step=step, allow_missing=allow_missing, &
+        start=start(:), count=shape(buf) )
+      call FILE_Flush( fid ) ! the data are read at this point
+    else
+      call FILE_Read( fid, varname, buf(:), step=step, allow_missing=allow_missing )
+    end if
     v(:) = real( buf(:), c_double )
     return
   end subroutine read1d
 
   !> FILE_Read into v(n1,n2).
-  subroutine read2d( fid, varname, v, n1, n2, step, allow_missing )
-    use scale_file, only: FILE_Read
+  subroutine read2d( fid, varname, v, n1, n2, start, gsize, step, allow_missing )
+    use scale_file, only: FILE_Read, FILE_get_AGGREGATE, FILE_Flush
     implicit none
     integer, intent(in) :: fid
     character(*), intent(in) :: varname
     integer(c_int), intent(in) :: n1, n2
     real(c_double), intent(out) :: v(n1,n2)
+    integer, intent(in) :: start(2), gsize(2)
     integer, intent(in), optional :: step
     logical, intent(in), optional :: allow_missing
     real(RP), allocatable :: buf(:,:)
     allocate( buf(n1,n2) )
-    call FILE_Read( fid, varname, buf(:,:), step=step, allow_missing=allow_missing )
+    if ( FILE_get_AGGREGATE(fid) ) then
+      call check_gsize( fid, varname, gsize(:) )
+      call FILE_Read( fid, varname, buf(:,:), step=step, allow_missing=allow_missing, &
+        start=start(:), count=shape(buf) )
+      call FILE_Flush( fid ) ! the data are read at this point
+    else
+      call FILE_Read( fid, varname, buf(:,:), step=step, allow_missing=allow_missing )
+    end if
     v(:,:) = real( buf(:,:), c_double )
     return
   end subroutine read2d
 
   !> FILE_Read into v(n1,n2,n3).
-  subroutine read3d( fid, varname, v, n1, n2, n3, step, allow_missing )
-    use scale_file, only: FILE_Read
+  subroutine read3d( fid, varname, v, n1, n2, n3, start, gsize, step, allow_missing )
+    use scale_file, only: FILE_Read, FILE_get_AGGREGATE, FILE_Flush
     implicit none
     integer, intent(in) :: fid
     character(*), intent(in) :: varname
     integer(c_int), intent(in) :: n1, n2, n3
     real(c_double), intent(out) :: v(n1,n2,n3)
+    integer, intent(in) :: start(3), gsize(3)
     integer, intent(in), optional :: step
     logical, intent(in), optional :: allow_missing
     real(RP), allocatable :: buf(:,:,:)
     allocate( buf(n1,n2,n3) )
-    call FILE_Read( fid, varname, buf(:,:,:), step=step, allow_missing=allow_missing )
+    if ( FILE_get_AGGREGATE(fid) ) then
+      call check_gsize( fid, varname, gsize(:) )
+      call FILE_Read( fid, varname, buf(:,:,:), step=step, allow_missing=allow_missing, &
+        start=start(:), count=shape(buf) )
+      call FILE_Flush( fid ) ! the data are read at this point
+    else
+      call FILE_Read( fid, varname, buf(:,:,:), step=step, allow_missing=allow_missing )
+    end if
     v(:,:,:) = real( buf(:,:,:), c_double )
     return
   end subroutine read3d
+
+  !> Check the global size of a variable in the aggregated file, as FILE_base_meshfield.
+  subroutine check_gsize( fid, varname, gsize )
+    use scale_file, only: FILE_get_shape
+    implicit none
+    integer, intent(in) :: fid
+    character(*), intent(in) :: varname
+    integer, intent(in) :: gsize(:)
+    integer :: dims(size(gsize))
+    logical :: error
+    call FILE_get_shape( fid, varname, dims(:), error=error )
+    if ( error ) return ! The variable is missing, which is treated in FILE_Read.
+    if ( any( dims(:) /= gsize(:) ) ) then
+      LOG_ERROR("FElib_cbind_FILE_read",*) 'The size of the variable in the aggregated file is different from that of the mesh. Check!'
+      LOG_ERROR_CONT(*) trim(varname), ': file=', dims(:), ', mesh=', gsize(:)
+      call PRC_abort
+    end if
+    return
+  end subroutine check_gsize
 
   !> Copy a Fortran string without its trailing blanks into a NUL-terminated
   !! C string of at most n - 1 characters.

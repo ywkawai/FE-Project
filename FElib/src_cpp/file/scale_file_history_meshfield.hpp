@@ -121,7 +121,8 @@ private:
     void SetDimsAxes() const;
 
     //! Fortran FILE_HISTORY_meshfield_setup for the first component.
-    static void SetupIfFirst();
+    //! @return FILE_HISTORY_AGGREGATE, on which the layout depends.
+    static bool SetupIfFirst();
 
     static int comp_num_;
 };

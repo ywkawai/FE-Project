@@ -34,7 +34,8 @@ module scale_cbind_file_history
     FILE_HISTORY_query,       &
     FILE_HISTORY_put,         &
     FILE_HISTORY_write,       &
-    FILE_HISTORY_finalize
+    FILE_HISTORY_finalize,    &
+    FILE_HISTORY_AGGREGATE
 
   !-----------------------------------------------------------------------------
   implicit none
@@ -44,6 +45,7 @@ module scale_cbind_file_history
   !++ Public procedure
   !
   public :: FElib_cbind_FILE_HISTORY_setup
+  public :: FElib_cbind_FILE_HISTORY_get_aggregate
   public :: FElib_cbind_FILE_HISTORY_set_nowdate
   public :: FElib_cbind_FILE_HISTORY_set_dim
   public :: FElib_cbind_FILE_HISTORY_set_axis
@@ -68,7 +70,8 @@ contains
   !> FILE_HISTORY_Setup and FILE_HISTORY_Set_NowDate with the current time of
   !! scale_time, as FILE_HISTORY_meshfield_setup does for the first component
   !! (reads PARAM_FILE_HISTORY and HISTORY_ITEM). TIME_manager_Init must have
-  !! been called. The dimensions and axes may be set before or after.
+  !! been called. The dimensions and axes must be set after it, because they
+  !! depend on FILE_HISTORY_AGGREGATE.
   subroutine FElib_cbind_FILE_HISTORY_setup() &
       bind(C, name="felib_cbind_file_history_setup")
     use scale_file_h, only: FILE_HSHORT
@@ -111,6 +114,17 @@ contains
     return
   end subroutine FElib_cbind_FILE_HISTORY_setup
 
+  !> FILE_HISTORY_AGGREGATE (after FElib_cbind_FILE_HISTORY_setup).
+  !! @param aggregate [out] 1 if the data of all processes are aggregated to a file, 0 otherwise
+  subroutine FElib_cbind_FILE_HISTORY_get_aggregate( aggregate ) &
+      bind(C, name="felib_cbind_file_history_get_aggregate")
+    implicit none
+    integer(c_int), intent(out) :: aggregate
+    !--------------------------------------------------
+    aggregate = merge( 1_c_int, 0_c_int, FILE_HISTORY_AGGREGATE )
+    return
+  end subroutine FElib_cbind_FILE_HISTORY_get_aggregate
+
   !> FILE_HISTORY_Set_NowDate with the current time of scale_time
   !! (call it after TIME_manager_advance).
   subroutine FElib_cbind_FILE_HISTORY_set_nowdate() &
@@ -123,18 +137,22 @@ contains
   end subroutine FElib_cbind_FILE_HISTORY_set_nowdate
 
   !> FILE_HISTORY_Set_Dim of a dimension type, with the vertical coordinate
-  !! 'model' and the start indices 1.
+  !! 'model'.
   !! @param dim_type NUL-terminated name of the dimension type (e.g. "X", "XYZ")
   !! @param ndims    number of the dimensions (1-3)
   !! @param dims     NUL-terminated names of the dimensions, separated by blanks
   !! @param count    sizes of the dimensions (ndims)
-  subroutine FElib_cbind_FILE_HISTORY_set_dim( dim_type, ndims, dims, count ) &
+  !! @param gsize    sizes of the dimensions in the aggregated file (ndims; 0: not supported)
+  !! @param start    start indices in the aggregated file (ndims), used if FILE_HISTORY_AGGREGATE = .true.
+  subroutine FElib_cbind_FILE_HISTORY_set_dim( dim_type, ndims, dims, count, gsize, start ) &
       bind(C, name="felib_cbind_file_history_set_dim")
     implicit none
     character(kind=c_char), intent(in) :: dim_type(*)
     integer(c_int), value :: ndims
     character(kind=c_char), intent(in) :: dims(*)
     integer(c_int), intent(in) :: count(ndims)
+    integer(c_int), intent(in) :: gsize(ndims)
+    integer(c_int), intent(in) :: start(ndims)
 
     character(len=H_SHORT) :: dim_type_
     character(len=H_LONG) :: dims_all
@@ -155,8 +173,12 @@ contains
       LOG_ERROR("FElib_cbind_FILE_HISTORY_set_dim",*) 'Cannot read the dimension names: ', trim(dims_all)
       call PRC_abort
     end if
+    if ( FILE_HISTORY_AGGREGATE .and. any( gsize(:) < 1 ) ) then
+      LOG_ERROR("FElib_cbind_FILE_HISTORY_set_dim",*) 'FILE_HISTORY_AGGREGATE=.true. is not supported for this mesh. Check!'
+      call PRC_abort
+    end if
     do n = 1, ndims
-      start_(n,1) = 1
+      start_(n,1) = merge( start(n), 1, FILE_HISTORY_AGGREGATE )
       count_(n,1) = count(n)
     end do
 
@@ -167,7 +189,10 @@ contains
   !> FILE_HISTORY_Set_Axis of a 1D axis.
   !! @param down 1 if the positive direction of the axis is downward (the
   !!             argument down of FILE_HISTORY_Set_Axis), 0 otherwise
-  subroutine FElib_cbind_FILE_HISTORY_set_axis( name, desc, unit, dim, var, n, down ) &
+  !! @param gsize size of the axis in the aggregated file
+  !! @param start start index in the aggregated file, used if FILE_HISTORY_AGGREGATE = .true.
+  !!              (negative: this process does not write the axis)
+  subroutine FElib_cbind_FILE_HISTORY_set_axis( name, desc, unit, dim, var, n, down, gsize, start ) &
       bind(C, name="felib_cbind_file_history_set_axis")
     implicit none
     character(kind=c_char), intent(in) :: name(*)
@@ -177,6 +202,8 @@ contains
     integer(c_int), value :: n
     real(c_double), intent(in) :: var(n)
     integer(c_int), value :: down
+    integer(c_int), value :: gsize
+    integer(c_int), value :: start
 
     character(len=H_SHORT) :: name_, unit_, dim_
     character(len=H_MID) :: desc_
@@ -189,7 +216,8 @@ contains
     call FElib_cbind_cstr_to_fstr( dim, dim_ )
     var_(:) = real( var(:), RP )
 
-    call FILE_HISTORY_Set_Axis( name_, desc_, unit_, dim_, var_, down=(down /= 0) )
+    call FILE_HISTORY_Set_Axis( name_, desc_, unit_, dim_, var_, down=(down /= 0), &
+      gsize=int(gsize), start=merge( int(start), 1, FILE_HISTORY_AGGREGATE ) )
     return
   end subroutine FElib_cbind_FILE_HISTORY_set_axis
 

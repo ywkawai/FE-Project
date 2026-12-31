@@ -114,8 +114,8 @@ contains
   end subroutine USER_setup
 
   subroutine USER_calc_tendency( atm )
-    class(GlobalSWComponent), intent(inout) :: atm
     implicit none
+    class(GlobalSWComponent), intent(inout) :: atm
     !------------------------------------------
 
     return

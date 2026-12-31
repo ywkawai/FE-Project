@@ -51,6 +51,10 @@ int DgPrep(const std::string& conf)
         }
         if (output_topo) MkTopoWrite(conf, atmos.Mesh(), proc.myrank);
         if (output && restart.FlagOutput()) {
+            // PRES from the initial data, because it is checked with the temperature before the output
+            atmos.Vars().CalcSpecificHeat();
+            atmos.Vars().CalcThermHyd();
+            atmos.Vars().CalcPressure();
             atmos.WriteRestartPrep();
             if (ocean) ocean->WriteRestartPrep();
             atmos.WriteRestart();

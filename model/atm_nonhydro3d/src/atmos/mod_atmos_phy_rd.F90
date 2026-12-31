@@ -59,6 +59,7 @@ module mod_atmos_phy_rd
   type, extends(ModelComponentProc), public :: AtmosPhyRd
     integer :: RD_TYPEID          !< Type id of radiation scheme
     integer :: RD_SOLARINS_TYPEID !< Type id of solar insolation scheme
+    logical :: solarins_ready     !< Flag whether the solar insolation has been calculated and can be reused
 
     type(AtmosPhyRdVars) :: vars               !< Object to manage variables with radiation
     type(MeshField2D), pointer :: SFC_TEMP_ptr !< Pointer to an object with surface temperature field
@@ -173,6 +174,7 @@ contains
       call PRC_abort
     end select
 
+    this%solarins_ready = .false.
     select case ( RD_SOLARINS_TYPE )
     case ("SIMPLE")
       this%RD_SOLARINS_TYPEID = RD_INSOLATION_TYPEID_SIMPLE
@@ -225,7 +227,9 @@ contains
     this, model_mesh, prgvars_list, trcvars_list, &
     auxvars_list, forcing_list, is_update         )
     use scale_atm_phy_rd_dgm_common, only: ATM_PHY_RD_DGM_calc_heating
-    use scale_atm_phy_rd_solarins_simple, only: atm_phy_rd_solarins_simple_get
+    use scale_atm_phy_rd_solarins_simple, only: &
+      atm_phy_rd_solarins_simple_get, &
+      atm_phy_rd_solarins_simple_is_cached
     use mod_atmos_vars, only: &
       AtmosVars_GetLocalMeshPrgVars,     &
       AtmosVars_GetLocalMeshPhyAuxVars,  &
@@ -239,7 +243,10 @@ contains
       SFLX_SW_dn_ID => ATMOS_PHY_RD_AUX2D_SFLX_SW_dn_ID, &
       SFLX_LW_up_ID => ATMOS_PHY_RD_AUX2D_SFLX_LW_up_ID, &
       SFLX_LW_dn_ID => ATMOS_PHY_RD_AUX2D_SFLX_LW_dn_ID, &
-      TOMFLX_LW_up_ID => ATMOS_PHY_RD_AUX2D_TOMFLX_LW_up_ID
+      TOMFLX_SW_up_ID => ATMOS_PHY_RD_AUX2D_TOMFLX_SW_up_ID, &
+      TOMFLX_SW_dn_ID => ATMOS_PHY_RD_AUX2D_TOMFLX_SW_dn_ID, &
+      TOMFLX_LW_up_ID => ATMOS_PHY_RD_AUX2D_TOMFLX_LW_up_ID, &
+      TOMFLX_LW_dn_ID => ATMOS_PHY_RD_AUX2D_TOMFLX_LW_dn_ID
     implicit none
     class(AtmosPhyRd), intent(inout) :: this
     class(ModelMeshBase), intent(in) :: model_mesh
@@ -300,10 +307,12 @@ contains
 
         select case ( this%RD_SOLARINS_TYPEID )
         case ( RD_INSOLATION_TYPEID_SIMPLE )
-          call atm_phy_rd_solarins_simple_get( &
-            this%vars%auxvars2D(SOLINS_ID)%local(n)%val(:,lcmesh2D%NeS:lcmesh2D%NeE),  & ! (out)
-            this%vars%auxvars2D(COS_SZA_ID)%local(n)%val(:,lcmesh2D%NeS:lcmesh2D%NeE), & ! (out)
-            lcmesh2D%lat, lcmesh2D%Ne * lcmesh2D%refElem2D%Np )
+          if ( .not. this%solarins_ready ) then
+            call atm_phy_rd_solarins_simple_get( &
+              this%vars%auxvars2D(SOLINS_ID)%local(n)%val(:,lcmesh2D%NeS:lcmesh2D%NeE),  & ! (out)
+              this%vars%auxvars2D(COS_SZA_ID)%local(n)%val(:,lcmesh2D%NeS:lcmesh2D%NeE), & ! (out)
+              lcmesh2D%lat, lcmesh2D%Ne * lcmesh2D%refElem2D%Np )
+          end if
         end select
 
         call this%vars%tends(RD_RHOH_ID)%GetLocalMeshField( n, rd_RHOH )
@@ -312,7 +321,10 @@ contains
           this%vars%auxvars2D(SFLX_SW_dn_ID)%local(n)%val,        & ! (out)
           this%vars%auxvars2D(SFLX_LW_up_ID)%local(n)%val,        & ! (out)
           this%vars%auxvars2D(SFLX_LW_dn_ID)%local(n)%val,        & ! (out)
+          this%vars%auxvars2D(TOMFLX_SW_up_ID)%local(n)%val,      & ! (out)
+          this%vars%auxvars2D(TOMFLX_SW_dn_ID)%local(n)%val,      & ! (out)
           this%vars%auxvars2D(TOMFLX_LW_up_ID)%local(n)%val,      & ! (out)
+          this%vars%auxvars2D(TOMFLX_LW_dn_ID)%local(n)%val,      & ! (out)
           this%vars%auxvars2D(SOLINS_ID)%local(n)%val,            & ! (in)
           this%vars%auxvars2D(COS_SZA_ID)%local(n)%val,           & ! (in)
           DDENS%val, PRES%val, QV%val,                            & ! (in)
@@ -323,6 +335,10 @@ contains
           model_mesh%element3D_operation )                          ! (in)
         call PROF_rapend('ATM_PHY_RD_cal_tend', 2)
       end do
+
+      ! The insolation of all the local meshes is kept in auxvars2D
+      if ( this%RD_SOLARINS_TYPEID == RD_INSOLATION_TYPEID_SIMPLE ) &
+        this%solarins_ready = atm_phy_rd_solarins_simple_is_cached()
     
     end if
 
@@ -395,7 +411,8 @@ contains
   subroutine AtmosPhyRd_calc_tendency_core( this, &
     RHOH,                                           & ! (out)
     SFLX_SW_up, SFLX_SW_dn, SFLX_LW_up, SFLX_LW_dn, & ! (out)
-    TOMFLX_LW_up,                                   & ! (out)
+    TOMFLX_SW_up, TOMFLX_SW_dn,                     & ! (out)
+    TOMFLX_LW_up, TOMFLX_LW_dn,                     & ! (out)
     SOLINS, COS_SZA,                                & ! (in)
     DDENS, PRES, QV, SFC_TEMP, SFC_ALB,             & ! (in)
     DENS_hyd, Rtot, CVtot,                          & ! (in)
@@ -419,7 +436,10 @@ contains
     real(RP), intent(out) :: SFLX_SW_dn(elem2D%Np,lcmesh2D%NeA)
     real(RP), intent(out) :: SFLX_LW_up(elem2D%Np,lcmesh2D%NeA)
     real(RP), intent(out) :: SFLX_LW_dn(elem2D%Np,lcmesh2D%NeA)
+    real(RP), intent(out) :: TOMFLX_SW_up(elem2D%Np,lcmesh2D%NeA)
+    real(RP), intent(out) :: TOMFLX_SW_dn(elem2D%Np,lcmesh2D%NeA)
     real(RP), intent(out) :: TOMFLX_LW_up(elem2D%Np,lcmesh2D%NeA)
+    real(RP), intent(out) :: TOMFLX_LW_dn(elem2D%Np,lcmesh2D%NeA)
     real(RP), intent(in) :: SOLINS(elem2D%Np,lcmesh2D%NeA)
     real(RP), intent(in) :: COS_SZA(elem2D%Np,lcmesh2D%NeA)
     real(RP), intent(in) :: DDENS(elem3D%Np,lcmesh%NeA)
@@ -486,7 +506,10 @@ contains
         SFLX_SW_up(:,ke) = sflux_rad_up(:,ke,I_SW,1)
         SFLX_LW_up(:,ke) = sflux_rad_up(:,ke,I_LW,1)
 
-        TOMFLX_LW_up(:,ke) = flux_rad_top(:,ke,I_LW,1,1)
+        TOMFLX_SW_dn(:,ke) = flux_rad_top(:,ke,I_SW,I_dn,1)
+        TOMFLX_LW_dn(:,ke) = flux_rad_top(:,ke,I_LW,I_dn,1)
+        TOMFLX_SW_up(:,ke) = flux_rad_top(:,ke,I_SW,I_up,1)
+        TOMFLX_LW_up(:,ke) = flux_rad_top(:,ke,I_LW,I_up,1)
       end do
 
 !     !$omp parallel do
