@@ -19,15 +19,14 @@
  *
  * As in Fortran:
  *  - The derivatives are those along the computational coordinates: the metrics of the
- *    terrain-following coordinate (Gsqrt, G13, G23) are not taken into account. Only the tendency of
- *    RHOT is divided by Gsqrt.
+ *    terrain-following coordinate (Gsqrt, G13, G23) are not taken into account.
  *  - The diffusive flux of the tracers through the walls is zero, whatever the thermal condition is.
  *
  * Differences from the Fortran version:
  *  - The gradients are kept in the fields of the output before the scheme overwrites them
  *    (CalGrad), instead of in the arrays of an element.
  *  - The gradient and the divergence are computed with element::FusedGrad and FusedDiv; FusedDiv
- *    divides by Gsqrt, so the tendencies of the momentum and the tracers are multiplied by it.
+ *    divides by Gsqrt, so the tendencies are multiplied by it.
  *
  * @author Yuta Kawai, Team SCALE
  */
