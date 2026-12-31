@@ -337,6 +337,7 @@ contains
       deallocate( this%loc_list, this%loc_ofs )
     end if
     this%nloc_comm = 0
+    !$acc exit data delete(this)
 
     return
   end subroutine MeshFieldCommBase_Final
