@@ -1,5 +1,13 @@
-\newcommand{\namelist}[1]{{\color{magenta}\texttt{[\detokenize{#1}]}}}
-\newcommand{\nmitem}[1]{{\color{magenta}\texttt{(\detokenize{#1})}}}
+% Print a name with underscores, and allow a line break after each underscore
+\makeatletter
+\begingroup
+\catcode`\_=12
+\gdef\brk@us#1_#2\@nil{#1\ifx\relax#2\relax\else_\allowbreak\brk@us#2\@nil\fi}
+\gdef\breakablename#1{\expandafter\brk@us\detokenize{#1}_\@nil}
+\endgroup
+\makeatother
+\newcommand{\namelist}[1]{{\color{magenta}\texttt{[\breakablename{#1}]}}}
+\newcommand{\nmitem}[1]{{\color{magenta}\texttt{(\breakablename{#1})}}}
 %数式モード
 \newcommand{\nmitemeq}[1]{{\texttt{\detokenize{#1}}}}
 \newcommand{\XDIR}{X direction}
@@ -22,7 +30,7 @@
 \newcommand{\regridTool}{{regrid\_tool }}
 
 \newcommand{\scaleweb}{{\url{https://scale.riken.jp/}}}
-\newcommand{\scaledgweb}{{\url{https:///ywkawai.github.io/FE-Project_web/}}}
+\newcommand{\scaledgweb}{{\url{https://ywkawai.github.io/FE-Project_web/}}}
 \newcommand{\ppconf}{{the configuration file for the preprocess run }}
 \newcommand{\initconf}{{the configuration file for the initialization run }}
 \newcommand{\runconf}{{the configuration file for simulation run }}

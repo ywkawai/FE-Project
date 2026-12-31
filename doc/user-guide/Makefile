@@ -21,7 +21,8 @@ IMAGE_URL2 = https://r-ccs-climate.riken.jp/members/kawai/SCALE-DG_doc/archives
 IMAGE_PATH = $(IMAGE_URL)/$(if $(shell git branch --contains 2>/dev/null|grep -v master|grep -v release|grep -v hotfix),devel,$(SCALE_VERSION))
 IMAGE_PATH2 = $(IMAGE_URL2)
 
-VERSION  = $(shell cat ../../model/atm_nonhydro3d/VERSION)
+VERSION_FILE = ../../model/atm_nonhydro3d/VERSION
+VERSION  = $(shell cat $(VERSION_FILE))
 VERSION_SCALE  = 5.5.5
 
 IMAGE_BASENAME = scale_logo_final_ULWB.pdf library.pdf scale.pdf
@@ -61,7 +62,7 @@ $(TEXNAME).pdf: $(VERFNAME) $(SRCS) ../reference.bib
 	$(BIBTEX) $(TEXNAME)
 	$(LATEX)  $(TEXNAME)
 
-$(VERFNAME): $(VERTEMPL)
+$(VERFNAME): $(VERTEMPL) $(VERSION_FILE)
 	$(shell cat $< | sed s/"#VERSION#"/$(VERSION)/g > $@)
 
 $(TEXNAME).html: $(TEXNAME).tex

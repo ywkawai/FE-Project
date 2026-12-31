@@ -118,6 +118,7 @@ The current implementation has the following limitations:
 \begin{itemize}
  \item Only liquid water is considered. Ice-phase processes are not included.
  \item The cloud fraction is used only inside the scheme. It is not available as an output variable and is not passed to the radiation process.
+ \item Condensation continues while the relative humidity exceeds \nmitem{RH_CRIT}. Without a supply of moisture, the relative humidity in partly cloudy cells therefore decreases toward \nmitem{RH_CRIT}, and the clouds disappear.
  \item When cumulus parameterization is also used, the condensation, evaporation, and precipitation formation of this scheme are not applied at the points where the cumulus scheme is active.
 \end{itemize}
 

@@ -91,6 +91,7 @@ set a variable as
 
 When \verb|SCALE_ENABLE_OPENACC=T| is set, only the dry dynamical core of \scaledg runs on GPUs in this version.
 Choose \nmitem{EQS_TYPE} with the suffix \verb|_GPU|, for example \verb|NONHYDRO3D_HEVE_GPU|.
+These options are experimental, and how to select them may change in future versions.
 In addition, specify \verb|Element_operation_type = 'TensorProd3D'| in \namelist{PARAM_ATMOS_MESH}, because the default (\verb|General|) is not supported on GPUs.
 The numerical diffusion, the tracers (including water vapor and hydrometeors), and the physical processes are not supported yet.
 If any of them is used in the temporal integration, the model stops at the start with an error message.
@@ -115,7 +116,8 @@ you should set the environment variables for \netcdf as follows:
 To build \scaledg and conduct a test case such as idealized mountain wave tests, 
 move to a directory of the test case and execute a command as 
 \begin{alltt}
- $ cd FE-Project-{\version}/model/atm_nonhydro3d/test/case/mountain_wave/linear_hydrostatic_case/
+ $ cd FE-Project-{\version}/model/atm_nonhydro3d/test/case/
+ $ cd mountain_wave/linear_hydrostatic_case/
  $ make -j 4
 \end{alltt}
 The number given to the \verb|-j| option is the number of parallel compile processes.

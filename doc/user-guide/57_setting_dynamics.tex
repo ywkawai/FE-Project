@@ -75,7 +75,7 @@ The following options of \nmitem{EQS_TYPE} are also available for special purpos
 \item \verb|NONE|: the dynamical core is not calculated, and only the physical processes change the atmospheric state. It is used in the tests of physical processes without dynamics (Table \ref{tab:available_test_cases_phys}).
 \item \verb|NONHYDRO3D_HEVE_GPU| and \verb|NONHYDRO3D_HEVI_GPU| (regional), and \\
 \verb|GLOBALNONHYDRO3D_HEVE_GPU| and \verb|GLOBALNONHYDRO3D_HEVI_GPU| (global): \\
-versions of the schemes with $\rho\theta$ for GPUs, which are available only when \scaledg is compiled with OpenACC.
+versions of the schemes with $\rho\theta$ for GPUs, which are available only when \scaledg is compiled with OpenACC. They are experimental: their names and how to select them may change in future versions.
 \item \verb|NONHYDRO3D_HEVE_CCO|: a version of \verb|NONHYDRO3D_RHOT_HEVE| that can overlap the MPI communication with the calculation. To enable it, set \nmitem{HIDE_MPI_COMM_FLAG} to \verb|.true.| in \namelist{PARAM_ATMOS_DYN}. The model stops with an error if this flag is used with other options.
 \end{itemize}
 
