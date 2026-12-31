@@ -194,8 +194,8 @@ radiation: `RD_TYPE = 'SIMPLE'` in `PARAM_ATMOS_PHY_RD`, the scheme in `PARAM_AT
 `PARAM_ATMOS_PHY_BL_DGM_MYNN_LV2`. The diffusion is implicit over `TIME_DT` of the group. Its history items `TKE`, `NU`
 and `KH` have the same names as those of `ATMOS_PHY_TB_DO`, as in Fortran.
 
-The tracer advection is always explicit, and its stabilization term has the speed of sound (with HEVI, only in the
-horizontal direction), so `TINTEG_TYPE_TRACER` needs to be stable for `TIME_DT`. With HEVE, use the same scheme as
+The tracer advection is always explicit, and the diffusion by its stabilization term has the speed of sound (with HEVI,
+only in the horizontal direction), so `TINTEG_TYPE_TRACER` needs to be stable for `TIME_DT`. With HEVE, use the same scheme as
 `TINTEG_TYPE` (the default of both is `ERK_SSP_10s4o_2N`): one of fewer stages, such as `ERK_SSP_3s3o`, can be unstable
 for the same `TIME_DT`, and with QV the whole model then fails. With HEVI, give an `IMEX_*` scheme for `TINTEG_TYPE`
 and an explicit one for `TINTEG_TYPE_TRACER`, such as `ERK_SSP_4s3o`.

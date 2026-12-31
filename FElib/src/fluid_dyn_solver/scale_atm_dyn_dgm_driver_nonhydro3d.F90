@@ -325,6 +325,7 @@ module scale_atm_dyn_dgm_driver_nonhydro3d
     type(MeshField3D), allocatable :: AUX_DYNVARS3D(:)
     type(ModelVarManager) :: AUXDYNVAR3D_manager
     integer :: AUXDYNVAR3D_commid
+    type(MeshField3D) :: alph_vi             !< Wave speed at the beginning of the step in the numerical flux of the density with HEVI (element boundary data; for the tracer advection)
 
     ! boundary condition
     type(AtmDynBnd) :: boundary_cond         !< Object for boundary condition
@@ -413,6 +414,7 @@ contains
     model_mesh3D )
 
     use scale_mesh_cubedspheredom3d, only: MeshCubedSphereDom3D
+    use scale_localmeshfield_base, only: LOCAL_MESHFIELD_TYPE_NODES_FACEVAL
     implicit none
 
     class(AtmDynDGMDriver_nonhydro3d), intent(inout) :: this
@@ -645,6 +647,8 @@ contains
         this%AUX_DYNVARS3D(iv),                    & 
         .false., fill_zero=.true.                  ) 
     end do
+
+    call this%alph_vi%Init( "alph_vi", "m/s", mesh3D, LOCAL_MESHFIELD_TYPE_NODES_FACEVAL )
 
     !- Setup halo data communication for DPRES
     call model_mesh3D%Create_communicator( &
@@ -991,6 +995,7 @@ contains
           call atm_dyn_dgm_trcadvect3d_save_massflux( &
             MFLX_x_tavg%local(n)%val, MFLX_y_tavg%local(n)%val, MFLX_z_tavg%local(n)%val,   & ! (inout)
             ALPH_DENS_M_tavg%local(n)%face_val, ALPH_DENS_P_tavg%local(n)%face_val,         & ! (inout)
+            this%alph_vi%local(n)%face_val,                                                 & ! (inout)
             DDENS%local(n)%val, MOMX%local(n)%val, MOMY%local(n)%val, MOMZ%local(n)%val,    & ! (in)
             DPRES%local(n)%val, DENS_hyd%local(n)%val, PRES_hyd%local(n)%val,               & ! (in)
             Rtot%local(n)%val, CVtot%local(n)%val, CPtot%local(n)%val,                      & ! (in)
@@ -1074,6 +1079,7 @@ contains
       deallocate( this%vi_store )
     end if
     
+    call this%alph_vi%Final()
     call this%AUXDYNVAR3D_manager%Final()
     call AtmDynDGMDriver_base3D_Final( this )   
 

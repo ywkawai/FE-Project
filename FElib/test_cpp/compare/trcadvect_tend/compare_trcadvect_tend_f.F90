@@ -103,15 +103,16 @@ contains
 
   !> rkstage: 1-based
   subroutine felib_cmp_trc_f_save_massflux( Np, NeA, NfpTot, Ne, MFLX_x, MFLX_y, MFLX_z, alph_M, alph_P, &
-      DDENS, MOMX, MOMY, MOMZ, DPRES, DENS_hyd, PRES_hyd, rkstage, wh, wv, is_hevi )                     &
+      DDENS, MOMX, MOMY, MOMZ, DPRES, DENS_hyd, PRES_hyd, rkstage, wh, wv, is_hevi, &
+      alph_vi )                                                                                          &
       bind(C, name="felib_cmp_trc_f_save_massflux")
     integer(c_int), value :: Np, NeA, NfpTot, Ne, rkstage, is_hevi
     real(c_double), intent(inout), dimension(Np,NeA) :: MFLX_x, MFLX_y, MFLX_z
-    real(c_double), intent(inout), dimension(NfpTot,Ne) :: alph_M, alph_P
+    real(c_double), intent(inout), dimension(NfpTot,Ne) :: alph_M, alph_P, alph_vi
     real(c_double), intent(in), dimension(Np,NeA) :: DDENS, MOMX, MOMY, MOMZ, DPRES, DENS_hyd, PRES_hyd
     real(c_double), value :: wh, wv
     ! Rtot, CVtot and CPtot are not used
-    call atm_dyn_dgm_trcadvect3d_save_massflux( MFLX_x, MFLX_y, MFLX_z, alph_M, alph_P, &
+    call atm_dyn_dgm_trcadvect3d_save_massflux( MFLX_x, MFLX_y, MFLX_z, alph_M, alph_P, alph_vi, &
       DDENS, MOMX, MOMY, MOMZ, DPRES, DENS_hyd, PRES_hyd, PRES_hyd, PRES_hyd, PRES_hyd, &
       mesh%lcmesh_list(1), elem, rkstage, wh, wv, is_hevi /= 0 )
     return
@@ -177,12 +178,13 @@ contains
     return
   end subroutine felib_cmp_trc_f_tmar
 
-  subroutine felib_cmp_trc_f_modalfilter( Np, NeA, QTRC, DENS_hyd, DDENS0, DDENS ) &
+  subroutine felib_cmp_trc_f_modalfilter( Np, NeA, QTRC, DENS_hyd, DDENS0, DDENS, apply_filter ) &
       bind(C, name="felib_cmp_trc_f_modalfilter")
-    integer(c_int), value :: Np, NeA
+    integer(c_int), value :: Np, NeA, apply_filter
     real(c_double), intent(inout) :: QTRC(Np,NeA)
     real(c_double), intent(in), dimension(Np,NeA) :: DENS_hyd, DDENS0, DDENS
-    call atm_dyn_dgm_tracer_modalfilter_apply( QTRC, DENS_hyd, DDENS0, DDENS, mesh%lcmesh_list(1), elem, optr )
+    call atm_dyn_dgm_tracer_modalfilter_apply( QTRC, DENS_hyd, DDENS0, DDENS, mesh%lcmesh_list(1), elem, optr, &
+      apply_filter /= 0 )
     return
   end subroutine felib_cmp_trc_f_modalfilter
 

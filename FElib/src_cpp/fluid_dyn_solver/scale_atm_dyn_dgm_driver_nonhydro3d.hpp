@@ -222,6 +222,7 @@ private:
     DriverNonhydro3DParams params_;
 
     MeshField3D DPRES_, DPhydDx_, DPhydDy_;
+    std::optional<MeshField3D> alph_vi_;      //< work of trcadvect3d::SaveMassFlux with HEVI (kNodesFaceVal)
     std::vector<common::TimeIntRK<2>> tint_;  //< one per local mesh
     Scheme scheme_;                           //< EQS_TYPE
     AtmDynBnd bnd_;

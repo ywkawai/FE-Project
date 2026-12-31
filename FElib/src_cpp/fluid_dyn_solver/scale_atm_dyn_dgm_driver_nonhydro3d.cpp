@@ -146,6 +146,8 @@ AtmDynDGMDriverNonhydro3D::AtmDynDGMDriverNonhydro3D(const common::ProcContext& 
                 (hevi ? " (HEVI needs an IMEX scheme)" : " (an explicit scheme is needed)"));
     }
 
+    if (hevi) alph_vi_.emplace("alph_vi", "m/s", mesh, data::LocalMeshFieldType::kNodesFaceVal);
+
     if (params_.modal_filter_flag) {
         std::visit(
             [&](const auto* o) {
@@ -346,8 +348,9 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
                 trcadvect3d::SaveMassFlux(
                     trc_mflx->MFLX_x_tavg.Local(n), trc_mflx->MFLX_y_tavg.Local(n), trc_mflx->MFLX_z_tavg.Local(n),
                     trc_mflx->alph_dens_M_tavg.Local(n).DeviceData().face_val,
-                    trc_mflx->alph_dens_P_tavg.Local(n).DeviceData().face_val, prg.DDENS.Local(n), prg.MOMX.Local(n),
-                    prg.MOMY.Local(n), prg.MOMZ.Local(n), DPRES_.Local(n), aux.DENS_hyd.Local(n),
+                    trc_mflx->alph_dens_P_tavg.Local(n).DeviceData().face_val,
+                    alph_vi_ ? alph_vi_->Local(n).DeviceData().face_val : trcadvect3d::BndView(), prg.DDENS.Local(n),
+                    prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n), DPRES_.Local(n), aux.DENS_hyd.Local(n),
                     aux.PRES_hyd.Local(n), s, tint.CoefBEx(s), hevi != nullptr ? tint.CoefBIm(s) : tint.CoefBEx(s),
                     hevi != nullptr);
             }

@@ -47,13 +47,18 @@ public:
                LocalMeshField3D& THERM, const Filter& filter, bool do_weight_gsqrt);
 
     //! Applies the filter to a tracer (mixing ratio) on one local mesh (Fortran
-    //! atm_dyn_dgm_tracer_modalfilter_apply): Gsqrt * (rho q - rho_ref q_avg) is filtered, where
-    //! rho = DENS_hyd + DDENS0 is the density of q, q_avg the mean of q over the nodes of the element with
-    //! the LGL weights, and rho_ref = DENS_hyd + DDENS - DDENS0.
+    //! atm_dyn_dgm_tracer_modalfilter_apply): rho q becomes rho_new q_avg + MF[rho (q - q_avg)] (weighted with
+    //! Gsqrt), where rho = DENS_hyd + DDENS0 and rho_new = DENS_hyd + DDENS are the densities before and after the
+    //! modal filter of the dynamical core, and q_avg is the mean of q over the nodes of the element with the LGL
+    //! weights. The output is the mixing ratio to rho. A uniform tracer stays uniform (after the conversion to
+    //! rho_new) and the tracer mass is kept, also if the filters of the tracers and the density differ.
     //! @throws std::invalid_argument as Apply.
     template <typename Filter>
     void ApplyTracer(LocalMeshField3D& QTRC, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& DDENS0,
                      const LocalMeshField3D& DDENS, const Filter& filter);
+    //! ApplyTracer for the case that only the density is filtered (MF is the identity; Fortran: apply_filter = .false.).
+    void AdjustTracer(LocalMeshField3D& QTRC, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& DDENS0,
+                      const LocalMeshField3D& DDENS);
 
 private:
     void Reserve(std::size_t n);

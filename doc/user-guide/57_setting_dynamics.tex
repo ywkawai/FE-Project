@@ -39,7 +39,7 @@ and, in experiments with water vapor, the whole model then fails.
 \item \textbf{HEVI}:
 \nmitem{TINTEG_TYPE} needs to be specified from Table \ref{tb:HEVI_temporal_integ_choice}, 
 while an explicit scheme needs to be chosen for \nmitem{TINTEG_TYPE_TRACER}.
-In this case, the stabilization term for tracers includes the speed of sound only in the horizontal direction.
+In this case, the diffusion of tracers by the stabilization term includes the speed of sound only in the horizontal direction.
 The scheme for tracers therefore needs to be stable for \nmitem{TIME_DT}
 with respect to the horizontal speed of sound and the vertical velocity, 
 but not to the vertical propagation of sound waves.
@@ -163,6 +163,9 @@ while for the modal filtering of tracer variables, the parameters are set as
  \verb|MF_ORDER_v = 16, |  & ; Order of vertical modal filter \\
  \verb|/ | & \\
 }
+The parameters for tracer variables can be different from those for dynamical variables,
+and the modal filter can be applied only to dynamical variables.
+In both cases, a spatially uniform tracer remains uniform.
 
 We set the order $p_m$, and decay coefficient $\alpha_m$ such that 
 the filter is as weak as possible while maintaining numerical stability. 

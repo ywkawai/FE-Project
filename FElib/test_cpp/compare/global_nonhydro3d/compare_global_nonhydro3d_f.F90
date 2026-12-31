@@ -367,16 +367,16 @@ contains
     real(c_double), intent(inout) :: QTRC_dt(Np,NeA)
 
     type(SparseMat) :: FaceIntMat
-    real(RP), allocatable, dimension(:,:) :: mx, my, mz, cx, cy, cz, JFscale, upw_sign
+    real(RP), allocatable, dimension(:,:) :: mx, my, mz, cx, cy, cz, JFscale, upw_sign, alph_vi
     !-------------------------------------------------------
     allocate( mx(Np,NeA), my(Np,NeA), mz(Np,NeA), cx(Np,NeA), cy(Np,NeA), cz(Np,NeA) )
-    allocate( JFscale(NfpTot,Ne), upw_sign(NfpTot,Ne) )
+    allocate( JFscale(NfpTot,Ne), upw_sign(NfpTot,Ne), alph_vi(NfpTot,Ne) )
     associate( lc => mesh%lcmesh_list(n), DDENS => fld(DDENS_ID)%local(n)%val, MOMX => fld(MOMX_ID)%local(n)%val, &
       MOMY => fld(MOMY_ID)%local(n)%val, MOMZ => fld(MOMZ_ID)%local(n)%val,                                       &
       DENS_hyd => fld(DENS_hyd_ID)%local(n)%val, QTRC => fld(Q0_ID+4)%local(n)%val )
     call atm_dyn_dgm_trcadvect3d_heve_Init( mesh, FaceIntMat )
     if ( mode == 0 ) then
-      call atm_dyn_dgm_trcadvect3d_save_massflux( mx, my, mz, alph_M, alph_P, &
+      call atm_dyn_dgm_trcadvect3d_save_massflux( mx, my, mz, alph_M, alph_P, alph_vi, &
         DDENS, MOMX, MOMY, MOMZ, fld(DPRES_ID)%local(n)%val, DENS_hyd, fld(PRES_hyd_ID)%local(n)%val,       &
         fld(Rtot_ID)%local(n)%val, fld(CVtot_ID)%local(n)%val, fld(CPtot_ID)%local(n)%val, lc, elem, 1, wh, wv, hevi )
     else

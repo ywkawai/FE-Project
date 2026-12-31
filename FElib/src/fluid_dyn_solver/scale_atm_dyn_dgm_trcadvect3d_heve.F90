@@ -352,9 +352,15 @@ contains
     return
   end subroutine atm_dyn_dgm_trcadvect3d_TMAR
 
+!> Add the contribution of an RK stage of the dynamical core to the averaged mass flux and the coefficients of the stabilization terms
+!!
+!! The coefficients are determined so that the numerical flux of a uniform tracer equals that of the density
+!! (see atm_dyn_dgm_trcadvect3d_heve_cal_alphdens_dyn).
+!! alph_vi keeps the wave speed at the beginning of the time step between the RK stages, and is used only with HEVI.
 !OCL SERIAL
   subroutine atm_dyn_dgm_trcadvect3d_save_massflux( &
     MFLX_x_tavg, MFLX_y_tavg, MFLX_z_tavg, alph_dens_M, alph_dens_P, &
+    alph_vi,                                                         &
     DDENS, MOMX, MOMY, MOMZ, DPRES, DENS_hyd, PRES_hyd,              &
     Rtot, CVtot, CPtot,                                              &
     lmesh, elem, rkstage, tavg_weight_h, tavg_weight_v, is_hevi      ) 
@@ -367,6 +373,7 @@ contains
     real(RP), intent(inout) ::  MFLX_z_tavg(elem%Np,lmesh%NeA)
     real(RP), intent(inout) ::  alph_dens_M(elem%NfpTot,lmesh%Ne)
     real(RP), intent(inout) ::  alph_dens_P(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(inout) ::  alph_vi(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) ::  DDENS(elem%Np,lmesh%NeA)
     real(RP), intent(in) ::  MOMX(elem%Np,lmesh%NeA)  
     real(RP), intent(in) ::  MOMY(elem%Np,lmesh%NeA)  
@@ -401,7 +408,7 @@ contains
     end do
 
     call atm_dyn_dgm_trcadvect3d_heve_cal_alphdens_dyn( &
-      alph_dens_M, alph_dens_P,                                                & ! (out)
+      alph_dens_M, alph_dens_P, alph_vi,                                       & ! (inout)
       DDENS, MOMX, MOMY, MOMZ, DPRES, DENS_hyd, PRES_hyd,                      & ! (in)
       Rtot, CVtot, CPtot,                                                      & ! (in)
       lmesh%Gsqrt, lmesh%GIJ(:,:,1,1), lmesh%GIJ(:,:,1,2), lmesh%GIJ(:,:,2,2), & ! (in)
@@ -409,7 +416,7 @@ contains
       lmesh%normal_fn(:,:,1), lmesh%normal_fn(:,:,2), lmesh%normal_fn(:,:,3),  & ! (in)
       lmesh%vmapM, lmesh%vmapP, elem%IndexH2Dto3D_bnd,                         & ! (in)
       lmesh, lmesh%lcmesh2D, lmesh%refElem3D, lmesh%lcmesh2D%refElem2D,        & ! (in)
-      tavg_weight_h, tavg_weight_v, is_hevi                                    ) ! (in)
+      rkstage, tavg_weight_h, tavg_weight_v, is_hevi                           ) ! (in)
     
     return
   end subroutine atm_dyn_dgm_trcadvect3d_save_massflux
@@ -473,15 +480,21 @@ contains
 !OCL SERIAL
 !> Add the contribution of an RK stage of the dynamical core to the coefficients of the stabilization terms
 !!
-!! With HEVE, the wave speed (alpha) must be the same as that in the numerical flux of the density,
-!! so that a uniform tracer remains uniform. With HEVI, the sound speed is not included in the vertical direction.
-  subroutine atm_dyn_dgm_trcadvect3d_heve_cal_alphdens_dyn( alph_dens_M, alph_dens_P, &
+!! The coefficients are written as alph_dens_{M,P} = beta -/+ hdif.
+!! - beta = alpha * {Gsqrt*DENS} gives the diffusion of the tracers. With HEVI, alpha at the top and bottom faces
+!!   does not include the sound speed, so that the time step of the tracer advection, which is explicit also
+!!   in the vertical direction, is not limited by the vertical propagation of the sound waves.
+!! - hdif = alpha_dens * [Gsqrt*DDENS] / 2 is the stabilization term in the numerical flux of the density.
+!!   It is necessary for a uniform tracer to remain uniform, and must be the same as that in the dynamical core:
+!!   the jump is that of DDENS (not of the total density), and with HEVI, alpha_dens at the top and bottom faces
+!!   includes the sound speed and is evaluated at the beginning of the time step (alph_vi).
+  subroutine atm_dyn_dgm_trcadvect3d_heve_cal_alphdens_dyn( alph_dens_M, alph_dens_P, alph_vi, &
     DDENS_, MOMX_, MOMY_, MOMZ_, DPRES_, DENS_hyd, PRES_hyd,    &
     Rtot, CVtot, CPtot,                                         &
     Gsqrt, G11, G12, G22, GsqrtH, gam, G13, G23,                &
     nx, ny, nz, vmapM, vmapP, iM2Dto3D,                         &
     lmesh, lmesh2D, elem, elem2D,                               &
-    tavg_weight_h, tavg_weight_v, is_hevi )
+    rkstage, tavg_weight_h, tavg_weight_v, is_hevi )
  
     use scale_const, only: &
      GRAV => CONST_GRAV,  &
@@ -498,6 +511,7 @@ contains
     class(ElementBase2D), intent(in) :: elem2D
     real(RP), intent(inout) ::  alph_dens_M(elem%NfpTot,lmesh%Ne)
     real(RP), intent(inout) ::  alph_dens_P(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(inout) ::  alph_vi(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) ::  DDENS_(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  MOMX_(elem%Np*lmesh%NeA)  
     real(RP), intent(in) ::  MOMY_(elem%Np*lmesh%NeA)  
@@ -522,6 +536,7 @@ contains
     integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: iM2Dto3D(elem%NfpTot)    
+    integer, intent(in) :: rkstage
     real(RP), intent(in) :: tavg_weight_h
     real(RP), intent(in) :: tavg_weight_v
     logical, intent(in) :: is_hevi
@@ -532,8 +547,11 @@ contains
     real(RP) :: densM(elem%NfpTot), densP(elem%NfpTot)
     real(RP) :: gamm, rgamm
     real(RP) :: tavg_weight(elem%NfpTot) 
+    real(RP) :: alpha_dens(elem%NfpTot)
+    real(RP) :: beta(elem%NfpTot), hdif(elem%NfpTot)
 
     real(RP) :: Gnn_M(elem%NfpTot), Gnn_P(elem%NfpTot)
+    real(RP) :: GnnV_M(elem%NfpTot), GnnV_P(elem%NfpTot)
     real(RP) :: G11_(elem%NfpTot), G12_(elem%NfpTot), G22_(elem%NfpTot)
     real(RP) :: G13_M(elem%NfpTot), G13_P(elem%NfpTot)
     real(RP) :: G23_M(elem%NfpTot), G23_P(elem%NfpTot)
@@ -546,6 +564,7 @@ contains
  
     !$omp parallel do private( &
     !$omp ke, iM, iP, ke2D, VelP, VelM, alpha, densM, densP, tavg_weight, &
+    !$omp alpha_dens, beta, hdif, GnnV_M, GnnV_P,                             &
     !$omp Gnn_M, Gnn_P, G11_, G12_, G22_, G13_M, G13_P, G23_M, G23_P,         &
     !$omp rgam2_M, rgam2_P, RGsqrtV_M, RGsqrtV_P )
     do ke=lmesh%NeS, lmesh%NeE
@@ -568,17 +587,15 @@ contains
 
       Gnn_M(:) = rgam2_M(:) * ( G11_(:) * abs( nx(:,ke) ) + G22_(:) * abs( ny(:,ke) ) )
       Gnn_P(:) = rgam2_P(:) * ( G11_(:) * abs( nx(:,ke) ) + G22_(:) * abs( ny(:,ke) ) )
+      GnnV_M(:) = RGsqrtV_M(:)**2                                                          &
+                + rgam2_M(:) * ( G13_M(:) * ( G11_(:) * G13_M(:) + G12_(:) * G23_M(:) )    &
+                               + G23_M(:) * ( G12_(:) * G13_M(:) + G22_(:) * G23_M(:) ) )
+      GnnV_P(:) = RGsqrtV_P(:)**2                                                          &
+                + rgam2_P(:) * ( G13_P(:) * ( G11_(:) * G13_P(:) + G12_(:) * G23_P(:) )    &
+                               + G23_P(:) * ( G12_(:) * G13_P(:) + G22_(:) * G23_P(:) ) )
       if ( .not. is_hevi ) then
-        Gnn_M(:) = Gnn_M(:) &
-                 + ( RGsqrtV_M(:)**2                                                                &
-                   + rgam2_M(:) * ( G13_M(:) * ( G11_(:) * G13_M(:) + G12_(:) * G23_M(:) )          &
-                                  + G23_M(:) * ( G12_(:) * G13_M(:) + G22_(:) * G23_M(:) ) )        &
-                   ) * abs( nz(:,ke) )
-        Gnn_P(:) = Gnn_P(:) &
-                 + ( RGsqrtV_P(:)**2                                                                &
-                   + rgam2_P(:) * ( G13_P(:) * ( G11_(:) * G13_P(:) + G12_(:) * G23_P(:) )          &
-                                  + G23_P(:) * ( G12_(:) * G13_P(:) + G22_(:) * G23_P(:) ) )        &
-                   ) * abs( nz(:,ke) )
+        Gnn_M(:) = Gnn_M(:) + GnnV_M(:) * abs( nz(:,ke) )
+        Gnn_P(:) = Gnn_P(:) + GnnV_P(:) * abs( nz(:,ke) )
       end if
 
       VelM(:) = ( MOMX_(iM) * nx(:,ke) + MOMY_(iM) * ny(:,ke)                                                  &
@@ -590,8 +607,20 @@ contains
                       sqrt(  Gnn_P(:) * gamm * ( PRES_hyd(iP) + DPRES_(iP) ) / densP(:) ) + abs(VelP(:))  )
       tavg_weight = tavg_weight_h * ( abs(nx(:,ke)) + abs(ny(:,ke)) ) + tavg_weight_v * abs(nz(:,ke))
 
-      alph_dens_M(:,ke) = alph_dens_M(:,ke) + tavg_weight * alpha(:) * densM(:) * Gsqrt(iM)
-      alph_dens_P(:,ke) = alph_dens_P(:,ke) + tavg_weight * alpha(:) * densP(:) * Gsqrt(iP)
+      alpha_dens(:) = alpha(:)
+      if ( is_hevi ) then
+        if ( rkstage == 1 ) then
+          alph_vi(:,ke) = max( sqrt( GnnV_M(:) * gamm * ( PRES_hyd(iM) + DPRES_(iM) ) / densM(:) ) + abs(VelM(:)), &
+                               sqrt( GnnV_P(:) * gamm * ( PRES_hyd(iP) + DPRES_(iP) ) / densP(:) ) + abs(VelP(:))  )
+        end if
+        where ( abs(nz(:,ke)) > 0.5_RP ) alpha_dens(:) = alph_vi(:,ke)
+      end if
+
+      beta(:) = 0.5_RP * alpha(:) * ( Gsqrt(iP) * densP(:) + Gsqrt(iM) * densM(:) )
+      hdif(:) = 0.5_RP * alpha_dens(:) * ( Gsqrt(iP) * DDENS_(iP) - Gsqrt(iM) * DDENS_(iM) )
+
+      alph_dens_M(:,ke) = alph_dens_M(:,ke) + tavg_weight(:) * ( beta(:) - hdif(:) )
+      alph_dens_P(:,ke) = alph_dens_P(:,ke) + tavg_weight(:) * ( beta(:) + hdif(:) )
     end do
  
     return
