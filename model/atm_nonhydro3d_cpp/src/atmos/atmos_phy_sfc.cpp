@@ -59,6 +59,16 @@ sf::DriverSfParams ReadSfParams(const std::string& conf, const atmosphere::Hydro
     return p;
 }
 
+sf::SfInput Input(AtmosVars& vars)
+{
+    auto& q = vars.PrgVars();
+    auto& a = vars.AuxVars();
+    const int iq_qv = vars.IndexQV();
+    return {q[AtmosVars::DDENS], q[AtmosVars::MOMX],  q[AtmosVars::MOMY],
+            a[AtmosVars::DENS_hyd], a[AtmosVars::PRES], a[AtmosVars::Rtot],
+            a[AtmosVars::CVtot], a[AtmosVars::CPtot], iq_qv < 0 ? nullptr : &vars.Tracers()[iq_qv]};
+}
+
 }  // namespace
 
 sf::SfSimpleParams ReadSfSimpleParams(const std::string& conf)
@@ -101,19 +111,33 @@ void AtmosPhySfc::CalcTendency(AtmosVars& vars, bool is_update)
 {
     ProfScope prof("ATM_SurfaceFlux", 1);
     ProfScope prof_tend("ATM_PHY_SFC_cal_tend", 2);
+    if (is_update) driver_.CalcFlux({flx_[SFLX_MU], flx_[SFLX_MV], flx_[SFLX_SH], flx_[SFLX_LH], flx_[SFLX_QV]},
+                                    vars_[SFC_TEMP], Input(vars), common::TimeManagerState().nowsec);
+    AddTendencies(vars);
+}
+
+void AtmosPhySfc::AddCoupledTendency(AtmosVars& vars)
+{
+    ProfScope prof("ATM_SurfaceFlux", 1);
+    ProfScope prof_tend("ATM_PHY_SFC_cal_tend", 2);
+    AddTendencies(vars);
+    driver_.AddMomzTendency(vars.PhyTends()[AtmosVars::MOMZ_tp], flx_[SFLX_MW]);
+}
+
+Coupler::SfcState AtmosPhySfc::CoupledState()
+{
+    return {vars_[SFC_TEMP], vars_[SFC_ALB], flx_[SFLX_MW], flx_[SFLX_MU],
+            flx_[SFLX_MV],   flx_[SFLX_SH],  flx_[SFLX_LH], flx_[SFLX_QV]};
+}
+
+void AtmosPhySfc::AddTendencies(AtmosVars& vars)
+{
     const sf::SfFluxes flux{flx_[SFLX_MU], flx_[SFLX_MV], flx_[SFLX_SH], flx_[SFLX_LH], flx_[SFLX_QV]};
-    auto& q = vars.PrgVars();
-    auto& a = vars.AuxVars();
-    const int iq_qv = vars.IndexQV();
-    const sf::SfInput in{q[AtmosVars::DDENS], q[AtmosVars::MOMX],  q[AtmosVars::MOMY],
-                         a[AtmosVars::DENS_hyd], a[AtmosVars::PRES], a[AtmosVars::Rtot],
-                         a[AtmosVars::CVtot], a[AtmosVars::CPtot], iq_qv < 0 ? nullptr : &vars.Tracers()[iq_qv]};
-    if (is_update) driver_.CalcFlux(flux, vars_[SFC_TEMP], in, common::TimeManagerState().nowsec);
     auto& tp = vars.PhyTends();
     driver_.AddTendency(tp[AtmosVars::MOMX_tp], tp[AtmosVars::MOMY_tp], tp[AtmosVars::RHOH_p], flux);
-    if (iq_qv >= 0) {
-        driver_.AddVaporTendency(tp[AtmosVars::DENS_tp], vars.TracerTends()[iq_qv], tp[AtmosVars::RHOH_p], flux,
-                                 vars_[SFC_TEMP], in);
+    if (vars.IndexQV() >= 0) {
+        driver_.AddVaporTendency(tp[AtmosVars::DENS_tp], vars.TracerTends()[vars.IndexQV()], tp[AtmosVars::RHOH_p],
+                                 flux, vars_[SFC_TEMP], Input(vars));
     }
 }
 

@@ -160,9 +160,47 @@ void AtmosComponent::CalcTendency(bool force)
         phy_rd_->CalcTendency(vars_, phy_sfc_->SfcTemp(), phy_sfc_->SfcAlb(),
                               force || tm_.DoProcess(phy_rd_->TmProcessId()));
     }
-    if (phy_sfc_) phy_sfc_->CalcTendency(vars_, force || tm_.DoProcess(phy_sfc_->TmProcessId()));
+    if (phy_sfc_ && !coupled_) phy_sfc_->CalcTendency(vars_, force || tm_.DoProcess(phy_sfc_->TmProcessId()));
     if (phy_tb_) phy_tb_->CalcTendency(vars_, force || tm_.DoProcess(phy_tb_->TmProcessId()));
+    if (!coupled_) CalcTendencyBl(force);
+}
+
+void AtmosComponent::CalcTendencyBl(bool force)
+{
     if (phy_bl_) phy_bl_->CalcTendency(vars_, force || tm_.DoProcess(phy_bl_->TmProcessId()));
+}
+
+void AtmosComponent::SetCoupled()
+{
+    if (!phy_sfc_ || !phy_rd_vars_ || vars_.IndexQV() < 0) {
+        throw std::invalid_argument("PARAM_ATMOS: the ocean needs the surface process (ATMOS_PHY_SF_DO), the radiation "
+                                    "(ATMOS_PHY_RD_DO) and QV (ATMOS_USE_QV or ATMOS_PHY_MP_DO)");
+    }
+    coupled_ = true;
+}
+
+void AtmosComponent::PutState(Coupler& cpl, bool countup)
+{
+    ProfScope prof("ATM_sfc_exch", 1);
+    auto& q = vars_.PrgVars();
+    auto& a = vars_.AuxVars();
+    auto& rd = phy_rd_vars_->Aux2DVars();
+    cpl.PutAtm({q[AtmosVars::DDENS], q[AtmosVars::MOMX], q[AtmosVars::MOMY], q[AtmosVars::MOMZ],
+                a[AtmosVars::DENS_hyd], a[AtmosVars::PRES], a[AtmosVars::Rtot], vars_.Tracers()[vars_.IndexQV()],
+                rd[AtmosPhyRdVars::SFLX_SW_dn], rd[AtmosPhyRdVars::SFLX_LW_dn]},
+               countup);
+}
+
+void AtmosComponent::GetSurface(Coupler& cpl)
+{
+    ProfScope prof("ATM_sfc_exch", 1);
+    cpl.GetSfc(phy_sfc_->CoupledState());
+}
+
+void AtmosComponent::CalcTendencyFromSfcFlux(bool force)
+{
+    phy_sfc_->AddCoupledTendency(vars_);
+    CalcTendencyBl(force);
 }
 
 void AtmosComponent::Update()

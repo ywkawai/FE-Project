@@ -211,15 +211,16 @@ void TestDriver(bool topo)
     // the tendencies, added to init
     constexpr Real init = 0.5;
     std::vector<MeshField3D> tp;
-    for (const char* tpname : {"MOMX_tp", "MOMY_tp", "RHOH_p"}) tp.emplace_back(tpname, "1", c.mesh);
+    for (const char* tpname : {"MOMX_tp", "MOMY_tp", "RHOH_p", "MOMZ_tp"}) tp.emplace_back(tpname, "1", c.mesh);
     for (auto& t : tp) {
         c.ForEach([&](int n, size_t, size_t, size_t ke, size_t p) { t.Local(n).val()(p, ke) = init; });
         t.UpdateDevice();
     }
     driver.AddTendency(tp[0], tp[1], tp[2], c.flux);
+    driver.AddMomzTendency(tp[3], c.MV);  // any flux: it is not calculated by the driver
     const auto w = c.elem.IntWeightLgl();
     const auto col = c.elem.Colmask();
-    const MeshField2D* const flx[] = {&c.MU, &c.MV, &c.SH};
+    const MeshField2D* const flx[] = {&c.MU, &c.MV, &c.SH, &c.MV};
     Real err_int = 0.0, above = 0.0;
     for (size_t i = 0; i < tp.size(); ++i) {
         tp[i].UpdateHost();
@@ -465,6 +466,8 @@ void TestArgs()
     CheckThrows([&] { d.CalcFlux(a.flux, a.SFC_TEMP, b.in, 0.0); }, "input on a different mesh");
     CheckThrows([&] { d.AddTendency(a.MOMX, b.MOMY, a.PRES, a.flux); }, "tendency on a different mesh");
     CheckThrows([&] { d.AddTendency(a.MOMX, a.MOMY, a.PRES, b.flux); }, "AddTendency: fluxes on a different mesh");
+    CheckThrows([&] { d.AddMomzTendency(b.MOMX, a.MU); }, "AddMomzTendency: tendency on a different mesh");
+    CheckThrows([&] { d.AddMomzTendency(a.MOMX, b.MU); }, "AddMomzTendency: flux on a different mesh");
     CheckThrows([&] { d.AddVaporTendency(a.MOMX, b.MOMY, a.PRES, a.flux, a.SFC_TEMP, a.in); },
                 "AddVaporTendency: tendency on a different mesh");
     CheckThrows([&] { d.AddVaporTendency(a.MOMX, a.MOMY, a.PRES, a.flux, a.SFC_TEMP, b.in); },

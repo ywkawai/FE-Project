@@ -142,6 +142,31 @@ void AtmPhySfDGMDriver::AddTendency(MeshField3D& MOMX_tp, MeshField3D& MOMY_tp, 
     utility::Fence();
 }
 
+void AtmPhySfDGMDriver::AddMomzTendency(MeshField3D& MOMZ_tp, const MeshField2D& MW) const
+{
+    if (&MOMZ_tp.Mesh() != mesh_) Invalid("a field is not on the mesh");
+    if (&MW.Mesh() != &mesh_->Mesh2D()) Invalid("the flux is not on the mesh");
+    const auto elem = mesh_->RefElem3D().DeviceData();
+    const auto h2d = elem.IndexH2Dto3D;
+    const size_t fp_btm = elem.Nfp_h * elem.Nfaces_h;
+    const Real* const lift = lift_.DeviceView().data();
+    for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
+        const auto momz = MOMZ_tp.Local(n).DeviceData().val;
+        const auto mw = MW.Local(n).DeviceData().val;
+        const auto m = mesh_->LocalMesh(n).DeviceData();
+        const auto fscale = m.Fscale;
+        const auto normal = m.normal_fn;
+        const auto gsqrt = m.Gsqrt, gsqrth = m.GsqrtH, gam = m.gam;
+        const size_t ne2d = static_cast<size_t>(mesh_->LocalMesh(n).Ne2D());
+        utility::ParallelFor(elem.Np, ne2d, [=](size_t p, size_t ke) {
+            const size_t h = static_cast<size_t>(h2d(p));
+            const Real rgv = 1.0 / (gsqrt(p, ke) / (gsqrth(h, ke) * (gam(p, ke) * gam(p, ke))));  // 1 / GsqrtV
+            momz(p, ke) -= lift[p] * fscale(fp_btm + h, ke) * normal(fp_btm + h, ke, 2) * rgv * mw(h, ke);
+        });
+    }
+    utility::Fence();
+}
+
 void AtmPhySfDGMDriver::AddVaporTendency(MeshField3D& DENS_tp, MeshField3D& RHOQV_tp, MeshField3D& RHOH_p,
                                          const SfFluxes& flux, const MeshField2D& SFC_TEMP, const SfInput& in) const
 {
