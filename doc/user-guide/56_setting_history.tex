@@ -3,7 +3,7 @@
 %-------------------------------------------------------------------------------
 
 To output history files, \scaledg uses SCALE library. 
-Similar in SCALE-RM, 
+As in SCALE-RM, 
 a history file and output variables are configured at 
 \namelist{PARAM_FILE_HISTORY} and \namelist{HISTORY_ITEM} in \verb|run.conf|.
 The default format of the history file is configured at \namelist{PARAM_FILE_HISTORY}.
@@ -31,7 +31,7 @@ The default format of the history file is configured at \namelist{PARAM_FILE_HIS
 \verb|/                                                        | & \\
 }
 
-In default, each process outputs its own history file.
+By default, each process outputs its own history file.
 When \nmitem{FILE_HISTORY_AGGREGATE} is set to \verb|.true.|, the output of all processes is aggregated into one file (e.g., \verb|history.nc|) by using \pnetcdf.
 Note the following points to use this option.
 \begin{itemize}
@@ -44,15 +44,15 @@ Note the following points to use this option.
 \item This option does not change the restart files. See Section \ref{sec:adv_datainput} to aggregate them.
 \end{itemize}
 
-\nmitem{FILE_HISTORY_DEFAULT_TINTERVAL} is time interval of history output and its unit is defined by \nmitem{FILE_HISTORY_DEFAULT_TUNIT}.
+\nmitem{FILE_HISTORY_DEFAULT_TINTERVAL} is the time interval of history output and its unit is defined by \nmitem{FILE_HISTORY_DEFAULT_TUNIT}.
 The unit can be selected from\\
 \verb|"MSEC", "msec", "SEC", "sec", "s", "MIN", "min", "HOUR", "hour", "h", "DAY", "day"|.\\
 %
 When the average value output is selected as \nmitem{FILE_HISTORY_DEFAULT_TSTATS_OP} to \verb|= "mean"|,
 the history data averaged over the last period, given as \nmitem{FILE_HISTORY_DEFAULT_TINTERVAL}, is output.
-As the same way, when \verb|"min"| or \verb|"max"| is set to \nmitem{FILE_HISTORY_DEFAULT_TSTATS_OP}, the minimam or maximam value over the last period is output, respectively.
+In the same way, when \verb|"min"| or \verb|"max"| is set to \nmitem{FILE_HISTORY_DEFAULT_TSTATS_OP}, the minimum or maximum value over the last period is output, respectively.
 
-The time interval of history output must be the equal to or a multiple of the time interval of its related scheme.
+The time interval of history output must be equal to or a multiple of the time interval of its related scheme.
 When you want to disable checking this consistency,\\
 please set \nmitem{FILE_HISTORY_ERROR_PUTMISS} to \verb|.false.|.
 
@@ -62,8 +62,8 @@ The time label is generated from the current time in the simulation, and its for
 When \nmitem{FILE_HISTORY_OUTPUT_STEP0} is set to \verb|.true.|, the variables at the time before time integration (initial state) are output to history file.
 You can suppress history output during the time in the simulation defined by \nmitem{FILE_HISTORY_OUTPUT_WAIT} and \nmitem{FILE_HISTORY_OUTPUT_WAIT_TUNIT}.
 If the value is negative, no suppression occurs.
-\nmitem{FILE_HISTORY_OUTPUT_SWITCH_TINTERVAL} is time interval of switching output file and its unit is defined by \nmitem{FILE_HISTORY_OUTPUT_SWITCH_TUNIT}.
-If the value is negative only one file per process is used for history output. If this option is enabled, the time label is added to the file name.
+\nmitem{FILE_HISTORY_OUTPUT_SWITCH_TINTERVAL} is the time interval of switching the output file and its unit is defined by \nmitem{FILE_HISTORY_OUTPUT_SWITCH_TUNIT}.
+If the value is negative, only one file per process is used for history output. If this option is enabled, the time label is added to the file name.
 
 % Three vertical coordinates are available to output atmospheric 3-D variables.\\
 % \nmitem{FILE_HISTORY_DEFAULT_ZCOORD} \verb|= "model"| is selected in default.
@@ -98,13 +98,13 @@ By adding namelists with ``(OPTION)'', the format for a specific variable can be
 }
 
 If the variable requested by \namelist{HISTORY_ITEM} is not prepared during the time stepping of the simulation, the execution will stop and error log is written to the log file.
-This case may occur if there is the spelling miss of the \nmitem{NAME}, or when requested variables are not used in the selected scheme.
+This case may occur if \nmitem{NAME} is misspelled, or when requested variables are not used in the selected scheme.
 
 Namelists with ``(OPTION)'' are applied only to the variable \nmitem{NAME}. 
 If the default setting is used for the variable, the namelist with ``(OPTION)'' can be omitted. 
 For example, let the below setting for \namelist{HISTORY_ITEM} be added, maintaining the above setting of \namelist{PARAM_FILE_HISTORY}. 
 The snapshot values of \verb|U and V| are stored as four-byte real values at an interval of 3600 s in the file \verb|history_d01.xxxxxx.nc|, whereas the value of \verb|RAIN| averaged over the last 600 seconds is stored each time in the file. 
-The value of \verb|T| is output as \verb|T| in a rule same as \verb|U and V|. 
+The value of \verb|T| is output as \verb|T| in the same way as \verb|U and V|. 
 % and is also output as \verb|T_pres| with interpolation to pressure coordinate.
 
 \editbox{

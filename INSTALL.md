@@ -113,6 +113,7 @@ export OPTION_NAME=T
 
 - `SCALE_ENABLE_OPENMP`: enable thread parallelization with OpenMP
 - `SCALE_ENABLE_OPENACC`: enable OpenACC directives for GPU execution in supported programs and components (experimental)
+- `SCALE_ENABLE_PNETCDF`: use Parallel NetCDF, which is needed to aggregate the history or restart files into one file (the SCALE library must also be built with this switch)
 - `SCALE_DEBUG`: build with debug options
 - `SCALE_QUICKDEBUG`: build with optimization plus lightweight debug options (e.g., bounds checking)
 - `SCALE_USE_AGGRESSIVEOPT`: add aggressive optimization options defined in the `Makedef` file

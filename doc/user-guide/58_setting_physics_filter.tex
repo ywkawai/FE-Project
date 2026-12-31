@@ -1,0 +1,85 @@
+%-------------------------------------------------------------------------------
+\section{Filters for physical processes (advanced)} \label{sec:basic_usel_phys_filter}
+%-------------------------------------------------------------------------------
+Physical processes calculated at each node can generate noise at the scale of the node spacing,
+which is not well resolved by the dynamical core.
+To reduce the effect of such noise, \scaledg provides two kinds of filters:
+those applied to the output of a physical process, and those applied to the atmospheric variables given to it.
+Both are disabled by default.
+
+\subsection{Filters for the output of physical processes}
+%-------------------------------------------------------------------------------
+These filters are specified in the namelist of each process:
+\namelist{PARAM_ATMOS_PHY_MP}, \namelist{PARAM_ATMOS_PHY_MAC}, and \namelist{PARAM_ATMOS_PHY_TB}.
+They are applied to the tendencies of the cloud microphysics and macrophysics,
+and to the eddy viscosity and diffusivity of the turbulence scheme.
+For example, the following setting applies a modal filter to the tendencies of the cloud macrophysics.
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_MAC | & \\
+ \verb|PostModalFilter_ALPHA_h = 1.D-1,| & ; Non-dimensional strength of the horizontal modal filter \\
+ \verb|PostModalFilter_ORDER_h = 16,|    & ; Order of the horizontal modal filter \\
+ \verb|PostModalFilter_ALPHA_v = 1.D-1,| & ; Non-dimensional strength of the vertical modal filter \\
+ \verb|PostModalFilter_ORDER_v = 16,|    & ; Order of the vertical modal filter \\
+ \verb|/ | & \\
+}
+
+All the parameters are listed in Table \ref{tab:phys_post_filter}.
+
+\begin{table}[htbp]
+\begin{center}
+  \caption{Parameters of the filters for the output of physical processes.}
+  \label{tab:phys_post_filter}
+  \begin{tabularx}{150mm}{llX} \hline
+    \rowcolor[gray]{0.9} Parameter & Default & Description \\ \hline
+      \verb|PostModalFilter_ALPHA_h| & \verb|0.D0| & Strength of the horizontal modal filter. The modal filter is used if this or \verb|PostModalFilter_ALPHA_v| is positive. \\
+      \verb|PostModalFilter_ORDER_h| & \verb|16| & Order of the horizontal modal filter \\
+      \verb|PostModalFilter_EtaC_h| & \verb|0.D0| & Cutoff parameter of the horizontal modal filter \\
+      \verb|PostModalFilter_ALPHA_v| & \verb|0.D0| & Strength of the vertical modal filter \\
+      \verb|PostModalFilter_ORDER_v| & \verb|16| & Order of the vertical modal filter \\
+      \verb|PostGLFilter_Type| & \verb|'None'| & Type of the quasi-global filter, which also uses the values in the adjacent elements in the horizontal directions: \verb|'ConvolFilter'| (convolution with a Gaussian function), \verb|'Reconstruction'|, or \verb|'Reconstruction2'| \\
+      \verb|PostGLFilter_GaussinWidthFac| & \verb|1.5D0| & Factor for the width of the Gaussian function in \verb|'ConvolFilter'| \\
+      \verb|PostGLFilter_Nnodeh1D_reconst| & \verb|-1| & Number of nodes in each horizontal direction used in \verb|'Reconstruction'| and \verb|'Reconstruction2'|. If it is negative, that of the element is used. \\
+      \verb|PostFilterOnlyApplyRHOH| & \verb|.false.| & Whether the filters are applied only to the diabatic heating rate (not available in \verb|PARAM_ATMOS_PHY_TB|) \\
+    \hline
+  \end{tabularx}
+\end{center}
+\end{table}
+
+The following points should be noted:
+\begin{itemize}
+ \item The quasi-global filters are available only for the regional model.
+ \item In \namelist{PARAM_ATMOS_PHY_MP}, specify \nmitem{PostGLFilter_Nnodeh1D_reconst} explicitly when \verb|'Reconstruction'| or \verb|'Reconstruction2'| is used. The model stops if it is omitted.
+\end{itemize}
+
+\subsection{Filters for the atmospheric variables given to physical processes}
+%-------------------------------------------------------------------------------
+A physical process can use a filtered copy of the atmospheric variables instead of the variables of the dynamical core.
+To use the copy, set \nmitem{atm_var_container_typeid} to an integer between 2 and 16 in the namelist of the process.
+The default is 1, which means the variables of the dynamical core.
+Processes with the same number share the same copy.
+This parameter is available for all the physical processes except the turbulence process (\namelist{PARAM_ATMOS_PHY_TB}).
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_MAC | & \\
+ \verb|atm_var_container_typeid = 2,| & ; ID of the set of the atmospheric variables (default: 1) \\
+ \verb|/ | & \\
+}
+
+The filter for each copy is specified in a separate file, which is required for each number other than 1.
+The file name consists of \nmitem{PHY_PREPROC_FILE_BASENAME} in \namelist{PARAM_ATMOS_VARS} (default: \verb|phy_preoperation|),
+the number in two digits, and \verb|.conf|. For the above example, it is \verb|phy_preoperation02.conf|:
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS_VARS_CONTAINER | & \\
+ \verb|PHY_PREPROC_OPERATION_TYPE = "ModalFilter",| & ; Type of the filter: None, ModalFilter, or GlobalFilter \\
+ \verb|MF_ALPHA_h = 1.D-1,| & ; Non-dimensional strength of the horizontal modal filter (default: 0) \\
+ \verb|MF_ORDER_h = 16,|    & ; Order of the horizontal modal filter \\
+ \verb|MF_ALPHA_v = 1.D-1,| & ; Non-dimensional strength of the vertical modal filter (default: 0) \\
+ \verb|MF_ORDER_v = 16,|    & ; Order of the vertical modal filter \\
+ \verb|/ | & \\
+}
+
+When \nmitem{PHY_PREPROC_OPERATION_TYPE} is \verb|"GlobalFilter"|, which is available only for the regional model,
+the quasi-global filter is specified by \nmitem{GLFilterOptrType} (the same choices as \nmitem{PostGLFilter_Type} except \verb|'None'|),
+\nmitem{GLFilterWidthFac} (default: 1.0), and \nmitem{Nnode_h1D_reconst}.

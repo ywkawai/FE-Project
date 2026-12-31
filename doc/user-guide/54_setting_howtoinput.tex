@@ -9,17 +9,17 @@ The base name of the initial file to be output is set by \nmitem{OUT_BASENAME} i
 %%
 \editbox{
 \verb|&PARAM_RESTART|\\
-\verb| OUTPUT_FLAG  = .true.,|  ; whether initial (or restart) files is output. \\
+\verb| OUTPUT_FLAG  = .true.,|  ; whether initial (or restart) files are output. \\
 \verb| OUT_BASENAME = "init",|  ; base name of initial (or restart) files \\
 \verb|/|\\
 }
-To generate initial file, \nmitem{OUTPUT_FLAG} is set to \verb|.true.|.
-The base name of initial file is specified by \nmitem{OUT_BASENAME}.
+To generate the initial file, \nmitem{OUTPUT_FLAG} is set to \verb|.true.|.
+The base name of the initial file is specified by \nmitem{OUT_BASENAME}.
 % For example, in the tutorial described in Sec. \ref{sec:tutorial_real_intro}, \nmitem{OUT_BASENAME} = ``\verb|init_d01|''.
 These settings are also used when outputting restart files in executing \scaledg.
-The structure of generated restart files is same as that of initial files.
+The structure of the generated restart files is the same as that of the initial files.
 
-In default, each process outputs and reads its own file.
+By default, each process outputs and reads its own file.
 The initial (or restart) data of all processes can be aggregated into one file (e.g., \verb|init_00000101-000000.000.nc|) by using \pnetcdf as follows:
 %%
 \editbox{

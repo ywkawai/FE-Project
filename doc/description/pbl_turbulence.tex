@@ -94,9 +94,9 @@ where $P$ is the shear production, $B$ is the buoyancy production, and $\varepsi
 For a horizontally homogeneous flow, these terms are expressed as
 %%
 \begin{align}
-  P =  \dfrac{\partial \bar{u}}{\partial z} \overline{u'w'}
-     +  \dfrac{\partial \bar{v}}{\partial z} \overline{v'w'}, \;\;\;
-  B =   - \dfrac{g}{\theta_0} \overline{\theta'w'}, \;\;\;
+  P = - \dfrac{\partial \bar{u}}{\partial z} \overline{u'w'}
+     - \dfrac{\partial \bar{v}}{\partial z} \overline{v'w'}, \;\;\;
+  B = \dfrac{g}{\theta_0} \overline{\theta'w'}, \;\;\;
   \varepsilon = \dfrac{q^3}{B_1 l},
 \label{eq:mynn_l2_tke_terms}
 \end{align}
@@ -106,7 +106,7 @@ Using the gradient-diffusion relations in Eqs.\,\eqref{eq:eddy_visc_hypo} and \e
 the production terms become
 %
 \begin{align}
- P \sim K_M S^2, \;\; B \sim -K_H N^2, 
+ P = K_M S^2, \;\; B = -K_H N^2, 
 \label{eq:mynn_l2_production}
 \end{align}
 %
@@ -166,13 +166,13 @@ The diagnostic procedure of the MYNN level 2.0 closure may therefore be summariz
 %
 \begin{equation}
 Ri
-;\longrightarrow;
+\;\longrightarrow\;
 R_f
-;\longrightarrow;
+\;\longrightarrow\;
 \left(S_M,S_H\right)
-;\longrightarrow;
+\;\longrightarrow\;
 q
-;\longrightarrow;
+\;\longrightarrow\;
 \left(K_M,K_H\right).
 \label{eq:mynn_l2_diagnostic_sequence}
 \end{equation}
@@ -204,7 +204,7 @@ where $K_\phi$ denotes the turbulent diffusion coefficient determined by the sel
 The vertical diffusion operators are spatially discretized using the symmetric interior penalty (SIP) formulation~\citep{Arnold2002}.
 This formulation weakly couples neighboring DG elements through consistent numerical fluxes and penalty terms, 
 providing a stable and high-order discretization of the diffusion operator.
-We evaluate the turbulent diffusion coefficients at the LGL nodes and enter the SIP discretization as spatially varying diffusion coefficients.
+The turbulent diffusion coefficients are evaluated at the LGL nodes and enter the SIP discretization as spatially varying coefficients.
 
 
 The characteristic time scale associated with vertical turbulent diffusion is often much shorter than that of the resolved atmospheric dynamics, especially under strongly mixed boundary-layer conditions.
