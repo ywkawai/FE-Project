@@ -280,9 +280,12 @@ std::vector<MeshField3D> Tendencies(Case& c, bool hevi)
         bnd.ApplyBCPrgVars(n, P(MOMX), P(MOMY), P(MOMZ));
         nh::CalcPhydHGrad(gx.Local(n), gy.Local(n), A(PRES_hyd), A(PRES_hyd_ref));
         const auto call = [&](auto& s) {
-            s.CalTend(views(dt), P(DDENS), P(MOMX), P(MOMY), P(MOMZ), P(THERM), DPRES.Local(n), A(DENS_hyd),
-                      A(PRES_hyd), A(THERM_hyd), c.coriolis.Local(n), A(Rtot), A(CPtot), gx.Local(n), gy.Local(n), T(0),
-                      T(1), T(2), T(3), T(4), T(5), c.op);
+            s.CalTend(views(dt),
+                      {{P(DDENS), P(MOMX), P(MOMY), P(MOMZ), P(THERM)},
+                       {A(DENS_hyd), A(PRES_hyd), A(THERM_hyd)},
+                       DPRES.Local(n), gx.Local(n), gy.Local(n), A(Rtot), A(CPtot), c.coriolis.Local(n),
+                       {T(0), T(1), T(2), T(3), T(4), T(5)}},
+                      c.op);
         };
         if (!hevi) {
             call(heve);
@@ -509,8 +512,10 @@ void TestArgs()
     const auto f = [&](int i) -> nh::LocalMeshField3D& { return c.aux[static_cast<size_t>(i)].Local(0); };
     const auto v = c.prg[0].Local(0).DeviceData().val;
     CheckThrows([&] {
-        heve.CalTend({v, v, v, v, v}, f(0), f(0), f(0), f(0), f(0), f(0), f(0), f(0), f(0), c.coriolis.Local(0), f(0),
-                     f(0), f(0), f(0), f(0), f(0), f(0), f(0), f(0), f(0), c.op);
+        heve.CalTend({v, v, v, v, v},
+                     {{f(0), f(0), f(0), f(0), f(0)}, {f(0), f(0), f(0)}, f(0), f(0), f(0), f(0), f(0),
+                      c.coriolis.Local(0), {f(0), f(0), f(0), f(0), f(0), f(0)}},
+                     c.op);
     }, "CalTend with the fields on another mesh");
 }
 

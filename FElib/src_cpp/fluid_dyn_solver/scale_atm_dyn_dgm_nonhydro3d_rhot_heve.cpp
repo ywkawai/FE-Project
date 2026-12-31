@@ -1,10 +1,10 @@
 #include "scale_atm_dyn_dgm_nonhydro3d_rhot_heve.hpp"
 
-#include <algorithm>
 #include <cmath>
 
 #include "common/scale_const.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_numflux.hpp"
 #include "utility/device.hpp"
 #include "utility/parallel_for.hpp"
 
@@ -15,35 +15,6 @@ namespace nonhydro3d {
 using std::size_t;
 
 namespace {
-
-//! The variables on one side of a face node: M (the element itself) or P (its neighbor).
-struct FaceSide {
-    Real Gsqrt, DDENS, RDENS, MOMX, MOMY, MOMZ;
-    Real DRHOT, RHOT;  //!< deviation from the hydrostatic state, total
-    Real DPRES, PRES;  //!< deviation from the hydrostatic state, total
-    // They depend on the direction of the face:
-    Real mn, vel;              //!< contravariant mass flux and velocity normal to the face
-    Real cs2;                  //!< square of the sound speed normal to the face, in the computational coordinates
-    Real presX, presY, presZ;  //!< pressure terms in the fluxes of MOMX, MOMY and MOMZ
-};
-
-//! The variables that do not depend on the direction of the face.
-//! @param i index of the node: VMapM(fp,ke) or VMapP(fp,ke)
-inline FaceSide CalcFaceSideCommon(const NumFluxInput& in, int i)
-{
-    FaceSide s;
-    s.Gsqrt = in.Gsqrt[i];
-    s.DDENS = in.DDENS[i];
-    s.RDENS = 1.0 / (in.DDENS[i] + in.DENS_hyd[i]);
-    s.MOMX = in.MOMX[i];
-    s.MOMY = in.MOMY[i];
-    s.MOMZ = in.MOMZ[i];
-    s.DRHOT = in.DRHOT[i];
-    s.RHOT = in.THERM_hyd[i] + in.DRHOT[i];
-    s.DPRES = in.DPRES[i];
-    s.PRES = in.PRES_hyd[i] + in.DPRES[i];
-    return s;
-}
 
 //! One side of a lateral face (nz = 0).
 inline FaceSide CalcLateralFaceSide(const NumFluxInput& in, int i, Real nx, Real ny, Real gamm)
@@ -70,27 +41,6 @@ inline FaceSide CalcTopBottomFaceSide(const NumFluxInput& in, int i, Real nz, Re
     s.presY = nz * G23 * s.Gsqrt * s.DPRES;
     s.presZ = nz * s.DPRES;
     return s;
-}
-
-//! The Rusanov flux minus the flux of the side M, times Fscale:
-//!   Fscale / 2 * ( flux(P) - flux(M) - alpha * (Gsqrt q(P) - Gsqrt q(M)) ),  q: DDENS, DRHOT, MOMZ, MOMX, MOMY.
-inline void CalcRusanovDelFlux(const utility::DeviceView<Real, 3>& del_flux, size_t fp, size_t ke,
-                               const FaceSide& M, const FaceSide& P, Real Fscale)
-{
-    // The square roots are taken here, not on each side: this order of the calculation is faster on the GPU.
-    const Real alpha = std::max(std::sqrt(M.cs2) + std::abs(M.vel), std::sqrt(P.cs2) + std::abs(P.vel));
-    const Real hf = 0.5 * Fscale;
-
-    del_flux(fp, kPrgVarDDENS, ke) = hf * (P.Gsqrt * P.mn - M.Gsqrt * M.mn
-                                           - alpha * (P.Gsqrt * P.DDENS - M.Gsqrt * M.DDENS));
-    del_flux(fp, kPrgVarDRHOT, ke) = hf * (P.Gsqrt * P.RHOT * P.vel - M.Gsqrt * M.RHOT * M.vel
-                                           - alpha * (P.Gsqrt * P.DRHOT - M.Gsqrt * M.DRHOT));
-    del_flux(fp, kPrgVarMOMZ, ke) = hf * (P.Gsqrt * P.MOMZ * P.vel - M.Gsqrt * M.MOMZ * M.vel + (P.presZ - M.presZ)
-                                          - alpha * (P.Gsqrt * P.MOMZ - M.Gsqrt * M.MOMZ));
-    del_flux(fp, kPrgVarMOMX, ke) = hf * (P.Gsqrt * P.MOMX * P.vel - M.Gsqrt * M.MOMX * M.vel + (P.presX - M.presX)
-                                          - alpha * (P.Gsqrt * P.MOMX - M.Gsqrt * M.MOMX));
-    del_flux(fp, kPrgVarMOMY, ke) = hf * (P.Gsqrt * P.MOMY * P.vel - M.Gsqrt * M.MOMY * M.vel + (P.presY - M.presY)
-                                          - alpha * (P.Gsqrt * P.MOMY - M.Gsqrt * M.MOMY));
 }
 
 }  // namespace

@@ -2,7 +2,7 @@
  * @par Description
  * Comparison with the Fortran version of the global nonhydrostatic 3D dynamical core
  * with the RHOT schemes on the cubed sphere (nonhydro3d::GlobalRhotHeve, GlobalRhotHevi,
- * GetEbndFluxGlobal and AtmDynDGMDriverNonhydro3D on MeshCubedSphereDom3D; Fortran
+ * CalcDelFluxGlobal and AtmDynDGMDriverNonhydro3D on MeshCubedSphereDom3D; Fortran
  * scale_atm_dyn_dgm_globalnonhydro3d_rhot_{heve,hevi}, numflux_get_generalhvc and the
  * update of scale_atm_dyn_dgm_driver_nonhydro3d), with a C++ main program:
  *  1. pseudo-random fields and metrics of the vertical coordinate in all the elements with
@@ -320,8 +320,10 @@ void CompareTendencies(const Opt& opt, const ProcContext& proc, Real dpres_max)
         const auto L = [&](int i) -> const nh::LocalMeshField3D& { return c.F(i).Local(n); };
         const size_t ne = static_cast<size_t>(c.mesh.LocalMesh(n).Ne());
         FElib::utility::DualArray<Real> dflux(nfp * 5 * ne);
-        nh::GetEbndFluxGlobal(dflux.DeviceView<3>(nfp, size_t{5}, ne), L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT),
-                              L(DPRES), L(DENS_hyd), L(PRES_hyd), L(THERM_hyd), opt.hevi);
+        const nh::PrgFields prg{L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT)};
+        const nh::HydroFields hyd{L(DENS_hyd), L(PRES_hyd), L(THERM_hyd)};
+        const auto calc_del_flux = opt.hevi ? nh::CalcDelFluxGlobal<true> : nh::CalcDelFluxGlobal<false>;
+        calc_del_flux(dflux.DeviceView<3>(nfp, size_t{5}, ne), prg, hyd, L(DPRES));;
         FElib::utility::Fence();
         dflux.UpdateHost();
         std::vector<Real> ff(nfp * 5 * ne);
@@ -338,9 +340,10 @@ void CompareTendencies(const Opt& opt, const ProcContext& proc, Real dpres_max)
 
         c.WithOp([&](const auto& op) {
             const auto call = [&](auto& scheme) {
-                scheme.CalTend(views(n), L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT), L(DPRES), L(DENS_hyd),
-                               L(PRES_hyd), L(THERM_hyd), cor.Local(n), L(Rtot), L(CPtot), L(DPhydDx), L(DPhydDy),
-                               L(DENS_tp), L(MOMX_tp), L(MOMY_tp), L(MOMZ_tp), L(RHOT_tp), L(RHOH_p), op);
+                scheme.CalTend(views(n),
+                               {prg, hyd, L(DPRES), L(DPhydDx), L(DPhydDy), L(Rtot), L(CPtot), cor.Local(n),
+                                {L(DENS_tp), L(MOMX_tp), L(MOMY_tp), L(MOMZ_tp), L(RHOT_tp), L(RHOH_p)}},
+                               op);
             };
             opt.hevi ? call(hevi) : call(heve);
         });

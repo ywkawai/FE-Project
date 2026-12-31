@@ -339,7 +339,7 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
                                            aux.THERM_hyd.Local(n), aux.Rtot.Local(n), aux.CPtot.Local(n),
                                            tp.DENS_tp.Local(n), tp.MOMX_tp.Local(n), tp.MOMY_tp.Local(n),
                                            tp.MOMZ_tp.Local(n), tp.RHOT_tp.Local(n), tp.RHOH_p.Local(n));
-                        } else if constexpr (std::is_same_v<std::decay_t<decltype(scheme)>, nonhydro3d::RhotHeve>) {
+                        } else if constexpr (!std::is_same_v<std::decay_t<decltype(scheme)>, nonhydro3d::RhotHevi>) {
                             scheme.CalTend(dt, tend_input(n), op);
                         } else {
                             scheme.CalTend(dt, prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n),

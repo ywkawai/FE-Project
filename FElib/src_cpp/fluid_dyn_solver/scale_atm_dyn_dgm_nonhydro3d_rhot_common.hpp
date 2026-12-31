@@ -152,6 +152,7 @@ utility::DeviceView<Real, Rank> ReserveView(utility::DualArray<Real>& array, N..
 template <typename ElemOp>
 class FilteredDDENS {
 public:
+    FilteredDDENS() = default;  //!< not usable in a kernel; for HEVI, whose explicit part has no buoyancy
     //! @param op the device operator of ElemOp
     //! @param work a work array, used only if kUseArray
     template <typename DeviceOp>
