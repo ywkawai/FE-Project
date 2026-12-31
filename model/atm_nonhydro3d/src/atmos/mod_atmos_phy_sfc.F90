@@ -505,7 +505,9 @@ contains
 
         SFC_DENS(ij,ke2D) = DENS_hyd(hsliceZ0,ke) + DDENS(hsliceZ0,ke)
 
-        ! Tentative: 
+        ! Tentative: The temperature and water vapor are those at the surface node (hsliceZ0), 
+        ! while the wind is that at the second node (hsliceZ1). To use the values at the second node, 
+        ! a height correction of the temperature would be necessary (#373). 
         ATM_TEMP(ij,ke2D) = PRES(hsliceZ0,ke) / ( Rtot(hsliceZ0,ke) * SFC_DENS(ij,ke2D) )
         ATM_QV(ij,ke2D) = QV(hsliceZ0,ke)
         SFC_DENS(ij,ke2D) = DENS_hyd(hsliceZ0,ke) + DDENS_c(hsliceZ0,ke)
