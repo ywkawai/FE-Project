@@ -1128,6 +1128,8 @@ contains
         end if
       end do
     end do
+    !$acc wait(1)
+
     return
   contains
 !OCL SERIAL
@@ -1144,6 +1146,7 @@ contains
       integer :: ii
       !-----------------------------
       !$omp parallel do
+      !$acc parallel loop present(buf1_, buf2_, var1, var2, vmapB) async(1)
 !OCL PREFETCH
       do ii=1, vmapB_size
         buf1_(ii) = var1(vmapB(ii))

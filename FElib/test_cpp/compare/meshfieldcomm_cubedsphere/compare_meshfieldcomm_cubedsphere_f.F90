@@ -52,6 +52,7 @@ contains
       call uc(v)%Init( "u", "1", mesh )
       do n=1, nlocal
         uc(v)%local(n)%val(:,:) = 0.0_RP ! the nodes of the halo elements that are not received
+        !$acc update device(uc(v)%local(n)%val)
       end do
     end do
     do v=1, nvar
@@ -60,6 +61,7 @@ contains
       do n=1, nlocal
         if ( size(f(v)%local(n)%val) /= len ) return
         f(v)%local(n)%val(:,:) = reshape( q(:,n,v), shape(f(v)%local(n)%val) )
+        !$acc update device(f(v)%local(n)%val)
       end do
     end do
 
@@ -71,9 +73,11 @@ contains
 
     do n=1, nlocal
       do v=1, nvar
+        !$acc update host(f(v)%local(n)%val)
         q(:,n,v) = reshape( f(v)%local(n)%val, (/ len /) )
       end do
       do v=1, 2
+        !$acc update host(uc(v)%local(n)%val)
         u(:,n,v) = reshape( uc(v)%local(n)%val, (/ len /) )
       end do
     end do
@@ -117,6 +121,7 @@ contains
       call uc(v)%Init( "u", "1", mesh )
       do n=1, nlocal
         uc(v)%local(n)%val(:,:) = 0.0_RP ! the nodes of the halo elements that are not received
+        !$acc update device(uc(v)%local(n)%val)
       end do
     end do
     do v=1, nvar
@@ -125,6 +130,7 @@ contains
       do n=1, nlocal
         if ( size(f(v)%local(n)%val) /= len ) return
         f(v)%local(n)%val(:,:) = reshape( q(:,n,v), shape(f(v)%local(n)%val) )
+        !$acc update device(f(v)%local(n)%val)
       end do
     end do
 
@@ -136,9 +142,11 @@ contains
 
     do n=1, nlocal
       do v=1, nvar
+        !$acc update host(f(v)%local(n)%val)
         q(:,n,v) = reshape( f(v)%local(n)%val, (/ len /) )
       end do
       do v=1, 2
+        !$acc update host(uc(v)%local(n)%val)
         u(:,n,v) = reshape( uc(v)%local(n)%val, (/ len /) )
       end do
     end do

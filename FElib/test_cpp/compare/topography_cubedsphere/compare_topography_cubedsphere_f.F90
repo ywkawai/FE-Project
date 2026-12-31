@@ -55,6 +55,7 @@ contains
       Ne2D = mesh2D%lcmesh_list(n)%Ne
       if ( elem%Nfp_v * Ne2D /= len2D ) return
       topography%topo%local(n)%val(:,1:Ne2D) = reshape( topo(:,n), (/ elem%Nfp_v, Ne2D /) )
+      !$acc update device(topography%topo%local(n)%val)
     end do
     select type( mesh2D )
     type is ( MeshCubedSphereDom2D )
@@ -66,6 +67,7 @@ contains
     call topography%SetVCoordinate( mesh, MeshUtil_get_VCoord_TypeID( 'TERRAIN_FOLLOWING' ), zTop, comm3D, comm2D )
 
     do n=1, nlocal
+      !$acc update host(mesh%lcmesh_list(n)%zlev, mesh%lcmesh_list(n)%Gsqrt, mesh%lcmesh_list(n)%GI3)
       zlev(:,n) = reshape( mesh%lcmesh_list(n)%zlev(:,1:mesh%lcmesh_list(n)%Ne), (/ lenI /) )
       Gsqrt(:,n) = reshape( mesh%lcmesh_list(n)%Gsqrt, (/ lenA /) )
       do i=1, 2
