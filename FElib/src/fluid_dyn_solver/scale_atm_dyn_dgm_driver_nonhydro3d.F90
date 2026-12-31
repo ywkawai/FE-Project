@@ -451,6 +451,13 @@ contains
     this%hevi_flag                  = .false.
     this%hide_mpi_comm_flag         = hide_mpi_comm_flag
 
+    if ( hide_mpi_comm_flag .and. eqs_type_name /= "NONHYDRO3D_HEVE_CCO" ) then
+      ! The numerical fluxes for the regional domain are added after the communication. The tendency without them
+      ! is calculated only in NONHYDRO3D_HEVE_CCO.
+      LOG_ERROR("AtmDynDGMDriver_nonhydro3d_Init",*) 'HIDE_MPI_COMM_FLAG=.true. is available only for EQS_TYPE="NONHYDRO3D_HEVE_CCO". Check!'
+      call PRC_abort
+    end if
+
     select case(eqs_type_name)
     !-- NONE ------------------
     case("NONE")
