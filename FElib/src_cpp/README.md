@@ -123,9 +123,10 @@ output and the result of each test are written in `.libs/test_logs`.
 The MPI unit tests run with a few processes. With OpenACC, run the tests on
 a GPU node (for example in a batch job).
 
-`compare/numdiff` is for the CPU only: the Fortran numerical diffusion has no
-OpenACC directives, and the test stops in its halo exchange when it is built with
-OpenACC. On the GPU, compare the C++ results with those on the CPU instead.
+`compare/numdiff` and `compare/turbulence` are for the CPU only: the Fortran numerical
+diffusion and sub-grid scale turbulence schemes have no OpenACC directives, and the tests
+stop in the halo exchange when they are built with OpenACC. On the GPU, compare the C++
+results with those on the CPU instead.
 
 ## Samples
 
