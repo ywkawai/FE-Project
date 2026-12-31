@@ -357,8 +357,11 @@ void CompareTendencies(const Opt& opt, const ProcContext& proc, Real dpres_max)
             const auto L = [&](int i) -> const nh::LocalMeshField3D& { return c.F(i).Local(n); };
             const auto V = [&](int i) { return c.F(Q0 + i).Local(n).DeviceData().val; };
             hevi.Implicit().Release();
-            hevi.Implicit().CalVi(views(n), L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT), L(DENS_hyd), L(PRES_hyd),
-                                  L(THERM_hyd), {V(0), V(1), V(2), V(3), V(4)}, L(Rtot), L(CVtot), L(CPtot), impl_fac);
+            hevi.Implicit().CalVi(views(n),
+                                  {{L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT)},
+                                   {L(DENS_hyd), L(PRES_hyd), L(THERM_hyd)},
+                                   {V(0), V(1), V(2), V(3), V(4)}, L(Rtot), L(CVtot), L(CPtot)},
+                                  impl_fac);
             felib_cmp_gnh_f_cal_vi(n + 1, impl_fac, 1.0);
         }
         for (int i = 0; i < 5; ++i) {

@@ -2,7 +2,7 @@
  * @par Description
  * Comparison with the Fortran version of the HEVI tendencies of the regional
  * nonhydrostatic 3D dynamical core with the RHOT scheme
- * (fluid_dyn_solver::nonhydro3d::RhotHevi, GetEbndFluxHevi; Fortran
+ * (fluid_dyn_solver::nonhydro3d::RhotHevi, CalcDelFlux<true>; Fortran
  * scale_atm_dyn_dgm_nonhydro3d_rhot_hevi[_numflux, _common_2]), with a C++ main
  * program. The same computation is called from Fortran (compare_hevi_tend_f.F90,
  * bind(C)) and from C++ on the same inputs (the meshes and the vertical coordinate are
@@ -224,12 +224,14 @@ void RunCase(const Case& c)
         coriolis.UpdateDevice();
     }
 
+    const auto L = [&](int i) -> const nh::LocalMeshField3D& { return f[static_cast<size_t>(i)].Local(0); };
+    const nh::PrgFields prg{L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT)};
+    const nh::HydroFields hyd{L(DENS_hyd), L(PRES_hyd), L(THERM_hyd)};
+
     // --- numerical flux -------------------------------------------------------------
     {
         FElib::utility::DualArray<Real> dflux(nfp * 5 * ne);
-        nh::GetEbndFluxHevi(dflux.DeviceView<3>(nfp, size_t{5}, ne), f[DDENS].Local(0), f[MOMX].Local(0),
-                        f[MOMY].Local(0), f[MOMZ].Local(0), f[DRHOT].Local(0), f[DPRES].Local(0),
-                        f[DENS_hyd].Local(0), f[PRES_hyd].Local(0), f[THERM_hyd].Local(0));
+        nh::CalcDelFlux</*kHevi=*/true>(dflux.DeviceView<3>(nfp, size_t{5}, ne), prg, hyd, L(DPRES));
         FElib::utility::Fence();
         dflux.UpdateHost();
         std::vector<Real> fdflux(nfp * 5 * ne);
@@ -252,15 +254,14 @@ void RunCase(const Case& c)
     dt.reserve(5);
     for (const char* n : {"DENS_dt", "MOMX_dt", "MOMY_dt", "MOMZ_dt", "RHOT_dt"}) dt.emplace_back(n, "1", mesh);
     nh::RhotHevi solver(mesh);
-    const auto L = [&](int i) -> const nh::LocalMeshField3D& { return f[static_cast<size_t>(i)].Local(0); };
     const nh::TendViews dtv{dt[0].Local(0).DeviceData().val, dt[1].Local(0).DeviceData().val,
                             dt[2].Local(0).DeviceData().val, dt[3].Local(0).DeviceData().val,
                             dt[4].Local(0).DeviceData().val};
     const auto call = [&](const auto& op) {
-        solver.CalTend(dtv, L(DDENS),
-                       L(MOMX), L(MOMY), L(MOMZ), L(DRHOT), L(DPRES), L(DENS_hyd), L(PRES_hyd), L(THERM_hyd),
-                       coriolis.Local(0), L(Rtot), L(CPtot), L(DPhydDx), L(DPhydDy), L(DENS_tp), L(MOMX_tp),
-                       L(MOMY_tp), L(MOMZ_tp), L(RHOT_tp), L(RHOH_p), op);
+        solver.CalTend(dtv,
+                       {prg, hyd, L(DPRES), L(DPhydDx), L(DPhydDy), L(Rtot), L(CPtot), coriolis.Local(0),
+                        {L(DENS_tp), L(MOMX_tp), L(MOMY_tp), L(MOMZ_tp), L(RHOT_tp), L(RHOH_p)}},
+                       op);
     };
     if (c.tensorprod) {
         call(FElib::element::ElementOperationTensorProd3D(elem));
@@ -317,9 +318,11 @@ void RunCase(const Case& c)
             }
             const auto S = [&](int st, int v) -> MeshField3D& { return s[static_cast<size_t>(5 * st + v)]; };
             const auto V = [&](int v) { return S(k.q0, v).Local(0).DeviceData().val; };
-            vi.CalVi(dtv, S(k.qs, 0).Local(0), S(k.qs, 1).Local(0), S(k.qs, 2).Local(0), S(k.qs, 3).Local(0),
-                     S(k.qs, 4).Local(0), L(DENS_hyd), L(PRES_hyd), L(THERM_hyd), {V(0), V(1), V(2), V(3), V(4)},
-                     L(Rtot), L(CVtot), L(CPtot), k.impl_fac);
+            const auto Q = [&](int v) -> const nh::LocalMeshField3D& { return S(k.qs, v).Local(0); };
+            vi.CalVi(dtv,
+                     {{Q(0), Q(1), Q(2), Q(3), Q(4)}, hyd, {V(0), V(1), V(2), V(3), V(4)}, L(Rtot), L(CVtot),
+                      L(CPtot)},
+                     k.impl_fac);
             for (auto& x : dt) x.UpdateHost();
             felib_cmp_hevi_f_cal_vi(fnp, fnea, fdt[0].data(), fdt[1].data(), fdt[2].data(), fdt[3].data(),
                                     fdt[4].data(), H(S(k.qs, 0)), H(S(k.qs, 1)), H(S(k.qs, 2)), H(S(k.qs, 3)),

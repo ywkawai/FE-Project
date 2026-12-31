@@ -685,19 +685,14 @@ void Grow(utility::DualArray<T>& a, size_t n)
 
 }  // namespace
 
-void RhotHevi::CalVi(const TendViews& dt, const LocalMeshField3D& DDENS, const LocalMeshField3D& MOMX,
-                     const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ, const LocalMeshField3D& DRHOT,
-                     const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
-                     const LocalMeshField3D& THERM_hyd, const PrgViews& q0, const LocalMeshField3D& Rtot,
-                     const LocalMeshField3D& CVtot, const LocalMeshField3D& CPtot, Real impl_fac)
+void RhotHevi::CalVi(const TendViews& dt, const ViInput& input, Real impl_fac)
 {
+    const auto& [DDENS, MOMX, MOMY, MOMZ, DRHOT] = input.prg;
+    const auto& [DENS_hyd, PRES_hyd, THERM_hyd] = input.hyd;
+    const auto& [prg, hyd, q0, Rtot, CVtot, CPtot] = input;
+    CheckFields("nonhydro3d::RhotHevi::CalVi", {&DDENS, &MOMX, &MOMY, &MOMZ, &DRHOT, &DENS_hyd, &PRES_hyd,
+                                                &THERM_hyd, &Rtot, &CVtot, &CPtot});
     const mesh::LocalMesh3D& lc = DDENS.Mesh();
-    for (const LocalMeshField3D* x :
-         {&DDENS, &MOMX, &MOMY, &MOMZ, &DRHOT, &DENS_hyd, &PRES_hyd, &THERM_hyd, &Rtot, &CVtot, &CPtot}) {
-        if (&x->Mesh() != &lc || x->DataType() != data::LocalMeshFieldType::kNodesVal) {
-            throw std::invalid_argument("nonhydro3d::RhotHevi::CalVi: the fields must be kNodesVal fields on one local mesh");
-        }
-    }
     const auto& elem = lc.RefElem3D();
     const auto m = lc.DeviceData();
     const size_t np = static_cast<size_t>(elem.Np()), nv = static_cast<size_t>(elem.Nnode_v());

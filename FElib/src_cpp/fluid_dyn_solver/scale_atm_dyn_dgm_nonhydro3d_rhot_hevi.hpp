@@ -53,18 +53,18 @@ namespace FElib {
 namespace fluid_dyn_solver {
 namespace nonhydro3d {
 
-//! The jump of the explicit numerical flux of HEVI times Fscale / 2 at the face nodes,
-//! del_flux (NfpTot, 5, Ne) (Fortran
-//! atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux_get_generalvc). See CalcDelFlux.
-void GetEbndFluxHevi(utility::DeviceView<Real, 3> del_flux, const LocalMeshField3D& DDENS,
-                     const LocalMeshField3D& MOMX, const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ,
-                     const LocalMeshField3D& DRHOT, const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd,
-                     const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& THERM_hyd);
-
 //! The prognostic variables as (Np, n) device views with n >= Ne, e.g. the state at the
 //! time level n kept by TimeIntRK.
 struct PrgViews {
     utility::DeviceView<const Real, 2> DDENS, MOMX, MOMY, MOMZ, DRHOT;
+};
+
+//! The input of CalVi. The fields are kNodesVal fields on one local mesh.
+struct ViInput {
+    PrgFields prg;  //!< the state before the implicit stage, q_s
+    HydroFields hyd;
+    PrgViews prg0;  //!< the state at the time level n, q^n (linearization)
+    const LocalMeshField3D &Rtot, &CVtot, &CPtot;
 };
 
 //! The RHOT HEVI scheme (Fortran atm_dyn_dgm_nonhydro3d_rhot_hevi_Init/cal_tend/cal_vi/Final).
@@ -81,31 +81,18 @@ public:
     //! @throws std::invalid_argument if Nnode_v is not in 2..16.
     explicit RhotHevi(const mesh::MeshBase3D& mesh, bool reuse_lu = true);
 
-    //! The explicit tendencies (Fortran atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend). The
-    //! arguments are those of RhotHeve::CalTend.
+    //! The explicit tendencies (Fortran atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_tend). See RhotHeve::CalTend.
     template <typename ElemOp>
-    void CalTend(const TendViews& dt, const LocalMeshField3D& DDENS, const LocalMeshField3D& MOMX,
-                 const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ, const LocalMeshField3D& DRHOT,
-                 const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
-                 const LocalMeshField3D& THERM_hyd, const LocalMeshField2D& CORIOLIS, const LocalMeshField3D& Rtot,
-                 const LocalMeshField3D& CPtot, const LocalMeshField3D& DPhydDx, const LocalMeshField3D& DPhydDy,
-                 const LocalMeshField3D& DENS_tp, const LocalMeshField3D& MOMX_tp, const LocalMeshField3D& MOMY_tp,
-                 const LocalMeshField3D& MOMZ_tp, const LocalMeshField3D& RHOT_tp, const LocalMeshField3D& RHOH_p,
-                 const ElemOp& op);
+    void CalTend(const TendViews& dt, const TendInput& input, const ElemOp& elem_op);
 
     //! The implicit tendencies (Fortran atm_dyn_dgm_nonhydro3d_rhot_hevi_cal_vi):
     //! (q - q_s) / impl_fac with the solution q of the implicit stage, or F(q^n) if
     //! impl_fac = 0.
-    //! @param DDENS,MOMX,MOMY,MOMZ,DRHOT the state q_s before the implicit stage
-    //! @param q0 the state at the time level n, q^n (linearization)
+    //! @param dt (out) the arrays that receive the tendencies
     //! @param impl_fac the diagonal coefficient of the implicit scheme times dt
     //! @throws std::invalid_argument if the 3D fields are not kNodesVal fields on one local
     //!         mesh, or a view is not (Np, n >= Ne).
-    void CalVi(const TendViews& dt, const LocalMeshField3D& DDENS, const LocalMeshField3D& MOMX,
-               const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ, const LocalMeshField3D& DRHOT,
-               const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& THERM_hyd,
-               const PrgViews& q0, const LocalMeshField3D& Rtot, const LocalMeshField3D& CVtot,
-               const LocalMeshField3D& CPtot, Real impl_fac);
+    void CalVi(const TendViews& dt, const ViInput& input, Real impl_fac);
 
     //! Discard the reused quantities (Fortran vi_store%Release). Call it at the end of the
     //! time step, before CalVi is called with another q0.
@@ -130,24 +117,9 @@ private:
     std::vector<Real> Dz_, LiftV_, VFilter_;  //< 1D matrices: (nv, nv), (nv, 2), (nv, nv)
 
     utility::DualArray<Real> del_flux_;
-    utility::DualArray<Real> work_;
-    utility::DualArray<Real> vi_work_;  //< (device only) the arrays of CalVi not reused
+    utility::DualArray<Real> flux_work_;  //< used only on the GPU
+    utility::DualArray<Real> vi_work_;    //< used only on the GPU: the arrays of CalVi not reused
 };
-
-extern template void RhotHevi::CalTend<element::ElementOperationTensorProd3D>(
-    const TendViews&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
-    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
-    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField2D&, const LocalMeshField3D&,
-    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
-    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
-    const LocalMeshField3D&, const element::ElementOperationTensorProd3D&);
-extern template void RhotHevi::CalTend<element::ElementOperationGeneral>(
-    const TendViews&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
-    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
-    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField2D&, const LocalMeshField3D&,
-    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
-    const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
-    const LocalMeshField3D&, const element::ElementOperationGeneral&);
 
 }  // namespace nonhydro3d
 }  // namespace fluid_dyn_solver

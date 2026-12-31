@@ -289,12 +289,15 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
                 const nonhydro3d::TendViews dt{tint.TendBufIm(kPrgVarDDENS, slot), tint.TendBufIm(kPrgVarMOMX, slot),
                                                tint.TendBufIm(kPrgVarMOMY, slot), tint.TendBufIm(kPrgVarMOMZ, slot),
                                                tint.TendBufIm(kPrgVarTHERM, slot)};
-                const nonhydro3d::PrgViews q0{tint.Var0(kPrgVarDDENS), tint.Var0(kPrgVarMOMX), tint.Var0(kPrgVarMOMY),
-                                              tint.Var0(kPrgVarMOMZ), tint.Var0(kPrgVarTHERM)};
-                hevi->CalVi(dt, prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n),
-                            prg.THERM.Local(n), aux.DENS_hyd.Local(n), aux.PRES_hyd.Local(n), aux.THERM_hyd.Local(n),
-                            q0, aux.Rtot.Local(n), aux.CVtot.Local(n), aux.CPtot.Local(n),
-                            tint.GetImplicitDiagFac(s));
+                const nonhydro3d::ViInput vi_input{
+                    {prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n), prg.THERM.Local(n)},
+                    {aux.DENS_hyd.Local(n), aux.PRES_hyd.Local(n), aux.THERM_hyd.Local(n)},
+                    {tint.Var0(kPrgVarDDENS), tint.Var0(kPrgVarMOMX), tint.Var0(kPrgVarMOMY), tint.Var0(kPrgVarMOMZ),
+                     tint.Var0(kPrgVarTHERM)},
+                    aux.Rtot.Local(n),
+                    aux.CVtot.Local(n),
+                    aux.CPtot.Local(n)};
+                hevi->CalVi(dt, vi_input, tint.GetImplicitDiagFac(s));
             }
             {
                 ProfScope prof("ATM_DYN_store_impl");
@@ -339,15 +342,8 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
                                            aux.THERM_hyd.Local(n), aux.Rtot.Local(n), aux.CPtot.Local(n),
                                            tp.DENS_tp.Local(n), tp.MOMX_tp.Local(n), tp.MOMY_tp.Local(n),
                                            tp.MOMZ_tp.Local(n), tp.RHOT_tp.Local(n), tp.RHOH_p.Local(n));
-                        } else if constexpr (!std::is_same_v<std::decay_t<decltype(scheme)>, nonhydro3d::RhotHevi>) {
-                            scheme.CalTend(dt, tend_input(n), op);
                         } else {
-                            scheme.CalTend(dt, prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n),
-                                           prg.MOMZ.Local(n), prg.THERM.Local(n), DPRES_.Local(n), aux.DENS_hyd.Local(n),
-                                           aux.PRES_hyd.Local(n), aux.THERM_hyd.Local(n), coriolis.Local(n),
-                                           aux.Rtot.Local(n), aux.CPtot.Local(n), DPhydDx_.Local(n), DPhydDy_.Local(n),
-                                           tp.DENS_tp.Local(n), tp.MOMX_tp.Local(n), tp.MOMY_tp.Local(n),
-                                           tp.MOMZ_tp.Local(n), tp.RHOT_tp.Local(n), tp.RHOH_p.Local(n), op);
+                            scheme.CalTend(dt, tend_input(n), op);
                         }
                     },
                     scheme_);

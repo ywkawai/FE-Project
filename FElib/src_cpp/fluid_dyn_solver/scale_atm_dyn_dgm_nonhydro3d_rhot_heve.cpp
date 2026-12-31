@@ -45,6 +45,7 @@ inline FaceSide CalcTopBottomFaceSide(const NumFluxInput& in, int i, Real nz, Re
 
 }  // namespace
 
+template <bool kHevi>
 void CalcDelFlux(utility::DeviceView<Real, 3> del_flux, const PrgFields& prg, const HydroFields& hyd,
                  const LocalMeshField3D& DPRES)
 {
@@ -60,7 +61,7 @@ void CalcDelFlux(utility::DeviceView<Real, 3> del_flux, const PrgFields& prg, co
 
     // The lateral faces and the top/bottom faces are separate loops, as in Fortran: without a
     // branch in the loops, the CPU vectorizes them. The terms multiplied by a zero component of
-    // the normal vector are omitted (CheckFaceNormal).
+    // the normal vector are omitted (CheckFaceNormal). The lateral faces are the same in HEVE and HEVI.
     utility::ParallelFor(Nfp_hface, Ne, [=](size_t fp, size_t ke) {
         const Real nx = lmesh.normal_fn(fp, ke, 0), ny = lmesh.normal_fn(fp, ke, 1);
         const FaceSide M = CalcLateralFaceSide(in, lmesh.VMapM(fp, ke), nx, ny, gamm);
@@ -72,9 +73,18 @@ void CalcDelFlux(utility::DeviceView<Real, 3> del_flux, const PrgFields& prg, co
         const Real nz = lmesh.normal_fn(fp, ke, 2);
         const FaceSide M = CalcTopBottomFaceSide(in, lmesh.VMapM(fp, ke), nz, gamm);
         const FaceSide P = CalcTopBottomFaceSide(in, lmesh.VMapP(fp, ke), nz, gamm);
-        CalcRusanovDelFlux(del_flux, fp, ke, M, P, lmesh.Fscale(fp, ke));
+        if constexpr (kHevi) {
+            CalcHeviTopBottomDelFlux(del_flux, fp, ke, M, P, lmesh.Fscale(fp, ke));
+        } else {
+            CalcRusanovDelFlux(del_flux, fp, ke, M, P, lmesh.Fscale(fp, ke));
+        }
     });
 }
+
+template void CalcDelFlux<false>(utility::DeviceView<Real, 3>, const PrgFields&, const HydroFields&,
+                                 const LocalMeshField3D&);
+template void CalcDelFlux<true>(utility::DeviceView<Real, 3>, const PrgFields&, const HydroFields&,
+                                const LocalMeshField3D&);
 
 // ---------------------------------------------------------------------------
 
@@ -91,7 +101,7 @@ void RhotHeve::CalTend(const TendViews& dt, const TendInput& input, const ElemOp
 
     // 1. The numerical flux at the element boundaries
     const auto del_flux = ReserveView<3>(del_flux_, NfpTot, kPrgVarNum, Ne);
-    CalcDelFlux(del_flux, input.prg, input.hyd, input.DPRES);
+    CalcDelFlux</*kHevi=*/false>(del_flux, input.prg, input.hyd, input.DPRES);
 
     // 2. The fluxes at a node: Flux[direction][variable]
     const TendInputViews in = GetTendInputViews(input);

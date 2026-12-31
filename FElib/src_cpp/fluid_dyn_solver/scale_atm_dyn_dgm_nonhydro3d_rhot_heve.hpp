@@ -49,6 +49,9 @@ namespace nonhydro3d {
 //! on the device, in the order of the prognostic variables (kPrgVar*)
 //! (Fortran atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalvc). The kernel is
 //! asynchronous (queue kQueueDefault). The arguments are not checked here: CalTend does it.
+//! @tparam kHevi false: HEVE, true: only the explicit part of HEVI (Fortran
+//!         atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux_get_generalvc). Defined for both.
+template <bool kHevi>
 void CalcDelFlux(utility::DeviceView<Real, 3> del_flux, const PrgFields& prg, const HydroFields& hyd,
                  const LocalMeshField3D& DPRES);
 

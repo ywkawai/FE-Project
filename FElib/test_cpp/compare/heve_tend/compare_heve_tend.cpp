@@ -264,7 +264,7 @@ void RunCase(const Case& c)
     // --- numerical flux -------------------------------------------------------------
     {
         FElib::utility::DualArray<Real> dflux(nfp * 5 * ne);
-        nh::CalcDelFlux(dflux.DeviceView<3>(nfp, size_t{5}, ne), input.prg, input.hyd, input.DPRES);
+        nh::CalcDelFlux</*kHevi=*/false>(dflux.DeviceView<3>(nfp, size_t{5}, ne), input.prg, input.hyd, input.DPRES);
         FElib::utility::Fence();
         dflux.UpdateHost();
         std::vector<Real> fdflux(nfp * 5 * ne);

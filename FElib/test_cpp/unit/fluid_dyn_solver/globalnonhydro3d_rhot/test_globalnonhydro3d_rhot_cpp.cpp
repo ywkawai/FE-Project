@@ -294,8 +294,10 @@ std::vector<MeshField3D> Tendencies(Case& c, bool hevi)
         call(vi);
         const auto v = [&](int i) { return P(i).DeviceData().val; };
         vi.Implicit().Release();
-        vi.Implicit().CalVi(views(im), P(DDENS), P(MOMX), P(MOMY), P(MOMZ), P(THERM), A(DENS_hyd), A(PRES_hyd),
-                            A(THERM_hyd), {v(DDENS), v(MOMX), v(MOMY), v(MOMZ), v(THERM)}, A(Rtot), A(CVtot), A(CPtot),
+        vi.Implicit().CalVi(views(im),
+                            {{P(DDENS), P(MOMX), P(MOMY), P(MOMZ), P(THERM)},
+                             {A(DENS_hyd), A(PRES_hyd), A(THERM_hyd)},
+                             {v(DDENS), v(MOMX), v(MOMY), v(MOMZ), v(THERM)}, A(Rtot), A(CVtot), A(CPtot)},
                             0.0);
     }
     for (size_t i = 0; i < dt.size(); ++i) {

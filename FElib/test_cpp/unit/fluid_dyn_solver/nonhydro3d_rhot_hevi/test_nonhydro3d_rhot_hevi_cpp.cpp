@@ -87,9 +87,10 @@ struct Setup {
     void CalVi(nh::RhotHevi& vi, State& dt, State& qs, State& q0, Real impl_fac)
     {
         const auto d = [&](State& s, size_t v) { return s[v].Local(0).DeviceData().val; };
-        vi.CalVi({d(dt, 0), d(dt, 1), d(dt, 2), d(dt, 3), d(dt, 4)}, qs[0].Local(0), qs[1].Local(0), qs[2].Local(0),
-                 qs[3].Local(0), qs[4].Local(0), dens.Local(0), pres.Local(0), therm.Local(0),
-                 {d(q0, 0), d(q0, 1), d(q0, 2), d(q0, 3), d(q0, 4)}, rtot.Local(0), cvtot.Local(0), cptot.Local(0),
+        vi.CalVi({d(dt, 0), d(dt, 1), d(dt, 2), d(dt, 3), d(dt, 4)},
+                 {{qs[0].Local(0), qs[1].Local(0), qs[2].Local(0), qs[3].Local(0), qs[4].Local(0)},
+                  {dens.Local(0), pres.Local(0), therm.Local(0)},
+                  {d(q0, 0), d(q0, 1), d(q0, 2), d(q0, 3), d(q0, 4)}, rtot.Local(0), cvtot.Local(0), cptot.Local(0)},
                  impl_fac);
         for (auto& f : dt) f.UpdateHost();
     }
@@ -249,9 +250,10 @@ void TestErrors()
     const auto d = [&](State& a, size_t v) { return a[v].Local(0).DeviceData().val; };
     thrown = false;
     try {
-        vi.CalVi({d(dt, 0), d(dt, 1), d(dt, 2), d(dt, 3), {}}, q[0].Local(0), q[1].Local(0), q[2].Local(0),
-                 q[3].Local(0), q[4].Local(0), s.dens.Local(0), s.pres.Local(0), s.therm.Local(0),
-                 {d(q, 0), d(q, 1), d(q, 2), d(q, 3), d(q, 4)}, s.rtot.Local(0), s.cvtot.Local(0), s.cptot.Local(0),
+        vi.CalVi({d(dt, 0), d(dt, 1), d(dt, 2), d(dt, 3), {}},
+                 {{q[0].Local(0), q[1].Local(0), q[2].Local(0), q[3].Local(0), q[4].Local(0)},
+                  {s.dens.Local(0), s.pres.Local(0), s.therm.Local(0)},
+                  {d(q, 0), d(q, 1), d(q, 2), d(q, 3), d(q, 4)}, s.rtot.Local(0), s.cvtot.Local(0), s.cptot.Local(0)},
                  0.1);
     } catch (const std::invalid_argument&) {
         thrown = true;
