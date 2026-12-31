@@ -195,9 +195,17 @@ void TestContinuity(const std::string& name, int ph, int pv)
     fd::nonhydro3d::RhotHeve heve(s.mesh);
     const auto& z = s.zero.Local(0);
     const auto& o = one.Local(0);
-    heve.CalTend(d0.Local(0), d1.Local(0), d2.Local(0), d3.Local(0), d4.Local(0), s.ddens.Local(0), s.momx.Local(0),
-                 s.momy.Local(0), s.momz.Local(0), z, s.dpres.Local(0), s.dens_hyd.Local(0), s.pres_hyd.Local(0), o,
-                 cor.Local(0), o, o, z, z, z, z, z, z, z, z, op);
+    const fd::nonhydro3d::TendViews dt{d0.Local(0).DeviceVal(), d1.Local(0).DeviceVal(), d2.Local(0).DeviceVal(),
+                                       d3.Local(0).DeviceVal(), d4.Local(0).DeviceVal()};
+    const fd::nonhydro3d::TendInput input{
+        {s.ddens.Local(0), s.momx.Local(0), s.momy.Local(0), s.momz.Local(0), z},  // DRHOT = 0
+        {s.dens_hyd.Local(0), s.pres_hyd.Local(0), o},                             // THERM_hyd
+        s.dpres.Local(0),
+        z, z,  // DPhydDx, DPhydDy
+        o, o,  // Rtot, CPtot
+        cor.Local(0),
+        {z, z, z, z, z, z}};
+    heve.CalTend(dt, input, op);
     d0.UpdateHost();
     Real d = 0.0, m = 0.0;
     for (size_t i = 0; i < s.np * s.ne; ++i) {

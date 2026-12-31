@@ -2,7 +2,7 @@
  * @par Description
  * Comparison with the Fortran version of the HEVE tendency of the regional
  * nonhydrostatic 3D dynamical core with the RHOT scheme
- * (fluid_dyn_solver::nonhydro3d::RhotHeve, GetEbndFlux; Fortran
+ * (fluid_dyn_solver::nonhydro3d::RhotHeve, CalcDelFlux; Fortran
  * scale_atm_dyn_dgm_nonhydro3d_rhot_heve[_numflux]), with a C++ main program.
  * The same computation is called from Fortran (compare_heve_tend_f.F90, bind(C))
  * and from C++ on the same inputs, and the results are compared:
@@ -12,7 +12,7 @@
  *     from the same topography (with an offset per element, so that the metrics
  *     jump across the faces as for a DG topography); the C++ metrics, with their halos filled by the
  *     halo exchange, are then set to both meshes (SetGeometricWithVCoord);
- *  3. the jump of the numerical flux (GetEbndFlux / numflux_get_generalvc);
+ *  3. the jump of the numerical flux (CalcDelFlux / numflux_get_generalvc);
  *  4. the tendencies (RhotHeve::CalTend / cal_tend).
  * The inputs are pseudo-random values around a plausible state in the interior
  * elements, with the halos filled by the halo exchange (fully periodic box, one
@@ -252,12 +252,19 @@ void RunCase(const Case& c)
         coriolis.UpdateDevice();
     }
 
+    const auto L = [&](int i) -> const nh::LocalMeshField3D& { return f[static_cast<size_t>(i)].Local(0); };
+    const nh::TendInput input{{L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT)},
+                              {L(DENS_hyd), L(PRES_hyd), L(THERM_hyd)},
+                              L(DPRES),
+                              L(DPhydDx), L(DPhydDy),
+                              L(Rtot), L(CPtot),
+                              coriolis.Local(0),
+                              {L(DENS_tp), L(MOMX_tp), L(MOMY_tp), L(MOMZ_tp), L(RHOT_tp), L(RHOH_p)}};
+
     // --- numerical flux -------------------------------------------------------------
     {
         FElib::utility::DualArray<Real> dflux(nfp * 5 * ne);
-        nh::GetEbndFlux(dflux.DeviceView<3>(nfp, size_t{5}, ne), f[DDENS].Local(0), f[MOMX].Local(0),
-                        f[MOMY].Local(0), f[MOMZ].Local(0), f[DRHOT].Local(0), f[DPRES].Local(0),
-                        f[DENS_hyd].Local(0), f[PRES_hyd].Local(0), f[THERM_hyd].Local(0));
+        nh::CalcDelFlux(dflux.DeviceView<3>(nfp, size_t{5}, ne), input.prg, input.hyd, input.DPRES);
         FElib::utility::Fence();
         dflux.UpdateHost();
         std::vector<Real> fdflux(nfp * 5 * ne);
@@ -280,12 +287,10 @@ void RunCase(const Case& c)
     dt.reserve(5);
     for (const char* n : {"DENS_dt", "MOMX_dt", "MOMY_dt", "MOMZ_dt", "RHOT_dt"}) dt.emplace_back(n, "1", mesh);
     nh::RhotHeve solver(mesh);
-    const auto L = [&](int i) -> const nh::LocalMeshField3D& { return f[static_cast<size_t>(i)].Local(0); };
+    const nh::TendViews dt_views{dt[0].Local(0).DeviceVal(), dt[1].Local(0).DeviceVal(), dt[2].Local(0).DeviceVal(),
+                                 dt[3].Local(0).DeviceVal(), dt[4].Local(0).DeviceVal()};
     const auto call = [&](const auto& op) {
-        solver.CalTend(dt[0].Local(0), dt[1].Local(0), dt[2].Local(0), dt[3].Local(0), dt[4].Local(0), L(DDENS),
-                       L(MOMX), L(MOMY), L(MOMZ), L(DRHOT), L(DPRES), L(DENS_hyd), L(PRES_hyd), L(THERM_hyd),
-                       coriolis.Local(0), L(Rtot), L(CPtot), L(DPhydDx), L(DPhydDy), L(DENS_tp), L(MOMX_tp),
-                       L(MOMY_tp), L(MOMZ_tp), L(RHOT_tp), L(RHOH_p), op);
+        solver.CalTend(dt_views, input, op);
     };
     if (c.tensorprod) {
         call(FElib::element::ElementOperationTensorProd3D(elem));

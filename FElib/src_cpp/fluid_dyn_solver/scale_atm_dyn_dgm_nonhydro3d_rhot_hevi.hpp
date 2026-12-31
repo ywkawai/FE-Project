@@ -55,7 +55,7 @@ namespace nonhydro3d {
 
 //! The jump of the explicit numerical flux of HEVI times Fscale / 2 at the face nodes,
 //! del_flux (NfpTot, 5, Ne) (Fortran
-//! atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux_get_generalvc). See GetEbndFlux.
+//! atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux_get_generalvc). See CalcDelFlux.
 void GetEbndFluxHevi(utility::DeviceView<Real, 3> del_flux, const LocalMeshField3D& DDENS,
                      const LocalMeshField3D& MOMX, const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ,
                      const LocalMeshField3D& DRHOT, const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd,

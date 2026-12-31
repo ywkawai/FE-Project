@@ -412,12 +412,20 @@ void TestEulerStep()
     for (int i = 0; i < 5; ++i) dt.emplace_back("dt" + std::to_string(i), "1", b.mesh);
     for (int n = 0; n < b.mesh.LocalMeshNum(); ++n) {
         bnd.ApplyBCPrgVars(n, b.prg[MOMX].Local(n), b.prg[MOMY].Local(n), b.prg[MOMZ].Local(n));
-        heve.CalTend(dt[0].Local(n), dt[1].Local(n), dt[2].Local(n), dt[3].Local(n), dt[4].Local(n),
-                     b.prg[DDENS].Local(n), b.prg[MOMX].Local(n), b.prg[MOMY].Local(n), b.prg[MOMZ].Local(n),
-                     b.prg[THERM].Local(n), dpres.Local(n), b.aux[DENS_hyd].Local(n), b.aux[PRES_hyd].Local(n),
-                     b.aux[THERM_hyd].Local(n), b.coriolis.Local(n), b.aux[Rtot].Local(n), b.aux[CPtot].Local(n),
-                     zero.Local(n), zero.Local(n), b.tp[0].Local(n), b.tp[1].Local(n), b.tp[2].Local(n),
-                     b.tp[3].Local(n), b.tp[4].Local(n), b.tp[5].Local(n), op);
+        const nh::TendViews dt_views{dt[0].Local(n).DeviceVal(), dt[1].Local(n).DeviceVal(),
+                                     dt[2].Local(n).DeviceVal(), dt[3].Local(n).DeviceVal(),
+                                     dt[4].Local(n).DeviceVal()};
+        const nh::TendInput input{
+            {b.prg[DDENS].Local(n), b.prg[MOMX].Local(n), b.prg[MOMY].Local(n), b.prg[MOMZ].Local(n),
+             b.prg[THERM].Local(n)},
+            {b.aux[DENS_hyd].Local(n), b.aux[PRES_hyd].Local(n), b.aux[THERM_hyd].Local(n)},
+            dpres.Local(n),
+            zero.Local(n), zero.Local(n),  // DPhydDx, DPhydDy
+            b.aux[Rtot].Local(n), b.aux[CPtot].Local(n),
+            b.coriolis.Local(n),
+            {b.tp[0].Local(n), b.tp[1].Local(n), b.tp[2].Local(n), b.tp[3].Local(n), b.tp[4].Local(n),
+             b.tp[5].Local(n)}};
+        heve.CalTend(dt_views, input, op);
     }
     for (auto& f : dt) f.UpdateHost();
     b.ToHost();

@@ -267,6 +267,19 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
         for (int n = 0; n < nlocal; ++n) CopyInterior(trc_mflx->DDENS0_TRC, prg.DDENS, n);
     }
 
+    const auto tend_input = [&](int n) {
+        return nonhydro3d::TendInput{
+            {prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n), prg.THERM.Local(n)},
+            {aux.DENS_hyd.Local(n), aux.PRES_hyd.Local(n), aux.THERM_hyd.Local(n)},
+            DPRES_.Local(n),
+            DPhydDx_.Local(n),
+            DPhydDy_.Local(n),
+            aux.Rtot.Local(n),
+            aux.CPtot.Local(n),
+            coriolis.Local(n),
+            {tp.DENS_tp.Local(n), tp.MOMX_tp.Local(n), tp.MOMY_tp.Local(n), tp.MOMZ_tp.Local(n), tp.RHOT_tp.Local(n),
+             tp.RHOH_p.Local(n)}};
+    };
     for (int s = 0; s < Nstage(); ++s) {
         for (int n = 0; hevi != nullptr && n < nlocal; ++n) {
             auto& tint = tint_[static_cast<std::size_t>(n)];
@@ -326,6 +339,8 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
                                            aux.THERM_hyd.Local(n), aux.Rtot.Local(n), aux.CPtot.Local(n),
                                            tp.DENS_tp.Local(n), tp.MOMX_tp.Local(n), tp.MOMY_tp.Local(n),
                                            tp.MOMZ_tp.Local(n), tp.RHOT_tp.Local(n), tp.RHOH_p.Local(n));
+                        } else if constexpr (std::is_same_v<std::decay_t<decltype(scheme)>, nonhydro3d::RhotHeve>) {
+                            scheme.CalTend(dt, tend_input(n), op);
                         } else {
                             scheme.CalTend(dt, prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n),
                                            prg.MOMZ.Local(n), prg.THERM.Local(n), DPRES_.Local(n), aux.DENS_hyd.Local(n),

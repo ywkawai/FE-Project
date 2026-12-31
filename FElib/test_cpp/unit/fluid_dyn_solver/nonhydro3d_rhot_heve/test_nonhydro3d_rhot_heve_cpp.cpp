@@ -2,7 +2,7 @@
  * @par Description
  * Unit test of the HEVE tendency of the regional nonhydrostatic 3D dynamical
  * core with the RHOT scheme (fluid_dyn_solver::nonhydro3d::RhotHeve and
- * GetEbndFlux, FElib/src_cpp/fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_heve.*),
+ * CalcDelFlux, FElib/src_cpp/fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_heve.*),
  * without the Fortran version (the comparison with it is
  * FElib/test_cpp/compare/heve_tend):
  *  - a constant state on a flat box: the fluxes have no divergence and no jump,
@@ -55,7 +55,7 @@ using std::size_t;
 
 namespace {
 
-// The inputs of CalTend, in its order (CORIOLIS apart).
+// The input fields of CalTend (CORIOLIS apart).
 enum In { DDENS, MOMX, MOMY, MOMZ, DRHOT, DPRES, DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, DPhydDx, DPhydDy,
           DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, kNumIn };
 enum Out { DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt, kNumOut };
@@ -74,13 +74,26 @@ struct Fields {
     }
     const nh::LocalMeshField3D& I(int i) const { return in[static_cast<size_t>(i)].Local(0); }
 
+    nh::PrgFields Prg() const { return {I(DDENS), I(MOMX), I(MOMY), I(MOMZ), I(DRHOT)}; }
+    nh::HydroFields Hyd() const { return {I(DENS_hyd), I(PRES_hyd), I(THERM_hyd)}; }
+    nh::TendInput Input() const { return Input(I(RHOH_p), coriolis.Local(0)); }
+    //! The input with other fields for RHOH_p and CORIOLIS.
+    nh::TendInput Input(const nh::LocalMeshField3D& rhoh_p, const nh::LocalMeshField2D& cor) const
+    {
+        return {Prg(),    Hyd(),    I(DPRES), I(DPhydDx),
+                I(DPhydDy), I(Rtot), I(CPtot), cor,
+                {I(DENS_tp), I(MOMX_tp), I(MOMY_tp), I(MOMZ_tp), I(RHOT_tp), rhoh_p}};
+    }
+    nh::TendViews Output() const
+    {
+        const auto v = [&](size_t i) { return out[i].Local(0).DeviceVal(); };
+        return {v(DENS_dt), v(MOMX_dt), v(MOMY_dt), v(MOMZ_dt), v(RHOT_dt)};
+    }
+
     template <typename Op>
     void CalTend(nh::RhotHeve& s, const Op& op)
     {
-        s.CalTend(out[0].Local(0), out[1].Local(0), out[2].Local(0), out[3].Local(0), out[4].Local(0), I(DDENS),
-                  I(MOMX), I(MOMY), I(MOMZ), I(DRHOT), I(DPRES), I(DENS_hyd), I(PRES_hyd), I(THERM_hyd),
-                  coriolis.Local(0), I(Rtot), I(CPtot), I(DPhydDx), I(DPhydDy), I(DENS_tp), I(MOMX_tp), I(MOMY_tp),
-                  I(MOMZ_tp), I(RHOT_tp), I(RHOH_p), op);
+        s.CalTend(Output(), Input(), op);
         for (auto& f : out) f.UpdateHost();
     }
 };
@@ -305,43 +318,18 @@ void TestArgumentChecks()
     Fields f(mesh), fb(mesh_b);
     nh::RhotHeve s(mesh);
     const ElementOperationTensorProd3D op(elem);
-    const auto& I = [&](int i) -> const nh::LocalMeshField3D& { return f.I(i); };
 
     CheckThrows(
-        [&] {
-            s.CalTend(f.out[0].Local(0), f.out[1].Local(0), f.out[2].Local(0), f.out[3].Local(0), fb.out[4].Local(0),
-                      I(DDENS), I(MOMX), I(MOMY), I(MOMZ), I(DRHOT), I(DPRES), I(DENS_hyd), I(PRES_hyd),
-                      I(THERM_hyd), f.coriolis.Local(0), I(Rtot), I(CPtot), I(DPhydDx), I(DPhydDy), I(DENS_tp),
-                      I(MOMX_tp), I(MOMY_tp), I(MOMZ_tp), I(RHOT_tp), I(RHOH_p), op);
-        },
+        [&] { s.CalTend(f.Output(), f.Input(fb.I(RHOH_p), f.coriolis.Local(0)), op); },
         "CalTend: a field on another local mesh throws");
     CheckThrows(
-        [&] {
-            s.CalTend(f.out[0].Local(0), f.out[1].Local(0), f.out[2].Local(0), f.out[3].Local(0), f.out[4].Local(0),
-                      I(DDENS), I(MOMX), I(MOMY), I(MOMZ), I(DRHOT), I(DPRES), I(DENS_hyd), I(PRES_hyd),
-                      I(THERM_hyd), fb.coriolis.Local(0), I(Rtot), I(CPtot), I(DPhydDx), I(DPhydDy), I(DENS_tp),
-                      I(MOMX_tp), I(MOMY_tp), I(MOMZ_tp), I(RHOT_tp), I(RHOH_p), op);
-        },
+        [&] { s.CalTend(f.Output(), f.Input(f.I(RHOH_p), fb.coriolis.Local(0)), op); },
         "CalTend: CORIOLIS on another 2D local mesh throws");
     const HexahedralElement elem3(3, 3, true);
     const ElementOperationTensorProd3D op3(elem3);
     CheckThrows(
-        [&] {
-            s.CalTend(f.out[0].Local(0), f.out[1].Local(0), f.out[2].Local(0), f.out[3].Local(0), f.out[4].Local(0),
-                      I(DDENS), I(MOMX), I(MOMY), I(MOMZ), I(DRHOT), I(DPRES), I(DENS_hyd), I(PRES_hyd),
-                      I(THERM_hyd), f.coriolis.Local(0), I(Rtot), I(CPtot), I(DPhydDx), I(DPhydDy), I(DENS_tp),
-                      I(MOMX_tp), I(MOMY_tp), I(MOMZ_tp), I(RHOT_tp), I(RHOH_p), op3);
-        },
+        [&] { s.CalTend(f.Output(), f.Input(), op3); },
         "CalTend: an operator of another element throws");
-    FElib::utility::DualArray<Real> d(static_cast<size_t>(elem.NfpTot()) * 4 * static_cast<size_t>(mesh.LocalMesh(0).Ne()));
-    CheckThrows(
-        [&] {
-            nh::GetEbndFlux(d.DeviceView<3>(static_cast<size_t>(elem.NfpTot()), size_t{4},
-                                            static_cast<size_t>(mesh.LocalMesh(0).Ne())),
-                            I(DDENS), I(MOMX), I(MOMY), I(MOMZ), I(DRHOT), I(DPRES), I(DENS_hyd), I(PRES_hyd),
-                            I(THERM_hyd));
-        },
-        "GetEbndFlux: del_flux of another shape throws");
 }
 
 }  // namespace

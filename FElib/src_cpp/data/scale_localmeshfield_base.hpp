@@ -73,6 +73,8 @@ public:
 
     //! Sizes and the device array (writable by kernels).
     LocalMeshFieldData<utility::DeviceSpace> DeviceData() const;
+    //! DeviceData().val: the device array (Np, NeA) of a kNodesVal field.
+    utility::View<Real, 2, utility::DeviceSpace> DeviceVal() const { return DeviceData().val; }
 
 protected:
     LocalMeshFieldBase(const mesh::LocalMeshBase& lcmesh, LocalMeshFieldType data_type);

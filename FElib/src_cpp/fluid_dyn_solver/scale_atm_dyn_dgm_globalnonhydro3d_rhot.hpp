@@ -50,7 +50,7 @@ namespace nonhydro3d {
 //! The jump of the numerical flux (Rusanov flux) times Fscale / 2 at the face nodes with the
 //! general horizontal and vertical coordinates, del_flux (NfpTot, 5, Ne) (Fortran
 //! numflux_get_generalhvc of HEVE, or of HEVI if hevi: only the explicit part). See
-//! GetEbndFlux and GetEbndFluxHevi.
+//! CalcDelFlux and GetEbndFluxHevi.
 void GetEbndFluxGlobal(utility::DeviceView<Real, 3> del_flux, const LocalMeshField3D& DDENS,
                        const LocalMeshField3D& MOMX, const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ,
                        const LocalMeshField3D& DRHOT, const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd,

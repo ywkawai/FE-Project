@@ -25,18 +25,6 @@ namespace {
 using data::LocalMeshFieldType;
 using CV2 = utility::DeviceView<const Real, 2>;
 
-//! The fields are kNodesVal fields on the local mesh of the first one.
-void CheckFields(const char* who, std::initializer_list<const LocalMeshField3D*> fields)
-{
-    const mesh::LocalMesh3D* m = &(*fields.begin())->Mesh();
-    for (const LocalMeshField3D* f : fields) {
-        if (&f->Mesh() != m) throw std::invalid_argument(std::string(who) + ": the fields are on different local meshes");
-        if (f->DataType() != LocalMeshFieldType::kNodesVal) {
-            throw std::invalid_argument(std::string(who) + ": the fields must be of type kNodesVal");
-        }
-    }
-}
-
 CV2 Val(const LocalMeshField3D& f) { return f.DeviceData().val; }
 
 //! The (d, d) component of Escale (Np, Ne, 3, 3) as an (Np, Ne) view.
