@@ -691,7 +691,7 @@ contains
     real(RP) :: rdens_(elem%Np), u_(elem%Np), v_(elem%Np), w_(elem%Np), wt_(elem%np), drho(elem%Np)
 
     real(RP) :: G11(elem%Np), G12(elem%Np), G22(elem%Np)
-    real(RP) :: GsqrtV(elem%Np), RGsqrtV(elem%Np), Rgam2(elem%Np)
+    real(RP) :: GsqrtH(elem%Np), GsqrtV(elem%Np), RGsqrtV(elem%Np), Rgam2(elem%Np)
     real(RP) :: X2D(elem2D%Np,lmesh2D%Ne), Y2D(elem2D%Np,lmesh2D%Ne)
     real(RP) :: X(elem%Np), Y(elem%Np), twoOVdel2(elem%Np)
     real(RP) :: OM1(elem%Np), OM2(elem%Np), OM3(elem%Np), DEL(elem%Np), R(elem%Np)
@@ -737,7 +737,8 @@ contains
     !$omp RHOT_, rdens_, u_, v_, w_, wt_,             &
     !$omp Fx, Fy, Fz, LiftDelFlx,                     &
     !$omp drho, DPRES_hyd, GradPhyd_x, GradPhyd_y,    &
-    !$omp G11, G12, G22, Rgam2, GsqrtV, RGsqrtV,      &
+    !$omp G11, G12, G22, Rgam2,                       &
+    !$omp GsqrtH, GsqrtV, RGsqrtV,                    &
     !$omp X, Y, twoOVdel2,                            &
     !$omp OM1, OM2, OM3, DEL, R, ke, ke2D             )
 
@@ -755,7 +756,8 @@ contains
       G11(:) = lmesh%GIJ(elem%IndexH2Dto3D,ke2d,1,1) * Rgam2(:)
       G12(:) = lmesh%GIJ(elem%IndexH2Dto3D,ke2d,1,2) * Rgam2(:)
       G22(:) = lmesh%GIJ(elem%IndexH2Dto3D,ke2d,2,2) * Rgam2(:)
-      GsqrtV(:)  = lmesh%Gsqrt(:,ke) * Rgam2(:) / lmesh%GsqrtH(elem%IndexH2Dto3D,ke2d)
+      GsqrtH(:)  = lmesh%GsqrtH(elem%IndexH2Dto3D,ke2d) * lmesh%gam(:,ke)**2
+      GsqrtV(:)  = lmesh%Gsqrt(:,ke) / GsqrtH(:)
       RGsqrtV(:) = 1.0_RP / GsqrtV(:)
 
       !--
@@ -836,8 +838,8 @@ contains
             ( X(:) * Y(:) * u_(:) - ( 1.0_RP + Y(:)**2 ) * v_(:) ) * MOMX_(:,ke)            & !
           - 2.0_RP * u_(:) * MOMZ_(:,ke) / R(:)                                             & !<-
           - ( G11(:) * GradPhyd_x(:) + G12(:) * GradPhyd_y(:) ) * RGsqrtV(:)                & !-> gradient hydrostatic pressure
-          - lmesh%Gsqrt(:,ke) * (  G11(:) * ( OM2(:) * MOMZ_(:,ke) - OM3(:) * MOMY_(:,ke) ) & !-> Coriolis term
-                                 - G12(:) * ( OM1(:) * MOMZ_(:,ke) - OM3(:) * MOMX_(:,ke) ) )
+          - GsqrtH(:) * (  G11(:) * ( OM2(:) * MOMZ_(:,ke) - OM3(:) * MOMY_(:,ke) )         & !-> Coriolis term
+                         - G12(:) * ( OM1(:) * MOMZ_(:,ke) - OM3(:) * MOMX_(:,ke) ) )
 
       !-- MOMY
       call sparsemat_matmul(Dx, lmesh%Gsqrt(:,ke) * ( u_ (:) * MOMY_(:,ke) + G12(:) * DPRES_(:,ke) ), Fx)
@@ -855,8 +857,8 @@ contains
               ( - (1.0_RP + X(:)**2) * u_(:) + X(:) * Y(:) * v_(:) ) * MOMY_(:,ke)            & !
             - 2.0_RP * v_(:) * MOMZ_(:,ke) / R(:)                                             & !<-
             - ( G12(:) * GradPhyd_x(:) + G22(:) * GradPhyd_y(:) ) * RGsqrtV(:)                & !-> gradient hydrostatic pressure
-            - lmesh%Gsqrt(:,ke) * (  G12(:) * ( OM2(:) * MOMZ_(:,ke) - OM3(:) * MOMY_(:,ke) ) & !-> Coriolis term
-                                   - G22(:) * ( OM1(:) * MOMZ_(:,ke) - OM3(:) * MOMX_(:,ke) ) )
+            - GsqrtH(:) * (  G12(:) * ( OM2(:) * MOMZ_(:,ke) - OM3(:) * MOMY_(:,ke) )         & !-> Coriolis term
+                           - G22(:) * ( OM1(:) * MOMZ_(:,ke) - OM3(:) * MOMX_(:,ke) ) )
 
       !-- MOMZ
       call sparsemat_matmul(Dx, lmesh%Gsqrt(:,ke) *   u_ (:) * MOMZ_(:,ke), Fx)
@@ -874,7 +876,7 @@ contains
                 + 2.0_RP * X(:) * Y(:) * MOMX_(:,ke) * v_(:)                                                    & !
                 - ( 1.0_RP + Y(:)**2 ) * MOMY_(:,ke) * v_(:)  )                                                 & !<-
           + 2.0_RP * DPRES_(:,ke) / R(:)                                                                        & !-> metric term with gradient of pressure deviaition
-          - lmesh%Gsqrt(:,ke) * ( OM1(:) * MOMY_(:,ke) - OM2(:) * MOMX_(:,ke) )                                 & !-> Coriolis term
+          - GsqrtH(:) * ( OM1(:) * MOMY_(:,ke) - OM2(:) * MOMX_(:,ke) )                                         & !-> Coriolis term
           - Grav * Rgam2(:) * drho(:)                                                                             !-> buoyancy term
 
       !-- RHOT
