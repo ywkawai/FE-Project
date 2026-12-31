@@ -141,7 +141,7 @@ void User::MkInit(const std::string& conf, AtmosComponent& atmos)
     double Qv_max = 18.0e-3;  // the maximum of the specific humidity [kg/kg]
     ReadNamelist(conf, "PARAM_EXP", {{"Vp", Vp}, {"Qv_max", Qv_max}}, "moist_Held_Suarez_setup");
     auto& vars = atmos.Vars();
-    if (vars.IndexQV() < 0) throw std::invalid_argument("moist_Held_Suarez_TJ2016: ATMOS_PHY_MP_DO must be .true.");
+    if (vars.IndexQV() < 0) throw std::invalid_argument("moist_Held_Suarez_TJ2016: ATMOS_PHY_MAC_DO must be .true.");
     auto& DDENS = vars.PrgVars()[AtmosVars::DDENS];
     auto& DRHOT = vars.PrgVars()[AtmosVars::THERM];
     auto& MOMX = vars.PrgVars()[AtmosVars::MOMX];

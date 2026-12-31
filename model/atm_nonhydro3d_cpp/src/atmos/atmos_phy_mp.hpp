@@ -6,7 +6,7 @@
  * of the processes.
  *
  * Differences from the Fortran version:
- *  - The schemes other than KESSLER, TOMITA08 and LSCOND, and the filters of the tendencies
+ *  - The schemes other than KESSLER and TOMITA08, and the filters of the tendencies
  *    (PostGLFilter_Type, PostModalFilter_ALPHA_*) are not supported (std::invalid_argument).
  *  - do_negative_fixer, max_term_vel and cldfrac_threshold have no effect, as in Fortran; there is a warning
  *    (standard output) if they are given. The negative fixer of the dynamical core is always used.
@@ -35,7 +35,7 @@ public:
     //! @param tracers the tracers of the scheme (cloud::RegistMpTracers).
     //! @param tm the time manager of the atmosphere.
     AtmosPhyMp(const AtmosMesh& mesh, const std::string& conf, const FElib::atmosphere::HydrometeorTable& hydro,
-               const FElib::cloud::MpTracers& tracers, FElib::common::TimeManagerComponent& tm);
+               const FElib::cloud::CloudTracers& tracers, FElib::common::TimeManagerComponent& tm);
     AtmosPhyMp(const AtmosPhyMp&) = delete;
     AtmosPhyMp& operator=(const AtmosPhyMp&) = delete;
 
@@ -54,10 +54,10 @@ private:
     //! ATMOS_PHY_MP_AUX2D_*_ID.
     enum Aux2D { SFLX_RAIN, SFLX_SNOW, SFLX_ENGI };
 
-    static std::vector<FElib::data::VariableInfo> TendInfo(const FElib::cloud::MpTracers& tracers);
+    static std::vector<FElib::data::VariableInfo> TendInfo(const FElib::cloud::CloudTracers& tracers);
 
     int tm_process_id_;  // set when the parameters of driver_ are read
-    FElib::cloud::MpTracers tracers_;
+    FElib::cloud::CloudTracers tracers_;
     FElib::cloud::AtmPhyMpDGMDriver driver_;
     FElib::model_framework::VarSet3D tends_;
     FElib::model_framework::VarSet2D sflx_;

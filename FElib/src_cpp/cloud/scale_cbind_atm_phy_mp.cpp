@@ -22,14 +22,18 @@ MpType MpTypeFromName(const std::string& name)
 {
     if (name == "KESSLER") return MpType::kKessler;
     if (name == "TOMITA08") return MpType::kTomita08;
-    if (name == "LSCOND") return MpType::kLscond;
+    if (name == "LSCOND") {
+        throw std::invalid_argument("MP_TYPE = LSCOND is now a scheme of the macrophysics: set ATMOS_PHY_MAC_DO in "
+                                    "PARAM_ATMOS, and MAC_TYPE = 'LSCOND' and evap_precip = .false. in "
+                                    "PARAM_ATMOS_PHY_MAC");
+    }
     throw std::invalid_argument("MP_TYPE is not supported: " + name);
 }
 
-MpTracers RegistMpTracers(MpType type)
+CloudTracers RegistMpTracers(MpType type)
 {
     int iqs = 0;
-    MpTracers t{};
+    CloudTracers t{};
     felib_cbind_atmos_phy_mp_regist(static_cast<int>(type), &iqs, &t.nwaters, &t.nices);
     if (iqs < 1) throw std::invalid_argument("RegistMpTracers: water substances are already registered");
     t.qs = iqs - 1;

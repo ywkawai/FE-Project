@@ -1,9 +1,10 @@
 /*
  * @par Description
- * Comparison of the cloud microphysics (FElib/src_cpp/cloud) with the Fortran version:
- *  - the registration of the tracers of KESSLER, TOMITA08 and LSCOND through the C binding (RegistMpTracers);
- *  - for each, AtmPhyMpDGMDriver::CalcTendency without and with the precipitation, with the same calculation in
- *    Fortran, where the arrays given to the scheme are only on the host;
+ * Comparison of the cloud microphysics and macrophysics (FElib/src_cpp/cloud) with the Fortran version:
+ *  - the registration of the tracers of KESSLER and TOMITA08 (RegistMpTracers) and of LSCOND (RegistMacTracers)
+ *    through the C binding;
+ *  - for each, CalcTendency of AtmPhyMpDGMDriver or AtmPhyMacDGMDriver without and with the precipitation, with the
+ *    same calculation in Fortran, where the arrays given to the scheme are only on the host;
  *  - Sedimentation with liquid water and ice over a topography, for a short and a long time step, and
  *    CondensateRemoval.
  * Also the laws which the tendencies obey:
@@ -18,12 +19,14 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "atmosphere/scale_atmos_saturation.hpp"
 #include "atmosphere/scale_atmos_thermodyn.hpp"
+#include "cloud/scale_atm_phy_mac_dgm_driver.hpp"
 #include "cloud/scale_atm_phy_mp_dgm_driver.hpp"
 #include "common/scale_cbind_scalelib.hpp"
 #include "common/scale_const.hpp"
@@ -112,14 +115,54 @@ struct SedRef {
     }
 };
 
-cl::MpTracers TestRegist(const at::HydrometeorTable& h, cl::MpType type)
+enum class Scheme { kKessler, kTomita08, kLscond };
+
+cl::CloudTracers Regist(Scheme scheme)
+{
+    if (scheme == Scheme::kLscond) return cl::RegistMacTracers(cl::MacTypeFromName("LSCOND"));
+    return cl::RegistMpTracers(cl::MpTypeFromName(scheme == Scheme::kKessler ? "KESSLER" : "TOMITA08"));
+}
+
+//! The driver of the scheme: that of the microphysics or the macrophysics.
+class Driver {
+public:
+    Driver(const FElib::mesh::MeshBase3D& mesh, const at::HydrometeorTable& h, Scheme scheme,
+           const cl::CloudTracers& tracers, double dt, bool precipitation, int nstep)
+    {
+        if (scheme == Scheme::kLscond) {
+            mac_ = std::make_unique<cl::AtmPhyMacDGMDriver>(
+                mesh, cl::DriverMacParams{cl::MacType::kLscond, tracers, dt, h, precipitation});
+        } else {
+            const auto type = scheme == Scheme::kKessler ? cl::MpType::kKessler : cl::MpType::kTomita08;
+            mp_ = std::make_unique<cl::AtmPhyMpDGMDriver>(
+                mesh, cl::DriverMpParams{type, tracers, dt, h, precipitation, nstep});
+        }
+    }
+
+    void CalcTendency(const cl::CloudTends& tend, const cl::CloudSfcFluxes& sflx, const cl::CloudInput& in)
+    {
+        if (mac_) {
+            mac_->CalcTendency(tend, sflx, in);
+        } else {
+            mp_->CalcTendency(tend, sflx, in);
+        }
+    }
+
+    const MeshField3D& TerminalVelocity(int i) const { return mp_->TerminalVelocity(i); }
+
+private:
+    std::unique_ptr<cl::AtmPhyMpDGMDriver> mp_;
+    std::unique_ptr<cl::AtmPhyMacDGMDriver> mac_;
+};
+
+cl::CloudTracers TestRegist(const at::HydrometeorTable& h, Scheme type)
 {
     std::vector<std::string> names{"QV", "QC"};
-    if (type != cl::MpType::kLscond) names.push_back("QR");
-    if (type == cl::MpType::kTomita08) names.insert(names.end(), {"QI", "QS", "QG"});
+    if (type != Scheme::kLscond) names.push_back("QR");
+    if (type == Scheme::kTomita08) names.insert(names.end(), {"QI", "QS", "QG"});
     const int nq = static_cast<int>(names.size()), nl = std::min(nq - 1, 2);
     TracerRegist("PTracer", "passive", "1");
-    const auto t = cl::RegistMpTracers(type);
+    const auto t = Regist(type);
     Check(t.qs == 1 && t.nwaters == nl && t.nices == nq - 1 - nl && t.Num() == nq && TracerNum() == nq + 1,
           "QV, tracers of the liquid water: " + std::to_string(nl) + ", those of the ice: " + std::to_string(nq - 1 - nl));
     bool ok = true;
@@ -132,13 +175,13 @@ cl::MpTracers TestRegist(const at::HydrometeorTable& h, cl::MpType type)
              a.attr.R == (v ? Const().Rvap : 0.0) && a.attr.ENGI0 == (v ? h.LHV : ice ? -h.LHF : 0.0);
     }
     Check(ok, "names and attributes of the tracers");
-    CheckThrows([&] { cl::RegistMpTracers(type); }, "the tracers are registered twice");
+    CheckThrows([&] { Regist(type); }, "the tracers are registered twice");
     return t;
 }
 
-void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpTracers& tracers)
+void CompareScheme(const at::HydrometeorTable& h, Scheme type, const cl::CloudTracers& tracers)
 {
-    const bool kessler = type == cl::MpType::kKessler, lscond = type == cl::MpType::kLscond;
+    const bool kessler = type == Scheme::kKessler, lscond = type == Scheme::kLscond;
     const size_t nq = static_cast<size_t>(tracers.Num()), nhyd = nq - 1;
     const FElib::element::HexahedralElement elem(kPh, kPv, true);
     const auto mesh = MakeMesh(elem);
@@ -203,14 +246,8 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
     }
 
     MeshField3D RHOH("RHOH", "", mesh), EVAP("EVAPORATE", "", mesh);
-    cl::DriverMpParams params;
-    params.type = type;
-    params.tracers = tracers;
-    params.hydro = h;
-    CheckThrows([&] { cl::AtmPhyMpDGMDriver(mesh, params); }, "no time step");
-    params.dtsec = dt;
-    params.do_precipitation = false;
-    cl::AtmPhyMpDGMDriver driver(mesh, params);
+    CheckThrows([&] { Driver(mesh, h, type, tracers, 0.0, false, 1); }, "no time step");
+    Driver driver(mesh, h, type, tracers, dt, false, 1);
     MeshField3D DENS_t("DENS_t", "", mesh);
     std::vector<MeshField3D> mom, mom_t;
     for (int k = 0; k < 3; ++k) {
@@ -221,10 +258,10 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
     }
     FElib::data::MeshField2D rain("RAIN", "", mesh.Mesh2D()), snow("SNOW", "", mesh.Mesh2D()),
         engi("ENGI", "", mesh.Mesh2D());
-    const cl::MpSfcFluxes sflx{rain, snow, engi};
-    const cl::MpTends tend{DENS_t, mom_t[0], mom_t[1], mom_t[2], RHOH, EVAP, rhoq_t_ptr};
+    const cl::CloudSfcFluxes sflx{rain, snow, engi};
+    const cl::CloudTends tend{DENS_t, mom_t[0], mom_t[1], mom_t[2], RHOH, EVAP, rhoq_t_ptr};
     const auto input = [&](std::vector<const MeshField3D*> tracer_fields) {
-        return cl::MpInput{DDENS, mom[0], mom[1], mom[2], DENS_hyd, PRES, Rtot, CVtot, CPtot, tracer_fields};
+        return cl::CloudInput{DDENS, mom[0], mom[1], mom[2], DENS_hyd, PRES, Rtot, CVtot, CPtot, tracer_fields};
     };
     CheckThrows([&] { driver.CalcTendency(tend, sflx, input({&q[0]})); }, "too few tracers");
     const std::vector<double> pres(Val(PRES), Val(PRES) + len);
@@ -333,11 +370,10 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
                     (cp_t + std::log(pres[i] / c.PRE00) * (cv / cp * cp_t - cv_t)) * pres[i] / rt;
         ref_e[i] = (ref.state[i] - dens[i]) / dt;
     }
-    params.do_precipitation = true;
-    params.nstep_sedimentation = 0;
-    CheckThrows([&] { cl::AtmPhyMpDGMDriver(mesh, params); }, "no step of the sedimentation");
-    params.nstep_sedimentation = 2;
-    cl::AtmPhyMpDGMDriver driver_p(mesh, params);
+    if (!lscond) {
+        CheckThrows([&] { Driver(mesh, h, type, tracers, dt, true, 0); }, "no step of the sedimentation");
+    }
+    Driver driver_p(mesh, h, type, tracers, dt, true, 2);
     driver_p.CalcTendency(tend, sflx, input(q_ptr));
     for (auto* f : {&RHOH, &DENS_t}) f->UpdateHost();
     for (auto* v : {&rhoq_t, &mom_t}) {
@@ -345,7 +381,7 @@ void CompareScheme(const at::HydrometeorTable& h, cl::MpType type, const cl::MpT
     }
     for (auto* f : {&rain, &snow, &engi}) f->UpdateHost();
     const std::string pr = "precipitation, ";
-    for (size_t iq = 0; iq < nhyd; ++iq) {
+    for (size_t iq = 0; iq < (lscond ? 0 : nhyd); ++iq) {
         MeshField3D vt("Vterm", "", mesh);
         const double* const a = driver_p.TerminalVelocity(static_cast<int>(iq)).Local(0).DeviceData().val.data();
         double* const b = vt.Local(0).DeviceData().val.data();
@@ -527,9 +563,12 @@ int main()
     const int ret = RunTestMain("compare_microphysics", [] {
         const auto h = AtmosMoistSetup();
         CheckThrows([] { cl::MpTypeFromName("SN14"); }, "MP_TYPE which is not supported");
-        for (const char* name : {"KESSLER", "TOMITA08", "LSCOND"}) {
-            Check(true, std::string("Scheme: ") + name);
-            const auto type = cl::MpTypeFromName(name);
+        CheckThrows([] { cl::MpTypeFromName("LSCOND"); }, "LSCOND is not MP_TYPE but MAC_TYPE");
+        CheckThrows([] { cl::MacTypeFromName("SUNDQVIST"); }, "MAC_TYPE which is not supported");
+        for (const Scheme type : {Scheme::kKessler, Scheme::kTomita08, Scheme::kLscond}) {
+            Check(true, std::string("Scheme: ") + (type == Scheme::kKessler    ? "KESSLER"
+                                                   : type == Scheme::kTomita08 ? "TOMITA08"
+                                                                               : "LSCOND"));
             CompareScheme(h, type, TestRegist(h, type));
             felib_cmp_mp_f_reset_tracers();
         }

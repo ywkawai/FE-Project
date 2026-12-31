@@ -1,12 +1,10 @@
 #include "cloud/scale_atm_phy_mp_dgm_driver.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
 
-#include "cloud/scale_atm_phy_mp_lscond.hpp"
 #include "common/scale_const.hpp"
 #include "utility/device.hpp"
 #include "utility/parallel_for.hpp"
@@ -31,18 +29,12 @@ const Real* Val(const Field& f, int n)
     return f.Local(n).DeviceData().val.data();
 }
 
-//! The heating of the dynamical core [J/m3/s] from the tendencies of the internal energy and the specific heats
-//! (rp00: 1 / PRE00).
-inline Real Heating(Real rhoe_t, Real cp_t, Real cv_t, Real pres, Real rtot, Real cvtot, Real cptot, Real rp00)
-{
-    return rhoe_t - (cp_t + std::log(pres * rp00) * (cvtot / cptot * cp_t - cv_t)) * pres / rtot;
-}
-
 }  // namespace
 
 AtmPhyMpDGMDriver::AtmPhyMpDGMDriver(const mesh::MeshBase3D& mesh, const DriverMpParams& params)
     : mesh_(&mesh),
       params_(params),
+      sedimentation_(mesh, params.hydro, params.tracers.nwaters, params.tracers.nices),
       dens_("MP_DENS", "kg/m3", mesh),
       temp_("MP_TEMP", "K", mesh),
       cptot_("MP_CPtot", "J/kg/K", mesh),
@@ -57,11 +49,6 @@ AtmPhyMpDGMDriver::AtmPhyMpDGMDriver(const mesh::MeshBase3D& mesh, const DriverM
     }
     if (!(params.dtsec > 0.0)) Invalid("the time step must be positive");
     if (params.tracers.nwaters < 1) Invalid("the tracers are not registered");
-    if (params.type == MpType::kLscond) {
-        removal_.emplace(mesh, params.hydro, params.tracers.nwaters, params.tracers.nices);
-    } else {
-        sedimentation_.emplace(mesh, params.hydro, params.tracers.nwaters, params.tracers.nices);
-    }
     const size_t np = static_cast<size_t>(mesh.RefElem3D().Np()), nq = static_cast<size_t>(params.tracers.Num());
     size_t ne_max = 0;
     for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
@@ -82,7 +69,7 @@ AtmPhyMpDGMDriver::AtmPhyMpDGMDriver(const mesh::MeshBase3D& mesh, const DriverM
     MpSetup(params.type, np, ne_max, 1);
 }
 
-void AtmPhyMpDGMDriver::CalcTendency(const MpTends& tend, const MpSfcFluxes& sflx, const MpInput& in)
+void AtmPhyMpDGMDriver::CalcTendency(const CloudTends& tend, const CloudSfcFluxes& sflx, const CloudInput& in)
 {
     const size_t nq = static_cast<size_t>(params_.tracers.Num());
     if (in.Q.size() != nq || tend.RHOQ_t.size() != nq) Invalid("the number of the fields is not that of the tracers");
@@ -118,7 +105,7 @@ void AtmPhyMpDGMDriver::CalcTendency(const MpTends& tend, const MpSfcFluxes& sfl
     utility::Fence();
 }
 
-void AtmPhyMpDGMDriver::CalcSchemeTendency(const MpTends& tend, const MpInput& in)
+void AtmPhyMpDGMDriver::CalcSchemeTendency(const CloudTends& tend, const CloudInput& in)
 {
     const size_t nq = in.Q.size();
     const Real rdt = 1.0 / params_.dtsec, rp00 = 1.0 / common::Const().PRE00, lhv = params_.hydro.LHV;
@@ -145,15 +132,11 @@ void AtmPhyMpDGMDriver::CalcSchemeTendency(const MpTends& tend, const MpInput& i
             utility::ParallelFor(len, [=](size_t i) { a[i] = q[i]; });
         }
         utility::Fence();
-        if (params_.type == MpType::kLscond) {
-            Condense(tend, in, n);
-        } else {
-            // the interior is at the beginning of the fields
-            MpAdjustment(params_.type, np, ne, 1, static_cast<int>(nq), params_.dtsec,
-                         {w.DENS.HostData(), in.PRES.Local(n).val().data(), w.CCN.HostData(), w.TEMP.HostData(),
-                          w.QTRC.HostData(), w.CPtot.HostData(), w.CVtot.HostData(), w.RHOE_t.HostData(),
-                          tend.EVAPORATE.Local(n).val().data()});
-        }
+        // the interior is at the beginning of the fields
+        MpAdjustment(params_.type, np, ne, 1, static_cast<int>(nq), params_.dtsec,
+                     {w.DENS.HostData(), in.PRES.Local(n).val().data(), w.CCN.HostData(), w.TEMP.HostData(),
+                      w.QTRC.HostData(), w.CPtot.HostData(), w.CVtot.HostData(), w.RHOE_t.HostData(),
+                      tend.EVAPORATE.Local(n).val().data()});
 
         const bool limit = params_.type == MpType::kKessler;
         Real* const rhoqv_t = Val(*tend.RHOQ_t[0], n);
@@ -176,34 +159,12 @@ void AtmPhyMpDGMDriver::CalcSchemeTendency(const MpTends& tend, const MpInput& i
         Real* const rhoh = Val(tend.RHOH, n);
         utility::ParallelFor(len, [=](size_t i) {
             const Real cp_t = (cp1[i] - cptot[i]) * rdt, cv_t = (cv1[i] - cvtot[i]) * rdt;
-            rhoh[i] = Heating(rhoe_t[i], cp_t, cv_t, pres[i], rtot[i], cvtot[i], cptot[i], rp00);
+            rhoh[i] = CloudHeating(rhoe_t[i], cp_t, cv_t, pres[i], rtot[i], cvtot[i], cptot[i], rp00);
         });
     }
 }
 
-void AtmPhyMpDGMDriver::Condense(const MpTends& tend, const MpInput& in, int n)
-{
-    const Work& w = work_[static_cast<size_t>(n)];
-    const size_t len = static_cast<size_t>(mesh_->RefElem3D().Np() * mesh_->LocalMesh(n).Ne());
-    const LscondScheme scheme(params_.hydro);
-    const Real rdt = 1.0 / params_.dtsec, lhv = params_.hydro.LHV;
-    const Real dcp = params_.hydro.CP_WATER - params_.hydro.CP_VAPOR;
-    const Real dcv = params_.hydro.CV_WATER - params_.hydro.CV_VAPOR;
-    const Real *const dens = w.DENS.DeviceData(), *const temp = w.TEMP.DeviceData(), *const pres = Val(in.PRES, n);
-    Real *const cp = w.CPtot.DeviceData(), *const cv = w.CVtot.DeviceData(), *const rhoe_t = w.RHOE_t.DeviceData();
-    Real *const qv = w.QTRC.DeviceData(), *const qc = qv + len, *const evap = Val(tend.EVAPORATE, n);
-    utility::ParallelFor(len, [=](size_t i) {
-        const Real dq = scheme.Condensation(temp[i], pres[i], qv[i], cv[i]);
-        qv[i] -= dq;
-        qc[i] += dq;
-        cp[i] += dcp * dq;
-        cv[i] += dcv * dq;
-        rhoe_t[i] = dens[i] * (lhv * dq) * rdt;
-        evap[i] = 0.0;
-    });
-}
-
-void AtmPhyMpDGMDriver::CalcTerminalVelocity(const MpInput& in)
+void AtmPhyMpDGMDriver::CalcTerminalVelocity(const CloudInput& in)
 {
     const size_t np = static_cast<size_t>(mesh_->RefElem3D().Np());
     const size_t nh = static_cast<size_t>(mesh_->RefElem3D().Nfp_v());
@@ -240,7 +201,7 @@ void AtmPhyMpDGMDriver::CalcTerminalVelocity(const MpInput& in)
     }
 }
 
-void AtmPhyMpDGMDriver::AddPrecipitationTendency(const MpTends& tend, const MpSfcFluxes& sflx, const MpInput& in)
+void AtmPhyMpDGMDriver::AddPrecipitationTendency(const CloudTends& tend, const CloudSfcFluxes& sflx, const CloudInput& in)
 {
     const size_t nhyd = rhoq_.size(), np = static_cast<size_t>(mesh_->RefElem3D().Np());
     const size_t nh = static_cast<size_t>(mesh_->RefElem3D().Nfp_v());
@@ -268,7 +229,7 @@ void AtmPhyMpDGMDriver::AddPrecipitationTendency(const MpTends& tend, const MpSf
             utility::ParallelFor(len, [=](size_t i) { rhoq[i] = dens[i] * q[i] + rhoq_t[i] * dt; });
         }
     }
-    if (!removal_) CalcTerminalVelocity(in);
+    CalcTerminalVelocity(in);
 
     SedimentationState state{dens_, cptot_, cvtot_, rhoe_, {}};
     std::vector<const MeshField3D*> vterm;
@@ -276,11 +237,9 @@ void AtmPhyMpDGMDriver::AddPrecipitationTendency(const MpTends& tend, const MpSf
         state.RHOQ.push_back(&rhoq_[iq]);
         vterm.push_back(&vterm_[iq]);
     }
-    if (removal_) removal_->Apply(state, sflx.RAIN, sflx.SNOW, sflx.ENGI, temp_, dt);
-    const int nstep = removal_ ? 0 : params_.nstep_sedimentation;
     const Real rnstep = 1.0 / static_cast<Real>(params_.nstep_sedimentation);
-    for (int step = 0; step < nstep; ++step) {
-        sedimentation_->Step(state, {flx_hydro_, sflx.RAIN, sflx.SNOW, sflx.ENGI}, temp_, vterm, dt * rnstep, rnstep);
+    for (int step = 0; step < params_.nstep_sedimentation; ++step) {
+        sedimentation_.Step(state, {flx_hydro_, sflx.RAIN, sflx.SNOW, sflx.ENGI}, temp_, vterm, dt * rnstep, rnstep);
         for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
             const Real *const dens = Val(state.DENS, n), *const cv = Val(state.CVtot, n);
             const Real* const rhoe = Val(state.RHOE, n);
@@ -308,7 +267,7 @@ void AtmPhyMpDGMDriver::AddPrecipitationTendency(const MpTends& tend, const MpSf
         utility::ParallelFor(len, [=](size_t i) {
             const Real dens0 = dens_hyd[i] + ddens[i], rhoe0 = pres[i] / (dens0 * rtot[i]) * cvtot[i] * dens0;
             dens_t[i] = (dens[i] - dens0) * rdt;
-            rhoh[i] += Heating((rhoe[i] - rhoe0) * rdt, (cp[i] - cptot[i]) * rdt, (cv[i] - cvtot[i]) * rdt, pres[i],
+            rhoh[i] += CloudHeating((rhoe[i] - rhoe0) * rdt, (cp[i] - cptot[i]) * rdt, (cv[i] - cvtot[i]) * rdt, pres[i],
                                rtot[i], cvtot[i], cptot[i], rp00);
         });
         const Real* const snow = Val(sflx.SNOW, n);
@@ -319,13 +278,8 @@ void AtmPhyMpDGMDriver::AddPrecipitationTendency(const MpTends& tend, const MpSf
         Real* const d = Val(dens_, n);
         utility::ParallelFor(len, [=](size_t i) { d[i] = dens_hyd[i] + ddens[i]; });
     }
-    if (removal_) {
-        removal_->CalcMomentumTendency(tend.MOMX_t, tend.MOMY_t, tend.MOMZ_t, tend.DENS_t, dens_, in.MOMX, in.MOMY,
-                                       in.MOMZ);
-    } else {
-        sedimentation_->CalcMomentumTendency(tend.MOMX_t, tend.MOMY_t, tend.MOMZ_t, dens_, in.MOMX, in.MOMY, in.MOMZ,
-                                             flx_hydro_);
-    }
+    sedimentation_.CalcMomentumTendency(tend.MOMX_t, tend.MOMY_t, tend.MOMZ_t, dens_, in.MOMX, in.MOMY, in.MOMZ,
+                                        flx_hydro_);
 }
 
 }  // namespace cloud

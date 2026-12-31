@@ -93,6 +93,7 @@ module mod_atmos_phy_mac
   !++ Private parameters & variables
   !
   integer, parameter :: mac_TYPEID_SUNDQVIST = 1 !< Type ID of the Sundqvist-type cloud model
+  integer, parameter :: mac_TYPEID_LSCOND    = 2 !< Type ID of the large-scale condensation scheme
   
 contains
 
@@ -116,6 +117,14 @@ contains
       ATMOS_PHY_mac_sundqvist_tracer_names,        &
       ATMOS_PHY_mac_sundqvist_tracer_descriptions, &
       ATMOS_PHY_mac_sundqvist_tracer_units
+    use scale_atm_phy_mac_lscond, only: &
+      ATMOS_PHY_MAC_lscond_setup,               &
+      ATMOS_PHY_MAC_lscond_ntracers,            &
+      ATMOS_PHY_MAC_lscond_nwaters,             &
+      ATMOS_PHY_MAC_lscond_nices,               &
+      ATMOS_PHY_MAC_lscond_tracer_names,        &
+      ATMOS_PHY_MAC_lscond_tracer_descriptions, &
+      ATMOS_PHY_MAC_lscond_tracer_units
 
     implicit none
     class(AtmosPhyMac), intent(inout) :: this
@@ -210,6 +219,18 @@ contains
            QS_mac                                          ) ! (out)
 
       QA_mac = ATMOS_PHY_mac_SUNDQVIST_ntracers
+    case( 'LSCOND' )
+      this%mac_TYPEID = mac_TYPEID_LSCOND
+
+      call ATMOS_HYDROMETEOR_regist( &
+           ATMOS_PHY_MAC_lscond_nwaters,                & ! (in)
+           ATMOS_PHY_MAC_lscond_nices,                  & ! (in)
+           ATMOS_PHY_MAC_lscond_tracer_names(:),        & ! (in)
+           ATMOS_PHY_MAC_lscond_tracer_descriptions(:), & ! (in)
+           ATMOS_PHY_MAC_lscond_tracer_units(:),        & ! (in)
+           QS_mac                                       ) ! (out)
+
+      QA_mac = ATMOS_PHY_MAC_lscond_ntracers
     case default
       LOG_ERROR("ATMOS_phy_mac_setup",*) 'Not appropriate mac model type. Check!'
       call PRC_abort
@@ -231,6 +252,8 @@ contains
     select case( this%mac_TYPEID )
     case( mac_TYPEID_SUNDQVIST )
       call ATMOS_PHY_mac_SUNDQVIST_setup()
+    case( mac_TYPEID_LSCOND )
+      call ATMOS_PHY_MAC_lscond_setup()
     end select
 
     ! Setup flag and pointers for cumulus parameterization
@@ -452,6 +475,7 @@ contains
     select case ( this%mac_TYPEID )
     case( mac_TYPEID_SUNDQVIST )
       call ATMOS_PHY_mac_sundqvist_finalize()
+    case( mac_TYPEID_LSCOND )
     end select
 
     call this%vars%Final()
@@ -563,13 +587,18 @@ contains
       DENS(:,ke) = DENS_hyd(:,ke) + DDENS(:,ke)
     end do    
 
-    !- Calculate tendencies of cloud microphysics processes ----------------------
+    !- Calculate tendencies of cloud macrophysics processes ----------------------
 
     select case( this%mac_TYPEID )
     case( mac_TYPEID_SUNDQVIST )
       call calc_tendency_Sundqvist( this, &
         RHOQ_t_mac, CPtot_t, CVtot_t, RHOE_t, EVAPORATE, & ! (out)
         DENS, QTRC, PRES, DENS_hyd, Rtot, CVtot, CPtot,  & ! (in)
+        CP_mask, rdt_mac, lcmesh, elem3D )                 ! (in)
+    case( mac_TYPEID_LSCOND )
+      call calc_tendency_lscond( this, &
+        RHOQ_t_mac, CPtot_t, CVtot_t, RHOE_t, EVAPORATE, & ! (out)
+        DENS, QTRC, PRES, Rtot, CVtot, CPtot,            & ! (in)
         CP_mask, rdt_mac, lcmesh, elem3D )                 ! (in)
     end select
 
@@ -630,7 +659,9 @@ contains
 
       select case( this%mac_TYPEID )
       case( mac_TYPEID_SUNDQVIST )
-        QS_remove = 2
+        QS_remove = 2 ! The cloud water (QC) remains
+      case( mac_TYPEID_LSCOND )
+        QS_remove = 1 ! All the condensate is removed
       end select
 
       call atm_phy_cloud_dgm_common_condensate_removal( &
@@ -703,7 +734,7 @@ contains
   end subroutine AtmosPhyMac_calc_tendency_core
 
 
-  !> Calculate tendencies of cloud microphysics processes with the Sundqvist scheme
+  !> Calculate tendencies of cloud macrophysics processes with the Sundqvist scheme
   !!
 !OCL SERIAL
   subroutine calc_tendency_Sundqvist( this, &
@@ -812,5 +843,101 @@ contains
     !$omp end parallel
     return
   end subroutine calc_tendency_Sundqvist
+
+  !> Calculate tendencies of large-scale condensation processes
+  !!
+!OCL SERIAL
+  subroutine calc_tendency_lscond( this, &
+    RHOQ_t_mac, CPtot_t, CVtot_t, RHOE_t, EVAPORATE, & ! (out)
+    DENS, QTRC, PRES, Rtot, CVtot, CPtot,            & ! (in)
+    CP_mask,                                         & ! (in)
+    rdt_mac, lcmesh, elem3D )                          ! (in)
+
+    use scale_atm_phy_mac_lscond, only: &
+      ATMOS_PHY_MAC_lscond_adjustment
+    implicit none
+
+    class(AtmosPhyMac), intent(in) :: this
+    class(LocalMesh3D), intent(in) :: lcmesh
+    class(ElementBase3D), intent(in) :: elem3D
+    type(LocalMeshFieldBaseList), intent(inout) :: RHOQ_t_mac(this%vars%QS:this%vars%QE)
+    real(RP), intent(out) :: CPtot_t(elem3D%Np,lcmesh%NeA)
+    real(RP), intent(out) :: CVtot_t(elem3D%Np,lcmesh%NeA)
+    real(RP), intent(out) :: RHOE_t(elem3D%Np,lcmesh%NeA)
+    real(RP), intent(out) :: EVAPORATE(elem3D%Np,lcmesh%NeA)
+    real(RP), intent(in) :: DENS(elem3D%Np,lcmesh%NeA)
+    type(LocalMeshFieldBaseList), intent(in) :: QTRC(this%vars%QS:this%vars%QE)
+    real(RP), intent(in) :: PRES(elem3D%Np,lcmesh%NeA)
+    real(RP), intent(in) :: Rtot (elem3D%Np,lcmesh%NeA)
+    real(RP), intent(in) :: CVtot(elem3D%Np,lcmesh%NeA)
+    real(RP), intent(in) :: CPtot(elem3D%Np,lcmesh%NeA)
+    logical, intent(in) :: CP_mask(elem3D%Np,lcmesh%Ne)
+    real(RP), intent(in) :: rdt_mac
+
+    real(RP) :: TEMP1(elem3D%Np,lcmesh%NeA)
+    real(RP) :: CPtot1(elem3D%Np,lcmesh%NeA)
+    real(RP) :: CVtot1(elem3D%Np,lcmesh%NeA)
+    real(RP) :: QTRC1(elem3D%Np,lcmesh%NeA,this%vars%QS:this%vars%QE)
+
+    integer :: ke
+    integer :: iq
+
+    real(RP) :: sw(elem3D%Np,lcmesh%Ne)
+    !------------------------------------------------------------
+
+    !$omp parallel private(ke, iq)
+    !$omp do
+    do ke = lcmesh%NeS, lcmesh%NeE
+      TEMP1(:,ke) = PRES(:,ke) / ( DENS(:,ke) * Rtot(:,ke) )
+      CPtot1(:,ke) = CPtot(:,ke)
+      CVtot1(:,ke) = CVtot(:,ke)
+
+      sw(:,ke) = 1.0_RP
+    end do
+    !$omp end do
+    if ( this%CP_flag ) then
+      !$omp do
+      do ke = lcmesh%NeS, lcmesh%NeE
+        where (CP_mask(:,ke))
+          sw(:,ke) = 0.0_RP
+        end where
+      end do
+      !$omp end do
+    end if
+    !$omp do collapse(2)
+    do iq = this%vars%QS, this%vars%QE
+    do ke = lcmesh%NeS, lcmesh%NeE
+      QTRC1(:,ke,iq) = QTRC(iq)%ptr%val(:,ke)
+    end do
+    end do
+    !$omp end do
+    !$omp end parallel
+
+    call ATMOS_PHY_MAC_lscond_adjustment( &
+      elem3D%Np, 1, elem3D%Np, lcmesh%NeA, lcmesh%NeS, lcmesh%NeE, 1, 1, 1,  & ! (in)
+      DENS, PRES, this%dtsec,                                                & ! (in)
+      TEMP1, QTRC1, CPtot1, CVtot1,                                          & ! (inout)
+      RHOE_t, EVAPORATE                                                      ) ! (out)
+
+    !$omp parallel private(ke, iq)
+    !$omp do collapse(2)
+    do iq = this%vars%QS, this%vars%QE
+    do ke = lcmesh%NeS, lcmesh%NeE
+      RHOQ_t_mac(iq)%ptr%val(:,ke) = sw(:,ke) * ( QTRC1(:,ke,iq) - QTRC(iq)%ptr%val(:,ke) ) * DENS(:,ke) * rdt_mac
+    end do
+    end do
+    !$omp end do
+    !$omp do
+    do ke = lcmesh%NeS, lcmesh%NeE
+      CPtot_t(:,ke) = sw(:,ke) * ( CPtot1(:,ke) - CPtot(:,ke) ) * rdt_mac
+      CVtot_t(:,ke) = sw(:,ke) * ( CVtot1(:,ke) - CVtot(:,ke) ) * rdt_mac
+
+      RHOE_t(:,ke) = sw(:,ke) * RHOE_t(:,ke)
+    end do
+    !$omp end do
+    !$omp end parallel
+
+    return
+  end subroutine calc_tendency_lscond
 
 end module mod_atmos_phy_mac

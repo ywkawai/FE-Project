@@ -8,6 +8,7 @@
 
 #include <stdexcept>
 
+#include "cloud/scale_cbind_atm_phy_mac.hpp"
 #include "cloud/scale_cbind_atm_phy_mp.hpp"
 
 namespace ScaleDG {
@@ -43,9 +44,10 @@ common::TimeManagerComponent ReadAtmosParams(const std::string& conf, AtmosCompo
                   NML(ATMOS_PHY_BL_DO), NML(ATMOS_USE_QV)},
                  "AtmosComponent_setup");
 #undef NML
-    if (!ACTIVATE_FLAG || !ATMOS_DYN_DO || ATMOS_PHY_MAC_DO || ATMOS_PHY_CP_DO) {
-        throw std::invalid_argument("PARAM_ATMOS: only the dynamics, the cloud microphysics, the radiation, the "
-                                    "surface process, the turbulence and the boundary layer are supported");
+    if (!ACTIVATE_FLAG || !ATMOS_DYN_DO || ATMOS_PHY_CP_DO) {
+        throw std::invalid_argument("PARAM_ATMOS: only the dynamics, the cloud microphysics and macrophysics, the "
+                                    "radiation, the surface process, the turbulence and the boundary layer are "
+                                    "supported");
     }
     if (ATMOS_PHY_RD_DO && !ATMOS_PHY_SF_DO) {
         throw std::invalid_argument("PARAM_ATMOS: ATMOS_PHY_RD_DO needs ATMOS_PHY_SF_DO, for the surface temperature");
@@ -74,14 +76,22 @@ std::unique_ptr<AtmosMesh> MakeMesh(const std::string& type, const common::ProcC
 
 AtmosComponent::Water AtmosComponent::RegisterTracers(const std::string& conf)
 {
-    Water water{common::AtmosMoistSetup(), std::nullopt};
+    Water water{common::AtmosMoistSetup(), std::nullopt, std::nullopt};
     // The whole groups are read, checked and written to the log by the constructors.
     const auto nml = common::Namelist::FromFile(conf);
     const auto& atmos = nml.Group("PARAM_ATMOS");
-    if (atmos.Get("ATMOS_PHY_MP_DO", false)) {
+    const bool do_phy_mp = atmos.Get("ATMOS_PHY_MP_DO", false), do_phy_mac = atmos.Get("ATMOS_PHY_MAC_DO", false);
+    if (do_phy_mp && do_phy_mac) {
+        throw std::invalid_argument("PARAM_ATMOS: ATMOS_PHY_MP_DO and ATMOS_PHY_MAC_DO cannot be used together");
+    }
+    if (do_phy_mp) {
         const std::string type = nml.Group("PARAM_ATMOS_PHY_MP").Get("MP_TYPE", "KESSLER");
         common::LogInfo("ATMOS_setup", "Regist the tracers of " + type);
         water.mp_tracers = cloud::RegistMpTracers(cloud::MpTypeFromName(type));
+    } else if (do_phy_mac) {
+        const std::string type = nml.Group("PARAM_ATMOS_PHY_MAC").Get("MAC_TYPE", "NONE");
+        common::LogInfo("ATMOS_setup", "Regist the tracers of " + type);
+        water.mac_tracers = cloud::RegistMacTracers(cloud::MacTypeFromName(type));
     } else if (atmos.Get("ATMOS_USE_QV", false)) {
         common::LogInfo("ATMOS_setup", "Regist QV");
         common::HydrometeorRegistQV();
@@ -103,6 +113,7 @@ AtmosComponent::AtmosComponent(const common::ProcContext& proc, const std::strin
     vars_.RegisterOutput();
     dyn_.emplace(proc, *mesh_, conf, tm_);
     if (water.mp_tracers) phy_mp_.emplace(*mesh_, conf, water.hydro, *water.mp_tracers, tm_);
+    if (water.mac_tracers) phy_mac_.emplace(*mesh_, conf, water.hydro, *water.mac_tracers, tm_);
     if (do_phy_rd_) phy_rd_.emplace(*mesh_, conf, *phy_rd_vars_, tm_);
     if (do_phy_sfc_) phy_sfc_.emplace(*mesh_, conf, water.hydro, tm_);
     if (do_phy_tb_ || do_phy_bl_) vars_.SetupPhysics();
@@ -161,6 +172,7 @@ void AtmosComponent::CalcTendency(bool force)
     if (force || tm_.DoStep()) vars_.ExchangeForPhysics();
     vars_.ClearTendencies();
     if (phy_mp_) phy_mp_->CalcTendency(vars_, force || tm_.DoProcess(phy_mp_->TmProcessId()));
+    if (phy_mac_) phy_mac_->CalcTendency(vars_, force || tm_.DoProcess(phy_mac_->TmProcessId()));
     if (phy_rd_) {
         phy_rd_->CalcTendency(vars_, phy_sfc_->SfcTemp(), phy_sfc_->SfcAlb(),
                               force || tm_.DoProcess(phy_rd_->TmProcessId()));
@@ -226,6 +238,7 @@ void AtmosComponent::History()
     ProfScope prof("ATM_history", 1);
     vars_.History(Hist());
     if (phy_mp_) phy_mp_->History(Hist());
+    if (phy_mac_) phy_mac_->History(Hist());
     if (phy_rd_) phy_rd_->History(Hist());
     if (phy_sfc_) phy_sfc_->History(Hist());
     if (phy_tb_) phy_tb_->History(Hist());

@@ -25,7 +25,7 @@ layout, how to build and test, and the conventions of the C++ code.
 | `bl_turbulence/` | `bl_turbulence/` | The vertical eddy viscosity and diffusivity of the MYNN Level 2 closure, and the tendencies by the vertical diffusion (implicit; without the delta form) |
 | `surface/` | `surface/` | Regional and global surface fluxes of the momentum, the sensible and latent heat and the water vapor: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`, also for the input on 2D meshes), with the tendencies due to them (in the model in Fortran) |
 | (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air |
-| `cloud/` | `cloud/` | The negative fixer of the tracers, the sedimentation of the hydrometeors, and the tendencies of the cloud microphysics (`KESSLER` and `TOMITA08`: the phase changes and the terminal velocities by the SCALE library called through the C binding, also on GPUs; `LSCOND`: the large-scale condensation, whose cloud water is removed at once). Not ported: the macrophysics |
+| `cloud/` | `cloud/` | The negative fixer of the tracers, the sedimentation of the hydrometeors, and the tendencies of the cloud microphysics (`KESSLER` and `TOMITA08`: the phase changes and the terminal velocities by the SCALE library called through the C binding, also on GPUs) and macrophysics (`LSCOND`: the large-scale condensation, whose cloud water is removed at once). Not ported: `SUNDQVIST` and the evaporation of the precipitation in the macrophysics |
 | `radiation/` | `radiation/` | Simplified radiation (gray, and two longwave bands and one shortwave band), the idealized insolation (constant, annual mean, Frierson et al. 2006; the orbit by the SCALE library) and the heating |
 | other physics | — | Not ported |
 
@@ -179,10 +179,11 @@ compare the two, set `RANDOM_U = 0` in both `init.conf`, or use the same initial
 A test case adds tracers by registering them to the SCALE library in
 `UserBase::RegisterTracers` (see `tracer_advection/user.cpp`). `ATMOS_USE_QV = .true.` in `PARAM_ATMOS`
 adds the water vapor QV, which changes the specific heats and the pressure of the air. `ATMOS_PHY_MP_DO = .true.`
-adds the tracers of the cloud microphysics `MP_TYPE` in `PARAM_ATMOS_PHY_MP` (`KESSLER`, `TOMITA08` or
-`LSCOND`), in both `init.conf` and `run.conf`. The surface fluxes of the precipitation (`PREC`, `RAIN`, `MP_SFLX_RAIN`, ...) are negative for
-rain, as in Fortran. Choose `ntmax_sedimentation` so that the rain falls not more than about half the node spacing in
-each of the steps. It has no effect for `LSCOND`.
+adds the tracers of the cloud microphysics `MP_TYPE` in `PARAM_ATMOS_PHY_MP` (`KESSLER` or `TOMITA08`), and
+`ATMOS_PHY_MAC_DO = .true.` those of the cloud macrophysics `MAC_TYPE` in `PARAM_ATMOS_PHY_MAC` (`LSCOND`, with
+`evap_precip = .false.`), in both `init.conf` and `run.conf`. Only one of the two can be used. The surface
+fluxes of the precipitation (`PREC`, `RAIN`, `MP_SFLX_RAIN`, `MAC_SFLX_RAIN`, ...) are negative for rain, as in Fortran. Choose `ntmax_sedimentation` so that the rain falls not more than about half the node spacing in
+each of the steps.
 
 `ATMOS_PHY_RD_DO = .true.` (with `ATMOS_PHY_SF_DO = .true.`, which gives the surface temperature) adds the simplified
 radiation: `RD_TYPE = 'SIMPLE'` in `PARAM_ATMOS_PHY_RD`, the scheme in `PARAM_ATMOS_PHY_RD_DGM_SIMPLE` and the insolation in
@@ -248,8 +249,9 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   `moist_Held_Suarez_TJ2016`: 20 minutes, `tracer_advection_global`: 12 days). The climate of the two Held-Suarez
   cases has not been checked.
 - On GPUs, the halo exchange between several GPUs has not been tested.
-- Of the physics, only the surface fluxes (`ATMOS_PHY_SF_DO`), the cloud microphysics (`ATMOS_PHY_MP_DO`, `KESSLER`,
-  `TOMITA08` and `LSCOND`), the simplified radiation (`ATMOS_PHY_RD_DO`), the boundary layer (`ATMOS_PHY_BL_DO`,
+- Of the physics, only the surface fluxes (`ATMOS_PHY_SF_DO`), the cloud microphysics (`ATMOS_PHY_MP_DO`, `KESSLER`
+  and `TOMITA08`), the cloud macrophysics (`ATMOS_PHY_MAC_DO`, `LSCOND`), the simplified
+  radiation (`ATMOS_PHY_RD_DO`), the boundary layer (`ATMOS_PHY_BL_DO`,
   `MYNN_LEVEL2`) and the turbulence
   (`ATMOS_PHY_TB_DO`; in the global mode, `TB_TYPE` must be `SMAGORINSKY_GLOBAL`) are supported. No
   test case uses the turbulence in the global mode; it is compared with the

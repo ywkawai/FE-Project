@@ -385,9 +385,6 @@ contains
       call this%phy_cp_proc%vars%Setup( this%mesh )
       call this%vars%Regist_physvar_manager( cp_AUXVARS2D_manager=this%phy_cp_proc%vars%auxvars2D_manager )
 
-      if ( this%phy_mp_proc%IsActivated() ) then
-        call this%phy_mp_proc%Set_CP_tends_manager( this%phy_cp_proc%vars%tends_manager )
-      end if
       if ( this%phy_mac_proc%IsActivated() ) then
         call this%phy_mac_proc%Set_CP_tends_manager( this%phy_cp_proc%vars%tends_manager )
       end if

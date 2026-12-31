@@ -1,4 +1,4 @@
-!> module FElib / Atmosphere / Physics cloud microphysics / Large-scale condensation
+!> module FElib / Atmosphere / Physics cloud macrophysics / Large-scale condensation
 !!
 !! @par Description
 !!     A module to provide a large-scale condensation scheme
@@ -9,7 +9,7 @@
 !!
 !-------------------------------------------------------------------------------
 #include "scaleFElib.h"
-module scale_atm_phy_mp_lscond
+module scale_atm_phy_mac_lscond
   !-----------------------------------------------------------------------------
   !
   !++ Used modules
@@ -17,7 +17,6 @@ module scale_atm_phy_mp_lscond
   use scale_precision
   use scale_io
   use scale_prof
-  use scale_prc, only: PRC_abort 
   use scale_const, only: &
     Rdry => CONST_Rdry,    &
     Rvap => CONST_Rvap,    &
@@ -46,24 +45,24 @@ module scale_atm_phy_mp_lscond
   !
   !++ Public type & procedure
   !
-  public :: ATMOS_PHY_MP_lscond_setup
-  public :: ATMOS_PHY_MP_lscond_adjustment
+  public :: ATMOS_PHY_MAC_lscond_setup
+  public :: ATMOS_PHY_MAC_lscond_adjustment
 
   !-----------------------------------------------------------------------------
   !++ Public parameters & variables
   !
-  integer, private, parameter :: QA_MP  = 2
+  integer, private, parameter :: QA_MAC  = 2
 
-  integer,                parameter, public :: ATMOS_PHY_MP_lscond_ntracers = QA_MP
-  integer,                parameter, public :: ATMOS_PHY_MP_lscond_nwaters = 1
-  integer,                parameter, public :: ATMOS_PHY_MP_lscond_nices = 0
-  character(len=H_SHORT), parameter, public :: ATMOS_PHY_MP_lscond_tracer_names(QA_MP) = (/ &
+  integer,                parameter, public :: ATMOS_PHY_MAC_lscond_ntracers = QA_MAC
+  integer,                parameter, public :: ATMOS_PHY_MAC_lscond_nwaters = 1
+  integer,                parameter, public :: ATMOS_PHY_MAC_lscond_nices = 0
+  character(len=H_SHORT), parameter, public :: ATMOS_PHY_MAC_lscond_tracer_names(QA_MAC) = (/ &
        'QV', &
        'QC'  /)
-  character(len=H_MID)  , parameter, public :: ATMOS_PHY_MP_lscond_tracer_descriptions(QA_MP) = (/ &
+  character(len=H_MID)  , parameter, public :: ATMOS_PHY_MAC_lscond_tracer_descriptions(QA_MAC) = (/ &
        'Ratio of Water Vapor mass to total mass (Specific humidity)', &
        'Ratio of Cloud Water mass to total mass                    '  /)
-  character(len=H_SHORT), parameter, public :: ATMOS_PHY_MP_lscond_tracer_units(QA_MP) = (/ &
+  character(len=H_SHORT), parameter, public :: ATMOS_PHY_MAC_lscond_tracer_units(QA_MAC) = (/ &
        'kg/kg',  &
        'kg/kg'   /)
 
@@ -82,38 +81,26 @@ module scale_atm_phy_mp_lscond
 
   integer,  private, parameter   :: I_hyd_QC =  1
 
-  logical,  private              :: flag_liquid = .true.     ! warm rain
-  logical,  private              :: couple_aerosol = .false. ! Consider CCN effect ?
-
-  ! real(RP), private, parameter   :: re_qc =  8.E-6_RP        ! effective radius for cloud water
-
 contains
 
   !-----------------------------------------------------------------------------
   !> Setup a module for a large-scale condensation scheme
   !!
-  subroutine ATMOS_PHY_MP_lscond_setup
-    use scale_prc, only: &
-       PRC_abort
+  subroutine ATMOS_PHY_MAC_lscond_setup
     implicit none
     !---------------------------------------------------------------------------
 
     LOG_NEWLINE
-    LOG_INFO("ATMOS_PHY_MP_lscond_setup",*) 'Setup'
-    LOG_INFO("ATMOS_PHY_MP_lscond_setup",*) 'large-scale condensation'
-
-    if( couple_aerosol ) then
-       LOG_ERROR("ATMOS_PHY_MP_lscond_setup",*) 'MP_aerosol_couple should be .false. for large-scale condensation type MP!'
-       call PRC_abort
-    endif
+    LOG_INFO("ATMOS_PHY_MAC_lscond_setup",*) 'Setup'
+    LOG_INFO("ATMOS_PHY_MAC_lscond_setup",*) 'large-scale condensation'
 
     return
-  end subroutine ATMOS_PHY_MP_lscond_setup
+  end subroutine ATMOS_PHY_MAC_lscond_setup
 
   !> Calculate a state after the saturation process
   !!
 !OCL SERIAL
-  subroutine ATMOS_PHY_MP_lscond_adjustment( &
+  subroutine ATMOS_PHY_MAC_lscond_adjustment( &
     KA, KS, KE, IA, IS, IE, JA, JS, JE, & ! (in)
     DENS, PRES,                         & ! (in)
     dt,                                 & ! (in)
@@ -132,7 +119,7 @@ contains
     real(RP), intent(in) :: PRES(KA,IA,JA)
     real(RP), intent(in) :: dt
     real(RP), intent(inout) :: TEMP(KA,IA,JA) 
-    real(RP), intent(inout) :: QTRC(KA,IA,JA,QA_MP)
+    real(RP), intent(inout) :: QTRC(KA,IA,JA,QA_MAC)
     real(RP), intent(inout) :: CPtot(KA,IA,JA) 
     real(RP), intent(inout) :: CVtot(KA,IA,JA) 
     real(RP), intent(out) :: RHOE_t(KA,IA,JA)
@@ -193,5 +180,5 @@ contains
     end do
 
     return
-  end subroutine ATMOS_PHY_MP_lscond_adjustment  
-end module scale_atm_phy_mp_lscond
+  end subroutine ATMOS_PHY_MAC_lscond_adjustment  
+end module scale_atm_phy_mac_lscond

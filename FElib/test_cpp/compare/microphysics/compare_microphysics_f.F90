@@ -57,12 +57,12 @@ contains
       * PRES(:,:) / Rtot(:,:)
   end subroutine kessler
 
-  !> The tendencies due to LSCOND, as calc_tendency_lscond and AtmosPhyMp_calc_tendency_core of
-  !! mod_atmos_phy_mp (without the precipitation).
+  !> The tendencies due to LSCOND, as calc_tendency_lscond and AtmosPhyMac_calc_tendency_core of
+  !! mod_atmos_phy_mac (without the precipitation).
   subroutine lscond( np, ne, dt, DENS, PRES, Rtot, CVtot, CPtot, QTRC, RHOQ_t, RHOH ) &
       bind(C, name="felib_cmp_mp_f_lscond")
     use scale_const, only: PRE00 => CONST_PRE00
-    use scale_atm_phy_mp_lscond, only: ATMOS_PHY_MP_lscond_adjustment
+    use scale_atm_phy_mac_lscond, only: ATMOS_PHY_MAC_lscond_adjustment
     integer(c_int), value :: np, ne
     real(c_double), value :: dt
     real(c_double), intent(in), dimension(np,ne) :: DENS, PRES, Rtot, CVtot, CPtot
@@ -79,7 +79,7 @@ contains
     CPtot1(:,:) = CPtot(:,:)
     CVtot1(:,:) = CVtot(:,:)
     QTRC1(:,:,:) = QTRC(:,:,:)
-    call ATMOS_PHY_MP_lscond_adjustment( np_, 1, np_, ne_, 1, ne_, 1, 1, 1, DENS, PRES, dt_, &
+    call ATMOS_PHY_MAC_lscond_adjustment( np_, 1, np_, ne_, 1, ne_, 1, 1, 1, DENS, PRES, dt_, &
       TEMP1, QTRC1, CPtot1, CVtot1, RHOE_t, EVAPORATE )
 
     RHOQ_t(:,:,1) = ( QTRC1(:,:,1) - QTRC(:,:,1) ) * DENS(:,:) / dt
