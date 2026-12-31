@@ -161,7 +161,8 @@ contains
 
   subroutine TIME_manager_Init( &
       setup_TimeIntegration,    &
-      restart_in_basename       )
+      restart_in_basename,      &
+      restart_in_aggregate      )
 
     use scale_file, only: &
       FILE_Get_Attribute
@@ -170,6 +171,7 @@ contains
 
     logical, intent(in), optional :: setup_TimeIntegration
     character(len=*), intent(in), optional :: restart_in_basename
+    logical, intent(in), optional :: restart_in_aggregate !< Flag whether the restart data of all processes are in one file (default: .false.)
     
     real(DP)               :: TIME_DURATION                = UNDEF8
     character(len=H_SHORT) :: TIME_DURATION_UNIT           = "SEC"
@@ -196,6 +198,7 @@ contains
        TIME_WALLCLOCK_LIMIT,         &
        TIME_WALLCLOCK_SAFE
 
+    logical              :: aggregate
     integer              :: dateday
     real(DP)             :: datesec
     real(DP)             :: cftime(1)
@@ -251,19 +254,23 @@ contains
     if ( TIME_STARTDATE(1) == -999 ) then
       if ( present(restart_in_basename) ) then
         if ( restart_in_basename /= '' ) then ! read start time from the restart data
+          aggregate = .false.
+          if ( present(restart_in_aggregate) ) aggregate = restart_in_aggregate
           call FILE_Get_Attribute( RESTART_IN_BASENAME, & ! [IN]
                                    "global",            & ! [IN]
                                    'time_start',        & ! [IN]
                                    cftime(:),           & ! [OUT]
                                    rankid = PRC_myrank, & ! [IN]
-                                   single = .false.     ) ! [IN]
+                                   single = .false.,    & ! [IN]
+                                   aggregate = aggregate ) ! [IN]
 
           call FILE_Get_Attribute( RESTART_IN_BASENAME, & ! [IN]
                                    "global",            & ! [IN]
                                    'time_units',        & ! [IN]
                                    cfunits,             & ! [OUT]
                                    rankid = PRC_myrank, & ! [IN]
-                                   single = .false.     ) ! [IN]
+                                   single = .false.,    & ! [IN]
+                                   aggregate = aggregate ) ! [IN]
 
          dateday = 0
          datesec = CALENDAR_CFunits2sec( cftime(1), cfunits, 0 )

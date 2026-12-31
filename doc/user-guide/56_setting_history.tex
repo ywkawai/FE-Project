@@ -27,16 +27,22 @@ The default format of the history file is configured at \namelist{PARAM_FILE_HIS
 \verb| FILE_HISTORY_OUTPUT_SWITCH_TINTERVAL   = -1.D0,         | & ; Time interval to switch the file \\
 \verb| FILE_HISTORY_OUTPUT_SWITCH_TUNIT       = "SEC",         | & ; Unit of \verb|OUTPUT_SWITCH_TINTERVAL| \\
 \verb| FILE_HISTORY_ERROR_PUTMISS             = .true.,        | & ; Check missing preparation of the data? \\
-%\verb| FILE_HISTORY_AGGREGATE                 = .false.,       | & ; Aggregate to one file with PnetCDF? \\
+\verb| FILE_HISTORY_AGGREGATE                 = .false.,       | & ; Aggregate to one file with PnetCDF? \\
 \verb|/                                                        | & \\
 }
 
-In default, each process output the history file.
-Although SCALE-RM supports to aggregate history files to one file, 
-\scale-dg has not supported it yet.
-% When \nmitem{FILE_HISTORY_AGGREGATE} is set to \verb|.true.|, the distributed output file is aggregated into one file by using parallel \Netcdf.
-%The default setting of \nmitem{FILE_HISTORY_AGGREGATE} is determined by the \nmitem{FILE_AGGREGATE} in \namelist{PARAM_FILE}.
-%Please refer to Section \ref{sec:netcdf}
+In default, each process outputs its own history file.
+When \nmitem{FILE_HISTORY_AGGREGATE} is set to \verb|.true.|, the output of all processes is aggregated into one file (e.g., \verb|history.nc|) by using \pnetcdf.
+Note the following points to use this option.
+\begin{itemize}
+\item Both SCALE library and \scaledg need to be compiled with \verb|SCALE_ENABLE_PNETCDF=T|.
+\item For the global (cubed-sphere) mesh, the six panels are stacked in the same order as in the file output by one process with all the panels: in the \verb|z| dimension for 3D variables, and in the \verb|y| dimension (\verb|y_stacked| in the files of the 3D model) for 2D variables. The values of the axis are shifted for each panel.
+\item For the 1D mesh with several processes, this option is not available, and the model stops with an error message.
+\item All variables in a file must have the same output interval. To output variables with different intervals, specify a different file name for each interval by \nmitem{BASENAME} in \namelist{HISTORY_ITEM}.
+\item The size of a variable at each output time must be less than 4 GiB because of the file format (64-bit offset).
+\item The post-processing tools of \scaledg, such as \verb|regrid_tool|, read only the files output by each process.
+\item This option does not change the restart files. See Section \ref{sec:adv_datainput} to aggregate them.
+\end{itemize}
 
 \nmitem{FILE_HISTORY_DEFAULT_TINTERVAL} is time interval of history output and its unit is defined by \nmitem{FILE_HISTORY_DEFAULT_TUNIT}.
 The unit can be selected from\\

@@ -18,3 +18,22 @@ The base name of initial file is specified by \nmitem{OUT_BASENAME}.
 % For example, in the tutorial described in Sec. \ref{sec:tutorial_real_intro}, \nmitem{OUT_BASENAME} = ``\verb|init_d01|''.
 These settings are also used when outputting restart files in executing \scaledg.
 The structure of generated restart files is same as that of initial files.
+
+In default, each process outputs and reads its own file.
+The initial (or restart) data of all processes can be aggregated into one file (e.g., \verb|init_00000101-000000.000.nc|) by using \pnetcdf as follows:
+%%
+\editbox{
+\verb|&PARAM_RESTART|\\
+\verb| IN_AGGREGATE  = .true.,|  ; whether the data of all processes are read from one file (default: \verb|.false.|) \\
+\verb| OUT_AGGREGATE = .true.,|  ; whether the data of all processes are output to one file (default: \verb|.false.|) \\
+\verb|/|\\
+}
+Note the following points to use these options.
+\begin{itemize}
+\item Both SCALE library and \scaledg need to be compiled with \verb|SCALE_ENABLE_PNETCDF=T|.
+\item \nmitem{IN_AGGREGATE} must correspond to the type of the input file. For example, when \nmitem{OUT_AGGREGATE} is \verb|.true.| to generate the initial file, set \nmitem{IN_AGGREGATE} to \verb|.true.| in the simulation.
+\item The number of processes can be different from that when the aggregated file was output, if the global mesh (the total number of elements and the polynomial orders) is the same.
+\item When a component has its own restart file by \namelist{PARAM_ATMOS_VARS_RESTART}, \namelist{PARAM_OCEAN_VARS_RESTART}, or \namelist{PARAM_SW_VARS_RESTART}, specify these options also in the namelist of the component.
+\item The size of a variable must be less than 4 GiB because of the file format (64-bit offset).
+\item The topography files are always output and read by each process.
+\end{itemize}

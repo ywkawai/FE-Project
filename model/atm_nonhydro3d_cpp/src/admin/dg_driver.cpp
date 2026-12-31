@@ -153,7 +153,7 @@ int DgDriver(const std::string& conf)
             CalendarSetup();
             restart.emplace(conf, proc.myrank);
             // the start time from the restart file if TIME_STARTDATE is not given
-            TimeManagerInit(true, restart->Info().in_basename);
+            TimeManagerInit(true, restart->Info().in_basename, restart->Info().in_aggregate);
             FileMonitorMeshField::Setup(TimeManagerState().dtsec);
             user = MakeUser(conf);
             const auto water = AtmosComponent::RegisterTracers(conf);

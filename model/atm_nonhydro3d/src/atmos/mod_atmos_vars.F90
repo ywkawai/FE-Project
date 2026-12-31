@@ -257,16 +257,20 @@ contains
       TEMP_CHECK_MIN, TEMP_CHECK_MAX
 
     character(len=H_LONG) :: IN_BASENAME           = ''        !< Basename of the input  file
+    logical :: IN_AGGREGATE                        = .false.   !< Are the data of all processes in one input file? (PnetCDF)
     logical :: IN_POSTFIX_TIMELABEL                = .false.   !< Add timelabel to the basename of input  file?
     character(len=H_LONG) :: OUT_BASENAME          = ''        !< Basename of the output file
+    logical :: OUT_AGGREGATE                       = .false.   !< Aggregate the data of all processes to one output file? (PnetCDF)
     logical :: OUT_POSTFIX_TIMELABEL               = .true.    !< Add timelabel to the basename of output file?
     character(len=H_MID) :: OUT_TITLE              = ''        !< Title    of the output file
     character(len=H_SHORT) :: OUT_DTYPE            = 'DEFAULT' !< REAL4 or REAL8  
 
     namelist / PARAM_ATMOS_VARS_RESTART / &
       IN_BASENAME,           &
+      IN_AGGREGATE,          &
       IN_POSTFIX_TIMELABEL,  &
       OUT_BASENAME,          &
+      OUT_AGGREGATE,         &
       OUT_POSTFIX_TIMELABEL, &
       OUT_TITLE,             &
       OUT_DTYPE    
@@ -353,7 +357,8 @@ contains
       call atm_mesh%Setup_restartfile( this%restart_file,           &
         IN_BASENAME, IN_POSTFIX_TIMELABEL,                          &
         OUT_BASENAME, OUT_POSTFIX_TIMELABEL, OUT_DTYPE, OUT_TITLE,  &
-        PRGVAR_NUM + AUXVAR_NUM, ""                                 )
+        PRGVAR_NUM + AUXVAR_NUM, "",                                &
+        IN_AGGREGATE, OUT_AGGREGATE                                 )
     else
       call atm_mesh%Setup_restartfile( this%restart_file, &
         PRGVAR_NUM + AUXVAR_NUM                           )

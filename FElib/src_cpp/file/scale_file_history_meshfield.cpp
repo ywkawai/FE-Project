@@ -8,10 +8,12 @@
 // bind(C) routines in FElib/src/file/scale_cbind_file_history.F90
 extern "C" {
 void felib_cbind_file_history_setup();
+void felib_cbind_file_history_get_aggregate(int* aggregate);
 void felib_cbind_file_history_set_nowdate();
-void felib_cbind_file_history_set_dim(const char* dim_type, int ndims, const char* dims, const int* count);
+void felib_cbind_file_history_set_dim(const char* dim_type, int ndims, const char* dims, const int* count,
+                                      const int* gsize, const int* start);
 void felib_cbind_file_history_set_axis(const char* name, const char* desc, const char* unit, const char* dim,
-                                       const double* var, int n, int down);
+                                       const double* var, int n, int down, int gsize, int start);
 void felib_cbind_file_history_reg(const char* name, const char* desc, const char* unit, const char* dim_type,
                                   int* itemid);
 void felib_cbind_file_history_query(int itemid, int* do_put);
@@ -58,49 +60,51 @@ void FileHistoryMeshField::SetDimsAxes() const
     for (const FileDimInfo& d : layout_.DimsInfo()) {
         std::string names;
         for (int n = 0; n < d.ndim; ++n) names += (n == 0 ? "" : " ") + d.dims[static_cast<std::size_t>(n)];
-        felib_cbind_file_history_set_dim(d.type.c_str(), d.ndim, names.c_str(), d.count.data());
+        felib_cbind_file_history_set_dim(d.type.c_str(), d.ndim, names.c_str(), d.count.data(), d.gsize.data(),
+                                         d.start.data());
     }
-    // Axes x, y, z: the dimension types X, Y, Z (the first NDim()).
+    // Axes x, y, z: the dimension types X, Y, Z (the first NDim()). In the aggregated file, each part of an axis is
+    // written only by the process at the start of the other dimensions (-1: not written).
     for (int a = 0; a < layout_.NDim(); ++a) {
         const FileDimInfo& d = layout_.DimsInfo()[static_cast<std::size_t>(a)];
         const std::vector<double>& v = layout_.Axis(a);
         felib_cbind_file_history_set_axis(d.name.c_str(), d.desc.c_str(), d.unit.c_str(), d.name.c_str(), v.data(),
-                                          ToInt(v.size()), d.positive_down[0] ? 1 : 0);
+                                          ToInt(v.size()), d.positive_down[0] ? 1 : 0, d.gsize[0], layout_.AxisStart(a));
     }
     if (layout_.HasStackedY()) {
         const FileDimInfo& d = layout_.StackedYInfo();
         const std::vector<double>& v = layout_.StackedYAxis();
         felib_cbind_file_history_set_axis(d.name.c_str(), d.desc.c_str(), d.unit.c_str(), d.name.c_str(), v.data(),
-                                          ToInt(v.size()), 0);
+                                          ToInt(v.size()), 0, d.gsize[0], layout_.StackedYAxisStart());
     }
 }
 
-void FileHistoryMeshField::SetupIfFirst()
+bool FileHistoryMeshField::SetupIfFirst()
 {
     // The first mesh also sets up FILE_HISTORY (FILE_HISTORY_meshfield_setup).
     if (comp_num_ == 0) felib_cbind_file_history_setup();
     ++comp_num_;
+    int aggregate = 0;
+    felib_cbind_file_history_get_aggregate(&aggregate);
+    return aggregate != 0;
 }
 
 FileHistoryMeshField::FileHistoryMeshField(const mesh::MeshBase1D& mesh, const std::string& dim_name_postfix)
-    : layout_(mesh, dim_name_postfix)
+    : layout_(mesh, dim_name_postfix, SetupIfFirst())
 {
     SetDimsAxes();
-    SetupIfFirst();
 }
 
 FileHistoryMeshField::FileHistoryMeshField(const mesh::MeshBase2D& mesh, const std::string& dim_name_postfix)
-    : layout_(mesh, dim_name_postfix)
+    : layout_(mesh, dim_name_postfix, SetupIfFirst())
 {
     SetDimsAxes();
-    SetupIfFirst();
 }
 
 FileHistoryMeshField::FileHistoryMeshField(const mesh::MeshBase3D& mesh, const std::string& dim_name_postfix)
-    : layout_(mesh, dim_name_postfix)
+    : layout_(mesh, dim_name_postfix, SetupIfFirst())
 {
     SetDimsAxes();
-    SetupIfFirst();
 }
 
 void FileHistoryMeshField::Put(int hstid, const data::MeshField1D& field) const

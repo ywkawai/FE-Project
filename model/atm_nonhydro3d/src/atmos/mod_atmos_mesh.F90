@@ -77,7 +77,8 @@ module mod_atmos_mesh
     subroutine AtmosMesh_setup_restartfile2( this, restart_file, &
       in_basename, in_postfix_timelabel,                         &
       out_basename, out_postfix_timelabel,                       &
-      out_dtype, out_title, var_num, dim_name_postfix            )
+      out_dtype, out_title, var_num, dim_name_postfix,            &
+      in_aggregate, out_aggregate                                )
       import AtmosMesh
       import FILE_restart_meshfield_component
       class(AtmosMesh), target, intent(inout) :: this
@@ -90,6 +91,8 @@ module mod_atmos_mesh
       character(*), intent(in) :: out_dtype  
       integer, intent(in) :: var_num  
       character(*), intent(in) :: dim_name_postfix
+      logical, intent(in), optional :: in_aggregate
+      logical, intent(in), optional :: out_aggregate
     end subroutine AtmosMesh_setup_restartfile2
   end interface
   interface

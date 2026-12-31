@@ -37,6 +37,7 @@ module scale_file_base_meshfield
     MF3D_DIMTYPE_Y => MeshBase3D_DIMTYPEID_Y, &
     MF3D_DIMTYPE_Z => MeshBase3D_DIMTYPEID_Z, &
     MF3D_DIMTYPE_XY => MeshBase3D_DIMTYPEID_XY, &
+    MF3D_DIMTYPE_XYZ => MeshBase3D_DIMTYPEID_XYZ, &
     MF3D_DTYPE_NUM => MeshBase3D_DIMTYPE_NUM
 
   use scale_element_base, only: ElementBase1D, ElementBase2D, ElementBase3D
@@ -68,7 +69,7 @@ module scale_file_base_meshfield
     integer, allocatable :: vars_ncid(:)        !< Array to save variable IDs provided by NetCDF library
     character(len=H_SHORT) :: dim_name_postfix  !< Postfix of dimension name for each component
 
-    integer :: write_buf_amount
+    integer(8) :: write_buf_amount                    !< Size of the buffer to write the variables to the aggregated file [byte]
 
     integer :: mesh_type_id                           !< Mesh type ID
     class(MeshBase1D), pointer :: mesh1D              !< Pointer to 1D mesh object
@@ -78,6 +79,7 @@ module scale_file_base_meshfield
     class(MeshCubedSphereDom3D), pointer :: meshCS3D  !< Pointer to 3D cubed-sphere mesh object
     type(FILE_common_meshfield_diminfo), allocatable :: dimsinfo(:)
     integer :: dims2D_size(2)                         !< Size of 2D variables
+    integer :: dims2D_typeid                          !< Dimension type ID of 2D variables
 
     logical :: force_uniform_grid
   end type FileBaseMeshFieldComp
@@ -149,8 +151,20 @@ module scale_file_base_meshfield
   !
   !-------------------
   
+  private :: set_dimsinfo
   private :: def_axes
   private :: write_axes
+  private :: get_start
+  private :: check_gsize
+
+  private :: read_buf1D
+  private :: read_buf2D
+  private :: read_buf3D
+  interface read_buf
+    module procedure read_buf1D
+    module procedure read_buf2D
+    module procedure read_buf3D
+  end interface read_buf
 
   integer, parameter :: MESHTYPE_1D             = 1
   integer, parameter :: MESHTYPE_2D_RECTDOM     = 2
@@ -225,8 +239,6 @@ contains
     mesh3D, meshCubedSphere3D,               & ! (in)
     force_uniform_grid                       ) ! (in)
 
-    use scale_file_common_meshfield, only: &
-      File_common_meshfield_get_dims    
     implicit none
     class(FILE_base_meshfield), intent(inout), target :: this
     integer, intent(out) :: registered_comp_id                       !< Registered component ID
@@ -275,8 +287,6 @@ contains
       check_specify_mesh = .true.
   
       allocate( comp_ptr%dimsinfo(MF1D_DTYPE_NUM) )
-      call File_common_meshfield_get_dims( mesh1D, comp_ptr%dim_name_postfix, & ! (in)
-        comp_ptr%dimsinfo(:) ) ! (out)
     end if
     if (present(mesh2D)) then
       comp_ptr%mesh2D => mesh2D
@@ -284,9 +294,6 @@ contains
       check_specify_mesh = .true.
   
       allocate( comp_ptr%dimsinfo(MF2D_DTYPE_NUM) )
-      call File_common_meshfield_get_dims( mesh2D, comp_ptr%dim_name_postfix, & ! (in)
-        comp_ptr%dimsinfo(:) ) ! (out)
-      comp_ptr%dims2D_size(:) = comp_ptr%dimsinfo(MF2D_DIMTYPE_XY)%count(1:2)
     end if
     if (present(meshCubedSphere2D)) then
       comp_ptr%meshCS2D => meshCubedSphere2D
@@ -294,9 +301,6 @@ contains
       check_specify_mesh = .true.
   
       allocate( comp_ptr%dimsinfo(MF2D_DTYPE_NUM) )
-      call File_common_meshfield_get_dims( meshCubedSphere2D, comp_ptr%dim_name_postfix, & ! (in)
-        comp_ptr%dimsinfo(:) ) ! (out)
-      comp_ptr%dims2D_size(:) = comp_ptr%dimsinfo(MF2D_DIMTYPE_XY)%count(1:2)
     end if
     if (present(mesh3D)) then
       comp_ptr%mesh3D => mesh3D
@@ -305,9 +309,6 @@ contains
       check_specify_mesh = .true.
   
       allocate( comp_ptr%dimsinfo(MF3D_DTYPE_NUM) )
-      call File_common_meshfield_get_dims( mesh3D, comp_ptr%dim_name_postfix, & ! (in)
-        comp_ptr%dimsinfo(:) ) ! (out)
-      comp_ptr%dims2D_size(:) = comp_ptr%dimsinfo(MF3D_DIMTYPE_XY)%count(1:2)
     end if
     if (present(meshCubedSphere3D)) then
       comp_ptr%meshCS3D => meshCubedSphere3D
@@ -316,9 +317,6 @@ contains
       check_specify_mesh = .true.
   
       allocate( comp_ptr%dimsinfo(MF3D_DTYPE_NUM) )
-      call File_common_meshfield_get_dims( meshCubedSphere3D, comp_ptr%dim_name_postfix, & ! (in)
-        comp_ptr%dimsinfo(:) ) ! (out)
-      comp_ptr%dims2D_size(:) = comp_ptr%dimsinfo(MF3D_DIMTYPE_XY)%count(1:2)
     end if
 
     if ( present(force_uniform_grid) ) then
@@ -332,12 +330,14 @@ contains
       call PRC_abort
     end if
 
+    call set_dimsinfo( comp_ptr, .false. )
+
     return
   end subroutine FILE_base_meshfield_register_comp
 
   !> Open file
   subroutine FILE_base_meshfield_open( this, & ! (inout)
-    basename, myrank                         ) ! (in)
+    basename, myrank, aggregate              ) ! (in)
   
     use scale_file, only: &
       FILE_open 
@@ -346,11 +346,23 @@ contains
     class(FILE_base_meshfield), intent(inout) :: this
     character(*), intent(in) :: basename
     integer, intent(in), optional :: myrank
+    logical, intent(in), optional :: aggregate !< Flag whether the data of all processes are in a file (default: .false.)
+
+    logical :: aggregate_
+    integer :: i
     !--------------------------------------------------------------
-    
+
+    aggregate_ = .false.
+    if ( present(aggregate) ) aggregate_ = aggregate
+
+    do i=1, this%comp_num
+      call set_dimsinfo( this%comp(i), aggregate_ )
+    end do
+
     call FILE_open( basename,         & ! [in]
                     this%fid,         & ! [out]
-                    rankid=myrank     ) ! [in]
+                    rankid=myrank,    & ! [in]
+                    aggregate=aggregate_ ) ! [in]
   
     return
   end subroutine FILE_base_meshfield_open
@@ -359,7 +371,7 @@ contains
   subroutine FILE_base_meshfield_create( &
     this, basename, title, dtype,        &
     fileexisted,                         &
-    myrank, tunits, calendar )
+    myrank, tunits, calendar, aggregate  )
   
     use scale_file, only: &
       FILE_Create
@@ -373,9 +385,14 @@ contains
     integer, intent(in), optional :: myrank
     character(*), intent(in), optional :: calendar
     character(*), intent(in), optional :: tunits
+    logical, intent(in), optional :: aggregate !< Flag whether the data of all processes are aggregated to a file (default: .false.)
 
+    logical :: aggregate_
     integer :: i
     !--------------------------------------------------------------
+
+    aggregate_ = .false.
+    if ( present(aggregate) ) aggregate_ = aggregate
     
     call FILE_Create( basename,                & ! [IN]
                       title,                   & ! [IN]
@@ -385,12 +402,14 @@ contains
                       fileexisted,             & ! [OUT]
                       rankid     = myrank,     & ! [IN]
                       time_units = tunits,     & ! [IN]
-                      aggregate  = .false.,    & ! [IN]
+                      aggregate  = aggregate_, & ! [IN]
                       calendar   = calendar    ) ! [IN]
     
     if ( .not. fileexisted ) then
       do i=1, this%comp_num
-        call def_axes( this%comp(i), this%fid, dtype )
+        call set_dimsinfo( this%comp(i), aggregate_ )
+        call def_axes( this%comp(i), this%fid, dtype, aggregate_ )
+        this%comp(i)%write_buf_amount = 0
       end do
       this%File_axes_written = .false.      
     end if
@@ -459,9 +478,9 @@ contains
     i_dtype = get_dtype(datatype)
   
     if ( present(nsteps) ) then
-      comp_ptr%write_buf_amount = comp_ptr%write_buf_amount + comp_ptr%dimsinfo(dim_type_id)%size * nsteps
+      comp_ptr%write_buf_amount = comp_ptr%write_buf_amount + int(comp_ptr%dimsinfo(dim_type_id)%size, 8) * nsteps * RP
     else
-      comp_ptr%write_buf_amount = comp_ptr%write_buf_amount + comp_ptr%dimsinfo(dim_type_id)%size
+      comp_ptr%write_buf_amount = comp_ptr%write_buf_amount + int(comp_ptr%dimsinfo(dim_type_id)%size, 8) * RP
     end if
     if ( present(standard_name) ) then
       standard_name_ = standard_name
@@ -486,12 +505,14 @@ contains
   subroutine FILE_base_meshfield_enddef( this ) ! (inout)
 
     use scale_file, only: &
-      FILE_opened,    &
-      FILE_EndDef
+      FILE_opened,        &
+      FILE_EndDef,        &
+      FILE_get_AGGREGATE, &
+      FILE_Attach_Buffer
     implicit none
     class(FILE_base_meshfield), intent(inout) :: this
   
-    integer :: start(3)
+    integer(8) :: buf_amount
     integer :: i
     !--------------------------------------------------------------
   
@@ -500,11 +521,16 @@ contains
     call FILE_EndDef( this%fid )
     
     if ( .not. this%File_axes_written ) then
-      start(:) = 1
       do i=1, this%comp_num
-        call write_axes( this%comp(i), this%fid, start(:) )
+        call write_axes( this%comp(i), this%fid, FILE_get_AGGREGATE(this%fid) )
       end do
       this%File_axes_written = .true.
+
+      ! In the aggregated file, the variables are kept in a buffer until the file is closed.
+      if ( FILE_get_AGGREGATE(this%fid) ) then
+        buf_amount = sum( this%comp(1:this%comp_num)%write_buf_amount )
+        if ( buf_amount > 0 ) call FILE_Attach_Buffer( this%fid, buf_amount )
+      end if
     end if
   
     return
@@ -543,7 +569,8 @@ contains
       comp_ptr ) ! (out)
     
     if ( this%fid /= -1 ) then
-      start(:) = 1
+      call get_start( comp_ptr%dimsinfo(MF1D_DIMTYPE_X), this%fid,  & ! (in)
+        start                                                       ) ! (out)
       dims(1) = comp_ptr%dimsinfo(MF1D_DIMTYPE_X)%size
       allocate( buf(dims(1)) )
 
@@ -597,7 +624,8 @@ contains
       comp_ptr ) ! (out)
     
     if ( this%fid /= -1 ) then
-      start(:) = 1
+      call get_start( comp_ptr%dimsinfo(comp_ptr%dims2D_typeid), this%fid,  & ! (in)
+        start                                                               ) ! (out)
       dims(:) = comp_ptr%dims2D_size(:)
       allocate( buf(dims(1),dims(2)) )
 
@@ -656,7 +684,8 @@ contains
       comp_ptr ) ! (out)
     
     if ( this%fid /= -1 ) then
-      start(:) = 1
+      call get_start( comp_ptr%dimsinfo(MF3D_DIMTYPE_XYZ), this%fid,  & ! (in)
+        start                                                         ) ! (out)
       dims(1) = comp_ptr%dimsinfo(MF3D_DIMTYPE_X)%size
       dims(2) = comp_ptr%dimsinfo(MF3D_DIMTYPE_Y)%size
       dims(3) = comp_ptr%dimsinfo(MF3D_DIMTYPE_Z)%size
@@ -755,8 +784,6 @@ contains
     field1d,                                          & ! (inout)
     step, allow_missing, comp_id )                      ! (in)
   
-    use scale_file, only: &
-      FILE_Read
     use scale_file_common_meshfield, only: &
       File_common_meshfield_set_cartesbuf_field1D
 
@@ -772,7 +799,6 @@ contains
   
     real(RP), allocatable :: buf(:)
     integer :: dims(1)
-    integer :: start(1)   ! start offset of globale variable
 
     type(FileBaseMeshFieldComp), pointer :: comp_ptr
     !-------------------------------------------------
@@ -781,13 +807,12 @@ contains
       call this%get_comp_ptr( comp_id, & ! (in)
         comp_ptr ) ! (out)
 
-      start(:) = 1
       dims(1) = comp_ptr%dimsinfo(dim_typeid)%size
       allocate( buf(dims(1)) )
   
-      call FILE_Read( this%fid, varname,                       & ! (in)
-        buf(:),                                                & ! (out)
-        step=step, allow_missing=allow_missing                 ) ! (in)
+      call read_buf( this%fid, varname, comp_ptr%dimsinfo(dim_typeid),  & ! (in)
+        buf(:),                                                         & ! (out)
+        step, allow_missing                                             ) ! (in)
   
       call File_common_meshfield_set_cartesbuf_field1D( comp_ptr%mesh1D, buf(:), &
         field1d )
@@ -803,8 +828,6 @@ contains
     val,                                                 & ! (out)
     step, allow_missing, comp_id )                         ! (in)
   
-    use scale_file, only: &
-      FILE_Read
     use scale_file_common_meshfield, only: &
       File_common_meshfield_set_cartesbuf_field1D_local
   
@@ -821,7 +844,6 @@ contains
     integer, intent(in), optional :: comp_id
     real(RP), allocatable :: buf(:)
     integer :: dims(1)
-    integer :: start(1)   ! start offset of globale variable
 
     type(FileBaseMeshFieldComp), pointer :: comp_ptr
     !-------------------------------------------------
@@ -830,13 +852,12 @@ contains
       call this%get_comp_ptr( comp_id, & ! (in)
         comp_ptr ) ! (out)
       
-      start(:) = 1
       dims(1) = comp_ptr%dimsinfo(dim_typeid)%size
       allocate( buf(dims(1)) )
   
-      call FILE_Read( this%fid, varname,                       & ! (in)
-        buf(:),                                                & ! (out)
-        step=step, allow_missing=allow_missing                 ) ! (in)
+      call read_buf( this%fid, varname, comp_ptr%dimsinfo(dim_typeid),  & ! (in)
+        buf(:),                                                         & ! (out)
+        step, allow_missing                                             ) ! (in)
   
       call File_common_meshfield_set_cartesbuf_field1D_local( &
         lcmesh, buf(:), i0_s,                                 &
@@ -853,8 +874,6 @@ contains
     field2d,                                       & ! (inout)
     step, allow_missing, comp_id                   ) ! (in)
   
-    use scale_file, only: &
-      FILE_Read
     use scale_file_common_meshfield, only: &
       File_common_meshfield_set_cartesbuf_field2D,           &
       File_common_meshfield_set_cartesbuf_field2D_cubedsphere
@@ -871,7 +890,6 @@ contains
   
     real(RP), allocatable :: buf(:,:)
     integer :: dims(2)
-    integer :: start(2)   ! start offset of globale variable
 
     type(FileBaseMeshFieldComp), pointer :: comp_ptr
     !-------------------------------------------------
@@ -880,13 +898,12 @@ contains
       call this%get_comp_ptr( comp_id, & ! (in)
         comp_ptr ) ! (out)
       
-      start(:) = 1
       dims(:) = comp_ptr%dims2D_size(:)
       allocate( buf(dims(1),dims(2)) )
   
-      call FILE_Read( this%fid, varname,                       & ! (in)
-        buf(:,:),                                              & ! (out)
-        step=step, allow_missing=allow_missing                 ) ! (in)
+      call read_buf( this%fid, varname, comp_ptr%dimsinfo(comp_ptr%dims2D_typeid),  & ! (in)
+        buf(:,:),                                                                   & ! (out)
+        step, allow_missing                                                         ) ! (in)
   
       if ( associated( comp_ptr%meshCS2D) ) then
         call File_common_meshfield_set_cartesbuf_field2D_cubedsphere( &
@@ -908,8 +925,6 @@ contains
     val,                                                 & ! (out)
     step, allow_missing, comp_id )                         ! (in)
   
-    use scale_file, only: &
-      FILE_Read
     use scale_file_common_meshfield, only: &
       File_common_meshfield_set_cartesbuf_field2D_local
   
@@ -927,7 +942,6 @@ contains
   
     real(RP), allocatable :: buf(:,:)
     integer :: dims(2)
-    integer :: start(2)   ! start offset of globale variable
 
     type(FileBaseMeshFieldComp), pointer :: comp_ptr
     !-------------------------------------------------
@@ -936,13 +950,12 @@ contains
       call this%get_comp_ptr( comp_id, & ! (in)
         comp_ptr ) ! (out)
       
-      start(:) = 1
       dims(:) = comp_ptr%dims2D_size(:)
       allocate( buf(dims(1),dims(2)) )
   
-      call FILE_Read( this%fid, varname,                       & ! (in)
-        buf(:,:),                                              & ! (out)
-        step=step, allow_missing=allow_missing                 ) ! (in)
+      call read_buf( this%fid, varname, comp_ptr%dimsinfo(comp_ptr%dims2D_typeid),  & ! (in)
+        buf(:,:),                                                                   & ! (out)
+        step, allow_missing                                                         ) ! (in)
   
       call File_common_meshfield_set_cartesbuf_field2D_local( &
         lcmesh, buf(:,:), i0_s, j0_s,                         &
@@ -959,8 +972,6 @@ contains
     field3d,                                       & ! (inout)
     step, allow_missing, comp_id                   ) ! (in)
   
-    use scale_file, only: &
-      FILE_Read
     use scale_file_common_meshfield, only: &
       File_common_meshfield_set_cartesbuf_field3D,            &
       File_common_meshfield_set_cartesbuf_field3D_cubedsphere
@@ -978,7 +989,6 @@ contains
   
     real(RP), allocatable :: buf(:,:,:)
     integer :: dims(3)
-    integer :: start(3)   ! start offset of globale variable
 
     type(FileBaseMeshFieldComp), pointer :: comp_ptr
     !-------------------------------------------------
@@ -987,15 +997,14 @@ contains
       call this%get_comp_ptr( comp_id, & ! (in)
         comp_ptr ) ! (out)
       
-      start(:) = 1
       dims(1) = comp_ptr%dimsinfo(MF3D_DIMTYPE_X)%size
       dims(2) = comp_ptr%dimsinfo(MF3D_DIMTYPE_Y)%size
       dims(3) = comp_ptr%dimsinfo(MF3D_DIMTYPE_Z)%size
       allocate( buf(dims(1),dims(2),dims(3)) )
   
-      call FILE_Read( this%fid, varname,                       & ! (in)
-        buf(:,:,:),                                            & ! (out)
-        step=step, allow_missing=allow_missing                 ) ! (in)
+      call read_buf( this%fid, varname, comp_ptr%dimsinfo(MF3D_DIMTYPE_XYZ),  & ! (in)
+        buf(:,:,:),                                                           & ! (out)
+        step, allow_missing                                                   ) ! (in)
   
       if ( associated(comp_ptr%meshCS3D) ) then
         call File_common_meshfield_set_cartesbuf_field3D_cubedsphere( &
@@ -1017,8 +1026,6 @@ contains
     val,                                                 & ! (out)
     step, allow_missing, comp_id  )                        ! (in)
   
-    use scale_file, only: &
-      FILE_Read
     use scale_file_common_meshfield, only: &
       File_common_meshfield_set_cartesbuf_field3D_local
   
@@ -1036,7 +1043,6 @@ contains
   
     real(RP), allocatable :: buf(:,:,:)
     integer :: dims(3)
-    integer :: start(3)   ! start offset of globale variable
 
     type(FileBaseMeshFieldComp), pointer :: comp_ptr
     !-------------------------------------------------
@@ -1045,15 +1051,14 @@ contains
       call this%get_comp_ptr( comp_id, & ! (in)
         comp_ptr ) ! (out)
       
-      start(:) = 1
       dims(1) = comp_ptr%dimsinfo(MF3D_DIMTYPE_X)%size
       dims(2) = comp_ptr%dimsinfo(MF3D_DIMTYPE_Y)%size
       dims(3) = comp_ptr%dimsinfo(MF3D_DIMTYPE_Z)%size
       allocate( buf(dims(1),dims(2),dims(3)) )
   
-      call FILE_Read( this%fid, varname,                       & ! (in)
-        buf(:,:,:),                                            & ! (out)
-        step=step, allow_missing=allow_missing                 ) ! (in)
+      call read_buf( this%fid, varname, comp_ptr%dimsinfo(MF3D_DIMTYPE_XYZ),  & ! (in)
+        buf(:,:,:),                                                           & ! (out)
+        step, allow_missing                                                   ) ! (in)
   
       call File_common_meshfield_set_cartesbuf_field3D_local( &
         lcmesh, buf(:,:,:), i0_s, j0_s, k0_s,                 &
@@ -1065,13 +1070,21 @@ contains
 
   !> Close the file with MeshField data
   subroutine FILE_base_meshfield_close( this ) ! (inout)
-    use scale_file, only: FILE_Close
+    use scale_file, only: &
+      FILE_Close,         &
+      FILE_get_AGGREGATE, &
+      FILE_Flush,         &
+      FILE_Detach_Buffer
     
     implicit none
     class(FILE_base_meshfield), intent(inout) :: this
     !--------------------------------------------------
   
     if ( this%fid /= -1 ) then
+      if ( FILE_get_AGGREGATE(this%fid) ) then
+        call FILE_Flush( this%fid )         ! [IN]
+        call FILE_Detach_Buffer( this%fid ) ! [IN]
+      end if
       call FILE_Close( this%fid ) ! [IN]
       this%fid = -1
     end if
@@ -1143,8 +1156,191 @@ contains
 
   !- private -----------------------------------------
 
+  !> Set the information of dimensions, which depends on whether the data of all processes are aggregated to a file
+  subroutine set_dimsinfo( this, & ! (inout)
+    aggregate                    ) ! (in)
+    use scale_file_common_meshfield, only: &
+      File_common_meshfield_get_dims,       &
+      File_common_meshfield_check_aggregate
+    implicit none
+
+    class(FileBaseMeshFieldComp), intent(inout) :: this
+    logical, intent(in) :: aggregate
+    !------------
+
+    select case ( this%mesh_type_id )
+    case ( MESHTYPE_1D )
+      call File_common_meshfield_get_dims( this%mesh1D, this%dim_name_postfix, this%dimsinfo(:) )
+    case ( MESHTYPE_2D_RECTDOM )
+      call File_common_meshfield_get_dims( this%mesh2D, this%dim_name_postfix, this%dimsinfo(:) )
+    case ( MESHTYPE_2D_CUBEDSPHERE )
+      call File_common_meshfield_get_dims( this%meshCS2D, this%dim_name_postfix, this%dimsinfo(:) )
+    case ( MESHTYPE_3D_CUBEDOM )
+      call File_common_meshfield_get_dims( this%mesh3D, this%dim_name_postfix, this%dimsinfo(:) )
+    case ( MESHTYPE_3D_CUBEDSPHERE )
+      call File_common_meshfield_get_dims( this%meshCS3D, this%dim_name_postfix, this%dimsinfo(:), aggregate )
+    end select
+
+    select case ( this%mesh_type_id )
+    case ( MESHTYPE_2D_RECTDOM, MESHTYPE_2D_CUBEDSPHERE )
+      this%dims2D_typeid = MF2D_DIMTYPE_XY
+      this%dims2D_size(:) = this%dimsinfo(MF2D_DIMTYPE_XY)%count(1:2)
+    case ( MESHTYPE_3D_CUBEDOM, MESHTYPE_3D_CUBEDSPHERE )
+      this%dims2D_typeid = MF3D_DIMTYPE_XY
+      this%dims2D_size(:) = this%dimsinfo(MF3D_DIMTYPE_XY)%count(1:2)
+    end select
+
+    if ( aggregate ) call File_common_meshfield_check_aggregate( this%dimsinfo(:) )
+    return
+  end subroutine set_dimsinfo
+
+  !> Get the start position of the data of this process in the file
+  subroutine get_start( diminfo, fid, & ! (in)
+    start                             ) ! (out)
+    use scale_file, only: &
+      FILE_get_AGGREGATE
+    implicit none
+
+    type(FILE_common_meshfield_diminfo), intent(in) :: diminfo
+    integer, intent(in) :: fid
+    integer, intent(out) :: start(:)
+    !------------
+
+    if ( FILE_get_AGGREGATE(fid) ) then
+      start(:) = diminfo%start(1:size(start))
+    else
+      start(:) = 1
+    end if
+    return
+  end subroutine get_start
+
+  !> Check the global size of a variable in the aggregated file
+  subroutine check_gsize( fid, varname, diminfo ) ! (in)
+    use scale_file, only: &
+      FILE_get_shape
+    implicit none
+
+    integer, intent(in) :: fid
+    character(*), intent(in) :: varname
+    type(FILE_common_meshfield_diminfo), intent(in) :: diminfo
+
+    integer :: dims(diminfo%ndim)
+    logical :: error
+    !------------
+
+    call FILE_get_shape( fid, varname, & ! (in)
+      dims(:), error=error             ) ! (out)
+    if ( error ) return ! The variable is missing, which is treated in FILE_Read.
+
+    if ( any( dims(:) /= diminfo%gsize(1:diminfo%ndim) ) ) then
+      LOG_ERROR("FILE_base_meshfield_check_gsize",*) 'The size of the variable in the aggregated file is different from that of the mesh. Check!'
+      LOG_ERROR_CONT(*) trim(varname), ': file=', dims(:), ', mesh=', diminfo%gsize(1:diminfo%ndim)
+      call PRC_abort
+    end if
+    return
+  end subroutine check_gsize
+
+  !> Read the data of this process of a 1D variable
+  subroutine read_buf1D( fid, varname, diminfo, & ! (in)
+    buf,                                       & ! (out)
+    step, allow_missing                        ) ! (in)
+    use scale_file, only: &
+      FILE_Read,          &
+      FILE_get_AGGREGATE, &
+      FILE_Flush
+    implicit none
+
+    integer, intent(in) :: fid
+    character(*), intent(in) :: varname
+    type(FILE_common_meshfield_diminfo), intent(in) :: diminfo
+    real(RP), intent(out), contiguous :: buf(:)
+    integer, intent(in), optional :: step
+    logical, intent(in), optional :: allow_missing
+    !------------
+
+    if ( FILE_get_AGGREGATE(fid) ) then
+      call check_gsize( fid, varname, diminfo )
+      call FILE_Read( fid, varname,                         & ! (in)
+        buf(:),                                             & ! (out)
+        step=step, allow_missing=allow_missing,             & ! (in)
+        start=diminfo%start(1:1), count=diminfo%count(1:1)  ) ! (in)
+      call FILE_Flush( fid ) ! the data are read at this point
+    else
+      call FILE_Read( fid, varname,             & ! (in)
+        buf(:),                                 & ! (out)
+        step=step, allow_missing=allow_missing  ) ! (in)
+    end if
+    return
+  end subroutine read_buf1D
+
+  !> Read the data of this process of a 2D variable
+  subroutine read_buf2D( fid, varname, diminfo, & ! (in)
+    buf,                                       & ! (out)
+    step, allow_missing                        ) ! (in)
+    use scale_file, only: &
+      FILE_Read,          &
+      FILE_get_AGGREGATE, &
+      FILE_Flush
+    implicit none
+
+    integer, intent(in) :: fid
+    character(*), intent(in) :: varname
+    type(FILE_common_meshfield_diminfo), intent(in) :: diminfo
+    real(RP), intent(out), contiguous :: buf(:,:)
+    integer, intent(in), optional :: step
+    logical, intent(in), optional :: allow_missing
+    !------------
+
+    if ( FILE_get_AGGREGATE(fid) ) then
+      call check_gsize( fid, varname, diminfo )
+      call FILE_Read( fid, varname,                         & ! (in)
+        buf(:,:),                                           & ! (out)
+        step=step, allow_missing=allow_missing,             & ! (in)
+        start=diminfo%start(1:2), count=diminfo%count(1:2)  ) ! (in)
+      call FILE_Flush( fid ) ! the data are read at this point
+    else
+      call FILE_Read( fid, varname,             & ! (in)
+        buf(:,:),                               & ! (out)
+        step=step, allow_missing=allow_missing  ) ! (in)
+    end if
+    return
+  end subroutine read_buf2D
+
+  !> Read the data of this process of a 3D variable
+  subroutine read_buf3D( fid, varname, diminfo, & ! (in)
+    buf,                                       & ! (out)
+    step, allow_missing                        ) ! (in)
+    use scale_file, only: &
+      FILE_Read,          &
+      FILE_get_AGGREGATE, &
+      FILE_Flush
+    implicit none
+
+    integer, intent(in) :: fid
+    character(*), intent(in) :: varname
+    type(FILE_common_meshfield_diminfo), intent(in) :: diminfo
+    real(RP), intent(out), contiguous :: buf(:,:,:)
+    integer, intent(in), optional :: step
+    logical, intent(in), optional :: allow_missing
+    !------------
+
+    if ( FILE_get_AGGREGATE(fid) ) then
+      call check_gsize( fid, varname, diminfo )
+      call FILE_Read( fid, varname,                         & ! (in)
+        buf(:,:,:),                                         & ! (out)
+        step=step, allow_missing=allow_missing,             & ! (in)
+        start=diminfo%start(1:3), count=diminfo%count(1:3)  ) ! (in)
+      call FILE_Flush( fid ) ! the data are read at this point
+    else
+      call FILE_Read( fid, varname,             & ! (in)
+        buf(:,:,:),                             & ! (out)
+        step=step, allow_missing=allow_missing  ) ! (in)
+    end if
+    return
+  end subroutine read_buf3D
+
   subroutine def_axes( this, & ! (in)
-    fid, dtype               ) ! (in)
+    fid, dtype, aggregate    ) ! (in)
     use scale_const, only: &
       UNDEF => CONST_UNDEF
     use scale_file, only: &
@@ -1162,7 +1358,9 @@ contains
     integer, intent(in) :: fid
 
     character(*), intent(in) :: dtype
+    logical, intent(in) :: aggregate
     integer :: d
+    integer :: dim_size
     integer :: i_dtype
     integer :: ndim
 
@@ -1183,39 +1381,45 @@ contains
 
     !- Define axes
     do d=1, ndim
+      dim_size = merge( this%dimsinfo(d)%gsize(1), this%dimsinfo(d)%size, aggregate )
       call FILE_Def_Axis( fid, &
         this%dimsinfo(d)%name, this%dimsinfo(d)%desc, this%dimsinfo(d)%unit, &
-        this%dimsinfo(d)%name, i_dtype, this%dimsinfo(d)%size                )
+        this%dimsinfo(d)%name, i_dtype, dim_size                             )
     end do
     if ( this%mesh_type_id == MESHTYPE_3D_CUBEDSPHERE ) then
-      if ( File_common_meshfield_has_stacked_y( this%meshCS3D ) ) then
+      if ( File_common_meshfield_has_stacked_y( this%meshCS3D, aggregate ) ) then
         call File_common_meshfield_get_stacked_y( this%meshCS3D, this%dim_name_postfix, & ! (in)
           diminfo_y_stacked, y_stacked ) ! (out)
+        dim_size = merge( diminfo_y_stacked%gsize(1), diminfo_y_stacked%size, aggregate )
         call FILE_Def_Axis( fid, &
           diminfo_y_stacked%name, diminfo_y_stacked%desc, diminfo_y_stacked%unit, &
-          diminfo_y_stacked%name, i_dtype, diminfo_y_stacked%size                 )
+          diminfo_y_stacked%name, i_dtype, dim_size                               )
       end if
     end if
     return
   end subroutine def_axes
 
   subroutine write_axes( this, & ! (in)
-    fid, start                 ) ! (in)
+    fid, aggregate             ) ! (in)
     use scale_const, only: &
       UNDEF => CONST_UNDEF
     use scale_file, only: &
-      FILE_Write_Axis, &
-      FILE_Set_Attribute
+      FILE_Write_Axis,    &
+      FILE_Set_Attribute, &
+      FILE_Flush
     use scale_file_common_meshfield, only: &
-      File_common_meshfield_get_axis, &
+      File_common_meshfield_get_axis,       &
+      File_common_meshfield_get_axis_start, &
       File_common_meshfield_has_stacked_y,  &
       File_common_meshfield_get_stacked_y
     implicit none
 
     class(FileBaseMeshFieldComp), intent(in) :: this
     integer, intent(in) :: fid
-    integer, intent(in) :: start(3)
+    logical, intent(in) :: aggregate
 
+    integer :: start(3) ! negative if this process does not write the axis
+    integer :: d
     type(FILE_common_meshfield_diminfo) :: diminfo_y_stacked
     real(RP), allocatable :: y_stacked(:)
     real(RP), allocatable :: x(:)
@@ -1249,24 +1453,39 @@ contains
     !-
     select case ( this%mesh_type_id )
     case ( MESHTYPE_1D ) ! 1D mesh
-      call FILE_Write_Axis( fid, this%dimsinfo(1)%name, x(:), start(1:1) )
+      start(1) = File_common_meshfield_get_axis_start( 1, this%dimsinfo(MF1D_DIMTYPE_X), aggregate )
+      if ( start(1) > 0 ) call FILE_Write_Axis( fid, this%dimsinfo(1)%name, x(:), start(1:1) )
     case ( MESHTYPE_2D_RECTDOM, MESHTYPE_2D_CUBEDSPHERE ) ! 2D mesh
-      call FILE_Write_Axis( fid, this%dimsinfo(1)%name, x(:), start(1:1) )
-      call FILE_Write_Axis( fid, this%dimsinfo(2)%name, y(:), start(2:2) )
+      do d=1, 2
+        start(d) = File_common_meshfield_get_axis_start( d, this%dimsinfo(MF2D_DIMTYPE_XY), aggregate )
+      end do
+      if ( start(1) > 0 ) call FILE_Write_Axis( fid, this%dimsinfo(1)%name, x(:), start(1:1) )
+      if ( start(2) > 0 ) call FILE_Write_Axis( fid, this%dimsinfo(2)%name, y(:), start(2:2) )
     case ( MESHTYPE_3D_CUBEDOM, MESHTYPE_3D_CUBEDSPHERE ) ! 3D mesh
-      call FILE_Write_Axis( fid, this%dimsinfo(1)%name, x(:), start(1:1) )
-      call FILE_Write_Axis( fid, this%dimsinfo(2)%name, y(:), start(2:2) )
-      call FILE_Write_Axis( fid, this%dimsinfo(3)%name, z(:), start(3:3) )
+      do d=1, 3
+        start(d) = File_common_meshfield_get_axis_start( d, this%dimsinfo(MF3D_DIMTYPE_XYZ), aggregate )
+      end do
+      if ( start(1) > 0 ) call FILE_Write_Axis( fid, this%dimsinfo(1)%name, x(:), start(1:1) )
+      if ( start(2) > 0 ) call FILE_Write_Axis( fid, this%dimsinfo(2)%name, y(:), start(2:2) )
+      if ( start(3) > 0 ) call FILE_Write_Axis( fid, this%dimsinfo(3)%name, z(:), start(3:3) )
+    end select
+    if ( this%mesh_type_id == MESHTYPE_3D_CUBEDSPHERE ) then
+      if ( File_common_meshfield_has_stacked_y( this%meshCS3D, aggregate ) ) then
+        call File_common_meshfield_get_stacked_y( this%meshCS3D, this%dim_name_postfix, & ! (in)
+          diminfo_y_stacked, y_stacked ) ! (out)
+        start(2) = File_common_meshfield_get_axis_start( 2, this%dimsinfo(MF3D_DIMTYPE_XY), aggregate )
+        if ( start(2) > 0 ) call FILE_Write_Axis( fid, diminfo_y_stacked%name, y_stacked(:), start(2:2) )
+      end if
+    end if
+
+    ! In the aggregated file, the axes are written at this point, and the arrays of the axes must be kept until then.
+    if ( aggregate ) call FILE_Flush( fid )
+
+    select case ( this%mesh_type_id )
+    case ( MESHTYPE_3D_CUBEDOM, MESHTYPE_3D_CUBEDSPHERE )
       if ( this%dimsinfo(3)%positive_down(1) ) &
         call FILE_Set_Attribute( fid, this%dimsinfo(3)%name, "positive", "down" )
     end select
-    if ( this%mesh_type_id == MESHTYPE_3D_CUBEDSPHERE ) then
-      if ( File_common_meshfield_has_stacked_y( this%meshCS3D ) ) then
-        call File_common_meshfield_get_stacked_y( this%meshCS3D, this%dim_name_postfix, & ! (in)
-          diminfo_y_stacked, y_stacked ) ! (out)
-        call FILE_Write_Axis( fid, diminfo_y_stacked%name, y_stacked(:), start(2:2) )
-      end if
-    end if
 
     return
   end subroutine write_axes

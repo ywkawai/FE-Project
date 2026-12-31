@@ -433,18 +433,20 @@ contains
   !> TIME_manager_Init (reads PARAM_TIME). CALENDAR_setup must have been called.
   !! setup_tinteg: setup_TimeIntegration (0: no time integration, as in the
   !! preprocess); restart_in_basename: the restart file from which the start
-  !! time is read if TIME_STARTDATE is not given (not passed if empty).
-  subroutine FElib_cbind_TIME_manager_init( setup_tinteg, restart_in_basename ) &
+  !! time is read if TIME_STARTDATE is not given (not passed if empty);
+  !! restart_in_aggregate: 1 if the restart data of all processes are in one file.
+  subroutine FElib_cbind_TIME_manager_init( setup_tinteg, restart_in_basename, restart_in_aggregate ) &
       bind(C, name="felib_cbind_time_manager_init")
     use scale_time_manager, only: TIME_manager_Init
     implicit none
     integer(c_int), value, intent(in) :: setup_tinteg
     character(kind=c_char), intent(in) :: restart_in_basename(*)
+    integer(c_int), value, intent(in) :: restart_in_aggregate
     character(len=H_LONG) :: basename
     !--------------------------------------------------
     call FElib_cbind_cstr_to_fstr( restart_in_basename, basename )
     if ( basename /= '' ) then
-      call TIME_manager_Init( setup_tinteg /= 0, basename )
+      call TIME_manager_Init( setup_tinteg /= 0, basename, restart_in_aggregate /= 0 )
     else
       call TIME_manager_Init( setup_tinteg /= 0 )
     end if

@@ -256,8 +256,9 @@ contains
     ! setup a module for restart file
     call FILE_restart_meshfield_setup
     call TIME_manager_Init( &
-      setup_TimeIntegration = .true.,                   &
-      restart_in_basename   =  restart_file%in_basename )
+      setup_TimeIntegration = .true.,                    &
+      restart_in_basename   =  restart_file%in_basename, &
+      restart_in_aggregate  =  restart_file%in_aggregate )
 
     ! setup statistics
     call MeshField_statistics_setup

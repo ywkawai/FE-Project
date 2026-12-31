@@ -29,7 +29,8 @@ module scale_file_history_meshfield
     FILE_HISTORY_Set_Dim,     &
     FILE_HISTORY_Set_Axis,    &
     FILE_HISTORY_query,       &
-    FILE_HISTORY_finalize
+    FILE_HISTORY_finalize,    &
+    FILE_HISTORY_AGGREGATE
 
   use scale_element_base, only: ElementBase1D, ElementBase2D, ElementBase3D
   use scale_mesh_base1d, only: MeshBase1D
@@ -245,11 +246,6 @@ contains
       registered_comp_id = registered_comp_id_
     end if
 
-    target_comp => comp(registered_comp_id_)
-    call target_comp%Init( mesh1D_, mesh2D_, mesh3D_, &
-      meshCubedsphere2D_, meshCubedsphere3D_ ,        &
-      dim_name_postfix_ )
-
     !-
     if ( registered_comp_id_ == 1 ) then
       default_comp => comp(registered_comp_id_)
@@ -285,6 +281,12 @@ contains
 
       FILE_HISTORY_FILEMESHFILED_DISABLE = .false. 
     end if
+
+    !- Set the dimensions and axes (after FILE_HISTORY_Setup, because they depend on FILE_HISTORY_AGGREGATE)
+    target_comp => comp(registered_comp_id_)
+    call target_comp%Init( mesh1D_, mesh2D_, mesh3D_, &
+      meshCubedsphere2D_, meshCubedsphere3D_ ,        &
+      dim_name_postfix_ )
 
     return
   end subroutine FILE_HISTORY_meshfield_setup
@@ -576,9 +578,10 @@ contains
 !OCL SERIAL
   subroutine set_dim_axis1D( comp )
     use scale_file_common_meshfield, only: &
-      FILE_common_meshfield_diminfo,    &
-      File_common_meshfield_get_dims1D, &
-      File_common_meshfield_get_axis1D
+      FILE_common_meshfield_diminfo,         &
+      File_common_meshfield_get_dims1D,      &
+      File_common_meshfield_get_axis1D,      &
+      File_common_meshfield_check_aggregate
     use scale_mesh_base1d, only: &
       DIMTYPE_NUM => MeshBase1D_DIMTYPE_NUM, &
       DIMTYPE_X   => MeshBase1D_DIMTYPEID_X
@@ -595,6 +598,7 @@ contains
     
     call File_common_meshfield_get_dims1D( comp%mesh1D, comp%dim_name_postfix, & ! (in)
       dimsinfo    )                                                              ! (out)
+    if ( FILE_HISTORY_AGGREGATE ) call File_common_meshfield_check_aggregate( dimsinfo )
     
     comp%dims1D_size(1) = dimsinfo(DIMTYPE_X)%size
     allocate( x(comp%dims1D_size(1)) )
@@ -610,7 +614,8 @@ contains
     end do
     
     call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_X)%name, dimsinfo(DIMTYPE_X)%desc, &
-      dimsinfo(DIMTYPE_X)%unit, dimsinfo(DIMTYPE_X)%name, x )
+      dimsinfo(DIMTYPE_X)%unit, dimsinfo(DIMTYPE_X)%name, x, &
+      gsize=dimsinfo(DIMTYPE_X)%gsize(1) )
 
     return
   end subroutine set_dim_axis1D
@@ -618,13 +623,16 @@ contains
 !OCL SERIAL
   subroutine set_dim_axis2D( comp )
     use scale_file_common_meshfield, only: &
-      FILE_common_meshfield_diminfo,       &
-      File_common_meshfield_get_dims2D,    &
-      File_common_meshfield_get_axis2D
+      FILE_common_meshfield_diminfo,                          &
+      File_common_meshfield_get_dims2D,                       &
+      File_common_meshfield_get_axis2D,                       &
+      File_common_meshfield_check_aggregate,                  &
+      get_axis_start => File_common_meshfield_get_axis_start
     use scale_mesh_base2d, only: &
       DIMTYPE_NUM => MeshBase2D_DIMTYPE_NUM, &
       DIMTYPE_X   => MeshBase2D_DIMTYPEID_X, &
-      DIMTYPE_Y   => MeshBase2D_DIMTYPEID_Y
+      DIMTYPE_Y   => MeshBase2D_DIMTYPEID_Y, &
+      DIMTYPE_XY  => MeshBase2D_DIMTYPEID_XY
    
     implicit none
     class(FileHistoryMeshFieldComp), intent(inout) :: comp
@@ -638,6 +646,7 @@ contains
     
     call File_common_meshfield_get_dims2D( comp%mesh2D, comp%dim_name_postfix, & ! (in)
       dimsinfo    )                                                              ! (out)
+    if ( FILE_HISTORY_AGGREGATE ) call File_common_meshfield_check_aggregate( dimsinfo )
     
     comp%dims2D_size(1) = dimsinfo(DIMTYPE_X)%size
     comp%dims2D_size(2) = dimsinfo(DIMTYPE_Y)%size
@@ -651,11 +660,14 @@ contains
       ndim = dimsinfo(n)%ndim
       dims(1:ndim,1)  = dimsinfo(n)%dims(1:ndim)
       count(1:ndim,1) = dimsinfo(n)%count(1:ndim)
+      if ( FILE_HISTORY_AGGREGATE ) start(1:ndim,1) = dimsinfo(n)%start(1:ndim)
       call FILE_HISTORY_Set_Dim ( dimsinfo(n)%type, ndim, 1, dims(1:ndim,:), zs(:), start(1:ndim,:), count(1:ndim,:))
     end do
     
-    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_X)%name, dimsinfo(DIMTYPE_X)%desc, dimsinfo(DIMTYPE_X)%unit, dimsinfo(DIMTYPE_X)%name, x(:))
-    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Y)%name, dimsinfo(DIMTYPE_Y)%desc, dimsinfo(DIMTYPE_Y)%unit, dimsinfo(DIMTYPE_Y)%name, y(:))
+    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_X)%name, dimsinfo(DIMTYPE_X)%desc, dimsinfo(DIMTYPE_X)%unit, dimsinfo(DIMTYPE_X)%name, x(:), &
+      gsize=dimsinfo(DIMTYPE_X)%gsize(1), start=get_axis_start( 1, dimsinfo(DIMTYPE_XY), FILE_HISTORY_AGGREGATE ))
+    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Y)%name, dimsinfo(DIMTYPE_Y)%desc, dimsinfo(DIMTYPE_Y)%unit, dimsinfo(DIMTYPE_Y)%name, y(:), &
+      gsize=dimsinfo(DIMTYPE_Y)%gsize(1), start=get_axis_start( 2, dimsinfo(DIMTYPE_XY), FILE_HISTORY_AGGREGATE ))
     
     return
   end subroutine set_dim_axis2D
@@ -663,14 +675,17 @@ contains
 !OCL SERIAL
   subroutine set_dim_axis3D( comp )
     use scale_file_common_meshfield, only: &
-      FILE_common_meshfield_diminfo,       &
-      File_common_meshfield_get_dims3D,    &
-      File_common_meshfield_get_axis3D
+      FILE_common_meshfield_diminfo,                          &
+      File_common_meshfield_get_dims3D,                       &
+      File_common_meshfield_get_axis3D,                       &
+      File_common_meshfield_check_aggregate,                  &
+      get_axis_start => File_common_meshfield_get_axis_start
     use scale_mesh_base3d, only: &
       DIMTYPE_NUM => MeshBase3D_DIMTYPE_NUM, &
       DIMTYPE_X   => MeshBase3D_DIMTYPEID_X, &
       DIMTYPE_Y   => MeshBase3D_DIMTYPEID_Y, &
-      DIMTYPE_Z   => MeshBase3D_DIMTYPEID_Z
+      DIMTYPE_Z   => MeshBase3D_DIMTYPEID_Z, &
+      DIMTYPE_XYZ => MeshBase3D_DIMTYPEID_XYZ
 
     implicit none
     class(FileHistoryMeshFieldComp), intent(inout) :: comp
@@ -684,6 +699,7 @@ contains
     
     call File_common_meshfield_get_dims3D( comp%mesh3D, comp%dim_name_postfix, & ! (in)
       dimsinfo    )                                                              ! (out)
+    if ( FILE_HISTORY_AGGREGATE ) call File_common_meshfield_check_aggregate( dimsinfo )
   
     comp%dims2D_size(1) = dimsinfo(DIMTYPE_X)%size
     comp%dims2D_size(2) = dimsinfo(DIMTYPE_Y)%size  
@@ -699,12 +715,16 @@ contains
       ndim = dimsinfo(n)%ndim
       dims(1:ndim,1)  = dimsinfo(n)%dims(1:ndim)
       count(1:ndim,1) = dimsinfo(n)%count(1:ndim)
+      if ( FILE_HISTORY_AGGREGATE ) start(1:ndim,1) = dimsinfo(n)%start(1:ndim)
       call FILE_HISTORY_Set_Dim ( dimsinfo(n)%type, ndim, 1, dims(1:ndim,:), zs(:), start(1:ndim,:), count(1:ndim,:))
     end do
     
-    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_X)%name, dimsinfo(DIMTYPE_X)%desc, dimsinfo(DIMTYPE_X)%unit, dimsinfo(DIMTYPE_X)%name, x(:) )
-    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Y)%name, dimsinfo(DIMTYPE_Y)%desc, dimsinfo(DIMTYPE_Y)%unit, dimsinfo(DIMTYPE_Y)%name, y(:) )
+    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_X)%name, dimsinfo(DIMTYPE_X)%desc, dimsinfo(DIMTYPE_X)%unit, dimsinfo(DIMTYPE_X)%name, x(:), &
+      gsize=dimsinfo(DIMTYPE_X)%gsize(1), start=get_axis_start( 1, dimsinfo(DIMTYPE_XYZ), FILE_HISTORY_AGGREGATE ) )
+    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Y)%name, dimsinfo(DIMTYPE_Y)%desc, dimsinfo(DIMTYPE_Y)%unit, dimsinfo(DIMTYPE_Y)%name, y(:), &
+      gsize=dimsinfo(DIMTYPE_Y)%gsize(1), start=get_axis_start( 2, dimsinfo(DIMTYPE_XYZ), FILE_HISTORY_AGGREGATE ) )
     call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Z)%name, dimsinfo(DIMTYPE_Z)%desc, dimsinfo(DIMTYPE_Z)%unit, dimsinfo(DIMTYPE_Z)%name, z(:), &
+      gsize=dimsinfo(DIMTYPE_Z)%gsize(1), start=get_axis_start( 3, dimsinfo(DIMTYPE_XYZ), FILE_HISTORY_AGGREGATE ), &
       down=dimsinfo(DIMTYPE_Z)%positive_down(1) )
 
     return
@@ -713,13 +733,16 @@ contains
 !OCL SERIAL
   subroutine set_dim_axis2D_cubedsphere( comp )
     use scale_file_common_meshfield, only: &
-      FILE_common_meshfield_diminfo,  &
-      File_common_meshfield_get_dims, &
-      File_common_meshfield_get_axis
+      FILE_common_meshfield_diminfo,                          &
+      File_common_meshfield_get_dims,                         &
+      File_common_meshfield_get_axis,                         &
+      File_common_meshfield_check_aggregate,                  &
+      get_axis_start => File_common_meshfield_get_axis_start
     use scale_mesh_base2d, only: &
       DIMTYPE_NUM => MeshBase2D_DIMTYPE_NUM, &
       DIMTYPE_X  => MeshBase2D_DIMTYPEID_X,  &
-      DIMTYPE_Y  => MeshBase2D_DIMTYPEID_Y
+      DIMTYPE_Y  => MeshBase2D_DIMTYPEID_Y,  &
+      DIMTYPE_XY => MeshBase2D_DIMTYPEID_XY
 
     implicit none
     class(FileHistoryMeshFieldComp), intent(inout) :: comp
@@ -733,6 +756,7 @@ contains
     
     call File_common_meshfield_get_dims( comp%meshCubedSphere2D, comp%dim_name_postfix, & ! (in)
       dimsinfo    )                                                                       ! (out)
+    if ( FILE_HISTORY_AGGREGATE ) call File_common_meshfield_check_aggregate( dimsinfo )
     
     comp%dims2D_size(1) = dimsinfo(DIMTYPE_X)%size
     comp%dims2D_size(2) = dimsinfo(DIMTYPE_Y)%size
@@ -747,11 +771,14 @@ contains
       ndim = dimsinfo(n)%ndim
       dims(1:ndim,1)  = dimsinfo(n)%dims(1:ndim)
       count(1:ndim,1) = dimsinfo(n)%count(1:ndim)
+      if ( FILE_HISTORY_AGGREGATE ) start(1:ndim,1) = dimsinfo(n)%start(1:ndim)
       call FILE_HISTORY_Set_Dim ( dimsinfo(n)%type, ndim, 1, dims(1:ndim,:), zs(:), start(1:ndim,:), count(1:ndim,:))
     end do
     
-    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_X)%name, dimsinfo(DIMTYPE_X)%desc, dimsinfo(DIMTYPE_X)%unit, dimsinfo(DIMTYPE_X)%name, x )
-    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Y)%name, dimsinfo(DIMTYPE_Y)%desc, dimsinfo(DIMTYPE_Y)%unit, dimsinfo(DIMTYPE_Y)%name, y )
+    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_X)%name, dimsinfo(DIMTYPE_X)%desc, dimsinfo(DIMTYPE_X)%unit, dimsinfo(DIMTYPE_X)%name, x, &
+      gsize=dimsinfo(DIMTYPE_X)%gsize(1), start=get_axis_start( 1, dimsinfo(DIMTYPE_XY), FILE_HISTORY_AGGREGATE ) )
+    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Y)%name, dimsinfo(DIMTYPE_Y)%desc, dimsinfo(DIMTYPE_Y)%unit, dimsinfo(DIMTYPE_Y)%name, y, &
+      gsize=dimsinfo(DIMTYPE_Y)%gsize(1), start=get_axis_start( 2, dimsinfo(DIMTYPE_XY), FILE_HISTORY_AGGREGATE ) )
     
     return
   end subroutine set_dim_axis2D_cubedsphere
@@ -759,17 +786,20 @@ contains
 !OCL SERIAL
   subroutine set_dim_axis3D_cubedsphere( comp )
     use scale_file_common_meshfield, only: &
-      FILE_common_meshfield_diminfo,  &
-      File_common_meshfield_get_dims, &
-      File_common_meshfield_get_axis, &
-      File_common_meshfield_has_stacked_y,  &
-      File_common_meshfield_get_stacked_y
+      FILE_common_meshfield_diminfo,                          &
+      File_common_meshfield_get_dims,                         &
+      File_common_meshfield_get_axis,                         &
+      File_common_meshfield_has_stacked_y,                    &
+      File_common_meshfield_get_stacked_y,                    &
+      File_common_meshfield_check_aggregate,                  &
+      get_axis_start => File_common_meshfield_get_axis_start
     use scale_mesh_base3d, only: &
       DIMTYPE_NUM => MeshBase3D_DIMTYPE_NUM, &
       DIMTYPE_X   => MeshBase3D_DIMTYPEID_X, &
       DIMTYPE_Y   => MeshBase3D_DIMTYPEID_Y, &
       DIMTYPE_Z   => MeshBase3D_DIMTYPEID_Z, &
-      DIMTYPE_XY  => MeshBase3D_DIMTYPEID_XY
+      DIMTYPE_XY  => MeshBase3D_DIMTYPEID_XY, &
+      DIMTYPE_XYZ => MeshBase3D_DIMTYPEID_XYZ
 
     implicit none
     class(FileHistoryMeshFieldComp), intent(inout) :: comp
@@ -783,7 +813,9 @@ contains
     !-------------------------------------------------
     
     call File_common_meshfield_get_dims( comp%meshCubedSphere3D, comp%dim_name_postfix, & ! (in)
-      dimsinfo    )                                                                       ! (out)
+      dimsinfo,                                                                        & ! (out)
+      FILE_HISTORY_AGGREGATE )                                                            ! (in)
+    if ( FILE_HISTORY_AGGREGATE ) call File_common_meshfield_check_aggregate( dimsinfo )
 
     comp%dims2D_size(:) = dimsinfo(DIMTYPE_XY)%count(1:2)
     comp%dims3D_size(1,1) = dimsinfo(DIMTYPE_X)%size
@@ -798,18 +830,23 @@ contains
       ndim = dimsinfo(n)%ndim
       dims(1:ndim,1)  = dimsinfo(n)%dims(1:ndim)
       count(1:ndim,1) = dimsinfo(n)%count(1:ndim)
+      if ( FILE_HISTORY_AGGREGATE ) start(1:ndim,1) = dimsinfo(n)%start(1:ndim)
       call FILE_HISTORY_Set_Dim ( dimsinfo(n)%type, ndim, 1, dims(1:ndim,:), zs(:), start(1:ndim,:), count(1:ndim,:))
     end do
     
-    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_X)%name, dimsinfo(DIMTYPE_X)%desc, dimsinfo(DIMTYPE_X)%unit, dimsinfo(DIMTYPE_X)%name, x )
-    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Y)%name, dimsinfo(DIMTYPE_Y)%desc, dimsinfo(DIMTYPE_Y)%unit, dimsinfo(DIMTYPE_Y)%name, y )
+    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_X)%name, dimsinfo(DIMTYPE_X)%desc, dimsinfo(DIMTYPE_X)%unit, dimsinfo(DIMTYPE_X)%name, x, &
+      gsize=dimsinfo(DIMTYPE_X)%gsize(1), start=get_axis_start( 1, dimsinfo(DIMTYPE_XYZ), FILE_HISTORY_AGGREGATE ) )
+    call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Y)%name, dimsinfo(DIMTYPE_Y)%desc, dimsinfo(DIMTYPE_Y)%unit, dimsinfo(DIMTYPE_Y)%name, y, &
+      gsize=dimsinfo(DIMTYPE_Y)%gsize(1), start=get_axis_start( 2, dimsinfo(DIMTYPE_XYZ), FILE_HISTORY_AGGREGATE ) )
     call FILE_HISTORY_Set_Axis( dimsinfo(DIMTYPE_Z)%name, dimsinfo(DIMTYPE_Z)%desc, dimsinfo(DIMTYPE_Z)%unit, dimsinfo(DIMTYPE_Z)%name, z, &
+      gsize=dimsinfo(DIMTYPE_Z)%gsize(1), start=get_axis_start( 3, dimsinfo(DIMTYPE_XYZ), FILE_HISTORY_AGGREGATE ), &
       down=dimsinfo(DIMTYPE_Z)%positive_down(1) )
 
-    if ( File_common_meshfield_has_stacked_y( comp%meshCubedSphere3D ) ) then
+    if ( File_common_meshfield_has_stacked_y( comp%meshCubedSphere3D, FILE_HISTORY_AGGREGATE ) ) then
       call File_common_meshfield_get_stacked_y( comp%meshCubedSphere3D, comp%dim_name_postfix, & ! (in)
         diminfo_y_stacked, y_stacked ) ! (out)
-      call FILE_HISTORY_Set_Axis( diminfo_y_stacked%name, diminfo_y_stacked%desc, diminfo_y_stacked%unit, diminfo_y_stacked%name, y_stacked )
+      call FILE_HISTORY_Set_Axis( diminfo_y_stacked%name, diminfo_y_stacked%desc, diminfo_y_stacked%unit, diminfo_y_stacked%name, y_stacked, &
+        gsize=diminfo_y_stacked%gsize(1), start=get_axis_start( 2, dimsinfo(DIMTYPE_XY), FILE_HISTORY_AGGREGATE ) )
     end if
       
     return
