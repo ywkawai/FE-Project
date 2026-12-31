@@ -424,7 +424,7 @@ contains
 
     class(LocalMeshFieldBase), pointer :: DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_P
     type(LocalMeshFieldBaseList) :: RHOQ_tp(QA)
-    class(LocalMeshFieldBase), pointer :: mac_DENS_t, mac_MOMX_t, mac_MOMY_t, mac_MOMZ_t, mac_RHOT_t, mac_RHOH, mac_EVAP
+    class(LocalMeshFieldBase), pointer :: mac_DENS_t, mac_MOMX_t, mac_MOMY_t, mac_MOMZ_t, mac_RHOH, mac_EVAP
     type(LocalMeshFieldBaseList) :: mac_RHOQ_t(this%vars%QS:this%vars%QE)
     class(LocalMeshFieldBase), pointer :: SFLX_rain, SFLX_snow, SFLX_engi
 
@@ -482,7 +482,7 @@ contains
 
         call AtmosPhyMacVars_GetLocalMeshFields_tend( n, &
           mesh, this%vars%tends_manager,                                                  &
-          mac_DENS_t, mac_MOMX_t, mac_MOMY_t, mac_MOMZ_t, mac_RHOT_t, mac_RHOH, mac_EVAP, &
+          mac_DENS_t, mac_MOMX_t, mac_MOMY_t, mac_MOMZ_t, mac_RHOH, mac_EVAP,             &
           mac_RHOQ_t, lcmesh                                                              )
 
         call AtmosPhyMacVars_GetLocalMeshFields_sfcflx( n, &
@@ -528,7 +528,7 @@ contains
 
       call AtmosPhyMacVars_GetLocalMeshFields_tend( n, &
         mesh, this%vars%tends_manager,                                                  &
-        mac_DENS_t, mac_MOMX_t, mac_MOMY_t, mac_MOMZ_t, mac_RHOT_t, mac_RHOH, mac_EVAP, &
+        mac_DENS_t, mac_MOMX_t, mac_MOMY_t, mac_MOMZ_t, mac_RHOH, mac_EVAP,             &
         mac_RHOQ_t, lcmesh                                                              )
       
       !$omp parallel private(ke, iq)
@@ -618,7 +618,6 @@ contains
 !OCL SERIAL
   subroutine AtmosPhyMac_apply_PostFilter( this, mesh )
     use mod_atmos_phy_mac_vars, only: &
-      RHOT_t_ID    => ATMOS_PHY_MAC_RHOT_t_ID,    &
       RHOH_ID      => ATMOS_PHY_MAC_RHOH_ID,      &
       EVAPORATE_ID => ATMOS_PHY_MAC_EVAPORATE_ID, &
       SFLX_RAIN_ID => ATMOS_PHY_MAC_AUX2D_SFLX_RAIN_ID
@@ -649,7 +648,7 @@ contains
         !$omp do collapse(2)
         do iv=1, this%vars%TENDS_NUM_TOT
         do ke=lcmesh%NeS, lcmesh%NeE
-          if ( iv == RHOT_t_ID .or. iv == EVAPORATE_ID ) cycle
+          if ( iv == EVAPORATE_ID ) cycle
           if ( this%PostFilterOnlyApplyRHOH .and. iv /= RHOH_ID ) cycle
           call apply_modalfilter( this%vars%tends(iv)%local(n)%val(:,ke),                & ! (inout)
             this%modalfilter_3D%FilterMat, lcmesh%Gsqrt(:,ke), lcmesh%refElem3D%Np ) ! (in)

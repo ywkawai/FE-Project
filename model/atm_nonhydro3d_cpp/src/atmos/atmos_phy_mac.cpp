@@ -74,7 +74,6 @@ std::vector<data::VariableInfo> AtmosPhyMac::TendInfo(const cloud::CloudTracers&
         {MOMX_t, "MAC_MOMX_t", "tendency of x-momentum in MAC process", "kg/m2/s2", 3, "XYZ", ""},
         {MOMY_t, "MAC_MOMY_t", "tendency of y-momentum in MAC process", "kg/m2/s2", 3, "XYZ", ""},
         {MOMZ_t, "MAC_MOMZ_t", "tendency of z-momentum in MAC process", "kg/m2/s2", 3, "XYZ", ""},
-        {RHOT_t, "MAC_RHOT_t", "tendency of rho*PT in MAC process", "kg/m3.K/s", 3, "XYZ", ""},
         {RHOH, "MAC_RHOH", "diabatic heating rate in MAC process", "J/m3/s", 3, "XYZ", ""},
         {EVAPORATE, "MAC_EVAPORATE", "number concentration of evaporated cloud in MAC process", "num/m3/s", 3, "XYZ",
          ""}};

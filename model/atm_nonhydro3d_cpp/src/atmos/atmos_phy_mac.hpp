@@ -50,7 +50,7 @@ public:
 
 private:
     //! ATMOS_PHY_MAC_*_ID; the tendencies of rho q follow.
-    enum Tend { DENS_t, MOMX_t, MOMY_t, MOMZ_t, RHOT_t, RHOH, EVAPORATE, kTendNum1 };
+    enum Tend { DENS_t, MOMX_t, MOMY_t, MOMZ_t, RHOH, EVAPORATE, kTendNum1 };
     //! ATMOS_PHY_MAC_AUX2D_*_ID.
     enum Aux2D { SFLX_RAIN, SFLX_SNOW, SFLX_ENGI };
 
