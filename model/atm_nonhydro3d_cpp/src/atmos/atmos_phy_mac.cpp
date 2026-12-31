@@ -30,15 +30,28 @@ cloud::DriverMacParams ReadMacParams(const std::string& conf, const atmosphere::
     std::string TIME_DT_UNIT = "SEC", MAC_TYPE = "NONE";
     bool evap_precip = true;
     int atm_var_container_typeid = 1;  // ATM_VARS_CONTAINER_PRIMARY_ID
+    std::string PostGLFilter_Type = "None";
+    // without effect
+    bool PostFilterOnlyApplyRHOH = false;
+    int PostGLFilter_Nnodeh1D_reconst = -1, PostModalFilter_ORDER_h = 16, PostModalFilter_ORDER_v = 16;
+    double PostGLFilter_GaussinWidthFac = 1.5, PostModalFilter_ALPHA_h = 0.0, PostModalFilter_EtaC_h = 0.0,
+           PostModalFilter_ALPHA_v = 0.0;
 #define NML(v) {#v, v}
     common::ReadNamelist(conf, "PARAM_ATMOS_PHY_MAC",
                          {NML(TIME_DT), NML(TIME_DT_UNIT), NML(MAC_TYPE), {"do_precipitation", p.do_precipitation},
-                          NML(evap_precip), NML(tau_evap_precip), NML(atm_var_container_typeid)},
+                          NML(evap_precip), NML(tau_evap_precip), NML(atm_var_container_typeid), NML(PostGLFilter_Type),
+                          NML(PostGLFilter_Nnodeh1D_reconst), NML(PostGLFilter_GaussinWidthFac),
+                          NML(PostModalFilter_ALPHA_h), NML(PostModalFilter_EtaC_h), NML(PostModalFilter_ORDER_h),
+                          NML(PostModalFilter_ALPHA_v), NML(PostModalFilter_ORDER_v), NML(PostFilterOnlyApplyRHOH)},
                          "ATMOS_PHY_MAC_setup");
 #undef NML
     p.type = cloud::MacTypeFromName(MAC_TYPE);
     if (atm_var_container_typeid != 1) {
         throw std::invalid_argument("PARAM_ATMOS_PHY_MAC: atm_var_container_typeid must be 1");
+    }
+    if ((PostGLFilter_Type != "None" && PostGLFilter_Type != "ModalFilter") || PostModalFilter_ALPHA_h > 0.0 ||
+        PostModalFilter_ALPHA_v > 0.0) {
+        throw std::invalid_argument("PARAM_ATMOS_PHY_MAC: the filters of the tendencies are not supported");
     }
     if (p.do_precipitation && evap_precip) {
         throw std::invalid_argument("PARAM_ATMOS_PHY_MAC: the evaporation of the precipitation is not supported; set "

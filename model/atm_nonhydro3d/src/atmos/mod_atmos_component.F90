@@ -355,6 +355,7 @@ contains
     !- Cloud macrophysics component
     if ( this%phy_mac_proc%IsActivated() ) then
       call this%phy_mac_proc%vars%Setup( this%mesh )
+      call this%phy_mac_proc%Set_primary_atmvars_container( this%vars%container )
 
       call this%vars%Regist_physvar_manager( mac_AUXVARS2D_manager=this%phy_mac_proc%vars%auxvars2D_manager )
       call this%vars%Setup_container( this%phy_mac_proc%atm_var_container_typeid, this%mesh )

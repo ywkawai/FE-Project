@@ -8,6 +8,8 @@
  * Differences from the Fortran version:
  *  - Only LSCOND is supported, without the evaporation of the precipitation: evap_precip, whose default value is
  *    .true. as in Fortran, must be set to .false. with do_precipitation (std::invalid_argument).
+ *  - The filters of the tendencies (PostGLFilter_Type, PostModalFilter_ALPHA_*) are not supported
+ *    (std::invalid_argument).
  *
  * @author Yuta Kawai, Team SCALE
  */
