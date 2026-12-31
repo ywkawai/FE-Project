@@ -45,6 +45,7 @@ CXXINC    = -I. -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common
 SUB_SRCS = \
 	admin/dg_driver.cpp       \
 	admin/dg_prep.cpp         \
+	admin/mesh_params.cpp     \
 	atmos/atmos_component.cpp \
 	atmos/atmos_dyn.cpp       \
 	atmos/atmos_mesh.cpp      \
@@ -56,6 +57,11 @@ SUB_SRCS = \
 	atmos/atmos_phy_sfc.cpp   \
 	atmos/atmos_phy_tb.cpp    \
 	atmos/atmos_vars.cpp      \
+	coupler/coupler.cpp       \
+	ocean/ocean_component.cpp \
+	ocean/ocean_dyn.cpp       \
+	ocean/ocean_mesh.cpp      \
+	ocean/ocean_vars.cpp      \
 	preprocess/mkinit.cpp     \
 	preprocess/mktopo.cpp     \
 	user/user_base.cpp

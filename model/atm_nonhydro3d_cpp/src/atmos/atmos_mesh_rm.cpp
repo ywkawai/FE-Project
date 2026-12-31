@@ -6,8 +6,6 @@
  */
 #include "atmos/atmos_mesh_rm.hpp"
 
-#include <stdexcept>
-
 #include "felib/meshfield_comm.hpp"
 #include "mesh/scale_meshutil_vcoord.hpp"
 #include "utility/parallel_for.hpp"
@@ -17,33 +15,15 @@ namespace ScaleDG {
 using namespace FElib;
 using data::MeshField3D;
 
-MeshParamsRM AtmosMeshRM::ReadParams(const std::string& conf, int nprocs)
-{
-    MeshParamsRM p;
-    common::NamelistVars vars = NamelistVarsOf(p);
-#define NML(v) {#v, p.v}
-    vars.insert(vars.begin(), {NML(dom_xmin), NML(dom_xmax), NML(dom_ymin), NML(dom_ymax), NML(isPeriodicX),
-                               NML(isPeriodicY), NML(NeX), NML(NeY), NML(NprcX), NML(NprcY)});
-#undef NML
-    common::ReadNamelist(conf, "PARAM_ATMOS_MESH", vars, "AtmosMeshRM_mesh_setup");
-    CheckParams(p);
-    if (p.NprcX * p.NprcY != nprocs) {
-        throw std::invalid_argument("PARAM_ATMOS_MESH: NprcX * NprcY must be the number of processes");
-    }
-    return p;
-}
-
 AtmosMeshRM::AtmosMeshRM(const common::ProcContext& proc, const std::string& conf)
-    : AtmosMeshRM(proc, ReadParams(conf, proc.nprocs))
+    : AtmosMeshRM(proc, ReadMeshParamsRM(conf, {"PARAM_ATMOS_MESH", "", "AtmosMeshRM_mesh_setup"}, proc.nprocs))
 {
 }
 
 AtmosMeshRM::AtmosMeshRM(const common::ProcContext& proc, const MeshParamsRM& prm)
     : AtmosMesh(proc, prm),
       prm_(prm),
-      mesh_(prm_.NprcX * prm_.NeX, prm_.NprcY * prm_.NeY, prm_.NeZ, prm_.dom_xmin, prm_.dom_xmax, prm_.dom_ymin,
-            prm_.dom_ymax, prm_.dom_zmin, prm_.dom_zmax, prm_.isPeriodicX, prm_.isPeriodicY, prm_.isPeriodicZ, Elem(),
-            1, prm_.NprcX, prm_.NprcY, proc.nprocs, proc.myrank, prm_.FZ)
+      mesh_(MakeMesh(prm_, Elem(), proc))
 {
     SetupTopography();
 }

@@ -6,8 +6,8 @@
  *  - SfSimpleFlux: constant bulk coefficients (FElib/src/surface/scale_atm_phy_sf_bulk_simple.F90).
  *
  * They are function objects, trivially copyable: capture them by value in the kernels. A flux is
- * positive upward. With U = sqrt(u^2 + v^2) limited to [U_min, 100 m/s],
- *   momentum: - Cm U DENS (u, v),
+ * positive upward. With U = sqrt(u^2 + v^2 + w^2) limited to [U_min, 100 m/s],
+ *   momentum: - Cm U DENS (u, v, w),
  *   sensible heat: SH (constant), or Ch U DENS CPdry (SFC_TEMP - TEMP),
  *   latent heat: LH (constant), or Ce U DENS LHV beta (qsat - QV), qsat: the saturation specific humidity
  *     at SFC_TEMP and SFC_PRES,
@@ -17,7 +17,7 @@
  *  - The parameters are given instead of read from the namelists, and the time of the diurnal
  *    modulation is an argument.
  *  - The wind at 10 m, which the model does not use, is not calculated.
- *  - The vertical velocity is not an argument: the model gives 0, so that the flux of MOMZ is 0.
+ *  - The vertical velocity is 0 unless it is given: the surface process of the atmosphere gives 0 also in Fortran.
  *
  * @author Yuta Kawai, Team SCALE
  */
@@ -29,6 +29,7 @@
 #include "atmosphere/scale_atmos_hydrometeor.hpp"
 #include "atmosphere/scale_atmos_saturation.hpp"
 #include "common/scale_const.hpp"
+#include "common/scale_cubedsphere_coord_cnv.hpp"
 
 namespace FElib {
 namespace surface {
@@ -65,6 +66,7 @@ struct SfNodeState {
     Real SFC_TEMP;   //< temperature of the surface [K]
     Real QV;         //< specific humidity of the air [kg/kg]
     Real SFC_PRES;   //< pressure at the surface [Pa]
+    Real W = 0.0;    //< vertical wind [m/s]
 };
 
 //! The fluxes at a node.
@@ -72,13 +74,14 @@ struct SfNodeFlux {
     Real MU, MV;  //< momentum [m/s*kg/m2/s]
     Real SH, LH;  //< sensible and latent heat [J/m2/s]
     Real QV;      //< water vapor [kg/m2/s]
+    Real MW;      //< vertical momentum [m/s*kg/m2/s]
 };
 
 //! The wind speed limited to [U_min, 100 m/s].
-inline Real SfWindSpeed(Real U, Real V, Real U_min)
+inline Real SfWindSpeed(const SfNodeState& s, Real U_min)
 {
     constexpr Real U_max = 100.0;
-    const Real a = std::sqrt(U * U + V * V), b = a > U_min ? a : U_min;
+    const Real a = std::sqrt(s.U * s.U + s.V * s.V + s.W * s.W), b = a > U_min ? a : U_min;
     return b < U_max ? b : U_max;
 }
 
@@ -101,14 +104,14 @@ public:
     {
         constexpr Real Cm_max = 2.5e-3;
         constexpr Real sqrt_Cm_max = 0.05;
-        const Real Uabs = SfWindSpeed(s.U, s.V, U_min_);
+        const Real Uabs = SfWindSpeed(s, U_min_);
         // (ustar / Uabs)^2 limited to [Cm_min, Cm_max]; Cm_max for a weak wind, without a division by 0
         const bool strong = Uabs * sqrt_Cm_max > 0.5 * ustar_;
         const Real r = ustar_ / (strong ? Uabs : 1.0), c0 = r * r;
         const Real c1 = c0 > Cm_min_ ? c0 : Cm_min_, c2 = c1 < Cm_max ? c1 : Cm_max;
         const Real cm = const_ustar_ ? (strong ? c2 : Cm_max) : Cm_;
         const Real f = -cm * Uabs * s.DENS;
-        return {f * s.U, f * s.V, SH_, LH_, LH_ / hydro_.CalcLHV(s.SFC_TEMP)};
+        return {f * s.U, f * s.V, SH_, LH_, LH_ / hydro_.CalcLHV(s.SFC_TEMP), f * s.W};
     }
 
 private:
@@ -127,12 +130,12 @@ public:
 
     SfNodeFlux operator()(const SfNodeState& s) const
     {
-        const Real a = SfWindSpeed(s.U, s.V, p_.U_min) * s.DENS;
+        const Real a = SfWindSpeed(s, p_.U_min) * s.DENS;
         const Real qsat = saturation_.Pres2QsatAll(s.SFC_TEMP, s.SFC_PRES);
         const Real sfc_qv = (1.0 - p_.beta) * s.QV + p_.beta * qsat;
         const Real qv = p_.Ce * a * (sfc_qv - s.QV);
         return {-p_.Cm * a * s.U, -p_.Cm * a * s.V, p_.Ch * a * CPdry_ * (s.SFC_TEMP - s.TEMP),
-                hydro_.CalcLHV(s.SFC_TEMP) * qv, qv};
+                hydro_.CalcLHV(s.SFC_TEMP) * qv, qv, -p_.Cm * a * s.W};
     }
 
 private:
@@ -141,6 +144,22 @@ private:
     atmosphere::Saturation saturation_;
     Real CPdry_;
 };
+
+//! The fluxes of scheme at a node of the cubed sphere, where the horizontal wind and momentum fluxes have the
+//! components of the coordinates (alpha, beta) of the panel. The scheme is applied in a local orthogonal basis.
+//! @param radius distance from the center of the sphere [m]
+template <typename Scheme>
+SfNodeFlux CalcSfFluxCubedSphere(const Scheme& scheme, SfNodeState s, Real alpha, Real beta, Real radius)
+{
+    const common::Vec2 wind = common::CS2LocalOrthVecAlpha(alpha, beta, radius, {s.U, s.V});
+    s.U = wind.v1;
+    s.V = wind.v2;
+    SfNodeFlux f = scheme(s);
+    const common::Vec2 stress = common::LocalOrth2CSVecAlpha(alpha, beta, radius, {f.MU, f.MV});
+    f.MU = stress.v1;
+    f.MV = stress.v2;
+    return f;
+}
 
 }  // namespace surface
 }  // namespace FElib

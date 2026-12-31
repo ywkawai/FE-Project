@@ -3,7 +3,6 @@
 #include <cmath>
 #include <stdexcept>
 
-#include "common/scale_cubedsphere_coord_cnv.hpp"
 #include "mesh/scale_localmesh_3d.hpp"
 #include "mesh/scale_mesh_cubedspheredom3d.hpp"
 #include "utility/device.hpp"
@@ -67,21 +66,12 @@ void AtmPhySfDGMDriver::CalcFluxImpl(const Scheme& scheme, const SfFluxes& flux,
         utility::ParallelFor(elem.Nfp_v, ne2d, [=](size_t h, size_t ke) {
             const size_t p0 = static_cast<size_t>(hslice(h, 0)), p1 = static_cast<size_t>(hslice(h, 1));
             const Real dens0 = dens_hyd(p0, ke) + ddens(p0, ke), dens1 = dens_hyd(p1, ke) + ddens(p1, ke);
-            SfNodeState s{momx(p1, ke) / dens1, momy(p1, ke) / dens1, pres(p0, ke) / (rtot(p0, ke) * dens0),
-                          dens0, sfc_temp(h, ke), moist ? qv(p0, ke) : 0.0, pres(p0, ke)};
-            if (cubed_sphere) {
-                const common::Vec2 v = common::CS2LocalOrthVecAlpha(pos_en(p1, ke, 0), pos_en(p1, ke, 1),
-                                                                    rplanet + zlev(p1, ke), {s.U, s.V});
-                s.U = v.v1;
-                s.V = v.v2;
-            }
-            SfNodeFlux f = scheme(s);
-            if (cubed_sphere) {
-                const common::Vec2 v = common::LocalOrth2CSVecAlpha(pos_en(p1, ke, 0), pos_en(p1, ke, 1),
-                                                                    rplanet + zlev(p1, ke), {f.MU, f.MV});
-                f.MU = v.v1;
-                f.MV = v.v2;
-            }
+            const SfNodeState s{momx(p1, ke) / dens1, momy(p1, ke) / dens1, pres(p0, ke) / (rtot(p0, ke) * dens0),
+                                dens0, sfc_temp(h, ke), moist ? qv(p0, ke) : 0.0, pres(p0, ke)};
+            const SfNodeFlux f = cubed_sphere
+                                     ? CalcSfFluxCubedSphere(scheme, s, pos_en(p1, ke, 0), pos_en(p1, ke, 1),
+                                                             rplanet + zlev(p1, ke))
+                                     : scheme(s);
             mu(h, ke) = f.MU;
             mv(h, ke) = f.MV;
             sh(h, ke) = f.SH;
@@ -147,6 +137,31 @@ void AtmPhySfDGMDriver::AddTendency(MeshField3D& MOMX_tp, MeshField3D& MOMY_tp, 
             momx(p, ke) -= c * mu(h, ke);
             momy(p, ke) -= c * mv(h, ke);
             rhoh(p, ke) -= c * sh(h, ke);
+        });
+    }
+    utility::Fence();
+}
+
+void AtmPhySfDGMDriver::AddMomzTendency(MeshField3D& MOMZ_tp, const MeshField2D& MW) const
+{
+    if (&MOMZ_tp.Mesh() != mesh_) Invalid("a field is not on the mesh");
+    if (&MW.Mesh() != &mesh_->Mesh2D()) Invalid("the flux is not on the mesh");
+    const auto elem = mesh_->RefElem3D().DeviceData();
+    const auto h2d = elem.IndexH2Dto3D;
+    const size_t fp_btm = elem.Nfp_h * elem.Nfaces_h;
+    const Real* const lift = lift_.DeviceView().data();
+    for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
+        const auto momz = MOMZ_tp.Local(n).DeviceData().val;
+        const auto mw = MW.Local(n).DeviceData().val;
+        const auto m = mesh_->LocalMesh(n).DeviceData();
+        const auto fscale = m.Fscale;
+        const auto normal = m.normal_fn;
+        const auto gsqrt = m.Gsqrt, gsqrth = m.GsqrtH, gam = m.gam;
+        const size_t ne2d = static_cast<size_t>(mesh_->LocalMesh(n).Ne2D());
+        utility::ParallelFor(elem.Np, ne2d, [=](size_t p, size_t ke) {
+            const size_t h = static_cast<size_t>(h2d(p));
+            const Real rgv = 1.0 / (gsqrt(p, ke) / (gsqrth(h, ke) * (gam(p, ke) * gam(p, ke))));  // 1 / GsqrtV
+            momz(p, ke) -= lift[p] * fscale(fp_btm + h, ke) * normal(fp_btm + h, ke, 2) * rgv * mw(h, ke);
         });
     }
     utility::Fence();

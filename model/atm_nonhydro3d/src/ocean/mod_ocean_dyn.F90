@@ -268,6 +268,7 @@ contains
       LOG_INFO('OceanDyn_update',*) 'No update for fixed initial temperature'
       return
     end if
+    if ( .not. is_update ) return
 
     call PROF_rapstart( 'OCEAN_DYN_update', 1)
 

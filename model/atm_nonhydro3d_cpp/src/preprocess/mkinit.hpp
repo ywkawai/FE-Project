@@ -14,12 +14,13 @@
 #include <string>
 
 #include "atmos/atmos_component.hpp"
+#include "ocean/ocean_component.hpp"
 #include "user/user_base.hpp"
 
 namespace ScaleDG {
 
-//! Sets the initial state of the variables of the atmosphere.
+//! Sets the initial state of the variables of the atmosphere, and of the ocean if it is not null.
 //! @return whether the initial data were made (and are to be written).
-bool MkInit(const std::string& conf, AtmosComponent& atmos, UserBase& user);
+bool MkInit(const std::string& conf, AtmosComponent& atmos, OceanComponent* ocean, UserBase& user);
 
 }  // namespace ScaleDG

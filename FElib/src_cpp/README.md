@@ -23,7 +23,7 @@ layout, how to build and test, and the conventions of the C++ code.
 | `model_framework/` | `model_framework/` | Redesigned, not ported as it is: `VarSet` owns the variables of a component (for `ModelVarManager`). There are no base classes of components and processes. The time steps of a component are in `common/scale_time_manager` |
 | `turbulence/` | `turbulence/` | Sub-grid scale turbulence: DNS (constant coefficients) and Smagorinsky on the regional domain, and Smagorinsky on the cubed sphere (shallow atmosphere), with the modal filter of the coefficients. Not ported: the quasi-global filters |
 | `bl_turbulence/` | `bl_turbulence/` | The vertical eddy viscosity and diffusivity of the MYNN Level 2 closure, and the tendencies by the vertical diffusion (implicit; without the delta form) |
-| `surface/` | `surface/` | Regional and global surface fluxes of the momentum, the sensible and latent heat and the water vapor: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`), with the tendencies due to them (in the model in Fortran) |
+| `surface/` | `surface/` | Regional and global surface fluxes of the momentum, the sensible and latent heat and the water vapor: constant fluxes (`CONST`, of the SCALE library) and constant bulk coefficients (`SIMPLE`, also for the input on 2D meshes), with the tendencies due to them (in the model in Fortran) |
 | (SCALE library) | `atmosphere/` | Moist thermodynamics at a node, used in the kernels: saturation vapor pressure, latent heat of vaporization, specific heats of the moist air |
 | `cloud/` | `cloud/` | The negative fixer of the tracers, the sedimentation of the hydrometeors, and the tendencies of the cloud microphysics (`KESSLER` and `TOMITA08`: the phase changes and the terminal velocities by the SCALE library called through the C binding, also on GPUs; `LSCOND`: the large-scale condensation, whose cloud water is removed at once). Not ported: the macrophysics |
 | `radiation/` | `radiation/` | Simplified radiation (gray, and two longwave bands and one shortwave band), the idealized insolation (constant, annual mean, Frierson et al. 2006; the orbit by the SCALE library) and the heating |
@@ -72,6 +72,7 @@ model/atm_nonhydro3d_cpp/
                         boundary layer)
   src/                  the model; user/user_base.hpp: the interface of the user part
   test/case/            test cases, each with its user part (user.cpp)
+  test/unit/            unit tests of the model (make && make run in each directory)
 ```
 
 ## Requirements and supported systems
@@ -152,10 +153,14 @@ make compare         # compare the init, topography, restart and history files w
 The other test cases are `rising_thermal_bubble/dry` (8 processes), `rising_thermal_bubble/moist_mp_kessler`
 and `moist_mp_tomita08` (10 processes; with the cloud microphysics and the Smagorinsky scheme), `baroclinic_wave`
 (8 processes; HEVI), `density_current` (4 processes; with the numerical diffusion),
+`sound_wave` (1 process) and `isentropic_vortex` (4 processes), both without gravity,
 `radiation` (1 process; the radiative equilibrium of the air at rest, with `EQS_TYPE = 'NONE'`),
 `boundary_layer` (1 process; the vertical mixing of the wind and the water vapor, with `EQS_TYPE = 'NONE'`),
+`coupling/atm_ocn` (1 process; the radiation over a slab ocean, with `EQS_TYPE = 'NONE'`),
 `tracer_advection` (4 processes; a passive tracer in a prescribed wind),
-`Kelvin_Helmholtz_wave` (8 processes; with the Smagorinsky scheme) and the three of
+`Kelvin_Helmholtz_wave` (8 processes; with the Smagorinsky scheme),
+`RB_convection` (16 processes; with the heat fluxes at the bottom and the top, given by `user.cpp`, and the
+Smagorinsky scheme) and the three of
 `mountain_wave` (`linear_hydrostatic_case`: 4 processes, `linear_nonhydrostatic_case` and
 `Schaer_case`: 8 processes; one `user.cpp` for the three). In `mountain_wave`,
 `scale-dg_cpp_init` also makes the topography file (`PARAM_MKTOPO`).
@@ -163,9 +168,10 @@ and `moist_mp_tomita08` (10 processes; with the cloud microphysics and the Smago
 The cases `*_global` are those of the global mode (`ATMOS_MESH_TYPE = 'GLOBAL'`):
 `sound_wave_global`, `inertia_gravity_wave_global`, `mountain_wave_global` and
 `tracer_advection_global` (6 processes, one for each panel of the cubed sphere), and
-`baroclinic_wave_global` and `equatorial_wave_global` (24 processes), and `Held_Suarez_1994` and
+`baroclinic_wave_global` and `equatorial_wave_global` (24 processes), `Held_Suarez_1994`, `Menou_Rauscher_2009` and
 `moist_Held_Suarez_TJ2016` (with the surface fluxes, the large-scale condensation and a boundary layer mixing) in
-`Earth_like_atm/dyncore_test` (24 processes). `Nprc` in the configuration files must be the number of processes.
+`Earth_like_atm/dyncore_test` (24 processes), and `Heng_et_al_2011` (a tidally locked planet) in
+`tidally_locked_planet_atm/dyncore_test` (24 processes). `Nprc` in the configuration files must be the number of processes.
 
 The random numbers in the initial state of `Kelvin_Helmholtz_wave` differ from those of Fortran. To
 compare the two, set `RANDOM_U = 0` in both `init.conf`, or use the same initial data.
@@ -250,6 +256,11 @@ differently (in the inertia gravity wave, relative differences of 1e-7 after 700
   Fortran version for 10 minutes of a baroclinic wave. No test case uses the radiation or the boundary layer
   in the global mode; they are compared for 1 day of `moist_Held_Suarez_TJ2016` with both of them, `LSCOND` and the
   surface process, without the forcing of the case (`USER_do = .false.`, coarse mesh).
+- The slab ocean (`PARAM_OCEAN`) needs the surface process, the radiation and QV of the atmosphere, and the same
+  horizontal mesh as the atmosphere; other settings stop with an error. As in the Fortran version, the energy of the
+  precipitation is not given to the ocean, and the fluxes are those of constant bulk coefficients. No test case uses
+  the ocean in the global mode; it is compared for 1 day with the radiation, the boundary layer, `LSCOND` and the surface
+  process.
 - If all the tracers are passive and coupled with the dynamical core with the limiter on, the negative
   values are removed in a different way from Fortran (which always uses the negative fixer of the
   cloud processes), but the results agree to rounding (`tracer_advection`).

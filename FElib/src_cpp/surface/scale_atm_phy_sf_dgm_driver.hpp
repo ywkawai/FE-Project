@@ -22,7 +22,8 @@
  *  - CalcFlux and AddTendency are separate, so that the fluxes calculated at an interval longer than
  *    the time step can act in every step (Fortran: one subroutine with a flag).
  *  - Lift is applied to each vertical line: the lifting of a horizontal face does not couple them.
- *  - The flux of MOMZ (always 0 in Fortran) is not calculated.
+ *  - The flux of MOMZ (always 0 in Fortran) is not calculated. Its tendency is that of AddMomzTendency, for the
+ *    fluxes that are given by another model component.
  *  - LHV of the energy of the vapor is not added: ENGI0 of QV, which is subtracted from it, is the same.
  *
  * @author Yuta Kawai, Team SCALE
@@ -82,6 +83,10 @@ public:
     //! Adds the tendencies due to the fluxes of the momentum and the sensible heat.
     //! @throws std::invalid_argument if a field is not on the mesh.
     void AddTendency(MeshField3D& MOMX_tp, MeshField3D& MOMY_tp, MeshField3D& RHOH_p, const SfFluxes& flux) const;
+
+    //! Adds the tendency due to a flux MW of the vertical momentum.
+    //! @throws std::invalid_argument if a field is not on the mesh.
+    void AddMomzTendency(MeshField3D& MOMZ_tp, const MeshField2D& MW) const;
 
     //! Adds the tendencies due to the water vapor flux. Call it, too, for the moist atmosphere.
     //! @throws std::invalid_argument if a field is not on the mesh.

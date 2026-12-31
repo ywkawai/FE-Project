@@ -19,14 +19,6 @@
 
 namespace ScaleDG {
 
-//! PARAM_ATMOS_MESH of the global mode (mod_atmos_mesh_gm; the defaults are those of Fortran).
-struct MeshParamsGM : MeshParams {
-    bool SHALLOW_ATM_APPROX_FLAG = true;
-    int NeGX = 2, NeGY = 2;    //!< number of elements of each panel
-    int NLocalMeshPerPrc = 6;  //!< number of tiles of each process
-    int Nprc = 1;
-};
-
 class AtmosMeshGM final : public AtmosMesh {
 public:
     //! Reads PARAM_ATMOS_MESH and makes the mesh.
@@ -43,7 +35,6 @@ public:
 
 private:
     AtmosMeshGM(const FElib::common::ProcContext& proc, const MeshParamsGM& prm);
-    static MeshParamsGM ReadParams(const std::string& conf, int nprocs);
 
     MeshParamsGM prm_;
     FElib::mesh::MeshCubedSphereDom3D mesh_;

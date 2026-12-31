@@ -26,6 +26,7 @@
 #include "atmos/atmos_phy_sfc.hpp"
 #include "atmos/atmos_phy_tb.hpp"
 #include "atmos/atmos_vars.hpp"
+#include "coupler/coupler.hpp"
 #include "felib/common.hpp"
 #include "felib/file.hpp"
 
@@ -77,14 +78,35 @@ public:
 
     //! Reads the restart data and sets the state of the processes.
     void ReadRestart();
-    //! Writes the restart data at the current time.
+    //! Sets the hydrostatic state of the dynamical core again. The user part calls it after it changes PRES_hyd_REF of
+    //! AtmosVars (0 after ReadRestart), whose horizontal gradient is subtracted from that of PRES_hyd.
+    void UpdateHydrostaticState();
+    //! Writes the restart data at the current time. Each of the three is called for all the components in the
+    //! file before the next one.
+    void WriteRestartPrep();
     void WriteRestart();
+    void WriteRestartPost();
     //! Sets the tendencies of the physics to zero, and prepares the variables which the processes
     //! of the physics refer to (Fortran calc_tendency). The processes add their tendencies here,
     //! and the user part after it.
     //! @param force whether all the processes calculate their tendencies, whatever their time
     //!        steps are (after the restart data are read).
+    //! With the coupler, the surface process and the boundary layer are left to CalcTendencyFromSfcFlux.
     void CalcTendency(bool force);
+
+    //! For the coupler: the temperature, the albedo and the fluxes of the surface are those of the ocean, instead of
+    //! those of the surface process. Call it once before ReadRestart.
+    //! @throws std::invalid_argument without the surface process, the radiation or QV, which the ocean needs.
+    void SetCoupled();
+    //! Gives the present state to the coupler (Fortran set_surface). @param countup see Coupler::PutAtm.
+    void PutState(Coupler& cpl, bool countup);
+    //! Gets the state of the surface from the coupler (Fortran get_surface).
+    void GetSurface(Coupler& cpl);
+    //! The tendencies of the surface process and the boundary layer, after GetSurface. They are added to those of
+    //! CalcTendency.
+    //! @param force see CalcTendency.
+    void CalcTendencyFromSfcFlux(bool force);
+
     //! One step of the atmosphere: the processes to be done at this step, and the range check.
     void Update();
     //! Puts the history items.
@@ -93,7 +115,10 @@ public:
     void Monitor();
 
 private:
+    void CalcTendencyBl(bool force);
+
     FElib::common::ProcContext proc_;
+    bool coupled_ = false;
     std::string mesh_type_;  // ATMOS_MESH_TYPE; set, as do_phy_*_, when the parameters of tm_ are read
     bool do_phy_rd_ = false, do_phy_sfc_ = false, do_phy_tb_ = false, do_phy_bl_ = false;
     FElib::common::TimeManagerComponent tm_;

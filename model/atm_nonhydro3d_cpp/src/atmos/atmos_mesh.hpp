@@ -15,8 +15,8 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <vector>
 
+#include "admin/mesh_params.hpp"
 #include "felib/common.hpp"
 #include "felib/mesh_3d.hpp"
 #include "felib/meshfield.hpp"
@@ -25,25 +25,6 @@
 #include "mesh/scale_mesh_topography.hpp"
 
 namespace ScaleDG {
-
-using Real = double;
-
-//! The parameters of PARAM_ATMOS_MESH common to the regional and global modes (the defaults are those of Fortran).
-struct MeshParams {
-    Real dom_zmin = 0.0, dom_zmax = 10.0e3;
-    std::vector<Real> FZ;  //!< z of the element boundaries (the first NeZ+1 values); empty: uniform
-    bool isPeriodicZ = false;
-    int NeZ = 2;
-    int PolyOrder_h = 2, PolyOrder_v = 2;
-    bool LumpedMassMatFlag = false;
-    std::string Element_operation_type = "General";
-    std::string SpMV_storage_format = "ELL";
-    std::string TOPO_IN_BASENAME = "";
-    std::string TOPO_IN_VARNAME = "topo";
-    std::string VERTICAL_COORD_NAME = "TERRAIN_FOLLOWING";
-    bool COMM_USE_MPI_PC = false;
-    bool COMM_USE_MPI_PC_FUJITSU_EXT = false;
-};
 
 class AtmosMesh {
 public:
@@ -80,11 +61,6 @@ public:
 protected:
     AtmosMesh(const FElib::common::ProcContext& proc, const MeshParams& prm);
 
-    //! The bindings of the common parameters, to which the derived classes add their own.
-    static FElib::common::NamelistVars NamelistVarsOf(MeshParams& prm);
-    //! Checks the common parameters, and drops the values of FZ after the first NeZ+1.
-    //! @throws std::invalid_argument for an unsupported setting.
-    static void CheckParams(MeshParams& prm);
     //! Makes the topography of Params() and sets the vertical coordinate. The derived classes
     //! call it at the end of their constructor.
     void SetupTopography();

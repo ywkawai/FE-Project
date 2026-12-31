@@ -111,7 +111,8 @@ OBJS_NAME_BL_TURBULENCE = \
 	scale_atm_phy_bl_dgm_common.o
 
 OBJS_NAME_SURFACE = \
-	scale_atm_phy_sf_dgm_driver.o
+	scale_atm_phy_sf_dgm_driver.o \
+	scale_atm_phy_sf_simple_2d.o
 
 OBJS_NAME_RADIATION = \
 	scale_cbind_atmos_solarins.o \
