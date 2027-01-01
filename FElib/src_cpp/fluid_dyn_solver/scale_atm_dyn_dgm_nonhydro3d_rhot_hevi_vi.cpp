@@ -13,16 +13,25 @@
 #include "utility/parallel_for.hpp"
 #include "utility/simd_math.hpp"
 
-// The implicit part of RhotHevi (CalVi, Release). The formulas at a node (ViKernel) are
-// common to the host and the device; the launch of the loops and the direct solvers differ
-// (HostExec, DeviceExec).
+// The implicit part of RhotHevi (CalVi, Release). From the top of this file:
+//  1. ViKernel: the formulas at a node, common to the CPU and the GPU
+//     (Fortran eval_Ax, eval_Ax_uv, vi_cal_del_flux_dyn, construct_block and construct_block_uv);
+//  2. RunVi: the order of the calculation (Fortran cal_vi);
+//  3. DeviceExec and HostExec: the loops and the direct solvers on the GPU and the CPU;
+//  4. CalViImpl: the arrays for the kernel. The GPU handles all the columns at once. On the CPU,
+//     each thread copies the fields of kLanes columns into a buffer, and handles them together;
+//  5. RhotHevi::CalVi.
 
-// The member functions of ViKernel are called in the loops over the lanes, which are
-// vectorized only if the functions are inlined.
+// The member functions of ViKernel are called in the loops over the lanes (HostExec::For), which
+// are vectorized only if all the calls are inlined. GCC does not always do it by itself:
+//  - FELIB_VI_INLINE: the function is always inlined;
+//  - FELIB_VI_FLATTEN: all the calls in the function are inlined, including those of lambdas.
 #if defined(__GNUC__) && !defined(__NVCOMPILER)
 #define FELIB_VI_INLINE __attribute__((always_inline)) inline
+#define FELIB_VI_FLATTEN __attribute__((flatten))
 #else
 #define FELIB_VI_INLINE inline
+#define FELIB_VI_FLATTEN
 #endif
 
 namespace FElib {
@@ -33,410 +42,520 @@ namespace {
 
 using std::size_t;
 
-// Indices of the unknowns at a node in the (DENS, MOMZ, RHOT) system
-constexpr size_t kD = 0, kW = 1, kT = 2;
+// Indices of the variables in the (DENS, MOMZ, RHOT) system (Fortran DENS_VID_LC, ...)
+constexpr size_t kDENS = 0, kMOMZ = 1, kRHOT = 2;
 
-//! The sum of a[i * sa] * b[i * sb] for i in [0, N), unrolled so that the loops over the
-//! lanes around it are vectorized.
-template <size_t sa, size_t... I>
-FELIB_VI_INLINE Real DotFixed(const Real* a, const Real* b, size_t sb, std::index_sequence<I...>)
-{
-    return (... + (a[I * sa] * b[I * sb]));
-}
+// ---------------------------------------------------------------------------
+// The fields
+// ---------------------------------------------------------------------------
 
-//! The positions of the fields given to CalVi, (Np, n), and of the arrays at the horizontal
-//! nodes (Nfp_v, Ne2D) and the vertical faces (NfpTot, Ne), for the column l.
+//! The inputs and outputs of the kernel. Their nodes are given by FieldIndex or LaneIndex.
+struct ViFields {
+    // At the nodes. The order of the variables is that of kPrgVar*.
+    const Real* prg0[kPrgVarNum];  //!< the state at the time level n (Fortran DDENS0_, ...)
+    const Real* prg[kPrgVarNum];   //!< the state before the implicit stage (Fortran DDENS_, ...)
+    Real* dt[kPrgVarNum];          //!< the tendencies
+    const Real *DENS_hyd, *PRES_hyd, *THERM_hyd, *Rtot, *CVtot, *CPtot;
+    const Real *Gsqrt, *G13, *G23, *E33;
+    // At the horizontal nodes (columns)
+    const Real *GsqrtH, *G11, *G12, *G22;
+    // At the nodes of the bottom and top faces
+    const Real* Fscale;
+};
+
+//! The fields at the nodes and at the horizontal nodes, which the CPU copies into its buffer.
+constexpr const Real* ViFields::*kNodeFields[] = {
+    &ViFields::DENS_hyd, &ViFields::PRES_hyd, &ViFields::THERM_hyd, &ViFields::Rtot, &ViFields::CVtot,
+    &ViFields::CPtot,    &ViFields::Gsqrt,    &ViFields::G13,       &ViFields::G23,  &ViFields::E33};
+constexpr const Real* ViFields::*kColumnFields[] = {&ViFields::GsqrtH, &ViFields::G11, &ViFields::G12, &ViFields::G22};
+constexpr size_t kNodeFieldNum = std::size(kNodeFields), kColumnFieldNum = std::size(kColumnFields);
+
+//! The positions in the original fields, (Np, Ne) and (NfpTot, Ne).
+//! l: the column, pv: the node in the vertical direction, f: the bottom (0) or top (1) face, ke_z: the layer.
 struct FieldIndex {
-    size_t nh2, np, nfptot, nfp_hface, ne2d;
-    FELIB_VI_INLINE size_t Node(size_t l, size_t k, size_t kz) const
+    size_t Nfp_v, Np, NfpTot, Nfp_hface, Ne2D;
+    FELIB_VI_INLINE size_t Node(size_t l, size_t pv, size_t ke_z) const
     {
-        const size_t ke2d = l / nh2;
-        return (l - ke2d * nh2) + nh2 * k + np * (ke2d + ne2d * kz);
+        const size_t ke2D = l / Nfp_v, ij = l - ke2D * Nfp_v;
+        return ij + Nfp_v * pv + Np * (ke2D + Ne2D * ke_z);
     }
-    FELIB_VI_INLINE size_t Face(size_t l, size_t f, size_t kz) const
+    FELIB_VI_INLINE size_t Face(size_t l, size_t f, size_t ke_z) const
     {
-        const size_t ke2d = l / nh2;
-        return nfp_hface + (l - ke2d * nh2) + nh2 * f + nfptot * (ke2d + ne2d * kz);
+        const size_t ke2D = l / Nfp_v, ij = l - ke2D * Nfp_v;
+        return Nfp_hface + ij + Nfp_v * f + NfpTot * (ke2D + Ne2D * ke_z);
     }
 };
 
-//! The same for the fields gathered in the buffers of a block of VL columns.
+//! The positions in the buffer of VL columns, (VL, Nv, NeZ) and (VL, 2, NeZ).
 template <size_t VL, size_t Nv>
 struct LaneIndex {
-    FELIB_VI_INLINE size_t Node(size_t l, size_t k, size_t kz) const { return l + VL * (k + Nv * kz); }
-    FELIB_VI_INLINE size_t Face(size_t l, size_t f, size_t kz) const { return l + VL * (f + 2 * kz); }
+    FELIB_VI_INLINE size_t Node(size_t l, size_t pv, size_t ke_z) const { return l + VL * (pv + Nv * ke_z); }
+    FELIB_VI_INLINE size_t Face(size_t l, size_t f, size_t ke_z) const { return l + VL * (f + 2 * ke_z); }
 };
 
-//! The inputs and outputs at the positions of an index (FieldIndex or LaneIndex).
-//! The order of the variables is that of kPrgVar*.
-struct ViFields {
-    const Real* q0[kPrgVarNum];  //< the state at the time level n
-    const Real* qs[kPrgVarNum];  //< the state before the implicit stage
-    const Real *dens_hyd, *pres_hyd, *therm_hyd, *rtot, *cvtot, *cptot;
-    const Real *gsqrt, *g13, *g23, *e33;
-    const Real *gsqrth, *g11, *g12, *g22;  //< (column) sqrt(G_H) and G^ij of the horizontal coordinate
-    const Real* fscale;  //< Fscale at the vertical faces
-    Real* dt[kPrgVarNum];
+//! The matrices of the two systems and their LU factors (see scale_atm_dyn_dgm_hevi_linalgebra.hpp).
+//! N = 3 Nv, and vl is the number of columns in a block.
+struct ViMatrices {
+    Real* D_uv;  //!< (vl, Nv, 2, NeZ)
+    Real* L_uv;  //!< (vl, Nv, NeZ)
+    Real* G_uv;  //!< (vl, Nv, NeZ)
+    Real* A;     //!< (vl, 3, Nv, 3, Nv, NeZ), or one layer only (ViKernel::A_stride = 0)
+    Real* L;     //!< (vl, 3, Nv, 3, NeZ)
+    Real* G;     //!< (vl, 3, Nv, 3, NeZ) (Fortran Ublk)
+    int* ipiv;   //!< (vl, N, NeZ), or one layer only
 };
 
-//! The formulas of the vertical implicit part at a node. l: the column (lane), k: the node
-//! in the vertical direction, kz: the element layer. The work arrays have the first
-//! extent vl.
-template <typename Ix, size_t Nv>
+// ---------------------------------------------------------------------------
+// 1. The formulas at a node
+// ---------------------------------------------------------------------------
+
+//! The sum of a[i * Sa] * b[i * sb] for i in [0, N), unrolled so that the loops over the
+//! lanes around it are vectorized.
+template <size_t Sa, size_t... I>
+FELIB_VI_INLINE Real DotFixed(const Real* a, const Real* b, size_t sb, std::index_sequence<I...>)
+{
+    return (... + (a[I * Sa] * b[I * sb]));
+}
+
+//! The formulas of the implicit part at a node. The indices are
+//!   l: the column (lane), pv: the node in the vertical direction, ke_z: the element layer,
+//!   f: the bottom (0) or top (1) face of the layer.
+//! At a face, M is the node of the layer itself, and P that of the neighboring layer; at the
+//! bottom and top boundaries of the domain, P is the same node as M.
+template <typename Index, size_t Nv_>
 struct ViKernel {
-    using Seq = std::make_index_sequence<Nv>;
-    static constexpr size_t kNv = Nv, kN = 3 * Nv;
+    static constexpr size_t Nv = Nv_, N = 3 * Nv;
 
-    Ix ix;
-    ViFields f;
-    size_t vl, nez;
-    size_t astride;  //< the distance between A of two layers: vl*kN*kN, or 0 (one layer only)
-    Real impl_fac, grav, pres00, rpres00, gamm;
+    Index index;
+    ViFields in;
+    size_t vl, NeZ;
+    Real impl_fac, Grav, PRES00, rP0, gamm;
+    Real Dz[Nv * Nv], VFilter[Nv * Nv], LiftV[Nv * 2];
 
-    Real* q;     //< (vl, Nv, NeZ, 5) the state of the iteration
-    Real* w;     //< (vl, Nv, NeZ, 6) see kFD, ...
-    Real* df;    //< (vl, 2, NeZ, 3) the jumps of the numerical flux at the bottom and top faces
-    Real* alph;  //< (vl, NeZ + 1)
-    Real *b_uv, *D_uv, *L_uv, *G_uv;
-    Real *b, *A, *L, *G;
-    int* ipiv;
+    // Work arrays: use the functions below
+    Real *PROG_VARS_, *vol_, *del_flux_, *alph_, *b_uv_, *b_;
+    ViMatrices mat;
+    size_t A_stride;  //!< the distance between A of two layers: vl*N*N, or 0 (one layer only)
 
-    Real dz[Nv * Nv], vfilter[Nv * Nv], lift[Nv * 2];
+    // Variables of Vol: the vertical fluxes times GsqrtV, and the coefficients of the matrix
+    static constexpr size_t kFluxDENS = 0, kFluxRHOT = 1, kFluxMOMZ = 2;
+    static constexpr size_t kPOT = 3, kWT = 4, kDPDRHOT = 5;  // RHOT/DENS, vertical velocity, d(PRES)/d(RHOT)
+    static constexpr size_t kVolNum = 6;
 
-    // w: the vertical fluxes of DENS and RHOT times GsqrtV, the pressure perturbation, and
-    // the coefficients of the matrix: RHOT/DENS, the vertical velocity, d(PRES)/d(RHOT)
-    static constexpr size_t kFD = 0, kFT = 1, kDP = 2, kPOT = 3, kWT = 4, kDPDT = 5;
+    // --- Elements of the arrays -------------------------------------------------------
 
-    FELIB_VI_INLINE size_t Pos(size_t l, size_t k, size_t kz) const { return l + vl * (k + Nv * kz); }
-    FELIB_VI_INLINE size_t PosVar(size_t l, size_t k, size_t kz, size_t v) const
+    //! The state of the iteration, v = kPrgVar*.
+    FELIB_VI_INLINE Real& PROG_VARS(size_t l, size_t pv, size_t ke_z, size_t v) const
     {
-        return l + vl * (k + Nv * (kz + nez * v));
+        return PROG_VARS_[l + vl * (pv + Nv * (ke_z + NeZ * v))];
     }
-    FELIB_VI_INLINE Real RGsqrtV(size_t l, size_t n) const { return f.gsqrth[l] / f.gsqrt[n]; }
-    //! GsqrtV at the inner and outer nodes of the face fv of the layer kz.
-    FELIB_VI_INLINE Real GsqrtVIn(size_t l, size_t fv, size_t kz) const
+    //! The variables at the volume nodes, v = kFluxDENS, ..., kDPDRHOT.
+    FELIB_VI_INLINE Real& Vol(size_t l, size_t pv, size_t ke_z, size_t v) const
     {
-        return f.gsqrt[ix.Node(l, fv * (Nv - 1), kz)] / f.gsqrth[l];
+        return vol_[l + vl * (pv + Nv * (ke_z + NeZ * v))];
     }
-    FELIB_VI_INLINE Real GsqrtVEx(size_t l, size_t fv, size_t kz) const
+    FELIB_VI_INLINE Real& del_flux(size_t l, size_t f, size_t ke_z, size_t v) const
     {
-        return f.gsqrt[ix.Node(l, NbK(fv, kz), NbKz(fv, kz))] / f.gsqrth[l];
+        return del_flux_[l + vl * (f + 2 * (ke_z + NeZ * v))];
+    }
+    //! The wave speed at the face f of the layer ke_z (one value for each interface of the layers).
+    FELIB_VI_INLINE Real& alph(size_t l, size_t f, size_t ke_z) const { return alph_[l + vl * (ke_z + f)]; }
+
+    //! The right-hand sides and the matrices. v, v2: kDENS, kMOMZ, kRHOT (uv: 0 for MOMX, 1 for MOMY).
+    FELIB_VI_INLINE Real& b_uv(size_t l, size_t pv, size_t v, size_t ke_z) const
+    {
+        return b_uv_[l + vl * (pv + Nv * (v + 2 * ke_z))];
+    }
+    FELIB_VI_INLINE Real& b(size_t l, size_t v, size_t pv, size_t ke_z) const
+    {
+        return b_[l + vl * (v + 3 * pv + N * ke_z)];
+    }
+    FELIB_VI_INLINE Real& A(size_t l, size_t v, size_t pv, size_t v2, size_t pv2, size_t ke_z) const
+    {
+        return mat.A[l + vl * (v + 3 * pv + N * (v2 + 3 * pv2)) + A_stride * ke_z];
+    }
+    //! The block of the lower layer, L (f = 0), or of the upper layer, G (f = 1).
+    FELIB_VI_INLINE Real& LG(size_t f, size_t l, size_t v, size_t pv, size_t v2, size_t ke_z) const
+    {
+        return (f == 0 ? mat.L : mat.G)[l + vl * (v + 3 * pv + N * (v2 + 3 * ke_z))];
     }
 
-    //! |w| + the speed of the sound waves in the vertical direction of the general coordinate, of q.
-    FELIB_VI_INLINE Real WaveSpeed(size_t l, size_t k, size_t kz) const
+    // --- Metric and neighboring nodes ---------------------------------------------------
+
+    FELIB_VI_INLINE Real GsqrtV(size_t l, size_t pv, size_t ke_z) const
     {
-        const size_t n = ix.Node(l, k, kz);
-        const Real rg = RGsqrtV(l, n), g13 = f.g13[n], g23 = f.g23[n];
-        const Real gxz = f.g11[l] * g13 + f.g12[l] * g23, gyz = f.g12[l] * g13 + f.g22[l] * g23;
-        const Real rdens = 1.0 / (f.dens_hyd[n] + q[PosVar(l, k, kz, kPrgVarDDENS)]);
-        const Real wt = (q[PosVar(l, k, kz, kPrgVarMOMZ)] * rg + g13 * q[PosVar(l, k, kz, kPrgVarMOMX)] +
-                         g23 * q[PosVar(l, k, kz, kPrgVarMOMY)]) *
-                        rdens;
-        const Real rhot = f.therm_hyd[n] + q[PosVar(l, k, kz, kPrgVarDRHOT)];
-        const Real pres = pres00 * pow(f.rtot[n] * rpres00 * rhot, f.cptot[n] / f.cvtot[n]);
-        return std::abs(wt) + std::sqrt((rg * rg + g13 * gxz + g23 * gyz) * gamm * pres * rdens);
+        return in.Gsqrt[index.Node(l, pv, ke_z)] / in.GsqrtH[l];
+    }
+    FELIB_VI_INLINE Real RGsqrtV(size_t l, size_t pv, size_t ke_z) const
+    {
+        return in.GsqrtH[l] / in.Gsqrt[index.Node(l, pv, ke_z)];
+    }
+    FELIB_VI_INLINE Real Fscale(size_t l, size_t f, size_t ke_z) const { return in.Fscale[index.Face(l, f, ke_z)]; }
+
+    //! Whether the face f of the layer ke_z is the bottom or top boundary of the domain.
+    FELIB_VI_INLINE bool IsBnd(size_t f, size_t ke_z) const { return f == 0 ? ke_z == 0 : ke_z + 1 == NeZ; }
+    //! pv and ke_z of the nodes M and P at the face f of the layer ke_z.
+    FELIB_VI_INLINE size_t PvM(size_t f) const { return f * (Nv - 1); }
+    FELIB_VI_INLINE size_t PvP(size_t f, size_t ke_z) const { return (f == 0) != IsBnd(f, ke_z) ? Nv - 1 : 0; }
+    FELIB_VI_INLINE size_t KeZP(size_t f, size_t ke_z) const
+    {
+        return IsBnd(f, ke_z) ? ke_z : (f == 0 ? ke_z - 1 : ke_z + 1);
     }
 
-    //! alpha at the interface i (below the layer i): the larger of the two sides. The
+    //! The product of a 1D matrix (Dz or VFilter) and q at the node pv of a layer. q0: q at pv = 0.
+    FELIB_VI_INLINE Real Apply(const Real* matrix, size_t pv, const Real& q0) const
+    {
+        return DotFixed<Nv>(matrix + pv, &q0, vl, std::make_index_sequence<Nv>{});
+    }
+
+    // --- Wave speed ---------------------------------------------------------------------
+
+    //! |WT| + the speed of the sound waves in the vertical direction of the general coordinate.
+    FELIB_VI_INLINE Real CalcWaveSpeed(size_t l, size_t pv, size_t ke_z) const
+    {
+        const size_t p = index.Node(l, pv, ke_z);
+        const Real RGsqrtV_ = RGsqrtV(l, pv, ke_z), G13 = in.G13[p], G23 = in.G23[p];
+        const Real Gxz = in.G11[l] * G13 + in.G12[l] * G23;
+        const Real Gyz = in.G12[l] * G13 + in.G22[l] * G23;
+        const Real RDENS = 1.0 / (in.DENS_hyd[p] + PROG_VARS(l, pv, ke_z, kPrgVarDDENS));
+        const Real WT = (PROG_VARS(l, pv, ke_z, kPrgVarMOMZ) * RGsqrtV_ + G13 * PROG_VARS(l, pv, ke_z, kPrgVarMOMX)
+                         + G23 * PROG_VARS(l, pv, ke_z, kPrgVarMOMY)) * RDENS;
+        const Real RHOT = in.THERM_hyd[p] + PROG_VARS(l, pv, ke_z, kPrgVarDRHOT);
+        const Real PRES = PRES00 * pow(in.Rtot[p] * rP0 * RHOT, in.CPtot[p] / in.CVtot[p]);
+        return std::abs(WT) + std::sqrt((RGsqrtV_ * RGsqrtV_ + G13 * Gxz + G23 * Gyz) * gamm * PRES * RDENS);
+    }
+
+    //! alph at the interface i, below the layer i (i = 0..NeZ): the larger one of the two sides. The
     //! bottom and top boundaries have the inner side only.
-    FELIB_VI_INLINE void Alpha(size_t l, size_t i) const
+    FELIB_VI_INLINE void SetAlph(size_t l, size_t i) const
     {
-        const size_t kz_low = i > 0 ? i - 1 : 0, k_low = i > 0 ? Nv - 1 : 0;
-        const size_t kz_up = i < nez ? i : nez - 1, k_up = i < nez ? 0 : Nv - 1;
-        const Real a = WaveSpeed(l, k_low, kz_low), c = WaveSpeed(l, k_up, kz_up);
-        alph[l + vl * i] = a > c ? a : c;
+        const size_t ke_z_low = i > 0 ? i - 1 : 0, pv_low = i > 0 ? Nv - 1 : 0;
+        const size_t ke_z_up = i < NeZ ? i : NeZ - 1, pv_up = i < NeZ ? 0 : Nv - 1;
+        const Real low = CalcWaveSpeed(l, pv_low, ke_z_low), up = CalcWaveSpeed(l, pv_up, ke_z_up);
+        alph(l, 0, i) = low > up ? low : up;
     }
 
-    //! The node on the other side of the face fv (0: bottom, 1: top) of the layer kz; the
-    //! node itself at the bottom and top boundaries.
-    FELIB_VI_INLINE bool IsBnd(size_t fv, size_t kz) const { return fv == 0 ? kz == 0 : kz + 1 == nez; }
-    FELIB_VI_INLINE size_t NbK(size_t fv, size_t kz) const { return (fv == 0) != IsBnd(fv, kz) ? Nv - 1 : 0; }
-    FELIB_VI_INLINE size_t NbKz(size_t fv, size_t kz) const
+    // --- MOMX and MOMY (the uv system) ----------------------------------------------------
+
+    //! The numerical flux of the variable vid at the face f: only the penalty term, which is
+    //! proportional to the jump of GsqrtV q, as in HEVE.
+    FELIB_VI_INLINE Real CalcDelFluxUV(size_t l, size_t f, size_t ke_z, size_t vid) const
     {
-        return IsBnd(fv, kz) ? kz : (fv == 0 ? kz - 1 : kz + 1);
+        const size_t pvM = PvM(f), pvP = PvP(f, ke_z), ke_zP = KeZP(f, ke_z);
+        return -0.5 * Fscale(l, f, ke_z) * alph(l, f, ke_z)
+               * (GsqrtV(l, pvP, ke_zP) * PROG_VARS(l, pvP, ke_zP, vid)
+                  - GsqrtV(l, pvM, ke_z) * PROG_VARS(l, pvM, ke_z, vid));
     }
 
-    // --- MOMX, MOMY ---------------------------------------------------------------
-
-    //! The tendency of MOMX (r = 0) and MOMY (r = 1): only the penalty terms (Fortran eval_Ax_uv),
-    //! which are proportional to the jump of GsqrtV q, as in HEVE.
-    FELIB_VI_INLINE Real TendUv(size_t l, size_t k, size_t kz, size_t r) const
+    //! The tendency of MOMX or MOMY, vid = kPrgVarMOMX or kPrgVarMOMY (Fortran eval_Ax_uv).
+    FELIB_VI_INLINE Real CalcTendUV(size_t l, size_t pv, size_t ke_z, size_t vid) const
     {
-        const Real* const m = q + vl * Nv * nez * (kPrgVarMOMX + r);
-        const Real c0 = -0.5 * f.fscale[ix.Face(l, 0, kz)] * alph[l + vl * kz];
-        const Real c1 = -0.5 * f.fscale[ix.Face(l, 1, kz)] * alph[l + vl * (kz + 1)];
-        const Real d0 = c0 * (GsqrtVEx(l, 0, kz) * m[Pos(l, NbK(0, kz), NbKz(0, kz))] -
-                              GsqrtVIn(l, 0, kz) * m[Pos(l, 0, kz)]);
-        const Real d1 = c1 * (GsqrtVEx(l, 1, kz) * m[Pos(l, NbK(1, kz), NbKz(1, kz))] -
-                              GsqrtVIn(l, 1, kz) * m[Pos(l, Nv - 1, kz)]);
-        return -(lift[k] * d0 + lift[k + Nv] * d1) * RGsqrtV(l, ix.Node(l, k, kz));
+        const Real del_flux_b = CalcDelFluxUV(l, 0, ke_z, vid), del_flux_t = CalcDelFluxUV(l, 1, ke_z, vid);
+        return -(LiftV[pv] * del_flux_b + LiftV[pv + Nv] * del_flux_t) * RGsqrtV(l, pv, ke_z);
     }
 
-    FELIB_VI_INLINE void RhsUv(size_t l, size_t k, size_t kz) const
+    FELIB_VI_INLINE void SetRhsUV(size_t l, size_t pv, size_t ke_z) const
     {
-        const size_t n = ix.Node(l, k, kz);
-        const size_t p = l + vl * (k + Nv * 2 * kz);
-        b_uv[p] = impl_fac * TendUv(l, k, kz, 0) - q[PosVar(l, k, kz, kPrgVarMOMX)] + f.qs[kPrgVarMOMX][n];
-        b_uv[p + vl * Nv] = impl_fac * TendUv(l, k, kz, 1) - q[PosVar(l, k, kz, kPrgVarMOMY)] + f.qs[kPrgVarMOMY][n];
+        const size_t p = index.Node(l, pv, ke_z);
+        b_uv(l, pv, 0, ke_z) = impl_fac * CalcTendUV(l, pv, ke_z, kPrgVarMOMX)
+                               - PROG_VARS(l, pv, ke_z, kPrgVarMOMX) + in.prg[kPrgVarMOMX][p];
+        b_uv(l, pv, 1, ke_z) = impl_fac * CalcTendUV(l, pv, ke_z, kPrgVarMOMY)
+                               - PROG_VARS(l, pv, ke_z, kPrgVarMOMY) + in.prg[kPrgVarMOMY][p];
     }
 
-    //! The matrix of the uv system (Fortran construct_block_uv).
-    FELIB_VI_INLINE void MatUv(size_t l, size_t k, size_t kz) const
+    //! The matrix of the uv system (Fortran construct_block_uv). Zero at the bottom and top boundaries.
+    FELIB_VI_INLINE void SetMatrixUV(size_t l, size_t pv, size_t ke_z) const
     {
-        const Real fac = 0.5 * impl_fac * RGsqrtV(l, ix.Node(l, k, kz));
-        const Real s0 = kz > 0 ? 1.0 : 0.0, s1 = kz + 1 < nez ? 1.0 : 0.0;
-        const Real d0 = s0 * fac * lift[k] * f.fscale[ix.Face(l, 0, kz)] * alph[l + vl * kz];
-        const Real d1 = s1 * fac * lift[k + Nv] * f.fscale[ix.Face(l, 1, kz)] * alph[l + vl * (kz + 1)];
-        const size_t p = l + vl * (k + Nv * kz);
-        D_uv[p + vl * Nv * kz] = d0 * GsqrtVIn(l, 0, kz);
-        D_uv[p + vl * Nv * (kz + 1)] = d1 * GsqrtVIn(l, 1, kz);
-        L_uv[p] = -d0 * GsqrtVEx(l, 0, kz);
-        G_uv[p] = -d1 * GsqrtVEx(l, 1, kz);
+        const Real fac = 0.5 * impl_fac * RGsqrtV(l, pv, ke_z);
+        const Real sw_b = IsBnd(0, ke_z) ? 0.0 : 1.0, sw_t = IsBnd(1, ke_z) ? 0.0 : 1.0;
+        const Real pen_b = sw_b * fac * LiftV[pv] * Fscale(l, 0, ke_z) * alph(l, 0, ke_z);
+        const Real pen_t = sw_t * fac * LiftV[pv + Nv] * Fscale(l, 1, ke_z) * alph(l, 1, ke_z);
+        const size_t i = l + vl * (pv + Nv * ke_z), i_b = l + vl * (pv + Nv * 2 * ke_z), i_t = i_b + vl * Nv;
+        mat.D_uv[i_b] = pen_b * GsqrtV(l, PvM(0), ke_z);
+        mat.D_uv[i_t] = pen_t * GsqrtV(l, PvM(1), ke_z);
+        mat.L_uv[i] = -pen_b * GsqrtV(l, PvP(0, ke_z), KeZP(0, ke_z));
+        mat.G_uv[i] = -pen_t * GsqrtV(l, PvP(1, ke_z), KeZP(1, ke_z));
     }
 
-    FELIB_VI_INLINE void AddUv(size_t l, size_t k, size_t kz) const
+    //! Add the solution of the uv system.
+    FELIB_VI_INLINE void UpdateUV(size_t l, size_t pv, size_t ke_z) const
     {
-        const size_t p = l + vl * (k + Nv * 2 * kz);
-        q[PosVar(l, k, kz, kPrgVarMOMX)] += b_uv[p];
-        q[PosVar(l, k, kz, kPrgVarMOMY)] += b_uv[p + vl * Nv];
+        PROG_VARS(l, pv, ke_z, kPrgVarMOMX) += b_uv(l, pv, 0, ke_z);
+        PROG_VARS(l, pv, ke_z, kPrgVarMOMY) += b_uv(l, pv, 1, ke_z);
     }
 
-    // --- DENS, MOMZ, RHOT -----------------------------------------------------------
+    // --- DENS, MOMZ and RHOT ----------------------------------------------------------------
 
-    //! The fluxes at the volume nodes and the coefficients of the matrix (w).
-    FELIB_VI_INLINE void Flux(size_t l, size_t k, size_t kz) const
+    //! The fluxes at the volume nodes and the coefficients of the matrix.
+    FELIB_VI_INLINE void CalcFlux(size_t l, size_t pv, size_t ke_z) const
     {
-        const size_t n = ix.Node(l, k, kz), p = Pos(l, k, kz), nw = vl * Nv * nez;
-        const Real gv = f.gsqrt[n] / f.gsqrth[l];
-        const Real rdens = 1.0 / (f.dens_hyd[n] + q[PosVar(l, k, kz, kPrgVarDDENS)]);
-        const Real rhot = f.therm_hyd[n] + q[PosVar(l, k, kz, kPrgVarDRHOT)];
-        const Real cpcv = f.cptot[n] / f.cvtot[n];
-        const Real pres = pres00 * pow(f.rtot[n] * rpres00 * rhot, cpcv);
-        const Real mz = q[PosVar(l, k, kz, kPrgVarMOMZ)] + gv * f.g13[n] * q[PosVar(l, k, kz, kPrgVarMOMX)] +
-                        gv * f.g23[n] * q[PosVar(l, k, kz, kPrgVarMOMY)];
-        const Real pot = rhot * rdens;
-        w[p + nw * kFD] = mz;
-        w[p + nw * kFT] = pot * mz;
-        w[p + nw * kDP] = pres - f.pres_hyd[n];
-        w[p + nw * kPOT] = pot;
-        w[p + nw * kWT] = mz * rdens;
-        w[p + nw * kDPDT] = cpcv * pres / rhot;
+        const size_t p = index.Node(l, pv, ke_z);
+        const Real GsqrtV_ = GsqrtV(l, pv, ke_z);
+        const Real RDENS = 1.0 / (in.DENS_hyd[p] + PROG_VARS(l, pv, ke_z, kPrgVarDDENS));
+        const Real RHOT = in.THERM_hyd[p] + PROG_VARS(l, pv, ke_z, kPrgVarDRHOT);
+        const Real CPtot_ov_CVtot = in.CPtot[p] / in.CVtot[p];
+        const Real PRES = PRES00 * pow(in.Rtot[p] * rP0 * RHOT, CPtot_ov_CVtot);
+        const Real FluxDENS = PROG_VARS(l, pv, ke_z, kPrgVarMOMZ)
+                              + GsqrtV_ * in.G13[p] * PROG_VARS(l, pv, ke_z, kPrgVarMOMX)
+                              + GsqrtV_ * in.G23[p] * PROG_VARS(l, pv, ke_z, kPrgVarMOMY);
+        const Real POT = RHOT * RDENS;
+        Vol(l, pv, ke_z, kFluxDENS) = FluxDENS;
+        Vol(l, pv, ke_z, kFluxRHOT) = POT * FluxDENS;
+        Vol(l, pv, ke_z, kFluxMOMZ) = PRES - in.PRES_hyd[p];
+        Vol(l, pv, ke_z, kPOT) = POT;
+        Vol(l, pv, ke_z, kWT) = FluxDENS * RDENS;
+        Vol(l, pv, ke_z, kDPDRHOT) = CPtot_ov_CVtot * PRES / RHOT;
     }
 
-    //! The jumps of the numerical flux at the face fv (Fortran vi_cal_del_flux_dyn). At the
-    //! bottom and top boundaries, the mass flux is reflected by changing MOMZ only, because MOMX
-    //! and MOMY are solved separately (HEVE: the momentum in the halo is given by the boundary
-    //! condition). The penalty terms are proportional to the jump of GsqrtV q, as in HEVE.
-    FELIB_VI_INLINE void FaceFlux(size_t l, size_t fv, size_t kz) const
+    //! The numerical flux at the face f (Fortran vi_cal_del_flux_dyn). The penalty terms are
+    //! proportional to the jump of GsqrtV q, as in HEVE. At the bottom and top boundaries, the mass
+    //! flux is reflected by changing MOMZ only, because MOMX and MOMY are solved separately (HEVE:
+    //! the momentum in the halo is given by the boundary condition).
+    FELIB_VI_INLINE void CalcDelFlux(size_t l, size_t f, size_t ke_z) const
     {
-        const size_t nw = vl * Nv * nez;
-        const size_t pM = Pos(l, fv * (Nv - 1), kz), pP = Pos(l, NbK(fv, kz), NbKz(fv, kz));
-        const Real nz = fv == 0 ? -1.0 : 1.0;
-        const Real refl = IsBnd(fv, kz) ? 1.0 : 0.0;
-        const Real hf = 0.5 * f.fscale[ix.Face(l, fv, kz)], a = alph[l + vl * (kz + fv)];
-        const Real *dd = q + nw * kPrgVarDDENS, *mz = q + nw * kPrgVarMOMZ, *dt_ = q + nw * kPrgVarDRHOT;
-        const Real mwM = w[pM + nw * kFD], mwP = (1.0 - 2.0 * refl) * w[pP + nw * kFD];
-        const Real mzP = mz[pP] - 2.0 * refl * mwM;  // = -MOMZ - 2 GsqrtV (G13 MOMX + G23 MOMY)
-        const Real gvM = GsqrtVIn(l, fv, kz), gvP = GsqrtVEx(l, fv, kz);
-        const size_t p = l + vl * (fv + 2 * kz), nd = vl * 2 * nez;
-        df[p + nd * kD] = hf * ((mwP - mwM) * nz - a * (gvP * dd[pP] - gvM * dd[pM]));
-        df[p + nd * kW] = hf * ((w[pP + nw * kDP] - w[pM + nw * kDP]) * nz - a * (gvP * mzP - gvM * mz[pM]));
-        df[p + nd * kT] =
-            hf * ((w[pP + nw * kPOT] * mwP - w[pM + nw * kPOT] * mwM) * nz - a * (gvP * dt_[pP] - gvM * dt_[pM]));
+        const size_t pvM = PvM(f), pvP = PvP(f, ke_z), ke_zP = KeZP(f, ke_z);
+        const Real nz = f == 0 ? -1.0 : 1.0;
+        const Real bnd = IsBnd(f, ke_z) ? 1.0 : 0.0;
+        const Real hf = 0.5 * Fscale(l, f, ke_z), alph_ = alph(l, f, ke_z);
+        const Real GsqrtV_M = GsqrtV(l, pvM, ke_z), GsqrtV_P = GsqrtV(l, pvP, ke_zP);
+
+        const Real DDENS_M = PROG_VARS(l, pvM, ke_z, kPrgVarDDENS), DDENS_P = PROG_VARS(l, pvP, ke_zP, kPrgVarDDENS);
+        const Real DRHOT_M = PROG_VARS(l, pvM, ke_z, kPrgVarDRHOT), DRHOT_P = PROG_VARS(l, pvP, ke_zP, kPrgVarDRHOT);
+        const Real FluxDENS_M = Vol(l, pvM, ke_z, kFluxDENS);
+        const Real FluxDENS_P = (1.0 - 2.0 * bnd) * Vol(l, pvP, ke_zP, kFluxDENS);
+        const Real MOMZ_M = PROG_VARS(l, pvM, ke_z, kPrgVarMOMZ);
+        // at the boundaries: -MOMZ - 2 GsqrtV (G13 MOMX + G23 MOMY)
+        const Real MOMZ_P = PROG_VARS(l, pvP, ke_zP, kPrgVarMOMZ) - 2.0 * bnd * FluxDENS_M;
+
+        del_flux(l, f, ke_z, kDENS) = hf * ((FluxDENS_P - FluxDENS_M) * nz
+                                            - alph_ * (GsqrtV_P * DDENS_P - GsqrtV_M * DDENS_M));
+        del_flux(l, f, ke_z, kMOMZ) = hf * ((Vol(l, pvP, ke_zP, kFluxMOMZ) - Vol(l, pvM, ke_z, kFluxMOMZ)) * nz
+                                            - alph_ * (GsqrtV_P * MOMZ_P - GsqrtV_M * MOMZ_M));
+        del_flux(l, f, ke_z, kRHOT) = hf * ((Vol(l, pvP, ke_zP, kPOT) * FluxDENS_P
+                                             - Vol(l, pvM, ke_z, kPOT) * FluxDENS_M) * nz
+                                            - alph_ * (GsqrtV_P * DRHOT_P - GsqrtV_M * DRHOT_M));
     }
 
-    //! The tendencies t of DENS, MOMZ and RHOT (Fortran eval_Ax).
-    FELIB_VI_INLINE void Tend(size_t l, size_t k, size_t kz, Real (&t)[3]) const
+    //! (E33 Dz Flux + LiftV del_flux) / GsqrtV. flux_id: kFluxDENS, ..., v: kDENS, ....
+    FELIB_VI_INLINE Real CalcDiv(size_t l, size_t pv, size_t ke_z, size_t flux_id, size_t v) const
     {
-        const size_t n = ix.Node(l, k, kz), p0 = Pos(l, 0, kz), nw = vl * Nv * nez;
-        const size_t pf = l + vl * 2 * kz, nd = vl * 2 * nez;
-        const Real rg = RGsqrtV(l, n), e33 = f.e33[n], l0 = lift[k], l1 = lift[k + Nv];
-        const Real dD = DotFixed<Nv>(dz + k, w + p0 + nw * kFD, vl, Seq{});
-        const Real dW = DotFixed<Nv>(dz + k, w + p0 + nw * kDP, vl, Seq{});
-        const Real dT = DotFixed<Nv>(dz + k, w + p0 + nw * kFT, vl, Seq{});
-        const Real drho = DotFixed<Nv>(vfilter + k, q + p0 + nw * kPrgVarDDENS, vl, Seq{});
-        t[kD] = -(e33 * dD + (l0 * df[pf + nd * kD] + l1 * df[pf + vl + nd * kD])) * rg;
-        t[kW] = -(e33 * dW + (l0 * df[pf + nd * kW] + l1 * df[pf + vl + nd * kW])) * rg - grav * drho;
-        t[kT] = -(e33 * dT + (l0 * df[pf + nd * kT] + l1 * df[pf + vl + nd * kT])) * rg;
+        const Real E33 = in.E33[index.Node(l, pv, ke_z)];
+        return (E33 * Apply(Dz, pv, Vol(l, 0, ke_z, flux_id))
+                + (LiftV[pv] * del_flux(l, 0, ke_z, v) + LiftV[pv + Nv] * del_flux(l, 1, ke_z, v)))
+               * RGsqrtV(l, pv, ke_z);
     }
 
-    FELIB_VI_INLINE void Rhs(size_t l, size_t k, size_t kz) const
+    //! The tendencies of DENS, MOMZ and RHOT (Fortran eval_Ax).
+    FELIB_VI_INLINE void CalcTend(size_t l, size_t pv, size_t ke_z, Real (&tend)[3]) const
     {
-        const size_t n = ix.Node(l, k, kz), p = l + vl * (3 * k + kN * kz);
-        Real t[3];
-        Tend(l, k, kz, t);
-        b[p + vl * kD] = impl_fac * t[kD] - q[PosVar(l, k, kz, kPrgVarDDENS)] + f.qs[kPrgVarDDENS][n];
-        b[p + vl * kW] = impl_fac * t[kW] - q[PosVar(l, k, kz, kPrgVarMOMZ)] + f.qs[kPrgVarMOMZ][n];
-        b[p + vl * kT] = impl_fac * t[kT] - q[PosVar(l, k, kz, kPrgVarDRHOT)] + f.qs[kPrgVarDRHOT][n];
+        const Real drho = Apply(VFilter, pv, PROG_VARS(l, 0, ke_z, kPrgVarDDENS));
+        tend[kDENS] = -CalcDiv(l, pv, ke_z, kFluxDENS, kDENS);
+        tend[kMOMZ] = -CalcDiv(l, pv, ke_z, kFluxMOMZ, kMOMZ) - Grav * drho;
+        tend[kRHOT] = -CalcDiv(l, pv, ke_z, kFluxRHOT, kRHOT);
     }
 
-    //! The volume terms of the diagonal block: the 3 x 3 elements at the rows of the node k
-    //! and the columns of the node k2 (Fortran construct_block).
-    FELIB_VI_INLINE void MatVolume(size_t l, size_t k, size_t k2, size_t kz) const
+    FELIB_VI_INLINE void SetRhs(size_t l, size_t pv, size_t ke_z) const
     {
-        const size_t n = ix.Node(l, k, kz), p2 = Pos(l, k2, kz), nw = vl * Nv * nez;
-        const Real id = k == k2 ? 1.0 : 0.0;
-        const Real fdz = f.e33[n] * RGsqrtV(l, n) * (impl_fac * dz[k + Nv * k2]);
-        const Real pot = w[p2 + nw * kPOT], wt = w[p2 + nw * kWT], dpdt = w[p2 + nw * kDPDT];
-        Real* const a = A + astride * kz + l + vl * (3 * k + kN * 3 * k2);
-        const size_t c = vl * kN;
-        a[vl * kD + c * kD] = id;
-        a[vl * kW + c * kD] = impl_fac * grav * vfilter[k + Nv * k2];
-        a[vl * kT + c * kD] = -fdz * pot * wt;
-        a[vl * kD + c * kW] = fdz;
-        a[vl * kW + c * kW] = id;
-        a[vl * kT + c * kW] = fdz * pot;
-        a[vl * kD + c * kT] = 0.0;
-        a[vl * kW + c * kT] = fdz * dpdt;
-        a[vl * kT + c * kT] = id + fdz * wt;
+        const size_t p = index.Node(l, pv, ke_z);
+        Real tend[3];
+        CalcTend(l, pv, ke_z, tend);
+        b(l, kDENS, pv, ke_z) = impl_fac * tend[kDENS] - PROG_VARS(l, pv, ke_z, kPrgVarDDENS) + in.prg[kPrgVarDDENS][p];
+        b(l, kMOMZ, pv, ke_z) = impl_fac * tend[kMOMZ] - PROG_VARS(l, pv, ke_z, kPrgVarMOMZ) + in.prg[kPrgVarMOMZ][p];
+        b(l, kRHOT, pv, ke_z) = impl_fac * tend[kRHOT] - PROG_VARS(l, pv, ke_z, kPrgVarDRHOT) + in.prg[kPrgVarDRHOT][p];
     }
 
-    //! The terms of the numerical flux at the face fv in the rows of the node k: in the
-    //! columns of the face node of the diagonal block, and the off-diagonal block L (fv = 0)
-    //! or G (fv = 1), which is zero at the bottom and top boundaries.
-    FELIB_VI_INLINE void MatFace(size_t l, size_t k, size_t fv, size_t kz) const
+    //! The volume terms of the matrix (Fortran construct_block): the 3 x 3 elements at the rows of the
+    //! node pv and the columns of the node pv2 in the diagonal block.
+    FELIB_VI_INLINE void SetMatrixVolume(size_t l, size_t pv, size_t pv2, size_t ke_z) const
     {
-        const size_t nw = vl * Nv * nez, kM = fv * (Nv - 1);
-        const size_t pM = Pos(l, kM, kz), pP = Pos(l, NbK(fv, kz), NbKz(fv, kz));
-        const Real s = IsBnd(fv, kz) ? 0.0 : 1.0;  // 0 at the boundaries, where the flux is reflected:
-        const Real m = 2.0 - s;                    // the terms of the mass flux are doubled
-        const Real fac =
-            0.5 * impl_fac * RGsqrtV(l, ix.Node(l, k, kz)) * lift[k + Nv * fv] * f.fscale[ix.Face(l, fv, kz)];
-        const Real pen = fac * alph[l + vl * (kz + fv)];
-        const Real t1 = pen * GsqrtVIn(l, fv, kz);
-        const Real t2 = fv == 0 ? -fac : fac;
-        const Real potM = w[pM + nw * kPOT], wtM = w[pM + nw * kWT], dpM = w[pM + nw * kDPDT];
-        const Real potP = w[pP + nw * kPOT], wtP = w[pP + nw * kWT], dpP = w[pP + nw * kDPDT];
-        const size_t c = vl * kN;
-
-        Real* const a = A + astride * kz + l + vl * 3 * k + c * 3 * kM;
-        a[vl * kD + c * kD] += s * t1;
-        a[vl * kT + c * kD] += m * t2 * potM * wtM;
-        a[vl * kD + c * kW] -= m * t2;
-        a[vl * kW + c * kW] += m * t1;
-        a[vl * kT + c * kW] -= m * t2 * potM;
-        a[vl * kW + c * kT] -= s * t2 * dpM;
-        a[vl * kT + c * kT] += s * t1 - m * t2 * wtM;
-
-        Real* const o = (fv == 0 ? L : G) + l + vl * 3 * k + c * 3 * kz;
-        const Real o1 = s * pen * GsqrtVEx(l, fv, kz), o2 = s * t2;
-        o[vl * kD + c * kD] = -o1;
-        o[vl * kW + c * kD] = 0.0;
-        o[vl * kT + c * kD] = -o2 * potP * wtP;
-        o[vl * kD + c * kW] = o2;
-        o[vl * kW + c * kW] = -o1;
-        o[vl * kT + c * kW] = o2 * potP;
-        o[vl * kD + c * kT] = 0.0;
-        o[vl * kW + c * kT] = o2 * dpP;
-        o[vl * kT + c * kT] = -o1 + o2 * wtP;
+        const Real Id = pv == pv2 ? 1.0 : 0.0;
+        const Real E33 = in.E33[index.Node(l, pv, ke_z)];
+        const Real fac_dz = E33 * RGsqrtV(l, pv, ke_z) * (impl_fac * Dz[pv + Nv * pv2]);
+        const Real POT = Vol(l, pv2, ke_z, kPOT), WT = Vol(l, pv2, ke_z, kWT), DPDRHOT = Vol(l, pv2, ke_z, kDPDRHOT);
+        // d / d DENS
+        A(l, kDENS, pv, kDENS, pv2, ke_z) = Id;
+        A(l, kMOMZ, pv, kDENS, pv2, ke_z) = impl_fac * Grav * VFilter[pv + Nv * pv2];
+        A(l, kRHOT, pv, kDENS, pv2, ke_z) = -fac_dz * POT * WT;
+        // d / d MOMZ
+        A(l, kDENS, pv, kMOMZ, pv2, ke_z) = fac_dz;
+        A(l, kMOMZ, pv, kMOMZ, pv2, ke_z) = Id;
+        A(l, kRHOT, pv, kMOMZ, pv2, ke_z) = fac_dz * POT;
+        // d / d RHOT
+        A(l, kDENS, pv, kRHOT, pv2, ke_z) = 0.0;
+        A(l, kMOMZ, pv, kRHOT, pv2, ke_z) = fac_dz * DPDRHOT;
+        A(l, kRHOT, pv, kRHOT, pv2, ke_z) = Id + fac_dz * WT;
     }
 
-    FELIB_VI_INLINE void Add(size_t l, size_t k, size_t kz) const
+    //! The terms of the numerical flux at the face f in the rows of the node pv (Fortran
+    //! construct_block): added to the columns of the node M in the diagonal block, and set in the
+    //! block of the neighboring layer, L (f = 0) or G (f = 1).
+    FELIB_VI_INLINE void SetMatrixFace(size_t l, size_t pv, size_t f, size_t ke_z) const
     {
-        const size_t p = l + vl * (3 * k + kN * kz);
-        q[PosVar(l, k, kz, kPrgVarDDENS)] += b[p + vl * kD];
-        q[PosVar(l, k, kz, kPrgVarMOMZ)] += b[p + vl * kW];
-        q[PosVar(l, k, kz, kPrgVarDRHOT)] += b[p + vl * kT];
+        const size_t pvM = PvM(f), pvP = PvP(f, ke_z), ke_zP = KeZP(f, ke_z);
+        // At the bottom and top boundaries, where the mass flux is reflected, sw = 0 and the terms of
+        // the mass flux are doubled. The block of the neighboring layer is zero there.
+        const Real sw = IsBnd(f, ke_z) ? 0.0 : 1.0;
+        const Real sw_refl = 2.0 - sw;
+        const Real fac = 0.5 * impl_fac * RGsqrtV(l, pv, ke_z) * LiftV[pv + Nv * f] * Fscale(l, f, ke_z);
+        const Real pen = fac * alph(l, f, ke_z);
+        const Real tmp1 = pen * GsqrtV(l, pvM, ke_z);  // penalty term
+        const Real tmp2 = f == 0 ? -fac : fac;         // fac * nz
+
+        const Real POT = Vol(l, pvM, ke_z, kPOT), WT = Vol(l, pvM, ke_z, kWT), DPDRHOT = Vol(l, pvM, ke_z, kDPDRHOT);
+        // d / d DENS
+        A(l, kDENS, pv, kDENS, pvM, ke_z) += sw * tmp1;
+        A(l, kRHOT, pv, kDENS, pvM, ke_z) += sw_refl * tmp2 * POT * WT;
+        // d / d MOMZ
+        A(l, kDENS, pv, kMOMZ, pvM, ke_z) -= sw_refl * tmp2;
+        A(l, kMOMZ, pv, kMOMZ, pvM, ke_z) += sw_refl * tmp1;
+        A(l, kRHOT, pv, kMOMZ, pvM, ke_z) -= sw_refl * tmp2 * POT;
+        // d / d RHOT
+        A(l, kMOMZ, pv, kRHOT, pvM, ke_z) -= sw * tmp2 * DPDRHOT;
+        A(l, kRHOT, pv, kRHOT, pvM, ke_z) += sw * tmp1 - sw_refl * tmp2 * WT;
+
+        const Real POT_P = Vol(l, pvP, ke_zP, kPOT), WT_P = Vol(l, pvP, ke_zP, kWT);
+        const Real DPDRHOT_P = Vol(l, pvP, ke_zP, kDPDRHOT);
+        const Real tmp1_P = sw * pen * GsqrtV(l, pvP, ke_zP), tmp2_P = sw * tmp2;
+        // d / d DENS
+        LG(f, l, kDENS, pv, kDENS, ke_z) = -tmp1_P;
+        LG(f, l, kMOMZ, pv, kDENS, ke_z) = 0.0;
+        LG(f, l, kRHOT, pv, kDENS, ke_z) = -tmp2_P * POT_P * WT_P;
+        // d / d MOMZ
+        LG(f, l, kDENS, pv, kMOMZ, ke_z) = tmp2_P;
+        LG(f, l, kMOMZ, pv, kMOMZ, ke_z) = -tmp1_P;
+        LG(f, l, kRHOT, pv, kMOMZ, ke_z) = tmp2_P * POT_P;
+        // d / d RHOT
+        LG(f, l, kDENS, pv, kRHOT, ke_z) = 0.0;
+        LG(f, l, kMOMZ, pv, kRHOT, ke_z) = tmp2_P * DPDRHOT_P;
+        LG(f, l, kRHOT, pv, kRHOT, ke_z) = -tmp1_P + tmp2_P * WT_P;
     }
 
-    // --- outputs --------------------------------------------------------------------
+    //! Add the solution of the (DENS, MOMZ, RHOT) system.
+    FELIB_VI_INLINE void Update(size_t l, size_t pv, size_t ke_z) const
+    {
+        PROG_VARS(l, pv, ke_z, kPrgVarDDENS) += b(l, kDENS, pv, ke_z);
+        PROG_VARS(l, pv, ke_z, kPrgVarMOMZ) += b(l, kMOMZ, pv, ke_z);
+        PROG_VARS(l, pv, ke_z, kPrgVarDRHOT) += b(l, kRHOT, pv, ke_z);
+    }
+
+    // --- Output -----------------------------------------------------------------------------
 
     //! (q - q_s) / impl_fac
-    FELIB_VI_INLINE void OutImplicit(size_t l, size_t k, size_t kz) const
+    FELIB_VI_INLINE void OutputImplicitTend(size_t l, size_t pv, size_t ke_z) const
     {
-        const size_t n = ix.Node(l, k, kz);
-        for (size_t v = 0; v < kPrgVarNum; ++v) f.dt[v][n] = (q[PosVar(l, k, kz, v)] - f.qs[v][n]) / impl_fac;
+        const size_t p = index.Node(l, pv, ke_z);
+        for (size_t v = 0; v < kPrgVarNum; ++v) {
+            in.dt[v][p] = (PROG_VARS(l, pv, ke_z, v) - in.prg[v][p]) / impl_fac;
+        }
     }
 
-    //! F(q) for impl_fac = 0
-    FELIB_VI_INLINE void OutExplicit(size_t l, size_t k, size_t kz) const
+    //! F(q^n), for impl_fac = 0
+    FELIB_VI_INLINE void OutputTend(size_t l, size_t pv, size_t ke_z) const
     {
-        const size_t n = ix.Node(l, k, kz);
-        Real t[3];
-        Tend(l, k, kz, t);
-        f.dt[kPrgVarDDENS][n] = t[kD];
-        f.dt[kPrgVarMOMZ][n] = t[kW];
-        f.dt[kPrgVarDRHOT][n] = t[kT];
-        f.dt[kPrgVarMOMX][n] = TendUv(l, k, kz, 0);
-        f.dt[kPrgVarMOMY][n] = TendUv(l, k, kz, 1);
+        const size_t p = index.Node(l, pv, ke_z);
+        Real tend[3];
+        CalcTend(l, pv, ke_z, tend);
+        in.dt[kPrgVarDDENS][p] = tend[kDENS];
+        in.dt[kPrgVarMOMZ][p] = tend[kMOMZ];
+        in.dt[kPrgVarDRHOT][p] = tend[kRHOT];
+        in.dt[kPrgVarMOMX][p] = CalcTendUV(l, pv, ke_z, kPrgVarMOMX);
+        in.dt[kPrgVarMOMY][p] = CalcTendUV(l, pv, ke_z, kPrgVarMOMY);
     }
 };
+
+// ---------------------------------------------------------------------------
+// 2. The order of the calculation
+// ---------------------------------------------------------------------------
 
 struct ViFlags {
-    bool implicit, cal_alph, factorize;
+    bool implicit;   //!< impl_fac /= 0
+    bool cal_alph;   //!< calculate alph, or reuse it
+    bool factorize;  //!< make the matrices and their LU factors, or reuse them
 };
 
-//! Fortran cal_vi, after q is set to q^n.
-template <typename Exec, typename K>
-void RunVi(const Exec& ex, const K& kn, const ViFlags& flags)
+//! Fortran cal_vi, after PROG_VARS is set to q^n. exec.For(n1, n2, f) calls f(l, i1, i2) for all columns l.
+template <typename Exec, typename Kernel>
+void RunVi(const Exec& exec, const Kernel& kernel, const ViFlags& flags)
 {
-    constexpr size_t Nv = K::kNv;
-    const size_t nez = kn.nez;
-    if (flags.cal_alph) ex.For(1, nez + 1, [=](size_t l, size_t, size_t i) { kn.Alpha(l, i); });
-    if (flags.implicit) {
-        ex.For(Nv, nez, [=](size_t l, size_t k, size_t kz) { kn.RhsUv(l, k, kz); });
-        if (flags.factorize) ex.For(Nv, nez, [=](size_t l, size_t k, size_t kz) { kn.MatUv(l, k, kz); });
-        ex.SolveUv(kn, flags.factorize);
-        ex.For(Nv, nez, [=](size_t l, size_t k, size_t kz) { kn.AddUv(l, k, kz); });
+    constexpr size_t Nv = Kernel::Nv;
+    const size_t NeZ = kernel.NeZ;
+    if (flags.cal_alph) {
+        exec.For(1, NeZ + 1, [=](size_t l, size_t, size_t i) { kernel.SetAlph(l, i); });
     }
-    ex.For(Nv, nez, [=](size_t l, size_t k, size_t kz) { kn.Flux(l, k, kz); });
-    ex.For(2, nez, [=](size_t l, size_t fv, size_t kz) { kn.FaceFlux(l, fv, kz); });
-    if (flags.implicit) {
-        ex.For(Nv, nez, [=](size_t l, size_t k, size_t kz) { kn.Rhs(l, k, kz); });
-        ex.SolveVar3(kn, flags.factorize);
-        ex.For(Nv, nez, [=](size_t l, size_t k, size_t kz) { kn.Add(l, k, kz); });
-        ex.For(Nv, nez, [=](size_t l, size_t k, size_t kz) { kn.OutImplicit(l, k, kz); });
+
+    if (flags.implicit) {  // solve for MOMX and MOMY
+        exec.For(Nv, NeZ, [=](size_t l, size_t pv, size_t ke_z) { kernel.SetRhsUV(l, pv, ke_z); });
+        if (flags.factorize) {
+            exec.For(Nv, NeZ, [=](size_t l, size_t pv, size_t ke_z) { kernel.SetMatrixUV(l, pv, ke_z); });
+        }
+        exec.SolveUV(kernel, flags.factorize);
+        exec.For(Nv, NeZ, [=](size_t l, size_t pv, size_t ke_z) { kernel.UpdateUV(l, pv, ke_z); });
+    }
+
+    exec.For(Nv, NeZ, [=](size_t l, size_t pv, size_t ke_z) { kernel.CalcFlux(l, pv, ke_z); });
+    exec.For(2, NeZ, [=](size_t l, size_t f, size_t ke_z) { kernel.CalcDelFlux(l, f, ke_z); });
+    if (flags.implicit) {  // solve for DENS, MOMZ and RHOT
+        exec.For(Nv, NeZ, [=](size_t l, size_t pv, size_t ke_z) { kernel.SetRhs(l, pv, ke_z); });
+        exec.Solve(kernel, flags.factorize);
+        exec.For(Nv, NeZ, [=](size_t l, size_t pv, size_t ke_z) { kernel.Update(l, pv, ke_z); });
+        exec.For(Nv, NeZ, [=](size_t l, size_t pv, size_t ke_z) { kernel.OutputImplicitTend(l, pv, ke_z); });
     } else {
-        ex.For(Nv, nez, [=](size_t l, size_t k, size_t kz) { kn.OutExplicit(l, k, kz); });
+        exec.For(Nv, NeZ, [=](size_t l, size_t pv, size_t ke_z) { kernel.OutputTend(l, pv, ke_z); });
     }
 }
+
+// ---------------------------------------------------------------------------
+// 3. The loops and the direct solvers
+// ---------------------------------------------------------------------------
 
 #ifdef _OPENACC
 
 //! All the columns at once, one thread per node or column.
 struct DeviceExec {
-    size_t ncol;
+    size_t column_num;
 
     template <typename F>
     void For(size_t n1, size_t n2, F f) const
     {
-        utility::ParallelFor(ncol, n1, n2, f);
+        utility::ParallelFor(column_num, n1, n2, f);
     }
 
-    template <typename K>
-    void SolveUv(const K& kn, bool factorize) const
+    template <typename Kernel>
+    void SolveUV(const Kernel& kernel, bool factorize) const
     {
-        Real *const b = kn.b_uv, *const D = kn.D_uv, *const G = kn.G_uv;
-        const Real* const L = kn.L_uv;
-        const size_t s = kn.vl, nez = kn.nez;
-        utility::ParallelFor(
-            ncol, [=](size_t l) { hevi::SolveUvColumn<K::kNv>(b + l, D + l, L + l, G + l, s, nez, factorize); });
+        Real *const b = kernel.b_uv_, *const D = kernel.mat.D_uv, *const G = kernel.mat.G_uv;
+        const Real* const L = kernel.mat.L_uv;
+        const size_t vl = kernel.vl, NeZ = kernel.NeZ;
+        utility::ParallelFor(column_num, [=](size_t l) {
+            hevi::SolveUvColumn<Kernel::Nv>(b + l, D + l, L + l, G + l, vl, NeZ, factorize);
+        });
     }
 
-    template <typename K>
-    void SolveVar3(const K& kn, bool factorize) const
+    template <typename Kernel>
+    void Solve(const Kernel& kernel, bool factorize) const
     {
-        constexpr size_t Nv = K::kNv;
-        const size_t s = kn.vl, nez = kn.nez;
+        constexpr size_t Nv = Kernel::Nv;
+        const size_t vl = kernel.vl, NeZ = kernel.NeZ;
         if (factorize) {
-            utility::ParallelFor(ncol, Nv * Nv, nez,
-                                 [=](size_t l, size_t kk, size_t kz) { kn.MatVolume(l, kk % Nv, kk / Nv, kz); });
-            utility::ParallelFor(ncol, Nv, nez, [=](size_t l, size_t k, size_t kz) {
-                kn.MatFace(l, k, 0, kz);
-                kn.MatFace(l, k, 1, kz);
+            utility::ParallelFor(column_num, Nv * Nv, NeZ, [=](size_t l, size_t pv_pv2, size_t ke_z) {
+                kernel.SetMatrixVolume(l, pv_pv2 % Nv, pv_pv2 / Nv, ke_z);
+            });
+            utility::ParallelFor(column_num, Nv, NeZ, [=](size_t l, size_t pv, size_t ke_z) {
+                kernel.SetMatrixFace(l, pv, 0, ke_z);
+                kernel.SetMatrixFace(l, pv, 1, ke_z);
             });
         }
-        Real *const b = kn.b, *const A = kn.A, *const G = kn.G;
-        const Real* const L = kn.L;
-        int* const ipiv = kn.ipiv;
+        Real *const b = kernel.b_, *const A = kernel.mat.A, *const G = kernel.mat.G;
+        const Real* const L = kernel.mat.L;
+        int* const ipiv = kernel.mat.ipiv;
+        // factorize is given as a constant: a kernel for each value
         if (factorize) {
-            utility::ParallelFor(ncol, [=](size_t l) {
-                hevi::SolveVar3Column<Nv>(b + l, A + l, ipiv + l, L + l, G + l, s, nez, true);
+            utility::ParallelFor(column_num, [=](size_t l) {
+                hevi::SolveVar3Column<Nv>(b + l, A + l, ipiv + l, L + l, G + l, vl, NeZ, true);
             });
         } else {
-            utility::ParallelFor(ncol, [=](size_t l) {
-                hevi::SolveVar3Column<Nv>(b + l, A + l, ipiv + l, L + l, G + l, s, nez, false);
+            utility::ParallelFor(column_num, [=](size_t l) {
+                hevi::SolveVar3Column<Nv>(b + l, A + l, ipiv + l, L + l, G + l, vl, NeZ, false);
             });
         }
     }
@@ -448,7 +567,7 @@ struct DeviceExec {
 template <size_t VL>
 struct HostExec {
     template <typename F>
-    void For(size_t n1, size_t n2, F f) const
+    FELIB_VI_FLATTEN void For(size_t n1, size_t n2, F f) const
     {
         for (size_t i2 = 0; i2 < n2; ++i2) {
             for (size_t i1 = 0; i1 < n1; ++i1) {
@@ -458,32 +577,35 @@ struct HostExec {
         }
     }
 
-    template <typename K>
-    void SolveUv(const K& kn, bool factorize) const
+    template <typename Kernel>
+    void SolveUV(const Kernel& kernel, bool factorize) const
     {
-        hevi::SolveUvLanes<VL, K::kNv>(kn.b_uv, kn.D_uv, kn.L_uv, kn.G_uv, kn.nez, factorize);
+        const ViMatrices& mat = kernel.mat;
+        hevi::SolveUvLanes<VL, Kernel::Nv>(kernel.b_uv_, mat.D_uv, mat.L_uv, mat.G_uv, kernel.NeZ, factorize);
     }
 
-    template <typename K>
-    void SolveVar3(const K& kn, bool factorize) const
+    template <typename Kernel>
+    void Solve(const Kernel& kernel, bool factorize) const
     {
-        constexpr size_t Nv = K::kNv;
-        const auto build = [&kn](size_t kz) {
-            const K kl = kn;
-            for (size_t k2 = 0; k2 < Nv; ++k2) {
-                for (size_t k = 0; k < Nv; ++k) {
+        constexpr size_t Nv = Kernel::Nv;
+        const auto set_matrix = [&kernel](size_t ke_z) {
+            const Kernel k = kernel;
+            for (size_t pv2 = 0; pv2 < Nv; ++pv2) {
+                for (size_t pv = 0; pv < Nv; ++pv) {
                     FELIB_OMP_SIMD(omp simd)
-                    for (size_t l = 0; l < VL; ++l) kl.MatVolume(l, k, k2, kz);
+                    for (size_t l = 0; l < VL; ++l) k.SetMatrixVolume(l, pv, pv2, ke_z);
                 }
             }
-            for (size_t fv = 0; fv < 2; ++fv) {
-                for (size_t k = 0; k < Nv; ++k) {
+            for (size_t f = 0; f < 2; ++f) {
+                for (size_t pv = 0; pv < Nv; ++pv) {
                     FELIB_OMP_SIMD(omp simd)
-                    for (size_t l = 0; l < VL; ++l) kl.MatFace(l, k, fv, kz);
+                    for (size_t l = 0; l < VL; ++l) k.SetMatrixFace(l, pv, f, ke_z);
                 }
             }
         };
-        hevi::SolveVar3Lanes<VL, Nv>(kn.b, kn.A, kn.ipiv, kn.L, kn.G, kn.nez, factorize, kn.astride, build);
+        const ViMatrices& mat = kernel.mat;
+        hevi::SolveVar3Lanes<VL, Nv>(kernel.b_, mat.A, mat.ipiv, mat.L, mat.G, kernel.NeZ, factorize, kernel.A_stride,
+                                     set_matrix);
     }
 };
 
@@ -498,310 +620,342 @@ T* ThreadBuffer(size_t n)
 
 #endif
 
-//! The arrays of CalVi for one local mesh.
-struct ViArrays {
-    ViFields f;
-    FieldIndex ix;
-    size_t ncol, nblk, nez;
-    const Real *dz, *vfilter, *lift;
+// ---------------------------------------------------------------------------
+// 4. The arrays for the kernel
+// ---------------------------------------------------------------------------
+
+//! The arguments of CalViImpl, for one local mesh.
+struct ViArgs {
+    ViFields fields;
+    FieldIndex index;
+    size_t column_num, block_num, NeZ;
+    const Real *Dz, *VFilter, *LiftV;
     Real impl_fac;
-    bool keep_lu;  //< the factors are kept in the store (all the layers)
-    Real *alph, *D_uv, *L_uv, *G_uv, *A, *L, *G;
-    int* ipiv;
-    Real* work;  //< device: q, w, df, b_uv, b
+    Real* alph;      //!< (vl, NeZ + 1, block_num)
+    bool store_mat;  //!< whether mat is used; if not, the matrices are in the buffer of the thread (CPU)
+    ViMatrices mat;  //!< all the blocks and layers
+    Real* work;      //!< used only on the GPU: the arrays set by SetWorkArrays
 };
 
-template <typename K>
-void SetConstants(K& kn, const ViArrays& a)
+template <typename Kernel>
+void SetConstants(Kernel& kernel, const ViArgs& args)
 {
-    constexpr size_t Nv = K::kNv;
+    constexpr size_t Nv = Kernel::Nv;
     const auto& c = common::Const();
-    kn.nez = a.nez;
-    kn.impl_fac = a.impl_fac;
-    kn.grav = c.GRAV;
-    kn.pres00 = c.PRE00;
-    kn.rpres00 = 1.0 / c.PRE00;
-    kn.gamm = c.CPdry / c.CVdry;
-    std::copy(a.dz, a.dz + Nv * Nv, kn.dz);
-    std::copy(a.vfilter, a.vfilter + Nv * Nv, kn.vfilter);
-    std::copy(a.lift, a.lift + Nv * 2, kn.lift);
+    kernel.NeZ = args.NeZ;
+    kernel.impl_fac = args.impl_fac;
+    kernel.Grav = c.GRAV;
+    kernel.PRES00 = c.PRE00;
+    kernel.rP0 = 1.0 / c.PRE00;
+    kernel.gamm = c.CPdry / c.CVdry;
+    std::copy(args.Dz, args.Dz + Nv * Nv, kernel.Dz);
+    std::copy(args.VFilter, args.VFilter + Nv * Nv, kernel.VFilter);
+    std::copy(args.LiftV, args.LiftV + Nv * 2, kernel.LiftV);
 }
 
-//! Sizes per column of the arrays not reused: q, w, df, b_uv, b.
-constexpr size_t WorkSize(size_t nv, size_t nez) { return nez * (nv * (kPrgVarNum + 6 + 2 + 3) + 2 * 3); }
+//! The size of the arrays set by SetWorkArrays, for one column.
+constexpr size_t WorkSize(size_t Nv, size_t NeZ) { return NeZ * (Nv * (kPrgVarNum + 6 + 2 + 3) + 2 * 3); }
 
-template <typename K>
-void SetWork(K& kn, Real* p, size_t vl, size_t nez)
+//! PROG_VARS, Vol, del_flux, b_uv and b in the array work.
+template <typename Kernel>
+void SetWorkArrays(Kernel& kernel, Real* work, size_t vl)
 {
-    constexpr size_t Nv = K::kNv;
-    kn.vl = vl;
-    kn.q = p;
-    kn.w = kn.q + vl * Nv * nez * kPrgVarNum;
-    kn.df = kn.w + vl * Nv * nez * 6;
-    kn.b_uv = kn.df + vl * 2 * nez * 3;
-    kn.b = kn.b_uv + vl * Nv * nez * 2;
+    const size_t layer = vl * Kernel::Nv, NeZ = kernel.NeZ;
+    kernel.vl = vl;
+    kernel.PROG_VARS_ = work;
+    kernel.vol_ = kernel.PROG_VARS_ + layer * NeZ * kPrgVarNum;
+    kernel.del_flux_ = kernel.vol_ + layer * NeZ * Kernel::kVolNum;
+    kernel.b_uv_ = kernel.del_flux_ + vl * 2 * NeZ * 3;
+    kernel.b_ = kernel.b_uv_ + layer * 2 * NeZ;
 }
+
+#ifdef _OPENACC
 
 template <size_t Nv>
-void CalViImpl(const ViArrays& a, const ViFlags& flags)
+void CalViImpl(const ViArgs& args, const ViFlags& flags)
 {
-    const size_t nez = a.nez;
-#ifdef _OPENACC
-    using K = ViKernel<FieldIndex, Nv>;
-    K kn;
-    SetConstants(kn, a);
-    SetWork(kn, a.work, a.ncol, nez);
-    kn.ix = a.ix;
-    kn.f = a.f;
-    kn.astride = a.ncol * K::kN * K::kN;
-    kn.alph = a.alph;
-    kn.D_uv = a.D_uv;
-    kn.L_uv = a.L_uv;
-    kn.G_uv = a.G_uv;
-    kn.A = a.A;
-    kn.L = a.L;
-    kn.G = a.G;
-    kn.ipiv = a.ipiv;
-    const DeviceExec ex{a.ncol};
-    ex.For(Nv, nez, [=](size_t l, size_t k, size_t kz) {
-        const size_t n = kn.ix.Node(l, k, kz);
-        for (size_t v = 0; v < kPrgVarNum; ++v) kn.q[kn.PosVar(l, k, kz, v)] = kn.f.q0[v][n];
+    using Kernel = ViKernel<FieldIndex, Nv>;
+    Kernel kernel;
+    SetConstants(kernel, args);
+    SetWorkArrays(kernel, args.work, args.column_num);
+    kernel.index = args.index;
+    kernel.in = args.fields;
+    kernel.alph_ = args.alph;
+    kernel.mat = args.mat;
+    kernel.A_stride = args.column_num * Kernel::N * Kernel::N;
+
+    const DeviceExec exec{args.column_num};
+    exec.For(Nv, args.NeZ, [=](size_t l, size_t pv, size_t ke_z) {
+        const size_t p = kernel.index.Node(l, pv, ke_z);
+        for (size_t v = 0; v < kPrgVarNum; ++v) kernel.PROG_VARS(l, pv, ke_z, v) = kernel.in.prg0[v][p];
     });
-    RunVi(ex, kn, flags);
+    RunVi(exec, kernel, flags);
     utility::Fence();
+}
+
 #else
-    constexpr size_t VL = RhotHevi::kLanes;
-    using K = ViKernel<LaneIndex<VL, Nv>, Nv>;
-    constexpr size_t kN = K::kN;
-    constexpr size_t kNumIn = kPrgVarNum + 10;  // q_s, and the hydrostatic, thermodynamic and metric fields
-    const size_t nf = VL * Nv * nez;
-    const size_t size_lu = a.keep_lu ? 0 : VL * (4 * Nv * nez + kN * kN + 2 * 3 * kN * nez);
-    const size_t size = VL * WorkSize(Nv, nez) + nf * (kNumIn + kPrgVarNum) + VL * (4 + 2 * nez) + size_lu;
-    FELIB_OMP(omp parallel for)
-    for (size_t ib = 0; ib < a.nblk; ++ib) {
-        Real* const buf = ThreadBuffer<Real>(size);
-        K kn;
-        SetConstants(kn, a);
-        SetWork(kn, buf, VL, nez);
-        kn.alph = a.alph + VL * (nez + 1) * ib;
-        if (a.keep_lu) {
-            kn.astride = VL * kN * kN;
-            kn.D_uv = a.D_uv + VL * Nv * 2 * nez * ib;
-            kn.L_uv = a.L_uv + VL * Nv * nez * ib;
-            kn.G_uv = a.G_uv + VL * Nv * nez * ib;
-            kn.A = a.A + VL * kN * kN * nez * ib;
-            kn.L = a.L + VL * kN * 3 * nez * ib;
-            kn.G = a.G + VL * kN * 3 * nez * ib;
-            kn.ipiv = a.ipiv + VL * kN * nez * ib;
-        } else {
-            kn.astride = 0;
-            kn.D_uv = buf + (size - size_lu);
-            kn.L_uv = kn.D_uv + VL * Nv * 2 * nez;
-            kn.G_uv = kn.L_uv + VL * Nv * nez;
-            kn.A = kn.G_uv + VL * Nv * nez;
-            kn.L = kn.A + VL * kN * kN;
-            kn.G = kn.L + VL * kN * 3 * nez;
-            kn.ipiv = ThreadBuffer<int>(VL * kN);
-        }
 
-        // Gather the fields of the columns. The lanes after the last column repeat it.
-        size_t col[VL];
-        for (size_t l = 0; l < VL; ++l) col[l] = std::min(ib * VL + l, a.ncol - 1);
-        Real* const in = buf + VL * WorkSize(Nv, nez);
-        const Real* const src[kNumIn] = {a.f.qs[0],     a.f.qs[1],    a.f.qs[2], a.f.qs[3], a.f.qs[4],
-                                         a.f.dens_hyd,  a.f.pres_hyd, a.f.therm_hyd, a.f.rtot,  a.f.cvtot,
-                                         a.f.cptot,     a.f.gsqrt,    a.f.g13,   a.f.g23,   a.f.e33};
-        Real* const out = in + nf * kNumIn;
-        Real* const metric2d = out + nf * kPrgVarNum;  // GsqrtH, G11, G12, G22
-        Real* const fscale = metric2d + VL * 4;
-        for (size_t kz = 0; kz < nez; ++kz) {
-            size_t node[VL];
-            for (size_t l = 0; l < VL; ++l) node[l] = a.ix.Node(col[l], 0, kz);
-            for (size_t v = 0; v < kNumIn + kPrgVarNum; ++v) {
-                const Real* const s = v < kNumIn ? src[v] : a.f.q0[v - kNumIn];
-                Real* const d = (v < kNumIn ? in + nf * v : kn.q + nf * (v - kNumIn)) + VL * Nv * kz;
-                for (size_t k = 0; k < Nv; ++k) {
-                    for (size_t l = 0; l < VL; ++l) d[l + VL * k] = s[node[l] + a.ix.nh2 * k];
-                }
-            }
-            for (size_t fv = 0; fv < 2; ++fv) {
-                for (size_t l = 0; l < VL; ++l) fscale[l + VL * (fv + 2 * kz)] = a.f.fscale[a.ix.Face(col[l], fv, kz)];
-            }
-        }
-        const Real* const src2d[4] = {a.f.gsqrth, a.f.g11, a.f.g12, a.f.g22};
-        for (size_t v = 0; v < 4; ++v) {
-            for (size_t l = 0; l < VL; ++l) metric2d[l + VL * v] = src2d[v][col[l]];
-        }
-        for (size_t v = 0; v < kPrgVarNum; ++v) {
-            kn.f.q0[v] = nullptr;
-            kn.f.qs[v] = in + nf * v;
-            kn.f.dt[v] = out + nf * v;
-        }
-        const Real* const g = in + nf * kPrgVarNum;
-        kn.f.dens_hyd = g;
-        kn.f.pres_hyd = g + nf;
-        kn.f.therm_hyd = g + nf * 2;
-        kn.f.rtot = g + nf * 3;
-        kn.f.cvtot = g + nf * 4;
-        kn.f.cptot = g + nf * 5;
-        kn.f.gsqrt = g + nf * 6;
-        kn.f.g13 = g + nf * 7;
-        kn.f.g23 = g + nf * 8;
-        kn.f.e33 = g + nf * 9;
-        kn.f.gsqrth = metric2d;
-        kn.f.g11 = metric2d + VL;
-        kn.f.g12 = metric2d + VL * 2;
-        kn.f.g22 = metric2d + VL * 3;
-        kn.f.fscale = fscale;
+//! The columns of a block, and the copies of their fields.
+template <size_t VL, size_t Nv>
+struct ColumnBlock {
+    const FieldIndex& index;
+    size_t NeZ;
+    size_t column[VL];  //!< the lanes after the last column of the mesh repeat it
+    size_t valid_num;   //!< the number of the other lanes
+    size_t node[VL];    //!< the node of the column at pv = 0 and ke_z = 0
 
-        RunVi(HostExec<VL>{}, kn, flags);
+    ColumnBlock(const ViArgs& args, size_t block) : index(args.index), NeZ(args.NeZ)
+    {
+        for (size_t l = 0; l < VL; ++l) column[l] = std::min(block * VL + l, args.column_num - 1);
+        valid_num = std::min(VL, args.column_num - block * VL);
+        for (size_t l = 0; l < VL; ++l) node[l] = index.Node(column[l], 0, 0);
+    }
+    //! The distance from node[l] to the node (pv, ke_z) of the same column.
+    size_t Offset(size_t pv, size_t ke_z) const { return index.Nfp_v * pv + index.Np * index.Ne2D * ke_z; }
 
-        const size_t nl = std::min(VL, a.ncol - ib * VL);
-        for (size_t kz = 0; kz < nez; ++kz) {
-            size_t node[VL];
-            for (size_t l = 0; l < nl; ++l) node[l] = a.ix.Node(col[l], 0, kz);
-            for (size_t v = 0; v < kPrgVarNum; ++v) {
-                const Real* const s = out + nf * v + VL * Nv * kz;
-                for (size_t k = 0; k < Nv; ++k) {
-                    for (size_t l = 0; l < nl; ++l) a.f.dt[v][node[l] + a.ix.nh2 * k] = s[l + VL * k];
-                }
+    //! buf (VL, Nv, NeZ) <- field (Np, Ne)
+    void Gather(const Real* field, Real* buf) const
+    {
+        for (size_t ke_z = 0; ke_z < NeZ; ++ke_z) {
+            for (size_t pv = 0; pv < Nv; ++pv) {
+                const Real* const src = field + Offset(pv, ke_z);
+                Real* const dst = buf + VL * (pv + Nv * ke_z);
+                for (size_t l = 0; l < VL; ++l) dst[l] = src[node[l]];
             }
         }
     }
-#endif
+
+    //! field (Np, Ne) <- buf (VL, Nv, NeZ)
+    void Scatter(const Real* buf, Real* field) const
+    {
+        for (size_t ke_z = 0; ke_z < NeZ; ++ke_z) {
+            for (size_t pv = 0; pv < Nv; ++pv) {
+                const Real* const src = buf + VL * (pv + Nv * ke_z);
+                Real* const dst = field + Offset(pv, ke_z);
+                for (size_t l = 0; l < valid_num; ++l) dst[node[l]] = src[l];
+            }
+        }
+    }
+
+    //! buf (VL, 2, NeZ) <- Fscale (NfpTot, Ne)
+    void GatherFace(const Real* Fscale, Real* buf) const
+    {
+        for (size_t ke_z = 0; ke_z < NeZ; ++ke_z) {
+            for (size_t f = 0; f < 2; ++f) {
+                for (size_t l = 0; l < VL; ++l) buf[l + VL * (f + 2 * ke_z)] = Fscale[index.Face(column[l], f, ke_z)];
+            }
+        }
+    }
+};
+
+template <size_t Nv>
+void CalViImpl(const ViArgs& args, const ViFlags& flags)
+{
+    constexpr size_t VL = RhotHevi::kLanes;
+    using Kernel = ViKernel<LaneIndex<VL, Nv>, Nv>;
+    constexpr size_t N = Kernel::N;
+    const size_t NeZ = args.NeZ;
+    const ViFields& fields = args.fields;
+
+    // The sizes of the arrays for one block
+    const size_t node_size = VL * Nv * NeZ;
+    const size_t D_uv_size = VL * Nv * 2 * NeZ, LG_uv_size = VL * Nv * NeZ;
+    const size_t A_layer_size = VL * N * N, LG_size = VL * N * 3 * NeZ;
+    const size_t fields_size = node_size * (kNodeFieldNum + 2 * kPrgVarNum) + VL * kColumnFieldNum + VL * 2 * NeZ;
+    const size_t mat_size = args.store_mat ? 0 : D_uv_size + 2 * LG_uv_size + A_layer_size + 2 * LG_size;
+
+    FELIB_OMP(omp parallel for)
+    for (size_t block = 0; block < args.block_num; ++block) {
+        Real* buf = ThreadBuffer<Real>(VL * WorkSize(Nv, NeZ) + fields_size + mat_size);
+        const auto take = [&buf](size_t size) { return std::exchange(buf, buf + size); };  // the next part of buf
+
+        Kernel kernel;
+        SetConstants(kernel, args);
+        SetWorkArrays(kernel, take(VL * WorkSize(Nv, NeZ)), VL);
+        kernel.alph_ = args.alph + VL * (NeZ + 1) * block;
+
+        // Copy the fields of the columns
+        const ColumnBlock<VL, Nv> columns(args, block);
+        for (size_t v = 0; v < kPrgVarNum; ++v) {
+            columns.Gather(fields.prg0[v], &kernel.PROG_VARS(0, 0, 0, v));
+            kernel.in.prg0[v] = nullptr;
+            Real* const prg = take(node_size);
+            columns.Gather(fields.prg[v], prg);
+            kernel.in.prg[v] = prg;
+            kernel.in.dt[v] = take(node_size);
+        }
+        for (const auto field : kNodeFields) {
+            Real* const copy = take(node_size);
+            columns.Gather(fields.*field, copy);
+            kernel.in.*field = copy;
+        }
+        for (const auto field : kColumnFields) {
+            Real* const copy = take(VL);
+            for (size_t l = 0; l < VL; ++l) copy[l] = (fields.*field)[columns.column[l]];
+            kernel.in.*field = copy;
+        }
+        Real* const Fscale = take(VL * 2 * NeZ);
+        columns.GatherFace(fields.Fscale, Fscale);
+        kernel.in.Fscale = Fscale;
+
+        // The matrices
+        if (args.store_mat) {
+            const ViMatrices& mat = args.mat;
+            kernel.mat = {mat.D_uv + D_uv_size * block,        mat.L_uv + LG_uv_size * block,
+                          mat.G_uv + LG_uv_size * block,       mat.A + A_layer_size * NeZ * block,
+                          mat.L + LG_size * block,             mat.G + LG_size * block,
+                          mat.ipiv + VL * N * NeZ * block};
+            kernel.A_stride = A_layer_size;
+        } else {
+            kernel.mat = {take(D_uv_size),    take(LG_uv_size), take(LG_uv_size),
+                          take(A_layer_size), take(LG_size),    take(LG_size),
+                          ThreadBuffer<int>(VL * N)};
+            kernel.A_stride = 0;
+        }
+
+        RunVi(HostExec<VL>{}, kernel, flags);
+
+        for (size_t v = 0; v < kPrgVarNum; ++v) columns.Scatter(kernel.in.dt[v], fields.dt[v]);
+    }
 }
 
-template <size_t... P>
-void DispatchNv(size_t nv, const ViArrays& a, const ViFlags& flags, std::index_sequence<P...>)
+#endif
+
+//! Calls CalViImpl<Nv> for Nv = I + 2.
+template <size_t... I>
+void DispatchNv(size_t Nv, const ViArgs& args, const ViFlags& flags, std::index_sequence<I...>)
 {
-    ((nv == P + 2 && (CalViImpl<P + 2>(a, flags), true)) || ...);
+    ((Nv == I + 2 && (CalViImpl<I + 2>(args, flags), true)) || ...);
 }
 
 template <typename T>
-void Grow(utility::DualArray<T>& a, size_t n)
+T* Reserve(utility::DualArray<T>& array, size_t size)
 {
-    if (a.size() < n) a = utility::DualArray<T>(n);
+    if (array.size() < size) array = utility::DualArray<T>(size);
+    return array.DeviceData();
+}
+
+ViFields GetViFields(const TendViews& dt, const ViInput& input)
+{
+    const auto lmesh = input.prg.DDENS.Mesh().DeviceData();
+    ViFields f;
+    f.prg0[kPrgVarDDENS] = input.prg0.DDENS.data();
+    f.prg0[kPrgVarMOMX] = input.prg0.MOMX.data();
+    f.prg0[kPrgVarMOMY] = input.prg0.MOMY.data();
+    f.prg0[kPrgVarMOMZ] = input.prg0.MOMZ.data();
+    f.prg0[kPrgVarDRHOT] = input.prg0.DRHOT.data();
+    f.prg[kPrgVarDDENS] = input.prg.DDENS.DeviceVal().data();
+    f.prg[kPrgVarMOMX] = input.prg.MOMX.DeviceVal().data();
+    f.prg[kPrgVarMOMY] = input.prg.MOMY.DeviceVal().data();
+    f.prg[kPrgVarMOMZ] = input.prg.MOMZ.DeviceVal().data();
+    f.prg[kPrgVarDRHOT] = input.prg.DRHOT.DeviceVal().data();
+    f.dt[kPrgVarDDENS] = dt.DENS_dt.data();
+    f.dt[kPrgVarMOMX] = dt.MOMX_dt.data();
+    f.dt[kPrgVarMOMY] = dt.MOMY_dt.data();
+    f.dt[kPrgVarMOMZ] = dt.MOMZ_dt.data();
+    f.dt[kPrgVarDRHOT] = dt.RHOT_dt.data();
+    f.DENS_hyd = input.hyd.DENS_hyd.DeviceVal().data();
+    f.PRES_hyd = input.hyd.PRES_hyd.DeviceVal().data();
+    f.THERM_hyd = input.hyd.THERM_hyd.DeviceVal().data();
+    f.Rtot = input.Rtot.DeviceVal().data();
+    f.CVtot = input.CVtot.DeviceVal().data();
+    f.CPtot = input.CPtot.DeviceVal().data();
+    f.Gsqrt = lmesh.Gsqrt.data();
+    f.G13 = &lmesh.GI3(0, 0, 0);
+    f.G23 = &lmesh.GI3(0, 0, 1);
+    f.E33 = &lmesh.Escale(0, 0, 2, 2);
+    f.GsqrtH = lmesh.GsqrtH.data();
+    f.G11 = &lmesh.GIJ(0, 0, 0, 0);
+    f.G12 = &lmesh.GIJ(0, 0, 0, 1);
+    f.G22 = &lmesh.GIJ(0, 0, 1, 1);
+    f.Fscale = lmesh.Fscale.data();
+    return f;
+}
+
+void CheckViArgs(const std::string& caller, const TendViews& dt, const ViInput& input)
+{
+    const auto& [DDENS, MOMX, MOMY, MOMZ, DRHOT] = input.prg;
+    const auto& [DENS_hyd, PRES_hyd, THERM_hyd] = input.hyd;
+    CheckFields(caller, {&DDENS, &MOMX, &MOMY, &MOMZ, &DRHOT, &DENS_hyd, &PRES_hyd, &THERM_hyd, &input.Rtot,
+                         &input.CVtot, &input.CPtot});
+    const size_t Np = DDENS.Mesh().RefElem3D().Np(), Ne = DDENS.Mesh().Ne();
+    const auto check = [&](const auto& view) {
+        if (view.extent(0) != Np || view.extent(1) < Ne || view.data() == nullptr) {
+            throw std::invalid_argument(caller + ": an array of dt or prg0 is not (Np, n >= Ne)");
+        }
+    };
+    for (const auto* v : {&dt.DENS_dt, &dt.MOMX_dt, &dt.MOMY_dt, &dt.MOMZ_dt, &dt.RHOT_dt}) check(*v);
+    const PrgViews& prg0 = input.prg0;
+    for (const auto* v : {&prg0.DDENS, &prg0.MOMX, &prg0.MOMY, &prg0.MOMZ, &prg0.DRHOT}) check(*v);
 }
 
 }  // namespace
 
-void RhotHevi::CalVi(const TendViews& dt, const LocalMeshField3D& DDENS, const LocalMeshField3D& MOMX,
-                     const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ, const LocalMeshField3D& DRHOT,
-                     const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
-                     const LocalMeshField3D& THERM_hyd, const PrgViews& q0, const LocalMeshField3D& Rtot,
-                     const LocalMeshField3D& CVtot, const LocalMeshField3D& CPtot, Real impl_fac)
+// ---------------------------------------------------------------------------
+// 5. CalVi
+// ---------------------------------------------------------------------------
+
+void RhotHevi::CalVi(const TendViews& dt, const ViInput& input, Real impl_fac)
 {
-    const mesh::LocalMesh3D& lc = DDENS.Mesh();
-    for (const LocalMeshField3D* x :
-         {&DDENS, &MOMX, &MOMY, &MOMZ, &DRHOT, &DENS_hyd, &PRES_hyd, &THERM_hyd, &Rtot, &CVtot, &CPtot}) {
-        if (&x->Mesh() != &lc || x->DataType() != data::LocalMeshFieldType::kNodesVal) {
-            throw std::invalid_argument("nonhydro3d::RhotHevi::CalVi: the fields must be kNodesVal fields on one local mesh");
-        }
-    }
-    const auto& elem = lc.RefElem3D();
-    const auto m = lc.DeviceData();
-    const size_t np = static_cast<size_t>(elem.Np()), nv = static_cast<size_t>(elem.Nnode_v());
-    const size_t nh2 = static_cast<size_t>(elem.Nfp_v()), ne = m.Ne, nez = m.NeZ;
-    const auto check = [&](const auto& v) {
-        if (v.extent(0) != np || v.extent(1) < ne || (ne > 0 && v.data() == nullptr)) {
-            throw std::invalid_argument("nonhydro3d::RhotHevi::CalVi: an array of dt or q0 is not (Np, n >= Ne)");
-        }
-    };
-    for (const auto* v : {&dt.DENS_dt, &dt.MOMX_dt, &dt.MOMY_dt, &dt.MOMZ_dt, &dt.RHOT_dt}) check(*v);
-    for (const auto* v : {&q0.DDENS, &q0.MOMX, &q0.MOMY, &q0.MOMZ, &q0.DRHOT}) check(*v);
-    const size_t id = static_cast<size_t>(lc.LcdomID());
-    if (id >= store_.size() || nv * nv != Dz_.size()) {
-        throw std::invalid_argument("nonhydro3d::RhotHevi::CalVi: the local mesh is not that of the constructor");
-    }
-    if (ne == 0) return;
+    const std::string caller = "nonhydro3d::RhotHevi::CalVi";
+    CheckViArgs(caller, dt, input);
 
-    const auto val = [](const LocalMeshField3D& x) { return static_cast<const Real*>(x.DeviceData().val.data()); };
-    ViArrays a;
-    a.f.q0[kPrgVarDDENS] = q0.DDENS.data();
-    a.f.q0[kPrgVarMOMX] = q0.MOMX.data();
-    a.f.q0[kPrgVarMOMY] = q0.MOMY.data();
-    a.f.q0[kPrgVarMOMZ] = q0.MOMZ.data();
-    a.f.q0[kPrgVarDRHOT] = q0.DRHOT.data();
-    a.f.qs[kPrgVarDDENS] = val(DDENS);
-    a.f.qs[kPrgVarMOMX] = val(MOMX);
-    a.f.qs[kPrgVarMOMY] = val(MOMY);
-    a.f.qs[kPrgVarMOMZ] = val(MOMZ);
-    a.f.qs[kPrgVarDRHOT] = val(DRHOT);
-    a.f.dt[kPrgVarDDENS] = dt.DENS_dt.data();
-    a.f.dt[kPrgVarMOMX] = dt.MOMX_dt.data();
-    a.f.dt[kPrgVarMOMY] = dt.MOMY_dt.data();
-    a.f.dt[kPrgVarMOMZ] = dt.MOMZ_dt.data();
-    a.f.dt[kPrgVarDRHOT] = dt.RHOT_dt.data();
-    a.f.dens_hyd = val(DENS_hyd);
-    a.f.pres_hyd = val(PRES_hyd);
-    a.f.therm_hyd = val(THERM_hyd);
-    a.f.rtot = val(Rtot);
-    a.f.cvtot = val(CVtot);
-    a.f.cptot = val(CPtot);
-    a.f.gsqrt = m.Gsqrt.data();
-    a.f.g13 = &m.GI3(0, 0, 0);
-    a.f.g23 = &m.GI3(0, 0, 1);
-    a.f.e33 = &m.Escale(0, 0, 2, 2);
-    a.f.gsqrth = m.GsqrtH.data();
-    a.f.g11 = &m.GIJ(0, 0, 0, 0);
-    a.f.g12 = &m.GIJ(0, 0, 0, 1);
-    a.f.g22 = &m.GIJ(0, 0, 1, 1);
-    a.f.fscale = m.Fscale.data();
-    a.ix = FieldIndex{nh2, np, static_cast<size_t>(elem.NfpTot()),
-                      static_cast<size_t>(elem.Nfp_h() * elem.Nfaces_h()), m.Ne2D};
-    a.ncol = nh2 * m.Ne2D;
-    a.nez = nez;
-    const size_t vl = utility::kHasDevice ? a.ncol : kLanes;
-    a.nblk = (a.ncol + vl - 1) / vl;
-    a.dz = Dz_.data();
-    a.vfilter = VFilter_.data();
-    a.lift = LiftV_.data();
-    a.impl_fac = impl_fac;
+    const mesh::LocalMesh3D& mesh = input.prg.DDENS.Mesh();
+    const auto& elem = mesh.RefElem3D();
+    const size_t Nv = elem.Nnode_v(), Nfp_v = elem.Nfp_v(), Ne2D = mesh.DeviceData().Ne2D, NeZ = mesh.DeviceData().NeZ;
+    const size_t n = mesh.LcdomID();
+    if (n >= store_.size() || Nv * Nv != Dz_.size()) {
+        throw std::invalid_argument(caller + ": the local mesh is not that of the constructor");
+    }
+    ViStore& store = store_[n];
 
-    ViStore& st = store_[id];
-    const size_t nc = vl * a.nblk, n3 = 3 * nv;
     ViFlags flags;
     flags.implicit = std::abs(impl_fac) > 0.0;
-    flags.cal_alph = !st.alph_valid;
-    flags.factorize = flags.implicit && !(st.lu_valid && st.lu_impl_fac == impl_fac);
-    a.keep_lu = reuse_lu_ || utility::kHasDevice;
-    Grow(st.alph, nc * (nez + 1));
-    if (flags.implicit && a.keep_lu) {
-        Grow(st.D_uv, nc * nv * 2 * nez);
-        Grow(st.L_uv, nc * nv * nez);
-        Grow(st.G_uv, nc * nv * nez);
-        Grow(st.A, nc * n3 * n3 * nez);
-        Grow(st.L, nc * n3 * 3 * nez);
-        Grow(st.G, nc * n3 * 3 * nez);
-        Grow(st.ipiv, nc * n3 * nez);
-    }
-    if (utility::kHasDevice) Grow(vi_work_, nc * WorkSize(nv, nez));
-    a.alph = st.alph.DeviceData();
-    a.D_uv = st.D_uv.DeviceData();
-    a.L_uv = st.L_uv.DeviceData();
-    a.G_uv = st.G_uv.DeviceData();
-    a.A = st.A.DeviceData();
-    a.L = st.L.DeviceData();
-    a.G = st.G.DeviceData();
-    a.ipiv = st.ipiv.DeviceData();
-    a.work = vi_work_.DeviceData();
+    flags.cal_alph = !store.alph_valid;
+    flags.factorize = flags.implicit && !(store.lu_valid && store.lu_impl_fac == impl_fac);
 
-    if (flags.factorize) st.lu_valid = false;
-    DispatchNv(nv, a, flags, std::make_index_sequence<15>{});
+    ViArgs args;
+    args.fields = GetViFields(dt, input);
+    args.index = {Nfp_v, size_t(elem.Np()), size_t(elem.NfpTot()), size_t(elem.Nfp_h() * elem.Nfaces_h()), Ne2D};
+    args.Dz = Dz_.data();
+    args.VFilter = VFilter_.data();
+    args.LiftV = LiftV_.data();
+    args.impl_fac = impl_fac;
+
+    // The arrays of all the blocks. vl: the number of columns in a block
+    args.NeZ = NeZ;
+    args.column_num = Nfp_v * Ne2D;
+    const size_t vl = utility::kHasDevice ? args.column_num : kLanes;
+    args.block_num = (args.column_num + vl - 1) / vl;
+    const size_t lane_num = vl * args.block_num, N = 3 * Nv;
+    args.alph = Reserve(store.alph, lane_num * (NeZ + 1));
+    args.store_mat = reuse_lu_ || utility::kHasDevice;
+    if (flags.implicit && args.store_mat) {
+        args.mat = {Reserve(store.D_uv, lane_num * Nv * 2 * NeZ), Reserve(store.L_uv, lane_num * Nv * NeZ),
+                    Reserve(store.G_uv, lane_num * Nv * NeZ),     Reserve(store.A, lane_num * N * N * NeZ),
+                    Reserve(store.L, lane_num * N * 3 * NeZ),     Reserve(store.G, lane_num * N * 3 * NeZ),
+                    Reserve(store.ipiv, lane_num * N * NeZ)};
+    } else {
+        args.mat = {};
+    }
+    args.work = utility::kHasDevice ? Reserve(vi_work_, lane_num * WorkSize(Nv, NeZ)) : nullptr;
+
+    if (flags.factorize) store.lu_valid = false;
+    DispatchNv(Nv, args, flags, std::make_index_sequence<15>{});
     if (reuse_lu_) {
-        st.alph_valid = true;
+        store.alph_valid = true;
         if (flags.factorize) {
-            st.lu_valid = true;
-            st.lu_impl_fac = impl_fac;
+            store.lu_valid = true;
+            store.lu_impl_fac = impl_fac;
         }
     }
 }
 
 void RhotHevi::Release()
 {
-    for (ViStore& s : store_) {
-        s.alph_valid = false;
-        s.lu_valid = false;
+    for (ViStore& store : store_) {
+        store.alph_valid = false;
+        store.lu_valid = false;
     }
 }
 

@@ -2,7 +2,7 @@
  * @par Description
  * Comparison with the Fortran version of the global nonhydrostatic 3D dynamical core
  * with the RHOT schemes on the cubed sphere (nonhydro3d::GlobalRhotHeve, GlobalRhotHevi,
- * GetEbndFluxGlobal and AtmDynDGMDriverNonhydro3D on MeshCubedSphereDom3D; Fortran
+ * CalcDelFluxGlobal and AtmDynDGMDriverNonhydro3D on MeshCubedSphereDom3D; Fortran
  * scale_atm_dyn_dgm_globalnonhydro3d_rhot_{heve,hevi}, numflux_get_generalhvc and the
  * update of scale_atm_dyn_dgm_driver_nonhydro3d), with a C++ main program:
  *  1. pseudo-random fields and metrics of the vertical coordinate in all the elements with
@@ -246,17 +246,18 @@ void CompareTracer(Case& c)
             std::vector<Real> ffct(fct.Local(n).val().data(), fct.Local(n).val().data() + np * nea), ftend(np * nea);
 
             if (mode == 0) {
-                trc::SaveMassFlux(mx.Local(n), my.Local(n), mz.Local(n), B(alphM), B(alphP), B(alphVi), L(DDENS), L(MOMX),
-                                  L(MOMY), L(MOMZ), L(DPRES), L(DENS_hyd), L(PRES_hyd), 0, wh, wv, c.opt.hevi);
+                trc::SaveMassFlux({mx.Local(n), my.Local(n), mz.Local(n)}, {B(alphM), B(alphP)}, B(alphVi),
+                                  {L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT)},
+                                  {L(DENS_hyd), L(PRES_hyd), L(THERM_hyd)}, L(DPRES), 0, wh, wv, c.opt.hevi);
             } else {
-                trc::CalAlphDensAdvtest(B(alphM), B(alphP), L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DENS_hyd));
+                trc::CalAlphDensAdvtest({B(alphM), B(alphP)}, L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DENS_hyd));
             }
             const trc::MassFluxViews mflx{B(mflxM), B(mflxP), B(JFs), V(0), V(1), V(2)};
             trc::PrepMassFlux(mflx, L(MOMX), L(MOMY), L(MOMZ));
-            solver.CalcFctCoef(fct.Local(n), B(nflx), B(sgn), L(Q0 + 4), mflx, L(DENS_tp), B(alphM), B(alphP),
-                               L(DENS_hyd), L(DDENS), L(Q0), rk_c, dt);
+            solver.CalcFctCoef(fct.Local(n), {B(nflx), B(sgn)}, L(Q0 + 4), mflx, {B(alphM), B(alphP)}, L(DENS_tp),
+                               {L(DENS_hyd), L(DDENS), L(Q0)}, rk_c, dt);
             c.WithOp([&](const auto& op) {
-                solver.CalTend(V(3), L(Q0 + 4), mflx, B(nflx), B(sgn), fct.Local(n), L(DENS_tp), op);
+                solver.CalTend(V(3), L(Q0 + 4), mflx, {B(nflx), B(sgn)}, fct.Local(n), L(DENS_tp), op);
             });
             felib_cmp_gnh_f_trc(n + 1, mode, c.np, c.NeA(n), static_cast<int>(nfp), static_cast<int>(ne), wh, wv, rk_c,
                                 dt, ff[0].data(), ff[1].data(), ff[2].data(), ff[3].data(), ff[4].data(), ffct.data(),
@@ -320,8 +321,10 @@ void CompareTendencies(const Opt& opt, const ProcContext& proc, Real dpres_max)
         const auto L = [&](int i) -> const nh::LocalMeshField3D& { return c.F(i).Local(n); };
         const size_t ne = static_cast<size_t>(c.mesh.LocalMesh(n).Ne());
         FElib::utility::DualArray<Real> dflux(nfp * 5 * ne);
-        nh::GetEbndFluxGlobal(dflux.DeviceView<3>(nfp, size_t{5}, ne), L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT),
-                              L(DPRES), L(DENS_hyd), L(PRES_hyd), L(THERM_hyd), opt.hevi);
+        const nh::PrgFields prg{L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT)};
+        const nh::HydroFields hyd{L(DENS_hyd), L(PRES_hyd), L(THERM_hyd)};
+        const auto calc_del_flux = opt.hevi ? nh::CalcDelFluxGlobal<true> : nh::CalcDelFluxGlobal<false>;
+        calc_del_flux(dflux.DeviceView<3>(nfp, size_t{5}, ne), prg, hyd, L(DPRES));;
         FElib::utility::Fence();
         dflux.UpdateHost();
         std::vector<Real> ff(nfp * 5 * ne);
@@ -338,9 +341,10 @@ void CompareTendencies(const Opt& opt, const ProcContext& proc, Real dpres_max)
 
         c.WithOp([&](const auto& op) {
             const auto call = [&](auto& scheme) {
-                scheme.CalTend(views(n), L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT), L(DPRES), L(DENS_hyd),
-                               L(PRES_hyd), L(THERM_hyd), cor.Local(n), L(Rtot), L(CPtot), L(DPhydDx), L(DPhydDy),
-                               L(DENS_tp), L(MOMX_tp), L(MOMY_tp), L(MOMZ_tp), L(RHOT_tp), L(RHOH_p), op);
+                scheme.CalTend(views(n),
+                               {prg, hyd, L(DPRES), L(DPhydDx), L(DPhydDy), L(Rtot), L(CPtot), cor.Local(n),
+                                {L(DENS_tp), L(MOMX_tp), L(MOMY_tp), L(MOMZ_tp), L(RHOT_tp), L(RHOH_p)}},
+                               op);
             };
             opt.hevi ? call(hevi) : call(heve);
         });
@@ -354,8 +358,11 @@ void CompareTendencies(const Opt& opt, const ProcContext& proc, Real dpres_max)
             const auto L = [&](int i) -> const nh::LocalMeshField3D& { return c.F(i).Local(n); };
             const auto V = [&](int i) { return c.F(Q0 + i).Local(n).DeviceData().val; };
             hevi.Implicit().Release();
-            hevi.Implicit().CalVi(views(n), L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT), L(DENS_hyd), L(PRES_hyd),
-                                  L(THERM_hyd), {V(0), V(1), V(2), V(3), V(4)}, L(Rtot), L(CVtot), L(CPtot), impl_fac);
+            hevi.Implicit().CalVi(views(n),
+                                  {{L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT)},
+                                   {L(DENS_hyd), L(PRES_hyd), L(THERM_hyd)},
+                                   {V(0), V(1), V(2), V(3), V(4)}, L(Rtot), L(CVtot), L(CPtot)},
+                                  impl_fac);
             felib_cmp_gnh_f_cal_vi(n + 1, impl_fac, 1.0);
         }
         for (int i = 0; i < 5; ++i) {

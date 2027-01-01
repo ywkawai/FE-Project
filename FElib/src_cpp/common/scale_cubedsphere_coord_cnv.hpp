@@ -49,9 +49,9 @@ struct Vec2 {
 
 //! Horizontal metrics of the cubed-sphere projection at a point.
 struct CubedSphereMetric {
-    double G_ij[2][2];  //< covariant metric tensor
-    double GIJ[2][2];   //< contravariant metric tensor
-    double Gsqrt;       //< Jacobian
+    double G_ij[2][2];  //!< covariant metric tensor
+    double GIJ[2][2];   //!< contravariant metric tensor
+    double Gsqrt;       //!< Jacobian
 };
 
 //! Conversions on one panel. Trivially copyable.

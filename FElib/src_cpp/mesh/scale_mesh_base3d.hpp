@@ -30,7 +30,7 @@ public:
 
     //! Local mesh lcdomID (in [0, LocalMeshNum())) of this process (Fortran lcmesh_list(lcdomID+1)).
     //! @throws std::out_of_range if lcdomID is out of range.
-    const LocalMesh3D& LocalMesh(int lcdomID) const { return lcmesh_list_.at(static_cast<std::size_t>(lcdomID)); }
+    const LocalMesh3D& LocalMesh(int lcdomID) const { return lcmesh_list_.at(lcdomID); }
 
     const element::ElementBase3D& RefElem3D() const noexcept { return *refElem3D_; }
 

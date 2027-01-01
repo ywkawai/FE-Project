@@ -25,7 +25,6 @@
  */
 #pragma once
 
-#include <cstddef>
 #include <vector>
 
 #include "atmosphere/scale_atmos_hydrometeor.hpp"
@@ -41,12 +40,12 @@ namespace cloud {
 
 //! Parameters of the driver.
 struct DriverMpParams {
-    MpType type = MpType::kKessler;             //< MP_TYPE
-    CloudTracers tracers{};                        //< the result of RegistMpTracers
-    Real dtsec = 0.0;                           //< interval of the updates of the tendencies [s]
-    atmosphere::HydrometeorTable hydro{};       //< the result of common::AtmosMoistSetup
+    MpType type = MpType::kKessler;             //!< MP_TYPE
+    CloudTracers tracers{};                        //!< the result of RegistMpTracers
+    Real dtsec = 0.0;                           //!< interval of the updates of the tendencies [s]
+    atmosphere::HydrometeorTable hydro{};       //!< the result of common::AtmosMoistSetup
     bool do_precipitation = true;
-    int nstep_sedimentation = 1;                //< ntmax_sedimentation
+    int nstep_sedimentation = 1;                //!< ntmax_sedimentation
 };
 
 class AtmPhyMpDGMDriver {
@@ -64,28 +63,48 @@ public:
 
     //! The terminal velocity of a hydrometeor at the last CalcTendency with the precipitation [m/s].
     //! @param i 0 for the tracer after QV. @throws std::out_of_range for a wrong index.
-    const MeshField3D& TerminalVelocity(int i) const { return vterm_.at(static_cast<std::size_t>(i)); }
+    const MeshField3D& TerminalVelocity(int i) const { return vterm_.at(i); }
 
 private:
-    //! The tendencies of rho q and RHOH due to the phase changes.
+    //! Sets the tendencies of rho q and RHOH, those due to the phase changes.
     void CalcSchemeTendency(const CloudTends& tend, const CloudInput& in);
-    void CalcTerminalVelocity(const CloudInput& in);
+    //! Adds the tendencies due to the precipitation.
     void AddPrecipitationTendency(const CloudTends& tend, const CloudSfcFluxes& sflx, const CloudInput& in);
 
-    //! The state which the scheme changes, (Np, Ne) of a local mesh; QTRC: (Np, Ne, number of the tracers).
-    struct Work {
+    //! The arrays given to the scheme, for a local mesh of Ne elements.
+    struct SchemeWork {
+        // the state which the scheme changes, (Np, Ne), and its tracers, (Np, Ne, number of the tracers)
         utility::DualArray<Real> DENS, TEMP, CPtot, CVtot, RHOE_t, QTRC;
-        utility::DualArray<Real> CCN, RHOQ, VTERM;  //< only for TOMITA08; RHOQ, VTERM: (Np, number of hydrometeors, Ne)
+        // only for TOMITA08: (Np, Ne), and the others (Np, number of the hydrometeors, Ne)
+        utility::DualArray<Real> CCN, RHOQ, vterm;
+
+        SchemeWork(MpType type, int Np, int Ne, int tracer_num);
     };
+
+    // The parts of CalcSchemeTendency for the local mesh n.
+    void SetSchemeState(const CloudInput& in, int n);
+    void RunScheme(const CloudTends& tend, const CloudInput& in, int n);
+    void CalcRHOQTendency(const CloudTends& tend, const CloudInput& in, int n);
+    //! The same with the limit of KESSLER (see the top of this file); RHOE_t changes, too.
+    void CalcLimitedRHOQTendency(const CloudTends& tend, const CloudInput& in, int n);
+    void CalcHeating(const CloudTends& tend, const CloudInput& in, int n);
+
+    // The parts of AddPrecipitationTendency.
+    void SetPrecipState(const CloudTends& tend, const CloudInput& in);
+    void CalcTerminalVelocity(const CloudInput& in);
+    void CalcTerminalVelocityKessler(const CloudInput& in, int n);
+    void CalcTerminalVelocityTomita08(int n);
+    void AdvanceSedimentation(const CloudSfcFluxes& sflx);
 
     const mesh::MeshBase3D* mesh_;
     DriverMpParams params_;
-    std::vector<Work> work_;  //< of each local mesh
+    std::vector<SchemeWork> work_;  //!< of each local mesh
 
-    // For the precipitation: the state which falls, and the mass flux.
+    // For the precipitation
     Sedimentation sedimentation_;
-    MeshField3D dens_, temp_, cptot_, cvtot_, rhoe_, flx_hydro_;
-    std::vector<MeshField3D> rhoq_, vterm_;  //< of the hydrometeors
+    PrecipState state_;                       //!< the state from which the hydrometeors fall
+    std::vector<MeshField3D> RHOQ_, vterm_;  //!< rho q and the terminal velocities of the hydrometeors
+    MeshField3D FLX_hydro_;                  //!< the mass flux
 };
 
 }  // namespace cloud

@@ -461,9 +461,7 @@ void AtmosVars::CalcThermHyd()
 void AtmosVars::CalcPressure()
 {
     MeshField3D dpres("DPRES", "Pa", mesh_->Mesh());
-    fd::nonhydro3d::CalcPressure(aux_[PRES], dpres, prg_[DDENS], prg_[MOMX], prg_[MOMY], prg_[MOMZ], prg_[THERM],
-                                 aux_[PRES_hyd], aux_[DENS_hyd], aux_[THERM_hyd], aux_[Rtot], aux_[CVtot],
-                                 aux_[CPtot], false);
+    fd::nonhydro3d::CalcPressure(aux_[PRES], dpres, DynPrg(), DynAux(), false);
 }
 
 void AtmosVars::CalcDiagVar(const std::string& name, MeshField3D& out) const

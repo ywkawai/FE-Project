@@ -23,7 +23,8 @@
  *     exchange the halos of the tracers; numerical flux and FCT coefficients (CalcFctCoef)
  *     exchange the halos of the FCT coefficients; tendencies (CalTend) and the stage update
  *     (TimeIntRK::AdvanceTracerVar)
- *     after the last stage: the modal filter (or the adjustment to the modal filter of the density), if enabled, and TMAR, if the limiter is enabled
+ *     after the last stage: the modal filter (or the adjustment to the modal filter of the density), if
+ *     enabled, and TMAR, if the limiter is enabled
  *   convert the tracers to the mixing ratios to the final density (after the modal filter of
  *   the dynamical core)
  *   the tracers that are not advected: only the tendencies RHOQ_tp are applied
@@ -64,6 +65,7 @@
 #include "element/scale_element_modalfilter.hpp"
 #include "element/scale_element_operation.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_bnd.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_base.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_nonhydro3d.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_modalfilter.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_trcadvect3d_heve.hpp"
@@ -77,11 +79,11 @@ namespace fluid_dyn_solver {
 //! Parameters of the driver (the Fortran namelists PARAM_ATMOS_DYN and
 //! PARAM_ATMOS_DYN_TRACER_MODALFILTER).
 struct DriverTrcAdv3DParams {
-    std::string tint_type = "ERK_SSP_3s3o";  //< TINTEG_TYPE_TRACER (an explicit scheme)
-    Real dt = 0.0;                           //< TIME_DT [s] (> 0): the step of the dynamical core
-    bool only_traceradv = false;             //< ONLY_TRACERADV_FLAG
-    bool disable_limiter = false;            //< TRACERADV_DISABLE_LIMITER: neither FCT nor TMAR
-    bool modal_filter_flag = false;          //< TRACERADV_MODALFILTER_FLAG
+    std::string tint_type = "ERK_SSP_3s3o";  //!< TINTEG_TYPE_TRACER (an explicit scheme)
+    Real dt = 0.0;                           //!< TIME_DT [s] (> 0): the step of the dynamical core
+    bool only_traceradv = false;             //!< ONLY_TRACERADV_FLAG
+    bool disable_limiter = false;            //!< TRACERADV_DISABLE_LIMITER: neither FCT nor TMAR
+    bool modal_filter_flag = false;          //!< TRACERADV_MODALFILTER_FLAG
     element::ModalFilterParams mf_h{2.0 / 3.0, 36.0, 16}, mf_v{2.0 / 3.0, 36.0, 16};
     //! MODALFILTER_FLAG of the dynamical core. If only the density is filtered, the tracers are adjusted so that a
     //! uniform tracer stays uniform (not used with only_traceradv).
@@ -91,8 +93,8 @@ struct DriverTrcAdv3DParams {
 //! What the driver needs to know about a tracer.
 struct TracerSpec {
     std::string name;
-    bool advc = true;   //< TRACER_ADVC: advected
-    atmosphere::TracerThermo thermo = {};  //< the mass and the specific heats; passive by default
+    bool advc = true;   //!< TRACER_ADVC: advected
+    atmosphere::TracerThermo thermo = {};  //!< the mass and the specific heats; passive by default
 };
 
 class AtmDynDGMDriverTrcAdv3D {
@@ -136,7 +138,7 @@ public:
 
     const DriverTrcAdv3DParams& Params() const noexcept { return params_; }
     int TracerNum() const noexcept { return static_cast<int>(tracers_.size()); }
-    int AdvectedTracerNum() const noexcept { return static_cast<int>(adv_list_.size()); }
+    int AdvectedTracerNum() const noexcept { return static_cast<int>(advected_.size()); }
     //! Whether the specific heats of the air depend on the tracers.
     bool Moist() const noexcept { return moist_.has_value(); }
 
@@ -147,12 +149,39 @@ private:
     AtmDynDGMDriverTrcAdv3D(const common::ProcContext& proc, const mesh::MeshBase3D& mesh, ElemOpRef op,
                             const AtmDynBnd& bnd, const DriverTrcAdv3DParams& params,
                             const std::vector<TracerSpec>& tracers, const CommFactory& make_comm);
-    template <typename ElemOp, typename Filter>
-    void UpdateImpl(const ElemOp& op, const Filter* filter, const std::vector<MeshField3D*>& qtrc,
-                    const std::vector<const MeshField3D*>& rhoq_tp, PrgVars& prg, AuxVars& aux);
-    void PrepareMassFlux(PrgVars& prg, AuxVars& aux);
-    void UpdateMoist(const std::vector<MeshField3D*>& qtrc, PrgVars& prg, AuxVars& aux);
-    trcadvect3d::MassFluxViews MflxViews(int n) const;
+
+    //! The arguments of Update.
+    struct StepFields {
+        const std::vector<MeshField3D*>& qtrc;
+        const std::vector<const MeshField3D*>& rhoq_tp;
+        PrgVars& prg;
+        AuxVars& aux;
+    };
+    //! An advected tracer and its work fields.
+    struct AdvectedTracer {
+        int iq;  //!< the index in all the tracers
+        MeshField3D QTRC, FCT_coef;
+        MeshField3D bnd_numflux, bnd_upw_sign;  //!< kNodesFaceVal
+    };
+    // The parts of a step. n is the index of a local mesh, and iq that of a tracer.
+    void PrepareMassFlux(const StepFields& f);
+    template <typename ElemOp>
+    void UpdateAdvectedTracers(const ElemOp& elem_op, const StepFields& f);
+    template <typename ElemOp>
+    void UpdateOtherTracers(const StepFields& f);
+    void UpdatePressureSpecificHeat(const StepFields& f);
+    void FixNegativeVal(const StepFields& f);
+
+    void ExchangeAdvectedTracers(data::MeshFieldCommBase& comm, MeshField3D AdvectedTracer::*field);
+    void CalcFctCoef(AdvectedTracer& trc, const StepFields& f, int n, int rkstage);
+    void AdvanceTracer(MeshField3D& QTRC, const StepFields& f, int iq, int n, int rkstage);
+    template <typename ElemOp>
+    void ApplyModalFilter(MeshField3D& QTRC, const StepFields& f, int n);
+    void ConvertToFinalDensity(MeshField3D& QTRC, const MeshField3D& QTRC_tmp, const StepFields& f, int n);
+
+    trcadvect3d::MassFluxViews GetMassFluxViews(int n) const;
+    trcadvect3d::AlphDensViews GetAlphDensViews(int n) const;
+    void CheckTimeIntScheme() const;
     void CheckOnMesh(const MeshField3D* f) const;
 
     common::ProcContext proc_;
@@ -161,31 +190,29 @@ private:
     const AtmDynBnd* bnd_ = nullptr;
     DriverTrcAdv3DParams params_;
     std::vector<TracerSpec> tracers_;
-    std::vector<int> adv_list_;  //< the indices of the advected tracers
 
     trcadvect3d::TrcAdvect3DHeve scheme_;
-    std::vector<common::TimeIntRK<2>> tint_;  //< one per local mesh
+    std::vector<common::TimeIntRK<2>> tint_;  //!< one per local mesh
     AtmDynModalFilter filter_apply_;
-    std::variant<std::monostate, element::ModalFilter3DTensorProd, element::ModalFilter3DGeneral> filter_;
+    ModalFilterVariant filter_;  //!< empty without modal_filter_flag
 
-    MeshField3D ddens_trc_, ddens0_trc_, mflx_x_, mflx_y_, mflx_z_;
-    MeshField3D alph_dens_M_, alph_dens_P_, momflx_M_, momflx_P_, JFscale_;  //< kNodesFaceVal
-    MeshField3D cflx_x_, cflx_y_, cflx_z_;
-    MeshField3D qtrc_tmp_;  //< work of the tracers that are not advected
-    std::vector<MeshField3D> qtrc_adv_, fct_coef_;    //< one per advected tracer
-    std::vector<MeshField3D> numflux_, upw_sign_;     //< one per advected tracer (kNodesFaceVal)
+    MeshField3D DDENS_TRC_, DDENS0_TRC_, MFLX_x_tavg_, MFLX_y_tavg_, MFLX_z_tavg_;
+    MeshField3D alphaDensM_, alphaDensP_, bnd_momflx_M_, bnd_momflx_P_, bnd_JFscale_;  //!< kNodesFaceVal
+    MeshField3D CFLX_x_, CFLX_y_, CFLX_z_;
+    MeshField3D QTRC_tmp_;  //!< work of the tracers that are not advected
+    std::vector<AdvectedTracer> advected_;
 
-    std::unique_ptr<data::MeshFieldCommBase> comm_mflx_;             //< (DDENS_TRC,) MFLX_z, MFLX_x/y (h-vector)
-    std::unique_ptr<data::MeshFieldCommBase> comm_qtrc_, comm_fct_;  //< all the advected tracers
-    bool dyn_mflx_given_ = false;  //< MassFlux() has been called
+    std::unique_ptr<data::MeshFieldCommBase> comm_mflx_;             //!< (DDENS_TRC,) MFLX_z, MFLX_x/y (h-vector)
+    std::unique_ptr<data::MeshFieldCommBase> comm_qtrc_, comm_fct_;  //!< all the advected tracers
+    bool dyn_mflx_given_ = false;  //!< MassFlux() has been called
 
     //! For the tracers that are not passive.
-    struct Moist_t {
+    struct MoistWork {
         std::vector<atmosphere::TracerThermo> thermo;
-        MeshField3D qdry, dpres;  //< work
-        cloud::NegativeFixer fixer;
+        MeshField3D QDRY, DPRES;
+        cloud::NegativeFixer negative_fixer;
     };
-    std::optional<Moist_t> moist_;  //< empty if all the tracers are passive
+    std::optional<MoistWork> moist_;  //!< empty if all the tracers are passive
 };
 
 }  // namespace fluid_dyn_solver

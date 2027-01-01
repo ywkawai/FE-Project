@@ -183,9 +183,9 @@ private:
     //! A registered component (Fortran FileBaseMeshFieldComp).
     struct Component {
         std::string name;
-        std::vector<int> vars_ncid;  //< the variable IDs of the SCALE library (-1: not defined)
+        std::vector<int> vars_ncid;  //!< the variable IDs of the SCALE library (-1: not defined)
         std::unique_ptr<MeshFieldFileLayout> layout;
-        std::int64_t write_buf_amount = 0;  //< size of the buffer to write the variables to the aggregated file [byte]
+        std::int64_t write_buf_amount = 0;  //!< size of the buffer to write the variables to the aggregated file [byte]
     };
 
     int fid_ = -1;

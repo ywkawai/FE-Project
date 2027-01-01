@@ -1,9 +1,6 @@
 #include "scale_meshutil_3d.hpp"
 
 #include <cmath>
-#include <cstddef>
-#include <stdexcept>
-#include <string>
 #include <utility>
 
 #include "scale_meshutil_common.hpp"
@@ -13,33 +10,61 @@ namespace FElib {
 namespace mesh {
 namespace meshutil3d {
 
-namespace {
-void Require(bool cond, const char* who, const char* what)
-{
-    if (!cond) throw std::invalid_argument(std::string(who) + ": " + what);
-}
+using meshutil::HasShape;
+using meshutil::Require;
 
-constexpr std::size_t kNfacesH = 4, kNfacesV = 2, kNfaces = 6;
+namespace {
+
+constexpr int kNfaces_h = 4, kNfaces_v = 2, kNfaces = kNfaces_h + kNfaces_v;
 
 //! Vertices (local indices in EToV) of each face, in the Fortran order.
 constexpr int kFaceVertex[kNfaces][4] = {{0, 1, 5, 4}, {1, 3, 7, 5}, {3, 2, 6, 7},
                                          {2, 0, 4, 6}, {0, 2, 3, 1}, {4, 5, 7, 6}};
 
-//! EToV of the hexahedron (i, j, k) of a grid with nvx x nvy vertices per level.
-void SetHexVertices(HostView<int, 2> EToV, std::size_t n, std::size_t i, std::size_t j, std::size_t k,
-                    std::size_t nvx, std::size_t nvy)
+//! The face nodes of an element: Nfp_h nodes of each of the faces 0-3, then Nfp_v of each of the faces 4-5.
+struct FaceNodes {
+    HostView<const int, 2> Fmask_h, Fmask_v;
+    int Nfp_h, Nfp_v, NfpTot;
+
+    FaceNodes(HostView<const int, 2> Fmask_h_, HostView<const int, 2> Fmask_v_)
+        : Fmask_h(Fmask_h_), Fmask_v(Fmask_v_), Nfp_h(Fmask_h_.extent(0)), Nfp_v(Fmask_v_.extent(0)),
+          NfpTot(kNfaces_h * Nfp_h + kNfaces_v * Nfp_v)
+    {
+    }
+
+    //! Number of the nodes of face f.
+    int Nfp(int f) const { return f < kNfaces_h ? Nfp_h : Nfp_v; }
+    //! Index (0 to NfpTot-1) of node p of face f.
+    int Index(int p, int f) const
+    {
+        return f < kNfaces_h ? p + f * Nfp_h : p + kNfaces_h * Nfp_h + (f - kNfaces_h) * Nfp_v;
+    }
+    //! Volume node of node p of face f.
+    int Fmask(int p, int f) const { return f < kNfaces_h ? Fmask_h(p, f) : Fmask_v(p, f - kNfaces_h); }
+};
+
+//! Sets the vertices EToV (Ne, 8) of a grid of Ne_x x Ne_y x Ne_z hexahedra.
+void SetEToV(HostView<int, 2> EToV, int Ne_x, int Ne_y, int Ne_z)
 {
-    const int v0 = static_cast<int>(i + j * nvx + k * nvx * nvy);
-    const int dx = 1, dy = static_cast<int>(nvx), dz = static_cast<int>(nvx * nvy);
-    EToV(n, 0) = v0;
-    EToV(n, 1) = v0 + dx;
-    EToV(n, 2) = v0 + dy;
-    EToV(n, 3) = v0 + dx + dy;
-    EToV(n, 4) = v0 + dz;
-    EToV(n, 5) = v0 + dx + dz;
-    EToV(n, 6) = v0 + dy + dz;
-    EToV(n, 7) = v0 + dx + dy + dz;
+    const int Nv_x = Ne_x + 1, Nv_y = Ne_y + 1;
+    const auto nodeID = [=](int i, int j, int k) { return i + j * Nv_x + k * Nv_x * Nv_y; };
+    for (int k = 0; k < Ne_z; ++k) {
+        for (int j = 0; j < Ne_y; ++j) {
+            for (int i = 0; i < Ne_x; ++i) {
+                const int n = i + j * Ne_x + k * Ne_x * Ne_y;
+                EToV(n, 0) = nodeID(i, j, k);
+                EToV(n, 1) = nodeID(i + 1, j, k);
+                EToV(n, 2) = nodeID(i, j + 1, k);
+                EToV(n, 3) = nodeID(i + 1, j + 1, k);
+                EToV(n, 4) = nodeID(i, j, k + 1);
+                EToV(n, 5) = nodeID(i + 1, j, k + 1);
+                EToV(n, 6) = nodeID(i, j + 1, k + 1);
+                EToV(n, 7) = nodeID(i + 1, j + 1, k + 1);
+            }
+        }
+    }
 }
+
 }  // namespace
 
 void GenCubeDomain(HostView<Real, 2> pos_v, HostView<int, 2> EToV, int Ke_x, Real xmin, Real xmax, int Ke_y,
@@ -47,46 +72,36 @@ void GenCubeDomain(HostView<Real, 2> pos_v, HostView<int, 2> EToV, int Ke_x, Rea
 {
     const char* who = "GenCubeDomain";
     Require(Ke_x >= 1 && Ke_y >= 1 && Ke_z >= 1, who, "Ke_x, Ke_y and Ke_z must be >= 1");
-    const std::size_t kx = static_cast<std::size_t>(Ke_x), ky = static_cast<std::size_t>(Ke_y),
-                      kz = static_cast<std::size_t>(Ke_z);
-    const std::size_t nvx = kx + 1, nvy = ky + 1, nvz = kz + 1;
-    Require(pos_v.extent(0) == nvx * nvy * nvz && pos_v.extent(1) == 3, who,
-            "pos_v must be ((Ke_x+1)*(Ke_y+1)*(Ke_z+1), 3)");
-    Require(EToV.extent(0) == kx * ky * kz && EToV.extent(1) == 8, who, "EToV must be (Ke_x*Ke_y*Ke_z, 8)");
-    const bool has_fz = Fz.extent(0) > 0;
-    Require(!has_fz || Fz.extent(0) == nvz, who, "Fz must be empty or have Ke_z+1 entries");
+    const int NvX = Ke_x + 1, NvY = Ke_y + 1, NvZ = Ke_z + 1;
+    Require(HasShape(pos_v, NvX * NvY * NvZ, 3), who, "pos_v must be ((Ke_x+1)*(Ke_y+1)*(Ke_z+1), 3)");
+    Require(HasShape(EToV, Ke_x * Ke_y * Ke_z, 8), who, "EToV must be (Ke_x*Ke_y*Ke_z, 8)");
+    Require(Fz.empty() || HasShape(Fz, NvZ), who, "Fz must be empty or have Ke_z+1 entries");
 
-    for (std::size_t k = 0; k < nvz; ++k) {
-        const Real z = has_fz ? Fz(k) : (zmax - zmin) * static_cast<Real>(k) / static_cast<Real>(nvz - 1) + zmin;
-        for (std::size_t j = 0; j < nvy; ++j) {
-            for (std::size_t i = 0; i < nvx; ++i) {
-                const std::size_t n = i + j * nvx + k * nvx * nvy;
-                pos_v(n, 0) = (xmax - xmin) * static_cast<Real>(i) / static_cast<Real>(nvx - 1) + xmin;
-                pos_v(n, 1) = (ymax - ymin) * static_cast<Real>(j) / static_cast<Real>(nvy - 1) + ymin;
+    for (int k = 0; k < NvZ; ++k) {
+        const Real z = Fz.empty() ? (zmax - zmin) * k / Ke_z + zmin : Fz(k);
+        for (int j = 0; j < NvY; ++j) {
+            for (int i = 0; i < NvX; ++i) {
+                const int n = i + j * NvX + k * NvX * NvY;
+                pos_v(n, 0) = (xmax - xmin) * i / Ke_x + xmin;
+                pos_v(n, 1) = (ymax - ymin) * j / Ke_y + ymin;
                 pos_v(n, 2) = z;
             }
         }
     }
-    for (std::size_t k = 0; k < kz; ++k) {
-        for (std::size_t j = 0; j < ky; ++j) {
-            for (std::size_t i = 0; i < kx; ++i) SetHexVertices(EToV, i + j * kx + k * kx * ky, i, j, k, nvx, nvy);
-        }
-    }
+    SetEToV(EToV, Ke_x, Ke_y, Ke_z);
 }
 
 void GenConnectivity(HostView<int, 2> EToE, HostView<int, 2> EToF, HostView<const int, 2> EToV)
 {
-    const std::size_t ne = EToV.extent(0);
-    Require(EToV.extent(1) == 8, "GenConnectivity", "EToV must be (Ne, 8)");
-    Require(EToE.extent(0) == ne && EToE.extent(1) == kNfaces, "GenConnectivity", "EToE must be (Ne, 6)");
+    const int Ne = EToV.extent(0);
+    Require(HasShape(EToV, Ne, 8), "GenConnectivity", "EToV must be (Ne, 8)");
+    Require(HasShape(EToE, Ne, kNfaces), "GenConnectivity", "EToE must be (Ne, 6)");
 
-    std::vector<int> face_vertices(ne * kNfaces * 4);
-    for (std::size_t f = 0; f < kNfaces; ++f) {
-        for (std::size_t ke = 0; ke < ne; ++ke) {
-            const std::size_t r = ke + f * ne;
-            for (std::size_t v = 0; v < 4; ++v) {
-                face_vertices[4 * r + v] = EToV(ke, static_cast<std::size_t>(kFaceVertex[f][v]));
-            }
+    std::vector<int> face_vertices;
+    face_vertices.reserve(EToE.size() * 4);
+    for (int f = 0; f < kNfaces; ++f) {
+        for (int ke = 0; ke < Ne; ++ke) {
+            for (int v : kFaceVertex[f]) face_vertices.push_back(EToV(ke, v));
         }
     }
     meshutil::GenConnectivityFromFaces(std::move(face_vertices), 4, EToE, EToF);
@@ -97,55 +112,49 @@ void BuildInteriorMap(HostView<int, 2> VMapM, HostView<int, 2> VMapP, HostView<i
                       HostView<const int, 2> Fmask_h, HostView<const int, 2> Fmask_v)
 {
     const char* who = "BuildInteriorMap";
-    const std::size_t np = pos_en.extent(0);
-    const std::size_t ne = pos_en.extent(1);
-    const std::size_t nfp_h = Fmask_h.extent(0), nfp_v = Fmask_v.extent(0);
-    const std::size_t nfpTot = kNfacesH * nfp_h + kNfacesV * nfp_v;
-    Require(pos_en.extent(2) == 3, who, "pos_en must be (Np, Ne, 3)");
-    Require(Fmask_h.extent(1) == kNfacesH && Fmask_v.extent(1) == kNfacesV, who,
+    const int Np = pos_en.extent(0), Ne = pos_en.extent(1);
+    const FaceNodes face(Fmask_h, Fmask_v);
+    const int NfpTot = face.NfpTot;
+    Require(HasShape(pos_en, Np, Ne, 3), who, "pos_en must be (Np, Ne, 3)");
+    Require(HasShape(Fmask_h, face.Nfp_h, kNfaces_h) && HasShape(Fmask_v, face.Nfp_v, kNfaces_v), who,
             "Fmask_h must be (Nfp_h, 4) and Fmask_v (Nfp_v, 2)");
-    Require(EToE.extent(0) == ne && EToE.extent(1) == kNfaces && EToF.extent(0) == ne && EToF.extent(1) == kNfaces,
-            who, "EToE/EToF must be (Ne, 6)");
-    for (auto v : {VMapM, VMapP, MapM, MapP}) {
-        Require(v.extent(0) == nfpTot && v.extent(1) == ne, who, "the maps must be (NfpTot, Ne)");
+    Require(HasShape(EToE, Ne, kNfaces) && HasShape(EToF, Ne, kNfaces), who, "EToE/EToF must be (Ne, 6)");
+    for (auto map : {VMapM, VMapP, MapM, MapP}) {
+        Require(HasShape(map, NfpTot, Ne), who, "the maps must be (NfpTot, Ne)");
     }
 
-    // Face f: its first face node, its number of nodes and its volume node of each face node.
-    const auto face_start = [&](std::size_t f) { return f < kNfacesH ? f * nfp_h : kNfacesH * nfp_h + (f - kNfacesH) * nfp_v; };
-    const auto face_nfp = [&](std::size_t f) { return f < kNfacesH ? nfp_h : nfp_v; };
-    const auto fmask = [&](std::size_t p, std::size_t f) { return f < kNfacesH ? Fmask_h(p, f) : Fmask_v(p, f - kNfacesH); };
-
+    // 1. The own side
     FELIB_OMP(omp parallel for)
-    for (std::size_t ke = 0; ke < ne; ++ke) {
-        for (std::size_t f = 0; f < kNfaces; ++f) {
-            for (std::size_t p = 0; p < face_nfp(f); ++p) {
-                const std::size_t fp = face_start(f) + p;
-                MapM(fp, ke) = MapP(fp, ke) = static_cast<int>(fp + ke * nfpTot);
-                VMapM(fp, ke) = fmask(p, f) + static_cast<int>(ke * np);
+    for (int ke = 0; ke < Ne; ++ke) {
+        for (int f = 0; f < kNfaces; ++f) {
+            for (int p = 0; p < face.Nfp(f); ++p) {
+                const int fp = face.Index(p, f);
+                MapM(fp, ke) = fp + ke * NfpTot;
+                VMapM(fp, ke) = face.Fmask(p, f) + ke * Np;
             }
         }
     }
 
-    // Squared distance between node p of element ke and node q of element kn
-    const auto dist2 = [&](std::size_t p, std::size_t ke, std::size_t q, std::size_t kn) {
-        const Real dx = pos_en(p, ke, 0) - pos_en(q, kn, 0), dy = pos_en(p, ke, 1) - pos_en(q, kn, 1),
-                   dz = pos_en(p, ke, 2) - pos_en(q, kn, 2);
+    // 2. The neighbor side: the nearest node of the neighboring face
+    // Squared distance between node p1 of element ke1 and node p2 of element ke2
+    const auto dist2 = [&](int p1, int ke1, int p2, int ke2) {
+        const Real dx = pos_en(p1, ke1, 0) - pos_en(p2, ke2, 0);
+        const Real dy = pos_en(p1, ke1, 1) - pos_en(p2, ke2, 1);
+        const Real dz = pos_en(p1, ke1, 2) - pos_en(p2, ke2, 2);
         return dx * dx + dy * dy + dz * dz;
     };
     FELIB_OMP(omp parallel for)
-    for (std::size_t ke1 = 0; ke1 < ne; ++ke1) {
-        for (std::size_t f1 = 0; f1 < kNfaces; ++f1) {
-            const std::size_t ke2 = static_cast<std::size_t>(EToE(ke1, f1));
-            const std::size_t f2 = static_cast<std::size_t>(EToF(ke1, f1));
-            const std::size_t nfp = face_nfp(f1), s1 = face_start(f1), s2 = face_start(f2);
-            const auto node2 = [&](std::size_t i) { return static_cast<std::size_t>(fmask(i, f2)); };
-            const meshutil::FaceNodeMatcher matcher(nfp,
-                                                    [&](std::size_t i) { return dist2(node2(0), ke2, node2(i), ke2); });
-            for (std::size_t idM = 0; idM < nfp; ++idM) {
-                const std::size_t m = static_cast<std::size_t>(fmask(idM, f1));
-                const std::size_t idP = matcher.Find(idM, [&](std::size_t i) { return dist2(m, ke1, node2(i), ke2); });
-                VMapP(s1 + idM, ke1) = VMapM(s2 + idP, ke2);
-                MapP(s1 + idM, ke1) = static_cast<int>(s2 + idP + ke2 * nfpTot);
+    for (int ke1 = 0; ke1 < Ne; ++ke1) {
+        for (int f1 = 0; f1 < kNfaces; ++f1) {
+            const int ke2 = EToE(ke1, f1), f2 = EToF(ke1, f1);
+            const meshutil::FaceNodeMatcher matcher(
+                face.Nfp(f1), [&](int i) { return dist2(face.Fmask(0, f2), ke2, face.Fmask(i, f2), ke2); });
+            for (int idM = 0; idM < face.Nfp(f1); ++idM) {
+                const int pM = face.Fmask(idM, f1);
+                const int idP = matcher.Find(idM, [&](int i) { return dist2(pM, ke1, face.Fmask(i, f2), ke2); });
+                const int fpM = face.Index(idM, f1), fpP = face.Index(idP, f2);
+                VMapP(fpM, ke1) = VMapM(fpP, ke2);
+                MapP(fpM, ke1) = MapM(fpP, ke2);
             }
         }
     }
@@ -156,63 +165,45 @@ std::vector<int> GenPatchBoundaryMap(HostView<int, 2> VMapP, HostView<const Real
                                      HostView<const int, 2> Fmask_v)
 {
     const char* who = "GenPatchBoundaryMap";
-    const std::size_t np = pos_en.extent(0);
-    const std::size_t ne = pos_en.extent(1);
-    const std::size_t nfp_h = Fmask_h.extent(0), nfp_v = Fmask_v.extent(0);
-    Require(pos_en.extent(2) == 3, who, "pos_en must be (Np, Ne, 3)");
-    Require(Fmask_h.extent(1) == kNfacesH && Fmask_v.extent(1) == kNfacesV, who,
+    const int Np = pos_en.extent(0), Ne = pos_en.extent(1);
+    const int Nfp_h = Fmask_h.extent(0), Nfp_v = Fmask_v.extent(0);
+    Require(HasShape(pos_en, Np, Ne, 3), who, "pos_en must be (Np, Ne, 3)");
+    Require(HasShape(Fmask_h, Nfp_h, kNfaces_h) && HasShape(Fmask_v, Nfp_v, kNfaces_v), who,
             "Fmask_h must be (Nfp_h, 4) and Fmask_v (Nfp_v, 2)");
-    Require(VMapP.extent(0) == kNfacesH * nfp_h + kNfacesV * nfp_v && VMapP.extent(1) == ne, who,
-            "VMapP must be (NfpTot, Ne)");
+    Require(HasShape(VMapP, kNfaces_h * Nfp_h + kNfaces_v * Nfp_v, Ne), who, "VMapP must be (NfpTot, Ne)");
     Require(xmax != xmin && ymax != ymin && zmax != zmin, who, "the extent must not be empty");
 
-    constexpr Real kNodeTol = 1.0E-12;
+    // 1. Find the element faces on each boundary of the local mesh.
     const Real rdomx = 1.0 / (xmax - xmin), rdomy = 1.0 / (ymax - ymin), rdomz = 1.0 / std::abs(zmax - zmin);
-
-    // (element, face) pairs on each boundary of the local mesh, in element order.
-    std::vector<std::size_t> elem_ids[kNfaces], face_ids[kNfaces];
-    const auto eval = [&](std::size_t b, Real r, Real rbc, Real fac, std::size_t ke, std::size_t f) {
-        if (std::abs(r - rbc) * fac < kNodeTol) {
-            elem_ids[b].push_back(ke);
-            face_ids[b].push_back(f);
-        }
-    };
-    for (std::size_t ke = 0; ke < ne; ++ke) {
-        for (std::size_t f = 0; f < kNfacesH; ++f) {
+    meshutil::BoundaryFaces faces_h[kNfaces_h], faces_v[kNfaces_v];
+    for (int ke = 0; ke < Ne; ++ke) {
+        for (int f = 0; f < kNfaces_h; ++f) {
             Real x = 0.0, y = 0.0;
-            for (std::size_t p = 0; p < nfp_h; ++p) {
-                const std::size_t n = static_cast<std::size_t>(Fmask_h(p, f));
-                x += pos_en(n, ke, 0);
-                y += pos_en(n, ke, 1);
+            for (int p = 0; p < Nfp_h; ++p) {
+                x += pos_en(Fmask_h(p, f), ke, 0);
+                y += pos_en(Fmask_h(p, f), ke, 1);
             }
-            x /= static_cast<Real>(nfp_h);
-            y /= static_cast<Real>(nfp_h);
-            eval(0, y, ymin, rdomy, ke, f);
-            eval(1, x, xmax, rdomx, ke, f);
-            eval(2, y, ymax, rdomy, ke, f);
-            eval(3, x, xmin, rdomx, ke, f);
+            x /= Nfp_h;
+            y /= Nfp_h;
+            meshutil::EvalDomainBoundary(faces_h[0], y, ymin, ke, f, rdomy);
+            meshutil::EvalDomainBoundary(faces_h[1], x, xmax, ke, f, rdomx);
+            meshutil::EvalDomainBoundary(faces_h[2], y, ymax, ke, f, rdomy);
+            meshutil::EvalDomainBoundary(faces_h[3], x, xmin, ke, f, rdomx);
         }
-        for (std::size_t f = 0; f < kNfacesV; ++f) {
+        for (int f = 0; f < kNfaces_v; ++f) {
             Real z = 0.0;
-            for (std::size_t p = 0; p < nfp_v; ++p) z += pos_en(static_cast<std::size_t>(Fmask_v(p, f)), ke, 2);
-            z /= static_cast<Real>(nfp_v);
-            eval(4, z, zmin, rdomz, ke, f);
-            eval(5, z, zmax, rdomz, ke, f);
+            for (int p = 0; p < Nfp_v; ++p) z += pos_en(Fmask_v(p, f), ke, 2);
+            z /= Nfp_v;
+            meshutil::EvalDomainBoundary(faces_v[0], z, zmin, ke, f, rdomz);
+            meshutil::EvalDomainBoundary(faces_v[1], z, zmax, ke, f, rdomz);
         }
     }
 
+    // 2. Number the boundary nodes.
     std::vector<int> VMapB;
-    for (std::size_t b = 0; b < kNfaces; ++b) {
-        const bool lateral = b < kNfacesH;
-        const std::size_t nfp = lateral ? nfp_h : nfp_v;
-        for (std::size_t i = 0; i < elem_ids[b].size(); ++i) {
-            const std::size_t ke = elem_ids[b][i], f = face_ids[b][i];
-            const std::size_t s = lateral ? f * nfp_h : kNfacesH * nfp_h + f * nfp_v;
-            for (std::size_t p = 0; p < nfp; ++p) {
-                VMapP(s + p, ke) = static_cast<int>(np * ne + VMapB.size());
-                VMapB.push_back((lateral ? Fmask_h(p, f) : Fmask_v(p, f)) + static_cast<int>(ke * np));
-            }
-        }
+    for (const auto& faces : faces_h) meshutil::AppendPatchBoundary(VMapB, VMapP, faces, Fmask_h, 0, Np);
+    for (const auto& faces : faces_v) {
+        meshutil::AppendPatchBoundary(VMapB, VMapP, faces, Fmask_v, kNfaces_h * Nfp_h, Np);
     }
     return VMapB;
 }
@@ -225,33 +216,15 @@ std::vector<int> GenPatchBoundaryMapWide(HostView<const int, 1> VMapB, int halo_
             "NeX, NeY, NeZ, Nfp_h, Nfp_v and Nnode_h1D must be >= 1");
     Require(halo_size_h >= 1 && halo_size_h <= Nnode_h1D, who, "halo_size_h must be in [1, Nnode_h1D]");
     Require(halo_size_v == 1, who, "halo_size_v must be 1");
-    const std::size_t nex = static_cast<std::size_t>(NeX), ney = static_cast<std::size_t>(NeY),
-                      nez = static_cast<std::size_t>(NeZ);
-    const std::size_t nfp_h = static_cast<std::size_t>(Nfp_h), nfp_v = static_cast<std::size_t>(Nfp_v);
-    const std::size_t h = static_cast<std::size_t>(halo_size_h);
-    const std::size_t nlat = 2 * (nex + ney) * nez * nfp_h, nvert = 2 * nex * ney * nfp_v;
-    Require(VMapB.extent(0) == nlat + nvert, who, "VMapB must have 2*(NeX+NeY)*NeZ*Nfp_h + 2*NeX*NeY*Nfp_v entries");
+    const int size_h = 2 * (NeX + NeY) * NeZ * Nfp_h, size_v = 2 * NeX * NeY * Nfp_v;
+    Require(HasShape(VMapB, size_h + size_v), who,
+            "VMapB must have 2*(NeX+NeY)*NeZ*Nfp_h + 2*NeX*NeY*Nfp_v entries");
 
-    // Number of boundary faces and the shift of the node index per halo row, for each lateral side.
-    const std::size_t nface[4] = {nex * nez, ney * nez, nex * nez, ney * nez};
-    const int shift[4] = {Nnode_h1D, -1, -Nnode_h1D, 1};
-
-    std::vector<int> out(nlat * h + nvert);
-    std::size_t iso = 0, isso = 0;
-    for (int b = 0; b < 4; ++b) {
-        for (std::size_t ke = 0; ke < nface[b]; ++ke) {
-            for (std::size_t ph = 0; ph < h; ++ph) {
-                for (std::size_t p = 0; p < nfp_h; ++p) {
-                    out[isso + p + ph * nfp_h + ke * nfp_h * h] =
-                        VMapB(iso + p + ke * nfp_h) + static_cast<int>(ph) * shift[b];
-                }
-            }
-        }
-        iso += nface[b] * nfp_h;
-        isso += nface[b] * nfp_h * h;
-    }
-    for (std::size_t i = 0; i < nvert; ++i) out[nlat * h + i] = VMapB(nlat + i);
-    return out;
+    const int Nface[4] = {NeX * NeZ, NeY * NeZ, NeX * NeZ, NeY * NeZ};
+    std::vector<int> VMapB2 = meshutil::WidenPatchBoundary(VMapB, Nface, Nfp_h, Nnode_h1D, halo_size_h);
+    // The bottom and top boundaries
+    for (int i = size_h; i < size_h + size_v; ++i) VMapB2.push_back(VMapB(i));
+    return VMapB2;
 }
 
 void BuildGlobalMap(HostView<int, 1> panelID_table, HostView<int, 1> pi_table, HostView<int, 1> pj_table,
@@ -261,75 +234,49 @@ void BuildGlobalMap(HostView<int, 1> panelID_table, HostView<int, 1> pi_table, H
 {
     const char* who = "BuildGlobalMap";
     Require(Ne_x >= 1 && Ne_y >= 1 && Ne_z >= 1, who, "Ne_x, Ne_y and Ne_z must be >= 1");
-    const std::size_t nx = static_cast<std::size_t>(Ne_x), ny = static_cast<std::size_t>(Ne_y),
-                      nz = static_cast<std::size_t>(Ne_z);
-    const std::size_t ntile = nx * ny * nz;
-    Require(panelID_table.extent(0) == ntile && pi_table.extent(0) == ntile && pj_table.extent(0) == ntile &&
-                pk_table.extent(0) == ntile,
-            who, "the tables must have Ne_x*Ne_y*Ne_z entries");
-    for (auto v : {tileID_map, tileFaceID_map, tilePanelID_map}) {
-        Require(v.extent(0) == kNfaces && v.extent(1) == ntile, who, "the tile maps must be (6, Ne_x*Ne_y*Ne_z)");
+    const int Ntile = Ne_x * Ne_y * Ne_z;
+    for (auto table : {panelID_table, pi_table, pj_table, pk_table}) {
+        Require(HasShape(table, Ntile), who, "the tables must have Ne_x*Ne_y*Ne_z entries");
+    }
+    for (auto map : {tileID_map, tileFaceID_map, tilePanelID_map}) {
+        Require(HasShape(map, kNfaces, Ntile), who, "the tile maps must be (6, Ne_x*Ne_y*Ne_z)");
     }
 
-    // Tiles as the elements of a Ne_x x Ne_y x Ne_z mesh.
-    std::vector<int> EToV_buf(ntile * 8), EToE_buf(ntile * kNfaces), EToF_buf(ntile * kNfaces);
-    const HostView<int, 2> EToV(EToV_buf.data(), ntile, 8);
-    for (std::size_t k = 0; k < nz; ++k) {
-        for (std::size_t j = 0; j < ny; ++j) {
-            for (std::size_t i = 0; i < nx; ++i) {
-                const std::size_t t = i + j * nx + k * nx * ny;
-                panelID_table(t) = 0;
-                pi_table(t) = static_cast<int>(i);
-                pj_table(t) = static_cast<int>(j);
-                pk_table(t) = static_cast<int>(k);
-                SetHexVertices(EToV, t, i, j, k, nx + 1, ny + 1);
+    // 1. Position of each tile
+    const auto tile = [=](int i, int j, int k) { return i + j * Ne_x + k * Ne_x * Ne_y; };
+    for (int k = 0; k < Ne_z; ++k) {
+        for (int j = 0; j < Ne_y; ++j) {
+            for (int i = 0; i < Ne_x; ++i) {
+                const int tileID = tile(i, j, k);
+                panelID_table(tileID) = 0;
+                pi_table(tileID) = i;
+                pj_table(tileID) = j;
+                pk_table(tileID) = k;
             }
         }
     }
-    const HostView<int, 2> EToE(EToE_buf.data(), ntile, kNfaces), EToF(EToF_buf.data(), ntile, kNfaces);
+
+    // 2. Neighbors of each tile, with the tiles as the elements of a mesh
+    std::vector<int> EToV_buf(Ntile * 8), EToE_buf(Ntile * kNfaces), EToF_buf(Ntile * kNfaces);
+    const HostView<int, 2> EToV(EToV_buf.data(), Ntile, 8);
+    const HostView<int, 2> EToE(EToE_buf.data(), Ntile, kNfaces), EToF(EToF_buf.data(), Ntile, kNfaces);
+    SetEToV(EToV, Ne_x, Ne_y, Ne_z);
     GenConnectivity(EToE, EToF, EToV);
+    meshutil::SetTileMaps(tileID_map, tileFaceID_map, tilePanelID_map, EToE, EToF, panelID_table);
 
-    for (std::size_t t = 0; t < ntile; ++t) {
-        for (std::size_t f = 0; f < kNfaces; ++f) {
-            tileID_map(f, t) = EToE(t, f);
-            tileFaceID_map(f, t) = EToF(t, f);
-            tilePanelID_map(f, t) = panelID_table(static_cast<std::size_t>(EToE(t, f)));
-        }
-    }
-
-    const int nxy = Ne_x * Ne_y;
-    for (std::size_t t = 0; t < ntile; ++t) {
-        const int i = pi_table(t), j = pj_table(t), k = pk_table(t);
-        if (isPeriodicX) {
-            if (i == 0 && tileFaceID_map(3, t) == 3) {
-                tileID_map(3, t) = (Ne_x - 1) + j * Ne_x + k * nxy;
-                tileFaceID_map(3, t) = 1;
-            }
-            if (i == Ne_x - 1 && tileFaceID_map(1, t) == 1) {
-                tileID_map(1, t) = j * Ne_x + k * nxy;
-                tileFaceID_map(1, t) = 3;
-            }
-        }
-        if (isPeriodicY) {
-            if (j == 0 && tileFaceID_map(0, t) == 0) {
-                tileID_map(0, t) = i + (Ne_y - 1) * Ne_x + k * nxy;
-                tileFaceID_map(0, t) = 2;
-            }
-            if (j == Ne_y - 1 && tileFaceID_map(2, t) == 2) {
-                tileID_map(2, t) = i + k * nxy;
-                tileFaceID_map(2, t) = 0;
-            }
-        }
-        if (isPeriodicZ) {
-            if (k == 0 && tileFaceID_map(4, t) == 4) {
-                tileID_map(4, t) = i + j * Ne_x + (Ne_z - 1) * nxy;
-                tileFaceID_map(4, t) = 5;
-            }
-            if (k == Ne_z - 1 && tileFaceID_map(5, t) == 5) {
-                tileID_map(5, t) = i + j * Ne_x;
-                tileFaceID_map(5, t) = 4;
-            }
-        }
+    // 3. Periodic boundaries: connect face f of a tile on the boundary to face f_R of the tile on the other side
+    const auto connect = [&](int tileID, int f, int tileID_R, int f_R) {
+        tileID_map(f, tileID) = tileID_R;
+        tileFaceID_map(f, tileID) = f_R;
+    };
+    for (int tileID = 0; tileID < Ntile; ++tileID) {
+        const int i = pi_table(tileID), j = pj_table(tileID), k = pk_table(tileID);
+        if (isPeriodicX && i == 0) connect(tileID, 3, tile(Ne_x - 1, j, k), 1);
+        if (isPeriodicX && i == Ne_x - 1) connect(tileID, 1, tile(0, j, k), 3);
+        if (isPeriodicY && j == 0) connect(tileID, 0, tile(i, Ne_y - 1, k), 2);
+        if (isPeriodicY && j == Ne_y - 1) connect(tileID, 2, tile(i, 0, k), 0);
+        if (isPeriodicZ && k == 0) connect(tileID, 4, tile(i, j, Ne_z - 1), 5);
+        if (isPeriodicZ && k == Ne_z - 1) connect(tileID, 5, tile(i, j, 0), 4);
     }
 }
 

@@ -53,11 +53,11 @@ template <typename MemSpace>
 struct MeshBndInfoData {
     std::size_t list_size = 0;
     std::size_t fnode_num = 0;
-    utility::View<const int, 1, MemSpace> list;        //< (list_size)
-    utility::View<const Real, 1, MemSpace> val;        //< (list_size)
-    utility::View<const int, 1, MemSpace> fnode_p;     //< (fnode_num)
-    utility::View<const int, 1, MemSpace> fnode_ke;    //< (fnode_num)
-    utility::View<const int, 1, MemSpace> fnode_type;  //< (fnode_num)
+    utility::View<const int, 1, MemSpace> list;        //!< (list_size)
+    utility::View<const Real, 1, MemSpace> val;        //!< (list_size)
+    utility::View<const int, 1, MemSpace> fnode_p;     //!< (fnode_num)
+    utility::View<const int, 1, MemSpace> fnode_ke;    //!< (fnode_num)
+    utility::View<const int, 1, MemSpace> fnode_type;  //!< (fnode_num)
 };
 
 class MeshBndInfo {

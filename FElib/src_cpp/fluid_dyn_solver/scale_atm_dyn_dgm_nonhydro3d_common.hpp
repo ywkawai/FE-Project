@@ -10,10 +10,11 @@
  * the thermodynamic variable): DDENS, THERM (DRHOT for the RHOT scheme, ETOT
  * for the total energy scheme), MOMZ, MOMX, MOMY.
  *
- * Data: the fields stay on the device. Every function reads and writes the
- * device arrays of the fields (DeviceData().val; the host arrays without
- * OpenACC) over the interior elements [0, Ne) of each local mesh, with
- * kernels on queue kQueueDefault, and returns after they complete.
+ * Data: the fields stay on the device. Every function reads and writes the device arrays of the
+ * fields in the interior elements [0, Ne) of a local mesh, and returns after its kernels complete.
+ *
+ * Difference from the Fortran version: the long argument lists are grouped into structs (PrgVars,
+ * AuxVars, and those of scale_atm_dyn_dgm_nonhydro3d_rhot_common.hpp).
  *
  * Not ported: atm_dyn_dgm_nonhydro3d_common_setup_variables (it needs the
  * variable managers of model_framework) and IntrpMat_VPOrdM1 (Init/Final; used
@@ -28,14 +29,41 @@
 #include "data/scale_localmeshfield_base.hpp"
 #include "data/scale_meshfield_base.hpp"
 #include "data/scale_variableinfo.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_common.hpp"
 
 namespace FElib {
 namespace fluid_dyn_solver {
+
+using data::MeshField3D;
+
+// ---------------------------------------------------------------------------
+// The variables of the model (kNodesVal fields on one mesh)
+// ---------------------------------------------------------------------------
+
+//! The prognostic variables (Fortran PROG_VARS).
+struct PrgVars {
+    MeshField3D& DDENS;
+    MeshField3D& MOMX;
+    MeshField3D& MOMY;
+    MeshField3D& MOMZ;
+    MeshField3D& THERM;  //!< DRHOT, or the total energy
+};
+
+//! The auxiliary variables (Fortran AUX_VARS) used by the dynamical core.
+struct AuxVars {
+    MeshField3D& PRES_hyd;
+    MeshField3D& DENS_hyd;
+    MeshField3D& THERM_hyd;
+    MeshField3D& PRES_hyd_ref;  //!< reference for DPhydDx/DPhydDy (continuous across the elements)
+    MeshField3D& PRES;          //!< output: the pressure
+    MeshField3D& Rtot;
+    MeshField3D& CVtot;
+    MeshField3D& CPtot;
+};
+
 namespace nonhydro3d {
 
 using data::LocalMeshField3D;
-using data::MeshField3D;
-using Real = double;
 
 // Prognostic variables (0-based; Fortran PRGVAR_*_ID - 1).
 constexpr int kPrgVarDDENS = 0;
@@ -77,73 +105,66 @@ const std::array<data::VariableInfo, kPrgVarNum>& PrgVarInfo();
 const std::array<data::VariableInfo, kAuxVarNum>& AuxVarInfo();
 const std::array<data::VariableInfo, kPhyTendNum>& PhyTendInfo();
 
-// --- Local mesh -------------------------------------------------------------
-// The fields must be (kNodesVal) fields on the same local mesh (checked:
-// std::invalid_argument otherwise).
+// ---------------------------------------------------------------------------
+// Calculations on a mesh
+// ---------------------------------------------------------------------------
 
-//! PRES = PRE00 * (Rtot * (THERM_hyd + DRHOT) / PRE00)^(CPtot / CVtot), DPRES = PRES - PRES_hyd.
-void DRHOT2PRES(LocalMeshField3D& PRES, LocalMeshField3D& DPRES, const LocalMeshField3D& DRHOT,
-                const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& THERM_hyd, const LocalMeshField3D& Rtot,
-                const LocalMeshField3D& CVtot, const LocalMeshField3D& CPtot);
+//! PRES and DPRES = PRES - PRES_hyd from prg.THERM, which is the total energy if entot_conserve and
+//! DRHOT otherwise (Fortran atm_dyn_dgm_nonhydro3d_common_calc_pressure). aux.PRES is not used.
+void CalcPressure(MeshField3D& PRES, MeshField3D& DPRES, const PrgVars& prg, const AuxVars& aux, bool entot_conserve);
 
-//! PRES from the total energy: (EnTot - GRAV * DENS * zlev - kinetic energy) * Rtot / CVtot,
-//! DPRES = PRES - PRES_hyd (DENS = DENS_hyd + DDENS; the kinetic energy uses G_ij).
-void EnTot2PRES(LocalMeshField3D& PRES, LocalMeshField3D& DPRES, const LocalMeshField3D& DDENS,
-                const LocalMeshField3D& MOMX, const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ,
-                const LocalMeshField3D& EnTot, const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& DENS_hyd,
-                const LocalMeshField3D& Rtot, const LocalMeshField3D& CVtot);
-
-//! The total energy from DRHOT: PRES * CVtot / Rtot + kinetic energy + GRAV * DENS * zlev.
-void DRHOT2EnTot(LocalMeshField3D& EnTot, const LocalMeshField3D& DDENS, const LocalMeshField3D& MOMX,
-                 const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ, const LocalMeshField3D& DRHOT,
-                 const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
-                 const LocalMeshField3D& THERM_hyd, const LocalMeshField3D& Rtot, const LocalMeshField3D& CVtot,
-                 const LocalMeshField3D& CPtot);
-
-//! RHOT_hyd = PRE00 / Rdry * (PRES_hyd / PRE00)^(CVdry / CPdry).
-void CalcRHOTHyd(LocalMeshField3D& RHOT_hyd, const LocalMeshField3D& PRES_hyd);
-
-//! Adds the tendencies of physical processes (RHOT scheme):
-//! X_dt += X_tp (X = DENS, MOMX, MOMY, MOMZ), RHOT_dt += RHOT_tp + RHOH_p / (CPtot * EXNER),
-//! EXNER = ((PRES_hyd + DPRES) / PRE00)^(Rtot / CPtot).
-void AddPhyTendRHOT(LocalMeshField3D& DENS_dt, LocalMeshField3D& MOMX_dt, LocalMeshField3D& MOMY_dt,
-                    LocalMeshField3D& MOMZ_dt, LocalMeshField3D& RHOT_dt, const LocalMeshField3D& DENS_tp,
-                    const LocalMeshField3D& MOMX_tp, const LocalMeshField3D& MOMY_tp,
-                    const LocalMeshField3D& MOMZ_tp, const LocalMeshField3D& RHOT_tp,
-                    const LocalMeshField3D& RHOH_p, const LocalMeshField3D& DPRES, const LocalMeshField3D& PRES_hyd,
-                    const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot);
-
-//! The same for the total energy scheme: EnTot_dt += RHOH_p + CPtot * EXNER * RHOT_tp.
-void AddPhyTendEnTot(LocalMeshField3D& DENS_dt, LocalMeshField3D& MOMX_dt, LocalMeshField3D& MOMY_dt,
-                     LocalMeshField3D& MOMZ_dt, LocalMeshField3D& EnTot_dt, const LocalMeshField3D& DENS_tp,
-                     const LocalMeshField3D& MOMX_tp, const LocalMeshField3D& MOMY_tp,
-                     const LocalMeshField3D& MOMZ_tp, const LocalMeshField3D& RHOT_tp,
-                     const LocalMeshField3D& RHOH_p, const LocalMeshField3D& DPRES, const LocalMeshField3D& PRES_hyd,
-                     const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot);
-
-//! Horizontal gradient of the hydrostatic pressure in the general vertical
-//! coordinate (Fortran atm_dyn_dgm_nonhydro3d_common_calc_phyd_hgrad_lc), from
-//! PRES_hyd - PRES_hyd_ref (PRES_hyd_ref is assumed continuous across the
-//! element boundaries). PRES_hyd and PRES_hyd_ref are read in the halo through
-//! VMapP, so their halos must be filled.
-void CalcPhydHGrad(LocalMeshField3D& DPhydDx, LocalMeshField3D& DPhydDy, const LocalMeshField3D& PRES_hyd,
-                   const LocalMeshField3D& PRES_hyd_ref);
-
-// --- Mesh ---------------------------------------------------------------------
-
-//! PRES and DPRES on every local mesh: from EnTot (entot_conserve) or DRHOT
-//! (Fortran atm_dyn_dgm_nonhydro3d_common_calc_pressure).
-void CalcPressure(MeshField3D& PRES, MeshField3D& DPRES, const MeshField3D& DDENS, const MeshField3D& MOMX,
-                  const MeshField3D& MOMY, const MeshField3D& MOMZ, const MeshField3D& THERM,
-                  const MeshField3D& PRES_hyd, const MeshField3D& DENS_hyd, const MeshField3D& THERM_hyd,
-                  const MeshField3D& Rtot, const MeshField3D& CVtot, const MeshField3D& CPtot, bool entot_conserve);
-
-//! THERM_hyd on every local mesh (Fortran atm_dyn_dgm_nonhydro3d_common_calc_therm_phyd):
-//! RHOT_hyd from PRES_hyd. DENS_hyd is not used.
+//! THERM_hyd (RHOT_hyd) from PRES_hyd (Fortran atm_dyn_dgm_nonhydro3d_common_calc_therm_phyd).
+//! DENS_hyd is not used.
 //! @throws std::invalid_argument if entot_conserve (not implemented, as in Fortran,
 //!         which leaves THERM_hyd unchanged).
 void CalcThermPhyd(MeshField3D& THERM_hyd, const MeshField3D& PRES_hyd, const MeshField3D& DENS_hyd,
                    bool entot_conserve);
+
+// ---------------------------------------------------------------------------
+// Calculations on a local mesh. They throw std::invalid_argument unless the fields are
+// kNodesVal fields on the same local mesh.
+// ---------------------------------------------------------------------------
+
+//! The gas constant and the specific heats of the moist air.
+struct SpecificHeatFields {
+    const LocalMeshField3D &Rtot, &CVtot, &CPtot;
+};
+
+//! PRES = PRES00 * (Rtot * (THERM_hyd + DRHOT) / PRES00)^(CPtot / CVtot), DPRES = PRES - PRES_hyd.
+void DRHOT2PRES(LocalMeshField3D& PRES, LocalMeshField3D& DPRES, const LocalMeshField3D& DRHOT,
+                const HydroFields& hyd, const SpecificHeatFields& heat);
+
+//! PRES = (EnTot - Grav * DENS * zlev - kinetic energy) * Rtot / CVtot, DPRES = PRES - PRES_hyd.
+//! prg.DRHOT is not used.
+void EnTot2PRES(LocalMeshField3D& PRES, LocalMeshField3D& DPRES, const LocalMeshField3D& EnTot, const PrgFields& prg,
+                const HydroFields& hyd, const SpecificHeatFields& heat);
+
+//! The total energy: EnTot = PRES * CVtot / Rtot + kinetic energy + Grav * DENS * zlev.
+void DRHOT2EnTot(LocalMeshField3D& EnTot, const PrgFields& prg, const HydroFields& hyd,
+                 const SpecificHeatFields& heat);
+
+//! RHOT_hyd = PRES00 / Rdry * (PRES_hyd / PRES00)^(CVdry / CPdry).
+void CalcRHOTHyd(LocalMeshField3D& RHOT_hyd, const LocalMeshField3D& PRES_hyd);
+
+//! Adds the tendencies of the physical processes (RHOT scheme): X_dt += X_tp for DENS, MOMX, MOMY and MOMZ,
+//! and RHOT_dt += RHOT_tp + RHOH_p / (CPtot * EXNER), where EXNER = ((PRES_hyd + DPRES) / PRES00)^(Rtot / CPtot).
+void AddPhyTendRHOT(const TendViews& dt, const PhyTendFields& phytend, const LocalMeshField3D& DPRES,
+                    const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot);
+
+//! The same for the total energy scheme: EnTot_dt += RHOH_p + CPtot * EXNER * RHOT_tp.
+//! EnTot_dt is given as dt.RHOT_dt.
+void AddPhyTendEnTot(const TendViews& dt, const PhyTendFields& phytend, const LocalMeshField3D& DPRES,
+                     const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot);
+
+//! The horizontal gradient of the hydrostatic pressure in the general vertical coordinate
+//! (Fortran atm_dyn_dgm_nonhydro3d_common_calc_phyd_hgrad_lc):
+//!   DPhydDx = [ d(GsqrtV P)/dx + d(GsqrtV G13 P)/dz ] / GsqrtV, where P = PRES_hyd - PRES_hyd_ref,
+//! and DPhydDy likewise with y and G23. PRES_hyd_ref is assumed continuous across the element
+//! boundaries. The halos of PRES_hyd and PRES_hyd_ref must be filled.
+//! @tparam ElemOp element::ElementOperationTensorProd3D or element::ElementOperationGeneral
+template <typename ElemOp>
+void CalcPhydHGrad(LocalMeshField3D& DPhydDx, LocalMeshField3D& DPhydDy, const LocalMeshField3D& PRES_hyd,
+                   const LocalMeshField3D& PRES_hyd_ref, const ElemOp& elem_op);
 
 }  // namespace nonhydro3d
 }  // namespace fluid_dyn_solver

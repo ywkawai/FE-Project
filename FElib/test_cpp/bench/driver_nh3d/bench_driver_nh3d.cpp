@@ -179,8 +179,7 @@ struct State {
         for (auto& f : aux) f.UpdateDevice();
         coriolis.UpdateDevice();
         nh::CalcThermPhyd(aux[THERM_hyd], aux[PRES_hyd], aux[DENS_hyd], false);
-        nh::CalcPressure(aux[PRES], dpres0, prg[DDENS], prg[MOMX], prg[MOMY], prg[MOMZ], prg[DRHOT], aux[PRES_hyd],
-                         aux[DENS_hyd], aux[THERM_hyd], aux[Rtot], aux[CVtot], aux[CPtot], false);
+        nh::CalcPressure(aux[PRES], dpres0, Prg(), AuxV(), false);
     }
 
     fd::PrgVars Prg() { return {prg[DDENS], prg[MOMX], prg[MOMY], prg[MOMZ], prg[DRHOT]}; }

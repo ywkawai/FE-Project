@@ -47,14 +47,12 @@ namespace FElib {
 namespace fluid_dyn_solver {
 namespace nonhydro3d {
 
-//! The jump of the numerical flux (Rusanov flux) times Fscale / 2 at the face nodes with the
-//! general horizontal and vertical coordinates, del_flux (NfpTot, 5, Ne) (Fortran
-//! numflux_get_generalhvc of HEVE, or of HEVI if hevi: only the explicit part). See
-//! GetEbndFlux and GetEbndFluxHevi.
-void GetEbndFluxGlobal(utility::DeviceView<Real, 3> del_flux, const LocalMeshField3D& DDENS,
-                       const LocalMeshField3D& MOMX, const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ,
-                       const LocalMeshField3D& DRHOT, const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd,
-                       const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& THERM_hyd, bool hevi);
+//! The numerical flux as CalcDelFlux, with the general horizontal and vertical coordinates (Fortran
+//! numflux_get_generalhvc of HEVE, or of HEVI if kHevi: only the explicit part). Defined for both
+//! values of kHevi. The arguments are not checked.
+template <bool kHevi>
+void CalcDelFluxGlobal(utility::DeviceView<Real, 3> del_flux, const PrgFields& prg, const HydroFields& hyd,
+                       const LocalMeshField3D& DPRES);
 
 //! The tendencies of HEVE (kHevi = false), or the explicit ones of HEVI (kHevi = true).
 //! Use GlobalRhotHeve or GlobalRhotHevi.
@@ -65,20 +63,12 @@ public:
     explicit GlobalRhotTend(const mesh::MeshCubedSphereDom3D& mesh);
 
     //! The tendencies (Fortran atm_dyn_dgm_globalnonhydro3d_rhot_heve_cal_tend_shallow_atm or
-    //! ..._hevi_cal_tend). The arguments are those of RhotHeve::CalTend; the 2D field
-    //! CORIOLIS is not used, as in Fortran (the Coriolis force is calculated from OHM).
-    //! @throws std::invalid_argument if the 3D fields are not kNodesVal fields on one
-    //!         local mesh of the mesh of the constructor, a view of dt is not (Np, n >= Ne),
-    //!         or op does not match the element.
+    //! ..._hevi_cal_tend). See RhotHeve::CalTend. The values of input.CORIOLIS are not used, as in
+    //! Fortran (the Coriolis force is calculated from OHM).
+    //! @throws std::invalid_argument see CheckTendArgs; or if the fields are not on the mesh of
+    //!         the constructor.
     template <typename ElemOp>
-    void CalTend(const TendViews& dt, const LocalMeshField3D& DDENS, const LocalMeshField3D& MOMX,
-                 const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ, const LocalMeshField3D& DRHOT,
-                 const LocalMeshField3D& DPRES, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
-                 const LocalMeshField3D& THERM_hyd, const LocalMeshField2D& CORIOLIS, const LocalMeshField3D& Rtot,
-                 const LocalMeshField3D& CPtot, const LocalMeshField3D& DPhydDx, const LocalMeshField3D& DPhydDy,
-                 const LocalMeshField3D& DENS_tp, const LocalMeshField3D& MOMX_tp, const LocalMeshField3D& MOMY_tp,
-                 const LocalMeshField3D& MOMZ_tp, const LocalMeshField3D& RHOT_tp, const LocalMeshField3D& RHOH_p,
-                 const ElemOp& op);
+    void CalTend(const TendViews& dt, const TendInput& input, const ElemOp& elem_op);
 
 private:
     const mesh::MeshCubedSphereDom3D* mesh_;
@@ -86,8 +76,8 @@ private:
     std::vector<utility::DualArray<Real>> panel_coef_;
 
     utility::DualArray<Real> del_flux_;
-    utility::DualArray<Real> work_;
-    utility::DualArray<Real> drho_;  //< (Np, Ne): VFilterPM1 of DDENS (HEVE with the general operator on the host)
+    utility::DualArray<Real> flux_work_;  //< used only on the GPU
+    utility::DualArray<Real> drho_;       //< for FilteredDDENS
 };
 
 extern template class GlobalRhotTend<false>;

@@ -33,10 +33,10 @@ template <typename MemSpace>
 struct LocalMesh2DData : LocalMeshBaseData<MemSpace> {
     std::size_t NeX = 0, NeY = 0;
     Real xmin = 0.0, xmax = 0.0, ymin = 0.0, ymax = 0.0;
-    utility::View<const Real, 4, MemSpace> G_ij;  //< (Np, Ne, 2, 2)
-    utility::View<const Real, 4, MemSpace> GIJ;   //< (Np, Ne, 2, 2)
-    utility::View<const Real, 2, MemSpace> lon;   //< (Np, Ne)
-    utility::View<const Real, 2, MemSpace> lat;   //< (Np, Ne)
+    utility::View<const Real, 4, MemSpace> G_ij;  //!< (Np, Ne, 2, 2)
+    utility::View<const Real, 4, MemSpace> GIJ;   //!< (Np, Ne, 2, 2)
+    utility::View<const Real, 2, MemSpace> lon;   //!< (Np, Ne)
+    utility::View<const Real, 2, MemSpace> lat;   //!< (Np, Ne)
 };
 
 class LocalMesh2D : public LocalMeshBase {
@@ -57,9 +57,9 @@ public:
     Real ymax() const noexcept { return ymax_; }
 
     //! Covariant components of the metric tensor (Np, Ne, 2, 2); the identity on a rectangle.
-    HostView<const Real, 4> G_ij() const { return G_ij_.HostView<4>(np(), ne(), std::size_t(2), std::size_t(2)); }
+    HostView<const Real, 4> G_ij() const { return G_ij_.HostView<4>(np(), ne(), 2, 2); }
     //! Contravariant components of the metric tensor (Np, Ne, 2, 2); the identity on a rectangle.
-    HostView<const Real, 4> GIJ() const { return GIJ_.HostView<4>(np(), ne(), std::size_t(2), std::size_t(2)); }
+    HostView<const Real, 4> GIJ() const { return GIJ_.HostView<4>(np(), ne(), 2, 2); }
     //! Longitude / latitude of the nodes (Np, Ne): set only by the cubed-sphere
     //! meshes; zero on a rectangle (left undefined in Fortran).
     HostView<const Real, 2> lon() const { return lon_.HostView<2>(np(), ne()); }
@@ -76,13 +76,12 @@ public:
     LocalMesh2DData<utility::DeviceSpace> DeviceData() const;
 
 private:
-    //! Positions, Jacobians, normal vectors and metrics (Fortran MeshBase2D_setGeometricInfo).
-    //! coord_conv(vx, vy, ke) fills the node positions x, y (Np) and the
-    //! derivatives xr, xs, yr, ys (Np) of element ke with vertex coordinates vx, vy (4);
-    //! calc_normal(Escale_f, normal) fills the (unnormalized) normal (NfpTot, 2)
-    //! from Escale at the face nodes (NfpTot, 2, 2).
-    template <typename CoordConv, typename CalcNormal>
-    void SetGeometricInfo(CoordConv&& coord_conv, CalcNormal&& calc_normal);
+    //! Positions, Jacobians, normal vectors and metrics (Fortran MeshBase2D_setGeometricInfo with
+    //! MeshRectDom2D_coord_conv and MeshRectDom2D_calc_normal).
+    void SetGeometricInfo();
+
+    //! Connectivity of the elements and the maps of the face nodes.
+    void SetMaps();
 
     const element::ElementBase2D* refElem2D_ = nullptr;
     int NeX_ = 0, NeY_ = 0;

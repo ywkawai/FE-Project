@@ -26,16 +26,16 @@ MeshCubedSphereDom3D::MeshCubedSphereDom3D(int NeGX, int NeGY, int NeGZ, Real RP
     SetDimInfo(kDimTypeID_XYZT, "xyzt", "1", "XYZ-coordinate");
 
     // Tile placement (Fortran MeshCubedSphereDom3D_assignDomID); NprcZ = 1.
-    const std::size_t nt = static_cast<std::size_t>(LocalMeshNumGlobal());
-    std::vector<int> panelID_table(nt), pi_table(nt), pj_table(nt);
+    const int Ntile = LocalMeshNumGlobal();
+    std::vector<int> panelID_table(Ntile), pi_table(Ntile), pj_table(Ntile);
     meshutil_cubedsphere::BuildGlobalMap(
-        HostView<int, 1>(panelID_table.data(), nt), HostView<int, 1>(pi_table.data(), nt),
-        HostView<int, 1>(pj_table.data(), nt), TileMapMutable(tileID_globalMap_), TileMapMutable(tileFaceID_globalMap_),
+        TileListMutable(panelID_table), TileListMutable(pi_table), TileListMutable(pj_table),
+        TileMapMutable(tileID_globalMap_), TileMapMutable(tileFaceID_globalMap_),
         TileMapMutable(tilePanelID_globalMap_), TileMapMutable(tileFaceReversed_globalMap_), mesh2D_.NprcX());
     SetRankMaps();
 
     // Local meshes of this process, on the tiles of the 2D local meshes.
-    lcmesh_list_.reserve(static_cast<std::size_t>(local_mesh_num_));
+    lcmesh_list_.reserve(local_mesh_num_);
     for (int n = 0; n < local_mesh_num_; ++n) {
         const LocalMesh2D& lc2D = mesh2D_.LocalMesh(n);
         CubeLocalDomain3D dom;

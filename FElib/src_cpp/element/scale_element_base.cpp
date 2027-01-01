@@ -1,5 +1,6 @@
 #include "scale_element_base.hpp"
 
+#include <algorithm>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
@@ -11,12 +12,17 @@
 namespace FElib {
 namespace element {
 
+using common::linalgebra::Gemm;
+using common::linalgebra::Op;
+
 namespace {
 
-void CheckSquare(HostView<const Real, 2> A, const char* name, const char* who)
+//! @throws std::invalid_argument unless the shape of A is (n0, n1).
+void CheckShape(HostView<const Real, 2> A, std::size_t n0, std::size_t n1, const char* name, const char* who)
 {
-    if (A.extent(0) != A.extent(1)) {
-        throw std::invalid_argument(std::string(who) + ": " + name + " must be square");
+    if (A.extent(0) != n0 || A.extent(1) != n1) {
+        throw std::invalid_argument(std::string(who) + ": " + name + " must have the shape (" + std::to_string(n0) +
+                                    ", " + std::to_string(n1) + ")");
     }
 }
 
@@ -48,15 +54,29 @@ void ElementBase::SyncToDeviceBase()
 void ElementBase::FillDeviceData(ElementBaseData<utility::DeviceSpace>& d) const
 {
     d.Np = np();
-    d.Nfaces = static_cast<std::size_t>(Nfaces_);
+    d.Nfaces = Nfaces_;
     d.NfpTot = nfpTot();
-    d.Nv = static_cast<std::size_t>(Nv_);
+    d.Nv = Nv_;
     d.V = V_.DeviceView<2>(np(), np());
     d.invV = invV_.DeviceView<2>(np(), np());
     d.M = M_.DeviceView<2>(np(), np());
     d.invM = invM_.DeviceView<2>(np(), np());
     d.Lift = Lift_.DeviceView<2>(np(), nfpTot());
     d.IntWeightLgl = IntWeightLgl_.DeviceView<1>(np());
+}
+
+void ElementBase::SetMassMat()
+{
+    const auto M = M_.HostView<2>(np(), np()), invM = invM_.HostView<2>(np(), np());
+    if (!IsLumpedMatrix()) {
+        ConstructMassMat(V(), M, invM);
+        return;
+    }
+    const auto w = IntWeightLgl();
+    for (int l = 0; l < Np_; ++l) {  // the other entries are zero since the allocation
+        M(l, l) = w(l);
+        invM(l, l) = 1.0 / w(l);
+    }
 }
 
 ElementBaseData<utility::DeviceSpace> ElementBase::DeviceData() const
@@ -90,7 +110,7 @@ ElementBase1DData<utility::DeviceSpace> ElementBase1D::DeviceData() const
 {
     ElementBase1DData<utility::DeviceSpace> d;
     FillDeviceData(d);
-    d.PolyOrder = static_cast<std::size_t>(PolyOrder_);
+    d.PolyOrder = PolyOrder_;
     d.Nfp = nfp();
     d.Fmask = Fmask_.DeviceView<2>(nfp(), nfaces());
     d.x1 = x1_.DeviceView<1>(np());
@@ -129,7 +149,7 @@ ElementBase2DData<utility::DeviceSpace> ElementBase2D::DeviceData() const
 {
     ElementBase2DData<utility::DeviceSpace> d;
     FillDeviceData(d);
-    d.PolyOrder = static_cast<std::size_t>(PolyOrder_);
+    d.PolyOrder = PolyOrder_;
     d.Nfp = nfp();
     d.Fmask = Fmask_.DeviceView<2>(nfp(), nfaces());
     d.x1 = x1_.DeviceView<1>(np());
@@ -168,24 +188,17 @@ void ElementBase2D::GenModalTruncationMat(int poly_order_tr, HostView<Real, 2> o
 void ElementBase2D::GenNodalTransferMat(const ElementBase2D& elem_in, int pmax, HostView<Real, 2> out,
                                         const char* who) const
 {
-    const std::size_t n_out = np();
-    const std::size_t n_in = elem_in.np();
-    if (out.extent(0) != n_out || out.extent(1) != n_in) {
-        throw std::invalid_argument(std::string(who) + ": out must have the shape (Np, elem_in.Np())");
-    }
+    CheckShape(out, np(), elem_in.np(), "out", who);
 
     // InvV_in(p_out, :) = elem_in.invV(p_in, :) for the common modes, 0 otherwise.
-    std::vector<Real> buf(n_out * n_in, 0.0);
-    HostView<Real, 2> InvV_in(buf.data(), n_out, n_in);
+    std::vector<Real> buf(np() * elem_in.np(), 0.0);
+    const HostView<Real, 2> InvV_in(buf.data(), np(), elem_in.np());
     const auto invV_in = elem_in.InvV();
-    const auto pm = static_cast<std::size_t>(pmax);
-    const std::size_t nm_out = static_cast<std::size_t>(PolyOrder_) + 1;
-    const std::size_t nm_in = static_cast<std::size_t>(elem_in.PolyOrder_) + 1;
-    for (std::size_t p2 = 0; p2 <= pm; ++p2) {
-        for (std::size_t p1 = 0; p1 <= pm; ++p1) {
-            const std::size_t p_out = p1 + p2 * nm_out;
-            const std::size_t p_in = p1 + p2 * nm_in;
-            for (std::size_t m = 0; m < n_in; ++m) InvV_in(p_out, m) = invV_in(p_in, m);
+    for (int p2 = 0; p2 <= pmax; ++p2) {
+        for (int p1 = 0; p1 <= pmax; ++p1) {
+            const int p_out = p1 + p2 * (PolyOrder_ + 1);
+            const int p_in = p1 + p2 * (elem_in.PolyOrder_ + 1);
+            for (int n = 0; n < elem_in.Np_; ++n) InvV_in(p_out, n) = invV_in(p_in, n);
         }
     }
     common::linalgebra::MatMul(V(), InvV_in, out);
@@ -227,11 +240,11 @@ ElementBase3DData<utility::DeviceSpace> ElementBase3D::DeviceData() const
 {
     ElementBase3DData<utility::DeviceSpace> d;
     FillDeviceData(d);
-    d.PolyOrder_h = static_cast<std::size_t>(PolyOrder_h_);
+    d.PolyOrder_h = PolyOrder_h_;
     d.Nnode_h1D = nnode_h1D();
     d.Nfaces_h = nfaces_h();
     d.Nfp_h = nfp_h();
-    d.PolyOrder_v = static_cast<std::size_t>(PolyOrder_v_);
+    d.PolyOrder_v = PolyOrder_v_;
     d.Nnode_v = nnode_v();
     d.Nfaces_v = nfaces_v();
     d.Nfp_v = nfp_v();
@@ -256,27 +269,24 @@ ElementBase3DData<utility::DeviceSpace> ElementBase3D::DeviceData() const
 
 void ElementBase3D::GenFaceIntWeight(HostView<Real, 2> out) const
 {
-    const std::size_t nfaces = static_cast<std::size_t>(Nfaces_);
-    if (out.extent(0) != nfaces || out.extent(1) != nfpTot()) {
-        throw std::invalid_argument("ElementBase3D::GenFaceIntWeight: out must have the shape (Nfaces, NfpTot)");
-    }
-    const detail::Lgl1D lgl_h(PolyOrder_h_);
-    const detail::Lgl1D lgl_v(PolyOrder_v_);
-    const auto wh = lgl_h.Weights();
-    const auto wv = lgl_v.Weights();
-    const std::size_t nh = nnode_h1D();
+    CheckShape(out, Nfaces_, nfpTot(), "out", "ElementBase3D::GenFaceIntWeight");
+    const detail::Lgl1D lgl_h(PolyOrder_h_), lgl_v(PolyOrder_v_);
+    const auto intWeight_h = lgl_h.Weights(), intWeight_v = lgl_v.Weights();
 
-    for (std::size_t j = 0; j < out.extent(1); ++j)
-        for (std::size_t i = 0; i < nfaces; ++i) out(i, j) = 0.0;
-
-    for (std::size_t f = 0; f < nfaces_h(); ++f) {
-        for (std::size_t k = 0; k < nnode_v(); ++k)
-            for (std::size_t i = 0; i < nh; ++i) out(f, f * nfp_h() + i + k * nh) = wh(i) * wv(k);
+    std::fill_n(out.data(), out.size(), 0.0);
+    for (int f = 0; f < Nfaces_h_; ++f) {
+        const int is = f * Nfp_h_;
+        for (int k = 0; k < Nnode_v_; ++k) {
+            for (int i = 0; i < Nnode_h1D_; ++i) out(f, is + i + k * Nnode_h1D_) = intWeight_h(i) * intWeight_v(k);
+        }
     }
-    for (std::size_t f = 0; f < nfaces_v(); ++f) {
-        const std::size_t is = nfaces_h() * nfp_h() + f * nfp_v();
-        for (std::size_t j = 0; j < nh; ++j)
-            for (std::size_t i = 0; i < nh; ++i) out(nfaces_h() + f, is + i + j * nh) = wh(i) * wh(j);
+    for (int f = 0; f < Nfaces_v_; ++f) {
+        const int is = Nfaces_h_ * Nfp_h_ + f * Nfp_v_;
+        for (int j = 0; j < Nnode_h1D_; ++j) {
+            for (int i = 0; i < Nnode_h1D_; ++i) {
+                out(Nfaces_h_ + f, is + i + j * Nnode_h1D_) = intWeight_h(i) * intWeight_h(j);
+            }
+        }
     }
 }
 
@@ -298,7 +308,8 @@ void ElementBase3D::GenInterpMat(const ElementBase3D& elem_in, HostView<Real, 2>
 
 void ElementBase3D::GenModalTruncationMat(int poly_order_h_tr, int poly_order_v_tr, HostView<Real, 2> out) const
 {
-    if (poly_order_h_tr < 0 || poly_order_h_tr > PolyOrder_h_ || poly_order_v_tr < 0 || poly_order_v_tr > PolyOrder_v_) {
+    if (poly_order_h_tr < 0 || poly_order_h_tr > PolyOrder_h_ || poly_order_v_tr < 0 ||
+        poly_order_v_tr > PolyOrder_v_) {
         throw std::invalid_argument(
             "ElementBase3D::GenModalTruncationMat: the orders must be in [0, PolyOrder_h()] and [0, PolyOrder_v()]");
     }
@@ -308,23 +319,19 @@ void ElementBase3D::GenModalTruncationMat(int poly_order_h_tr, int poly_order_v_
 void ElementBase3D::GenNodalTransferMat(const ElementBase3D& elem_in, int pmax_h, int pmax_v, HostView<Real, 2> out,
                                         const char* who) const
 {
-    const std::size_t n_out = np();
-    const std::size_t n_in = elem_in.np();
-    if (out.extent(0) != n_out || out.extent(1) != n_in) {
-        throw std::invalid_argument(std::string(who) + ": out must have the shape (Np, elem_in.Np())");
-    }
+    CheckShape(out, np(), elem_in.np(), "out", who);
 
-    std::vector<Real> buf(n_out * n_in, 0.0);
-    HostView<Real, 2> InvV_in(buf.data(), n_out, n_in);
+    // InvV_in(p_out, :) = elem_in.invV(p_in, :) for the common modes, 0 otherwise.
+    std::vector<Real> buf(np() * elem_in.np(), 0.0);
+    const HostView<Real, 2> InvV_in(buf.data(), np(), elem_in.np());
     const auto invV_in = elem_in.InvV();
-    const std::size_t nh_out = nnode_h1D();
-    const std::size_t nh_in = elem_in.nnode_h1D();
-    for (std::size_t p3 = 0; p3 <= static_cast<std::size_t>(pmax_v); ++p3) {
-        for (std::size_t p2 = 0; p2 <= static_cast<std::size_t>(pmax_h); ++p2) {
-            for (std::size_t p1 = 0; p1 <= static_cast<std::size_t>(pmax_h); ++p1) {
-                const std::size_t p_out = p1 + p2 * nh_out + p3 * nh_out * nh_out;
-                const std::size_t p_in = p1 + p2 * nh_in + p3 * nh_in * nh_in;
-                for (std::size_t m = 0; m < n_in; ++m) InvV_in(p_out, m) = invV_in(p_in, m);
+    const int nh_out = Nnode_h1D_, nh_in = elem_in.Nnode_h1D_;
+    for (int p3 = 0; p3 <= pmax_v; ++p3) {
+        for (int p2 = 0; p2 <= pmax_h; ++p2) {
+            for (int p1 = 0; p1 <= pmax_h; ++p1) {
+                const int p_out = p1 + p2 * nh_out + p3 * nh_out * nh_out;
+                const int p_in = p1 + p2 * nh_in + p3 * nh_in * nh_in;
+                for (int n = 0; n < elem_in.Np_; ++n) InvV_in(p_out, n) = invV_in(p_in, n);
             }
         }
     }
@@ -333,61 +340,65 @@ void ElementBase3D::GenNodalTransferMat(const ElementBase3D& elem_in, int pmax_h
 
 void ConstructMassMat(HostView<const Real, 2> V, HostView<Real, 2> mass_mat, HostView<Real, 2> inv_mass_mat)
 {
-    CheckSquare(V, "V", "ConstructMassMat");
+    const char* who = "ConstructMassMat";
     const std::size_t n = V.extent(0);
-    if (mass_mat.extent(0) != n || mass_mat.extent(1) != n) {
-        throw std::invalid_argument("ConstructMassMat: mass_mat's shape must match V's shape");
-    }
-    if (inv_mass_mat.extent(0) != n || inv_mass_mat.extent(1) != n) {
-        throw std::invalid_argument("ConstructMassMat: inv_mass_mat's shape must match V's shape");
-    }
+    CheckShape(V, n, n, "V", who);
+    CheckShape(mass_mat, n, n, "mass_mat", who);
+    CheckShape(inv_mass_mat, n, n, "inv_mass_mat", who);
 
     // invMassMat = V * V^T
-    common::linalgebra::Gemm(common::linalgebra::Op::N, common::linalgebra::Op::T, 1.0, V, V, 0.0, inv_mass_mat);
-
+    Gemm(Op::N, Op::T, 1.0, V, V, 0.0, inv_mass_mat);
     common::linalgebra::Inv(inv_mass_mat, mass_mat);
 }
 
 void ConstructStiffMat(HostView<const Real, 2> mass_mat, HostView<const Real, 2> inv_mass_mat,
                        HostView<const Real, 2> d_mat, HostView<Real, 2> stiff_mat)
 {
-    CheckSquare(mass_mat, "mass_mat", "ConstructStiffMat");
+    const char* who = "ConstructStiffMat";
     const std::size_t n = mass_mat.extent(0);
-    if (inv_mass_mat.extent(0) != n || inv_mass_mat.extent(1) != n) {
-        throw std::invalid_argument("ConstructStiffMat: inv_mass_mat's shape must match mass_mat's shape");
-    }
-    if (d_mat.extent(0) != n || d_mat.extent(1) != n) {
-        throw std::invalid_argument("ConstructStiffMat: d_mat's shape must match mass_mat's shape");
-    }
-    if (stiff_mat.extent(0) != n || stiff_mat.extent(1) != n) {
-        throw std::invalid_argument("ConstructStiffMat: stiff_mat's shape must match mass_mat's shape");
-    }
+    CheckShape(mass_mat, n, n, "mass_mat", who);
+    CheckShape(inv_mass_mat, n, n, "inv_mass_mat", who);
+    CheckShape(d_mat, n, n, "d_mat", who);
+    CheckShape(stiff_mat, n, n, "stiff_mat", who);
 
-    // tmp1 = MassMat * DMat
-    std::vector<Real> tmp1_buf(n * n);
-    HostView<Real, 2> tmp1(tmp1_buf.data(), n, n);
-    common::linalgebra::Gemm(common::linalgebra::Op::N, common::linalgebra::Op::N, 1.0, mass_mat, d_mat, 0.0, tmp1);
+    // MD = MassMat * DMat,  StiffMat = InvMassMat * MD^T
+    std::vector<Real> buf(n * n);
+    const HostView<Real, 2> MD(buf.data(), n, n);
+    Gemm(Op::N, Op::N, 1.0, mass_mat, d_mat, 0.0, MD);
+    Gemm(Op::N, Op::T, 1.0, inv_mass_mat, MD, 0.0, stiff_mat);
+}
 
-    // StiffMat = InvMassMat * tmp1^T
-    common::linalgebra::Gemm(common::linalgebra::Op::N, common::linalgebra::Op::T, 1.0, inv_mass_mat, tmp1, 0.0,
-                             stiff_mat);
+void ConstructFaceMassMat(bool lumped, HostView<const Real, 2> V, const std::vector<Real>& w,
+                          HostView<Real, 2> mass_edge)
+{
+    if (!lumped) {
+        std::vector<Real> inv_mass_edge(mass_edge.size());  // not used
+        ConstructMassMat(V, mass_edge, HostView<Real, 2>(inv_mass_edge.data(), V.extent(0), V.extent(1)));
+        return;
+    }
+    std::fill_n(mass_edge.data(), mass_edge.size(), 0.0);
+    for (std::size_t l = 0; l < w.size(); ++l) mass_edge(l, l) = w[l];
+}
+
+void SetFacesOfEMat(HostView<const int, 2> Fmask, HostView<const Real, 2> mass_edge, int is, HostView<Real, 2> Emat)
+{
+    const std::size_t Nfp = Fmask.extent(0);
+    for (std::size_t f = 0; f < Fmask.extent(1); ++f) {
+        for (std::size_t l = 0; l < Nfp; ++l) {
+            for (std::size_t k = 0; k < Nfp; ++k) Emat(Fmask(k, f), is + f * Nfp + l) = mass_edge(k, l);
+        }
+    }
 }
 
 void ConstructLiftMat(HostView<const Real, 2> inv_mass_mat, HostView<const Real, 2> e_mat,
                       HostView<Real, 2> lift_mat)
 {
-    CheckSquare(inv_mass_mat, "inv_mass_mat", "ConstructLiftMat");
+    const char* who = "ConstructLiftMat";
     const std::size_t n = inv_mass_mat.extent(0);
-    const std::size_t nfp_tot = e_mat.extent(1);
-    if (e_mat.extent(0) != n) {
-        throw std::invalid_argument("ConstructLiftMat: e_mat's row count must match inv_mass_mat's size");
-    }
-    if (lift_mat.extent(0) != n || lift_mat.extent(1) != nfp_tot) {
-        throw std::invalid_argument("ConstructLiftMat: lift_mat's shape must match (inv_mass_mat rows, e_mat cols)");
-    }
-
-    common::linalgebra::Gemm(common::linalgebra::Op::N, common::linalgebra::Op::N, 1.0, inv_mass_mat, e_mat, 0.0,
-                             lift_mat);
+    CheckShape(inv_mass_mat, n, n, "inv_mass_mat", who);
+    CheckShape(e_mat, n, e_mat.extent(1), "e_mat", who);
+    CheckShape(lift_mat, n, e_mat.extent(1), "lift_mat", who);
+    Gemm(Op::N, Op::N, 1.0, inv_mass_mat, e_mat, 0.0, lift_mat);
 }
 
 }  // namespace element

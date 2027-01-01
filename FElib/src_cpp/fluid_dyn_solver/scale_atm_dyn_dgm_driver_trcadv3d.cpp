@@ -1,7 +1,6 @@
 #include "scale_atm_dyn_dgm_driver_trcadv3d.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <stdexcept>
 #include <type_traits>
@@ -16,49 +15,18 @@
 namespace FElib {
 namespace fluid_dyn_solver {
 
+using std::size_t;
+
 namespace {
 
 using common::ProfScope;
 
-constexpr const char* kWho = "AtmDynDGMDriverTrcAdv3D";
-
-//! The modal filter that matches an element operation.
-template <typename ElemOp>
-using FilterOf = std::conditional_t<std::is_same_v<ElemOp, element::ElementOperationTensorProd3D>,
-                                    element::ModalFilter3DTensorProd, element::ModalFilter3DGeneral>;
-
-[[noreturn]] void Invalid(const std::string& msg) { throw std::invalid_argument(std::string(kWho) + ": " + msg); }
-
-Real* Val(MeshField3D& f, int n) { return f.Local(n).DeviceData().val.data(); }
-const Real* Val(const MeshField3D& f, int n) { return f.Local(n).DeviceData().val.data(); }
-trcadvect3d::BndView Face(const MeshField3D& f, int n) { return f.Local(n).DeviceData().face_val; }
-
-std::size_t InteriorSize(const mesh::LocalMesh3D& lc)
-{
-    return static_cast<std::size_t>(lc.RefElem3D().Np()) * static_cast<std::size_t>(lc.Ne());
-}
-
-void Copy(MeshField3D& dst, const MeshField3D& src, int n)
-{
-    Real* const d = Val(dst, n);
-    const Real* const s = Val(src, n);
-    utility::ParallelFor(InteriorSize(src.Mesh().LocalMesh(n)), [=](std::size_t i) { d[i] = s[i]; });
-}
-
-void Exchange(data::MeshFieldCommBase& comm, std::vector<MeshField3D>& f)
-{
-    std::vector<const data::MeshFieldBase*> in;
-    std::vector<data::MeshFieldBase*> out;
-    for (auto& x : f) {
-        in.push_back(&x);
-        out.push_back(&x);
-    }
-    comm.Put(in, 0);
-    comm.Exchange();
-    comm.Get(out, 0);
-}
-
+const std::string kClassName = "AtmDynDGMDriverTrcAdv3D";
 constexpr auto kFace = data::LocalMeshFieldType::kNodesFaceVal;
+
+[[noreturn]] void Invalid(const std::string& msg) { throw std::invalid_argument(kClassName + ": " + msg); }
+
+trcadvect3d::BndView FaceVal(const MeshField3D& f, int n) { return f.Local(n).DeviceData().face_val; }
 
 }  // namespace
 
@@ -93,117 +61,106 @@ AtmDynDGMDriverTrcAdv3D::AtmDynDGMDriverTrcAdv3D(const common::ProcContext& proc
       params_(params),
       tracers_(tracers),
       scheme_(mesh),
-      ddens_trc_("DDENS_TRC", "kg/m3", mesh),
-      ddens0_trc_("DDENS0_TRC", "kg/m3", mesh),
-      mflx_x_("MASSFLX_X", "kg/s/m2", mesh),
-      mflx_y_("MASSFLX_Y", "kg/s/m2", mesh),
-      mflx_z_("MASSFLX_Z", "kg/s/m2", mesh),
-      alph_dens_M_("alphaDensM", "kg/m3.m/s", mesh, kFace),
-      alph_dens_P_("alphaDensP", "kg/m3.m/s", mesh, kFace),
-      momflx_M_("bnd_momflx_M", "", mesh, kFace),
-      momflx_P_("bnd_momflx_P", "", mesh, kFace),
-      JFscale_("bnd_JFscale", "", mesh, kFace),
-      cflx_x_("CFLX_x", "", mesh),
-      cflx_y_("CFLX_y", "", mesh),
-      cflx_z_("CFLX_z", "", mesh),
-      qtrc_tmp_("QTRC_tmp", "1", mesh)
+      DDENS_TRC_("DDENS_TRC", "kg/m3", mesh),
+      DDENS0_TRC_("DDENS0_TRC", "kg/m3", mesh),
+      MFLX_x_tavg_("MASSFLX_X", "kg/s/m2", mesh),
+      MFLX_y_tavg_("MASSFLX_Y", "kg/s/m2", mesh),
+      MFLX_z_tavg_("MASSFLX_Z", "kg/s/m2", mesh),
+      alphaDensM_("alphaDensM", "kg/m3.m/s", mesh, kFace),
+      alphaDensP_("alphaDensP", "kg/m3.m/s", mesh, kFace),
+      bnd_momflx_M_("bnd_momflx_M", "", mesh, kFace),
+      bnd_momflx_P_("bnd_momflx_P", "", mesh, kFace),
+      bnd_JFscale_("bnd_JFscale", "", mesh, kFace),
+      CFLX_x_("CFLX_x", "", mesh),
+      CFLX_y_("CFLX_y", "", mesh),
+      CFLX_z_("CFLX_z", "", mesh),
+      QTRC_tmp_("QTRC_tmp", "1", mesh)
 {
-    if (!(params_.dt > 0.0)) Invalid("dt must be positive");
-    if (proc_.comm == MPI_COMM_NULL || proc_.nprocs != mesh.PrcNum() || proc_.myrank != mesh.PrcMyrank()) {
-        Invalid("the process context does not match the mesh (nprocs, myrank)");
-    }
-    const std::size_t np = static_cast<std::size_t>(mesh.RefElem3D().Np());
-    std::visit(
-        [&](const auto* o) {
-            if (o == nullptr) Invalid("the element operation is null");
-            const auto d = o->DeviceOp();
-            if (d.Np() != np || d.NfpTot() != static_cast<std::size_t>(mesh.RefElem3D().NfpTot())) {
-                Invalid("the element operation does not match the element");
-            }
-            if (params_.modal_filter_flag) {
-                filter_.template emplace<FilterOf<std::decay_t<decltype(*o)>>>(mesh.RefElem3D(), params_.mf_h,
-                                                                               params_.mf_v);
-            }
-        },
-        op_);
-    for (std::size_t iq = 0; iq < tracers_.size(); ++iq) {
-        if (tracers_[iq].advc) adv_list_.push_back(static_cast<int>(iq));
-    }
+    CheckDriverArgs(kClassName, proc_, mesh, op_, params_.dt);
+
+    if (params_.modal_filter_flag) SetupModalFilter(filter_, op_, mesh, params_.mf_h, params_.mf_v);
 
     std::vector<atmosphere::TracerThermo> thermo;
-    for (const auto& t : tracers_) thermo.push_back(t.thermo);
+    for (int iq = 0; iq < TracerNum(); ++iq) {
+        const TracerSpec& trc = tracers_[iq];
+        thermo.push_back(trc.thermo);
+        if (!trc.advc) continue;
+        advected_.push_back({iq,
+                             {"TRCADV_" + trc.name, "1", mesh},
+                             {"FCTCOEF_" + trc.name, "1", mesh},
+                             {"bnd_numflux", "", mesh, kFace},
+                             {"bnd_upw_sign", "", mesh, kFace}});
+    }
     if (std::any_of(thermo.begin(), thermo.end(), [](const auto& t) { return !t.IsPassive(); })) {
-        moist_.emplace(Moist_t{thermo, {"QDRY", "kg/kg", mesh}, {"DPRES", "Pa", mesh}, {mesh, thermo}});
+        moist_.emplace(MoistWork{thermo, {"QDRY", "kg/kg", mesh}, {"DPRES", "Pa", mesh}, {mesh, thermo}});
     }
 
     // The variable index of the RK schemes is that of the tracer, as in Fortran.
-    for (int n = 0; n < mesh.LocalMeshNum() && !tracers_.empty(); ++n) {
-        tint_.emplace_back(params_.tint_type, params_.dt, TracerNum(),
-                           std::array<std::size_t, 2>{np, static_cast<std::size_t>(mesh.LocalMesh(n).NeA())});
-    }
-    if (!tint_.empty()) {
-        const auto& t = tint_.front();
-        if (t.ImexFlag()) Invalid("TINTEG_TYPE_TRACER must be an explicit scheme, not " + params_.tint_type);
-        for (int s = 0; s < t.Nstage() && !params_.disable_limiter; ++s) {
-            const Real r = t.EulerStepRatio(s);
-            if (!(std::isfinite(r) && r > 0.0)) {
-                Invalid("the limiter cannot be used with TINTEG_TYPE_TRACER " + params_.tint_type +
-                        " (not in the Shu-Osher form)");
-            }
-        }
-    }
-
-    const int qadv = AdvectedTracerNum();
-    for (const int iq : adv_list_) {
-        const std::string& name = tracers_[static_cast<std::size_t>(iq)].name;
-        qtrc_adv_.emplace_back("TRCADV_" + name, "1", mesh);
-        fct_coef_.emplace_back("FCTCOEF_" + name, "1", mesh);
-        numflux_.emplace_back("bnd_numflux", "", mesh, kFace);
-        upw_sign_.emplace_back("bnd_upw_sign", "", mesh, kFace);
-    }
+    if (!tracers_.empty()) tint_ = MakeTimeInt(params_.tint_type, params_.dt, TracerNum(), mesh);
+    CheckTimeIntScheme();
 
     // Halo exchange (collective; the same order on every process).
     comm_mflx_ = make_comm(params_.only_traceradv ? 2 : 1, 1);
-    if (qadv > 0) {
-        comm_qtrc_ = make_comm(qadv, 0);
-        comm_fct_ = make_comm(qadv, 0);
+    if (!advected_.empty()) {
+        comm_qtrc_ = make_comm(AdvectedTracerNum(), 0);
+        comm_fct_ = make_comm(AdvectedTracerNum(), 0);
     }
 }
 
 AtmDynDGMDriverTrcAdv3D::~AtmDynDGMDriverTrcAdv3D() = default;
 
-TracerMassFlux AtmDynDGMDriverTrcAdv3D::MassFlux()
+void AtmDynDGMDriverTrcAdv3D::CheckTimeIntScheme() const
 {
-    dyn_mflx_given_ = true;
-    return {ddens_trc_, ddens0_trc_, mflx_x_, mflx_y_, mflx_z_, alph_dens_M_, alph_dens_P_};
-}
-
-trcadvect3d::MassFluxViews AtmDynDGMDriverTrcAdv3D::MflxViews(int n) const
-{
-    return {Face(momflx_M_, n),
-            Face(momflx_P_, n),
-            Face(JFscale_, n),
-            cflx_x_.Local(n).DeviceData().val,
-            cflx_y_.Local(n).DeviceData().val,
-            cflx_z_.Local(n).DeviceData().val};
+    if (tint_.empty()) return;
+    const common::TimeIntRK<2>& tint = tint_.front();
+    if (tint.ImexFlag()) Invalid("TINTEG_TYPE_TRACER must be an explicit scheme, not " + params_.tint_type);
+    if (params_.disable_limiter) return;
+    for (int rkstage = 0; rkstage < tint.Nstage(); ++rkstage) {
+        const Real ratio = tint.EulerStepRatio(rkstage);
+        if (!(std::isfinite(ratio) && ratio > 0.0)) {
+            Invalid("the limiter cannot be used with TINTEG_TYPE_TRACER " + params_.tint_type +
+                    " (not in the Shu-Osher form)");
+        }
+    }
 }
 
 void AtmDynDGMDriverTrcAdv3D::CheckOnMesh(const MeshField3D* f) const
 {
     if (f == nullptr || &f->Mesh() != mesh_) {
-        throw std::invalid_argument(std::string(kWho) + "::Update: field " + (f ? f->VarName() : "(null)") +
+        throw std::invalid_argument(kClassName + "::Update: field " + (f ? f->VarName() : "(null)") +
                                     " is not on the mesh of the driver");
     }
 }
+
+TracerMassFlux AtmDynDGMDriverTrcAdv3D::MassFlux()
+{
+    dyn_mflx_given_ = true;
+    return {DDENS_TRC_, DDENS0_TRC_, MFLX_x_tavg_, MFLX_y_tavg_, MFLX_z_tavg_, alphaDensM_, alphaDensP_};
+}
+
+trcadvect3d::MassFluxViews AtmDynDGMDriverTrcAdv3D::GetMassFluxViews(int n) const
+{
+    return {FaceVal(bnd_momflx_M_, n),    FaceVal(bnd_momflx_P_, n),    FaceVal(bnd_JFscale_, n),
+            CFLX_x_.Local(n).DeviceVal(), CFLX_y_.Local(n).DeviceVal(), CFLX_z_.Local(n).DeviceVal()};
+}
+
+trcadvect3d::AlphDensViews AtmDynDGMDriverTrcAdv3D::GetAlphDensViews(int n) const
+{
+    return {FaceVal(alphaDensM_, n), FaceVal(alphaDensP_, n)};
+}
+
+// ---------------------------------------------------------------------------
+// A time step
+// ---------------------------------------------------------------------------
 
 void AtmDynDGMDriverTrcAdv3D::Update(const std::vector<MeshField3D*>& qtrc,
                                      const std::vector<const MeshField3D*>& rhoq_tp, PrgVars& prg, AuxVars& aux)
 {
     if (qtrc.size() != tracers_.size() || rhoq_tp.size() != tracers_.size()) {
-        throw std::invalid_argument(std::string(kWho) + "::Update: the number of the fields is not that of the tracers");
+        throw std::invalid_argument(kClassName + "::Update: the number of the fields is not that of the tracers");
     }
-    for (const auto* f : qtrc) CheckOnMesh(f);
-    for (const auto* f : rhoq_tp) CheckOnMesh(f);
+    for (const MeshField3D* f : qtrc) CheckOnMesh(f);
+    for (const MeshField3D* f : rhoq_tp) CheckOnMesh(f);
     for (const MeshField3D* f : {&prg.DDENS, &prg.MOMX, &prg.MOMY, &prg.MOMZ, &aux.DENS_hyd}) CheckOnMesh(f);
     if (moist_) {
         for (const MeshField3D* f : {&prg.THERM, &aux.PRES_hyd, &aux.THERM_hyd, &aux.PRES, &aux.Rtot, &aux.CVtot,
@@ -212,183 +169,215 @@ void AtmDynDGMDriverTrcAdv3D::Update(const std::vector<MeshField3D*>& qtrc,
         }
     }
     if (!params_.only_traceradv && !dyn_mflx_given_) {
-        throw std::logic_error(std::string(kWho) + "::Update: the mass flux of the dynamical core has not been set");
+        throw std::logic_error(kClassName + "::Update: the mass flux of the dynamical core has not been set");
     }
     if (tracers_.empty()) return;
 
-    PrepareMassFlux(prg, aux);
+    const StepFields f{qtrc, rhoq_tp, prg, aux};
+    PrepareMassFlux(f);
 
     ProfScope prof("ATM_DYN_trc_update");
     std::visit(
-        [&](const auto* o) {
-            UpdateImpl(*o, std::get_if<FilterOf<std::decay_t<decltype(*o)>>>(&filter_), qtrc, rhoq_tp, prg, aux);
+        [&](const auto* elem_op) {
+            using ElemOp = std::decay_t<decltype(*elem_op)>;
+            UpdateAdvectedTracers(*elem_op, f);
+            UpdateOtherTracers<ElemOp>(f);
         },
         op_);
-    if (moist_) UpdateMoist(qtrc, prg, aux);
+    utility::Fence();
+
+    if (moist_) {
+        UpdatePressureSpecificHeat(f);
+        if (!params_.disable_limiter && !params_.only_traceradv) FixNegativeVal(f);
+    }
 }
 
-void AtmDynDGMDriverTrcAdv3D::UpdateMoist(const std::vector<MeshField3D*>& qtrc, PrgVars& prg, AuxVars& aux)
-{
-    atmosphere::CalcSpecificHeat(moist_->qdry, aux.Rtot, aux.CVtot, aux.CPtot, {qtrc.begin(), qtrc.end()},
-                                 moist_->thermo);
-    nonhydro3d::CalcPressure(aux.PRES, moist_->dpres, prg.DDENS, prg.MOMX, prg.MOMY, prg.MOMZ, prg.THERM, aux.PRES_hyd,
-                             aux.DENS_hyd, aux.THERM_hyd, aux.Rtot, aux.CVtot, aux.CPtot, false);
-    if (params_.disable_limiter || params_.only_traceradv) return;
-    ProfScope prof("ATM_DYN_trc_negative_fixer");
-    moist_->fixer.Apply(qtrc, prg.DDENS, aux.PRES, aux.Rtot, aux.CVtot, aux.CPtot, moist_->qdry, &prg.THERM,
-                        aux.DENS_hyd, aux.THERM_hyd);
-}
-
-void AtmDynDGMDriverTrcAdv3D::PrepareMassFlux(PrgVars& prg, AuxVars& aux)
+//! The halos and the boundary conditions of the mass flux, and the quantities common to the tracers and stages.
+void AtmDynDGMDriverTrcAdv3D::PrepareMassFlux(const StepFields& f)
 {
     ProfScope prof("ATM_DYN_trc_update_pre");
-    const int nlocal = mesh_->LocalMeshNum();
+    const int LocalMeshNum = mesh_->LocalMeshNum();
     if (params_.only_traceradv) {
-        for (int n = 0; n < nlocal; ++n) {
-            Copy(ddens0_trc_, prg.DDENS, n);
-            Copy(ddens_trc_, prg.DDENS, n);
-            Copy(mflx_x_, prg.MOMX, n);
-            Copy(mflx_y_, prg.MOMY, n);
-            Copy(mflx_z_, prg.MOMZ, n);
+        for (int n = 0; n < LocalMeshNum; ++n) {
+            CopyInterior(DDENS0_TRC_, f.prg.DDENS, n);
+            CopyInterior(DDENS_TRC_, f.prg.DDENS, n);
+            CopyInterior(MFLX_x_tavg_, f.prg.MOMX, n);
+            CopyInterior(MFLX_y_tavg_, f.prg.MOMY, n);
+            CopyInterior(MFLX_z_tavg_, f.prg.MOMZ, n);
         }
     }
     {
-        ProfScope prof_c("ATM_DYN_exchange_mflx", 3);
-        std::vector<const data::MeshFieldBase*> in = {&mflx_z_, &mflx_x_, &mflx_y_};
-        std::vector<data::MeshFieldBase*> out = {&mflx_z_, &mflx_x_, &mflx_y_};
-        if (params_.only_traceradv) {  // read in the halo by CalAlphDensAdvtest
-            in.insert(in.begin(), &ddens_trc_);
-            out.insert(out.begin(), &ddens_trc_);
+        ProfScope prof_exchange("ATM_DYN_exchange_mflx", 3);
+        if (params_.only_traceradv) {  // CalAlphDensAdvtest also reads the halo of DDENS
+            ExchangeHalo(*comm_mflx_, {&DDENS_TRC_, &MFLX_z_tavg_, &MFLX_x_tavg_, &MFLX_y_tavg_});
+        } else {
+            ExchangeHalo(*comm_mflx_, {&MFLX_z_tavg_, &MFLX_x_tavg_, &MFLX_y_tavg_});
         }
-        comm_mflx_->Put(in, 0);
-        comm_mflx_->Exchange();
-        comm_mflx_->Get(out, 0);
     }
-    for (int n = 0; n < nlocal; ++n) {
+    for (int n = 0; n < LocalMeshNum; ++n) {
+        auto &MFLX_x = MFLX_x_tavg_.Local(n), &MFLX_y = MFLX_y_tavg_.Local(n), &MFLX_z = MFLX_z_tavg_.Local(n);
         if (params_.only_traceradv) {  // before the boundary conditions, as in Fortran
-            trcadvect3d::CalAlphDensAdvtest(Face(alph_dens_M_, n), Face(alph_dens_P_, n), ddens_trc_.Local(n),
-                                            mflx_x_.Local(n), mflx_y_.Local(n), mflx_z_.Local(n),
-                                            aux.DENS_hyd.Local(n));
+            trcadvect3d::CalAlphDensAdvtest(GetAlphDensViews(n), DDENS_TRC_.Local(n), MFLX_x, MFLX_y, MFLX_z,
+                                            f.aux.DENS_hyd.Local(n));
         }
         {
-            ProfScope prof_b("ATM_DYN_applyBC_mflux", 3);
-            bnd_->ApplyBCPrgVars(n, mflx_x_.Local(n), mflx_y_.Local(n), mflx_z_.Local(n));
+            ProfScope prof_bc("ATM_DYN_applyBC_mflux", 3);
+            bnd_->ApplyBCPrgVars(n, MFLX_x, MFLX_y, MFLX_z);
         }
-        trcadvect3d::PrepMassFlux(MflxViews(n), mflx_x_.Local(n), mflx_y_.Local(n), mflx_z_.Local(n));
+        trcadvect3d::PrepMassFlux(GetMassFluxViews(n), MFLX_x, MFLX_y, MFLX_z);
     }
 }
 
-template <typename ElemOp, typename Filter>
-void AtmDynDGMDriverTrcAdv3D::UpdateImpl(const ElemOp& op, const Filter* filter, const std::vector<MeshField3D*>& qtrc,
-                                         const std::vector<const MeshField3D*>& rhoq_tp, PrgVars& prg, AuxVars& aux)
+//! The advected tracers: all of them are advanced together, stage by stage.
+template <typename ElemOp>
+void AtmDynDGMDriverTrcAdv3D::UpdateAdvectedTracers(const ElemOp& elem_op, const StepFields& f)
 {
-    const int nlocal = mesh_->LocalMeshNum();
-    const int nstage = tint_.empty() ? 0 : tint_.front().Nstage();
-    const std::size_t np = static_cast<std::size_t>(mesh_->RefElem3D().Np());
-    const std::size_t qadv = adv_list_.size();
-    const bool tmar = !params_.disable_limiter && (params_.only_traceradv || !moist_);  // otherwise the negative fixer
+    if (advected_.empty()) return;
+    const int LocalMeshNum = mesh_->LocalMeshNum();
+    const int nstage = tint_.front().Nstage();
+    // With tracers that have mass, the negative fixer is used instead of TMAR.
+    const bool use_tmar = !params_.disable_limiter && (params_.only_traceradv || !moist_);
 
-    const auto advance = [&](int s, MeshField3D& q, int iq, int n) {
-        ProfScope prof("ATM_DYN_update_advance_trc", 3);
-        const common::BoxRange<2> interior{{0, 0}, {np, static_cast<std::size_t>(mesh_->LocalMesh(n).Ne())}};
-        tint_[static_cast<std::size_t>(n)].AdvanceTracerVar(s, q.Local(n).DeviceData().val, iq, interior,
-                                                            ddens_trc_.Local(n).DeviceData().val,
-                                                            ddens0_trc_.Local(n).DeviceData().val,
-                                                            aux.DENS_hyd.Local(n).DeviceData().val);
-    };
-    const auto apply_filter = [&](MeshField3D& q, int n) {
-        const bool adjust = params_.dyn_modal_filter_flag && !params_.only_traceradv;
-        if (filter == nullptr && !adjust) return;
-        ProfScope prof("ATM_DYN_update_qtrc_modalfilter", 3);
-        const auto &dens_hyd = aux.DENS_hyd.Local(n), &ddens = prg.DDENS.Local(n);
-        if (filter != nullptr) {
-            filter_apply_.ApplyTracer(q.Local(n), dens_hyd, ddens_trc_.Local(n), ddens, *filter);
-        } else {
-            filter_apply_.AdjustTracer(q.Local(n), dens_hyd, ddens_trc_.Local(n), ddens);
-        }
-    };
-    // The mixing ratio to the density after the modal filter of the dynamical core.
-    const auto finish = [&](MeshField3D& out, const MeshField3D& in, int n) {
-        Real* const q = Val(out, n);
-        const Real *const a = Val(in, n), *const dens_hyd = Val(aux.DENS_hyd, n);
-        const Real *const ddens_trc = Val(ddens_trc_, n), *const ddens = Val(prg.DDENS, n);
-        utility::ParallelFor(InteriorSize(mesh_->LocalMesh(n)), [=](std::size_t i) {
-            q[i] = (dens_hyd[i] + ddens_trc[i]) / (dens_hyd[i] + ddens[i]) * a[i];
-        });
-    };
-
-    // --- Advected tracers -------------------------------------------------------------
-    for (std::size_t a = 0; a < qadv; ++a) {
-        for (int n = 0; n < nlocal; ++n) Copy(qtrc_adv_[a], *qtrc[static_cast<std::size_t>(adv_list_[a])], n);
+    for (AdvectedTracer& trc : advected_) {
+        for (int n = 0; n < LocalMeshNum; ++n) CopyInterior(trc.QTRC, *f.qtrc[trc.iq], n);
     }
-    for (int s = 0; s < nstage && qadv > 0; ++s) {
-        const bool last = (s == nstage - 1);
-        {
-            ProfScope prof("ATM_DYN_exchange_trc", 3);
-            Exchange(*comm_qtrc_, qtrc_adv_);
-        }
+
+    for (int rkstage = 0; rkstage < nstage; ++rkstage) {
+        ExchangeAdvectedTracers(*comm_qtrc_, &AdvectedTracer::QTRC);
         {
             ProfScope prof("cal_trcadv_fct_coef", 3);
-            for (std::size_t a = 0; a < qadv; ++a) {
-                const auto& tp = *rhoq_tp[static_cast<std::size_t>(adv_list_[a])];
-                for (int n = 0; n < nlocal; ++n) {
-                    const auto& tint = tint_[static_cast<std::size_t>(n)];
-                    // the ratio is used only with the limiter
-                    const Real dt = params_.disable_limiter ? params_.dt : params_.dt * tint.EulerStepRatio(s);
-                    scheme_.CalcFctCoef(fct_coef_[a].Local(n), Face(numflux_[a], n), Face(upw_sign_[a], n),
-                                        qtrc_adv_[a].Local(n), MflxViews(n), tp.Local(n), Face(alph_dens_M_, n),
-                                        Face(alph_dens_P_, n), aux.DENS_hyd.Local(n), ddens_trc_.Local(n),
-                                        ddens0_trc_.Local(n), tint.CoefCEx(s), dt, params_.disable_limiter);
-                }
+            for (AdvectedTracer& trc : advected_) {
+                for (int n = 0; n < LocalMeshNum; ++n) CalcFctCoef(trc, f, n, rkstage);
             }
         }
-        {
-            ProfScope prof("ATM_DYN_exchange_trc", 3);
-            Exchange(*comm_fct_, fct_coef_);
-        }
-        for (std::size_t a = 0; a < qadv; ++a) {
-            const int iq = adv_list_[a];
-            for (int n = 0; n < nlocal; ++n) {
-                auto& tint = tint_[static_cast<std::size_t>(n)];
+        ExchangeAdvectedTracers(*comm_fct_, &AdvectedTracer::FCT_coef);
+
+        for (AdvectedTracer& trc : advected_) {
+            for (int n = 0; n < LocalMeshNum; ++n) {
+                common::TimeIntRK<2>& tint = tint_[n];
                 {
                     ProfScope prof("ATM_DYN_update_caltend_ex_trc", 3);
-                    scheme_.CalTend(tint.TendBufEx(iq, tint.TendBufIndex(s)), qtrc_adv_[a].Local(n), MflxViews(n),
-                                    Face(numflux_[a], n), Face(upw_sign_[a], n), fct_coef_[a].Local(n),
-                                    rhoq_tp[static_cast<std::size_t>(iq)]->Local(n), op);
+                    scheme_.CalTend(tint.TendBufEx(trc.iq, tint.TendBufIndex(rkstage)), trc.QTRC.Local(n),
+                                    GetMassFluxViews(n), {FaceVal(trc.bnd_numflux, n), FaceVal(trc.bnd_upw_sign, n)},
+                                    trc.FCT_coef.Local(n), f.rhoq_tp[trc.iq]->Local(n), elem_op);
                 }
-                advance(s, qtrc_adv_[a], iq, n);
-                if (last) {
-                    apply_filter(qtrc_adv_[a], n);
-                    if (tmar) {
-                        ProfScope prof("ATM_DYN_update_trc_TMAR", 3);
-                        trcadvect3d::Tmar(qtrc_adv_[a].Local(n), aux.DENS_hyd.Local(n), ddens_trc_.Local(n));
-                    }
+                AdvanceTracer(trc.QTRC, f, trc.iq, n, rkstage);
+
+                if (rkstage < nstage - 1) continue;
+                ApplyModalFilter<ElemOp>(trc.QTRC, f, n);
+                if (use_tmar) {
+                    ProfScope prof("ATM_DYN_update_trc_TMAR", 3);
+                    trcadvect3d::Tmar(trc.QTRC.Local(n), f.aux.DENS_hyd.Local(n), DDENS_TRC_.Local(n));
                 }
             }
         }
-    }
-    for (std::size_t a = 0; a < qadv; ++a) {
-        for (int n = 0; n < nlocal; ++n) finish(*qtrc[static_cast<std::size_t>(adv_list_[a])], qtrc_adv_[a], n);
     }
 
-    // --- Tracers which are not advected -------------------------------------------------
-    for (std::size_t iq = 0; iq < tracers_.size(); ++iq) {
+    for (const AdvectedTracer& trc : advected_) {
+        for (int n = 0; n < LocalMeshNum; ++n) ConvertToFinalDensity(*f.qtrc[trc.iq], trc.QTRC, f, n);
+    }
+}
+
+//! The tracers that are not advected: only the tendencies RHOQ_tp are applied.
+template <typename ElemOp>
+void AtmDynDGMDriverTrcAdv3D::UpdateOtherTracers(const StepFields& f)
+{
+    for (int iq = 0; iq < TracerNum(); ++iq) {
         if (tracers_[iq].advc) continue;
-        for (int n = 0; n < nlocal; ++n) {
-            auto& tint = tint_[static_cast<std::size_t>(n)];
-            const std::size_t len = InteriorSize(mesh_->LocalMesh(n));
-            const Real* const tp = Val(*rhoq_tp[iq], n);
-            Copy(qtrc_tmp_, *qtrc[iq], n);
-            for (int s = 0; s < nstage; ++s) {
-                Real* const dt = tint.TendBufEx(static_cast<int>(iq), tint.TendBufIndex(s)).data();
-                utility::ParallelFor(len, [=](std::size_t i) { dt[i] = tp[i]; });
-                advance(s, qtrc_tmp_, static_cast<int>(iq), n);
+        for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
+            common::TimeIntRK<2>& tint = tint_[n];
+            CopyInterior(QTRC_tmp_, *f.qtrc[iq], n);
+            for (int rkstage = 0; rkstage < tint.Nstage(); ++rkstage) {
+                const auto RHOQ_dt = tint.TendBufEx(iq, tint.TendBufIndex(rkstage));
+                const utility::DeviceView<const Real, 2> RHOQ_tp = f.rhoq_tp[iq]->Local(n).DeviceVal();
+                utility::ParallelFor(mesh_->RefElem3D().Np(), mesh_->LocalMesh(n).Ne(),
+                                     [=](size_t p, size_t ke) { RHOQ_dt(p, ke) = RHOQ_tp(p, ke); });
+                AdvanceTracer(QTRC_tmp_, f, iq, n, rkstage);
             }
-            apply_filter(qtrc_tmp_, n);
-            finish(*qtrc[iq], qtrc_tmp_, n);
+            ApplyModalFilter<ElemOp>(QTRC_tmp_, f, n);
+            ConvertToFinalDensity(*f.qtrc[iq], QTRC_tmp_, f, n);
         }
     }
-    utility::Fence();
+}
+
+//! Exchanges the halos of a field of all the advected tracers.
+void AtmDynDGMDriverTrcAdv3D::ExchangeAdvectedTracers(data::MeshFieldCommBase& comm,
+                                                      MeshField3D AdvectedTracer::*field)
+{
+    ProfScope prof("ATM_DYN_exchange_trc", 3);
+    std::vector<data::MeshFieldBase*> fields;
+    for (AdvectedTracer& trc : advected_) fields.push_back(&(trc.*field));
+    ExchangeHalo(comm, fields);
+}
+
+//! The numerical flux and the FCT coefficients of a stage.
+void AtmDynDGMDriverTrcAdv3D::CalcFctCoef(AdvectedTracer& trc, const StepFields& f, int n, int rkstage)
+{
+    const common::TimeIntRK<2>& tint = tint_[n];
+    // The length of the forward Euler step in the stage. The ratio is not always defined without the limiter.
+    const Real dt = params_.disable_limiter ? params_.dt : params_.dt * tint.EulerStepRatio(rkstage);
+    scheme_.CalcFctCoef(trc.FCT_coef.Local(n), {FaceVal(trc.bnd_numflux, n), FaceVal(trc.bnd_upw_sign, n)},
+                        trc.QTRC.Local(n), GetMassFluxViews(n), GetAlphDensViews(n), f.rhoq_tp[trc.iq]->Local(n),
+                        {f.aux.DENS_hyd.Local(n), DDENS_TRC_.Local(n), DDENS0_TRC_.Local(n)}, tint.CoefCEx(rkstage),
+                        dt, params_.disable_limiter);
+}
+
+//! The update of a stage with the tendency in the buffer of the RK scheme.
+void AtmDynDGMDriverTrcAdv3D::AdvanceTracer(MeshField3D& QTRC, const StepFields& f, int iq, int n, int rkstage)
+{
+    ProfScope prof("ATM_DYN_update_advance_trc", 3);
+    tint_[n].AdvanceTracerVar(rkstage, QTRC.Local(n).DeviceVal(), iq, InteriorNodes(*mesh_, n),
+                              DDENS_TRC_.Local(n).DeviceVal(), DDENS0_TRC_.Local(n).DeviceVal(),
+                              f.aux.DENS_hyd.Local(n).DeviceVal());
+}
+
+//! The modal filter of a tracer or, if only the density is filtered, the adjustment to it.
+template <typename ElemOp>
+void AtmDynDGMDriverTrcAdv3D::ApplyModalFilter(MeshField3D& QTRC, const StepFields& f, int n)
+{
+    const auto* filter = std::get_if<ModalFilterOf<ElemOp>>(&filter_);
+    const bool only_dens_filtered = filter == nullptr && params_.dyn_modal_filter_flag && !params_.only_traceradv;
+    if (filter == nullptr && !only_dens_filtered) return;
+
+    ProfScope prof("ATM_DYN_update_qtrc_modalfilter", 3);
+    const auto &DENS_hyd = f.aux.DENS_hyd.Local(n), &DDENS = f.prg.DDENS.Local(n);
+    if (only_dens_filtered) {
+        filter_apply_.AdjustTracer(QTRC.Local(n), DENS_hyd, DDENS_TRC_.Local(n), DDENS);
+    } else {
+        filter_apply_.ApplyTracer(QTRC.Local(n), DENS_hyd, DDENS_TRC_.Local(n), DDENS, *filter);
+    }
+}
+
+//! QTRC = the mixing ratio to the density after the modal filter of the dynamical core, from QTRC_tmp, that to
+//! the density before the filter.
+void AtmDynDGMDriverTrcAdv3D::ConvertToFinalDensity(MeshField3D& QTRC, const MeshField3D& QTRC_tmp,
+                                                    const StepFields& f, int n)
+{
+    using ConstView = utility::DeviceView<const Real, 2>;
+    const auto q = QTRC.Local(n).DeviceVal();
+    const ConstView q_tmp = QTRC_tmp.Local(n).DeviceVal();
+    const ConstView DENS_hyd = f.aux.DENS_hyd.Local(n).DeviceVal();
+    const ConstView DDENS_TRC = DDENS_TRC_.Local(n).DeviceVal();
+    const ConstView DDENS = f.prg.DDENS.Local(n).DeviceVal();
+    utility::ParallelFor(mesh_->RefElem3D().Np(), mesh_->LocalMesh(n).Ne(), [=](size_t p, size_t ke) {
+        q(p, ke) =
+            (DENS_hyd(p, ke) + DDENS_TRC(p, ke)) / (DENS_hyd(p, ke) + DDENS(p, ke)) * q_tmp(p, ke);
+    });
+}
+
+//! The specific heats and the pressure of the new state.
+void AtmDynDGMDriverTrcAdv3D::UpdatePressureSpecificHeat(const StepFields& f)
+{
+    atmosphere::CalcSpecificHeat(moist_->QDRY, f.aux.Rtot, f.aux.CVtot, f.aux.CPtot, {f.qtrc.begin(), f.qtrc.end()},
+                                 moist_->thermo);
+    nonhydro3d::CalcPressure(f.aux.PRES, moist_->DPRES, f.prg, f.aux, /*entot_conserve=*/false);
+}
+
+void AtmDynDGMDriverTrcAdv3D::FixNegativeVal(const StepFields& f)
+{
+    ProfScope prof("ATM_DYN_trc_negative_fixer");
+    moist_->negative_fixer.Apply(f.qtrc, {f.prg.DDENS, f.aux.PRES, f.aux.Rtot, f.aux.CVtot, f.aux.CPtot, moist_->QDRY,
+                                          &f.prg.THERM, f.aux.DENS_hyd, f.aux.THERM_hyd});
 }
 
 }  // namespace fluid_dyn_solver

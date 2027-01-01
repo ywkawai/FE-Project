@@ -20,21 +20,18 @@ void CalcRadiativeHeating(data::MeshField3D& RHOH, const data::MeshField3D& FLX_
         throw std::invalid_argument("CalcRadiativeHeating: the fields are not on the same mesh");
     }
     for (int n = 0; n < RHOH.LocalMeshNum(); ++n) {
-        const auto m = RHOH.Local(n).Mesh().DeviceData();
-        const auto escale = m.Escale;
-        const auto gsqrt = m.Gsqrt, gsqrth = m.GsqrtH, gam = m.gam;
-        const size_t ne = m.Ne, ne2d = m.Ne2D, nh = gsqrth.extent(0), np = gam.extent(0);
-        Real* const rhoh = RHOH.Local(n).DeviceData().val.data();
-        const Real* const flx = FLX_net.Local(n).DeviceData().val.data();
-        std::visit(
-            [&](const auto* o) {
-                element::ApplyDz(o->DeviceOp(), utility::DeviceView<const Real, 2>(flx, np, ne),
-                                 utility::DeviceView<Real, 2>(rhoh, np, ne));
-            },
-            op);
-        utility::ParallelFor(np, ne, [=](size_t p, size_t ke) {
-            const Real gsqrtv = gsqrt(p, ke) / (gsqrth(p % nh, ke % ne2d) * (gam(p, ke) * gam(p, ke)));
-            rhoh[p + np * ke] *= -escale(p, ke, 2, 2) / gsqrtv;
+        const auto lmesh = RHOH.Local(n).Mesh().DeviceData();
+        const auto Escale = lmesh.Escale;
+        const auto Gsqrt = lmesh.Gsqrt, GsqrtH = lmesh.GsqrtH, gam = lmesh.gam;
+        const size_t Np = gam.extent(0), Nfp_v = GsqrtH.extent(0), Ne = lmesh.Ne, Ne2D = lmesh.Ne2D;
+        const utility::DeviceView<Real, 2> rhoh(RHOH.Local(n).DeviceVal().data(), Np, Ne);
+        const utility::DeviceView<const Real, 2> flx_net(FLX_net.Local(n).DeviceVal().data(), Np, Ne);
+
+        std::visit([&](const auto* elem_op) { element::ApplyDz(elem_op->DeviceOp(), flx_net, rhoh); }, op);
+        utility::ParallelFor(Np, Ne, [=](size_t p, size_t ke) {
+            const Real GsqrtV = Gsqrt(p, ke) / (GsqrtH(p % Nfp_v, ke % Ne2D) * (gam(p, ke) * gam(p, ke)));
+            const Real E33ovGsqrtV = Escale(p, ke, 2, 2) / GsqrtV;
+            rhoh(p, ke) *= -E33ovGsqrtV;
         });
     }
     utility::Fence();

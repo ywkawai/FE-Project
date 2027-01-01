@@ -511,10 +511,10 @@ void CompareSedimentation(const at::HydrometeorTable& h)
             const double* const d1 = f[0].Local(0).DeviceData().val.data();
             double* const t = dens_t.Local(0).DeviceData().val.data();
             FElib::utility::ParallelFor(len, [=](size_t i) { t[i] = (d1[i] - d0[i]) / dt; });
-            removal.CalcMomentumTendency(mom_t[0], mom_t[1], mom_t[2], dens_t, dens0, f[6], f[7], f[8]);
+            removal.CalcMomentumTendency({mom_t[0], mom_t[1], mom_t[2]}, {f[6], f[7], f[8]}, dens_t, dens0);
         } else {
             sed.Step(s, {f[5], rain, snow, engi}, f[4], vt, dt, 1.0);
-            sed.CalcMomentumTendency(mom_t[0], mom_t[1], mom_t[2], dens0, f[6], f[7], f[8], f[5]);
+            sed.CalcMomentumTendency({mom_t[0], mom_t[1], mom_t[2]}, {f[6], f[7], f[8]}, dens0, f[5]);
         }
         ref.Calc(lc, nl, ni, remove ? 0 : 1, dt);
 

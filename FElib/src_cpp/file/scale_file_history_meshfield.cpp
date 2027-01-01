@@ -35,7 +35,7 @@ namespace {
 
 int ToInt(std::size_t n)
 {
-    if (n > static_cast<std::size_t>(INT_MAX)) {
+    if (n > INT_MAX) {
         throw std::invalid_argument("FileHistoryMeshField: a dimension is too large for the C binding");
     }
     return static_cast<int>(n);
@@ -59,14 +59,14 @@ void FileHistoryMeshField::SetDimsAxes() const
     // + the loop of set_dim_axis*D; in 3D, XYT has the type XY).
     for (const FileDimInfo& d : layout_.DimsInfo()) {
         std::string names;
-        for (int n = 0; n < d.ndim; ++n) names += (n == 0 ? "" : " ") + d.dims[static_cast<std::size_t>(n)];
+        for (int n = 0; n < d.ndim; ++n) names += (n == 0 ? "" : " ") + d.dims[n];
         felib_cbind_file_history_set_dim(d.type.c_str(), d.ndim, names.c_str(), d.count.data(), d.gsize.data(),
                                          d.start.data());
     }
     // Axes x, y, z: the dimension types X, Y, Z (the first NDim()). In the aggregated file, each part of an axis is
     // written only by the process at the start of the other dimensions (-1: not written).
     for (int a = 0; a < layout_.NDim(); ++a) {
-        const FileDimInfo& d = layout_.DimsInfo()[static_cast<std::size_t>(a)];
+        const FileDimInfo& d = layout_.DimsInfo()[a];
         const std::vector<double>& v = layout_.Axis(a);
         felib_cbind_file_history_set_axis(d.name.c_str(), d.desc.c_str(), d.unit.c_str(), d.name.c_str(), v.data(),
                                           ToInt(v.size()), d.positive_down[0] ? 1 : 0, d.gsize[0], layout_.AxisStart(a));

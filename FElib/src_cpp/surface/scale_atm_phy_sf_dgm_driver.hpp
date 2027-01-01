@@ -31,7 +31,7 @@
 #pragma once
 
 #include <string>
-#include <variant>
+#include <vector>
 
 #include "atmosphere/scale_atmos_hydrometeor.hpp"
 #include "atmosphere/scale_atmos_saturation.hpp"
@@ -48,18 +48,18 @@ using data::MeshField3D;
 
 //! Parameters of the driver.
 struct DriverSfParams {
-    std::string sfcflx_type = "CONST";  //< SFCFLX_TYPE: CONST or SIMPLE
-    SfConstParams constant;             //< used with CONST
-    SfSimpleParams simple;              //< used with SIMPLE
+    std::string sfcflx_type = "CONST";  //!< SFCFLX_TYPE: CONST or SIMPLE
+    SfConstParams constant;             //!< used with CONST
+    SfSimpleParams simple;              //!< used with SIMPLE
     //! The table of the water substances: that of common::AtmosMoistSetup in a program with the SCALE library.
     atmosphere::HydrometeorTable hydro = atmosphere::ExactHydrometeorTable();
-    atmosphere::SaturationParams saturation;  //< used with SIMPLE
+    atmosphere::SaturationParams saturation;  //!< used with SIMPLE
 };
 
 //! The variables of the atmosphere (the interior is read).
 struct SfInput {
     const MeshField3D &DDENS, &MOMX, &MOMY, &DENS_hyd, &PRES, &Rtot, &CVtot, &CPtot;
-    const MeshField3D* QV;  //< the specific humidity; nullptr (0) for the dry atmosphere
+    const MeshField3D* QV;  //!< the specific humidity; nullptr (0) for the dry atmosphere
 };
 
 //! The fluxes, on Mesh2D() of the mesh.
@@ -95,17 +95,20 @@ public:
 
 private:
     template <typename Scheme>
-    void CalcFluxImpl(const Scheme& scheme, const SfFluxes& flux, const MeshField2D& SFC_TEMP, const SfInput& in) const;
+    void CalcFluxWithScheme(const Scheme& scheme, const SfFluxes& flux, const MeshField2D& SFC_TEMP,
+                            const SfInput& in) const;
     //! @throws std::invalid_argument if a field is not on the mesh.
-    void Check(const SfInput& in) const;
-    void Check(const SfFluxes& flux) const;
+    void CheckFields(const std::vector<const MeshField3D*>& fields) const;
+    void CheckFields2D(const std::vector<const MeshField2D*>& fields) const;
+    void CheckFluxes(const SfFluxes& flux) const;
+    void CheckInput(const SfInput& in, const MeshField2D& SFC_TEMP) const;
 
     const mesh::MeshBase3D* mesh_;
-    bool cubed_sphere_;
-    Real rplanet_;  //< only for the cubed sphere
+    bool is_cubed_sphere_;
+    Real RPlanet_;  //!< only for the cubed sphere
     DriverSfParams params_;
     atmosphere::Saturation saturation_;
-    utility::DualArray<Real> lift_;  //< (Np): Lift from the node of the bottom face below each node
+    utility::DualArray<Real> Lift_;  //!< (Np): Lift from the node of the bottom face below each node
 };
 
 }  // namespace surface

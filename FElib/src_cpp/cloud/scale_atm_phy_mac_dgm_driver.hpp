@@ -5,7 +5,8 @@
  * and calc_tendency_lscond of model/atm_nonhydro3d/src/atmos/mod_atmos_phy_mac.F90.
  *
  * The tendencies due to the condensation are the changes of the state at a constant density divided by dt. The heating
- * of the dynamical core RHOH is CloudHeating of the tendencies of the internal energy and the specific heats.
+ * of the dynamical core RHOH is that of the tendencies of the internal energy and the specific heats, with the
+ * formula in scale_atm_phy_mp_dgm_driver.hpp.
  * The precipitation: all the cloud water after the condensation is removed at once (CondensateRemoval). The
  * tendencies of the density, rho q and the momentum, and RHOH, from the changes of the internal energy and the
  * specific heats with the same formula, are added. EVAPORATE is zero.
@@ -33,10 +34,10 @@ namespace cloud {
 
 //! Parameters of the driver.
 struct DriverMacParams {
-    MacType type = MacType::kLscond;       //< MAC_TYPE
-    CloudTracers tracers{};                //< the result of RegistMacTracers
-    Real dtsec = 0.0;                      //< interval of the updates of the tendencies [s]
-    atmosphere::HydrometeorTable hydro{};  //< the result of common::AtmosMoistSetup
+    MacType type = MacType::kLscond;       //!< MAC_TYPE
+    CloudTracers tracers{};                //!< the result of RegistMacTracers
+    Real dtsec = 0.0;                      //!< interval of the updates of the tendencies [s]
+    atmosphere::HydrometeorTable hydro{};  //!< the result of common::AtmosMoistSetup
     bool do_precipitation = true;
 };
 
@@ -54,14 +55,16 @@ public:
     void CalcTendency(const CloudTends& tend, const CloudSfcFluxes& sflx, const CloudInput& in);
 
 private:
-    //! The tendencies of rho q and RHOH due to the condensation; the others are set to zero.
+    //! Sets the tendencies due to the condensation: those of rho q and RHOH; the others are zero.
     void CalcCondensationTendency(const CloudTends& tend, const CloudInput& in) const;
+    //! Adds the tendencies due to the precipitation.
     void AddPrecipitationTendency(const CloudTends& tend, const CloudSfcFluxes& sflx, const CloudInput& in);
 
     const mesh::MeshBase3D* mesh_;
     DriverMacParams params_;
     CondensateRemoval removal_;
-    MeshField3D dens_, temp_, cptot_, cvtot_, rhoe_, rhoqc_;  //< the state from which the cloud water is removed
+    PrecipState state_;  //!< the state from which the cloud water is removed
+    MeshField3D RHOQC_;  //!< and its cloud water
 };
 
 }  // namespace cloud

@@ -54,19 +54,19 @@ SchemeInfo GetInfo(std::string_view scheme_name);
 struct ButcherTable {
     int nstage = 0;
 
-    std::vector<Real> coef_a_ex;    //< shape (nstage, nstage), explicit part
-    std::vector<Real> coef_b_ex;    //< shape (nstage)
-    std::vector<Real> coef_c_ex;    //< shape (nstage)
+    std::vector<Real> coef_a_ex;    //!< shape (nstage, nstage), explicit part
+    std::vector<Real> coef_b_ex;    //!< shape (nstage)
+    std::vector<Real> coef_c_ex;    //!< shape (nstage)
 
-    std::vector<Real> coef_sig_ex;  //< shape (nstage+1, nstage), Shu-Osher form
-    std::vector<Real> coef_gam_ex;  //< shape (nstage+1, nstage)
+    std::vector<Real> coef_sig_ex;  //!< shape (nstage+1, nstage), Shu-Osher form
+    std::vector<Real> coef_gam_ex;  //!< shape (nstage+1, nstage)
 
-    std::vector<Real> coef_a_im;    //< shape (nstage, nstage), implicit part (only meaningful if imex)
-    std::vector<Real> coef_b_im;    //< shape (nstage)
-    std::vector<Real> coef_c_im;    //< shape (nstage)
+    std::vector<Real> coef_a_im;    //!< shape (nstage, nstage), implicit part (only meaningful if imex)
+    std::vector<Real> coef_b_im;    //!< shape (nstage)
+    std::vector<Real> coef_c_im;    //!< shape (nstage)
 
     //! 0-based index into a stage's tendency-buffer slot, one per stage.
-    std::vector<int> tend_buf_indmap;  //< shape (nstage)
+    std::vector<int> tend_buf_indmap;  //!< shape (nstage)
 
     HostView<const Real, 2> CoefAEx() const { return HostView<const Real, 2>(coef_a_ex.data(), nstage, nstage); }
     HostView<const Real, 2> CoefSigEx() const { return HostView<const Real, 2>(coef_sig_ex.data(), nstage + 1, nstage); }

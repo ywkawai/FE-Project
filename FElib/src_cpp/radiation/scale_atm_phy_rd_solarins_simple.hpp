@@ -36,23 +36,23 @@ using Real = double;
 
 //! Parameters (the Fortran namelist PARAM_ATMOS_SOLARINS_SIMPLE).
 struct SolarInsParams {
-    std::string solarins_type = "ANNUAL_MEAN";  //< SOLARINS_TYPE: CONST, ANNUAL_MEAN or FRIERSON2006
-    Real const_flux = 340.0;                    //< CONST_FLUX [W/m2]
-    int orbit_reference_year = 2000;            //< ORBIT_REFERENCE_YEAR
-    int annual_mean_year = 2000;                //< ANNUAL_MEAN_YEAR
-    int annual_samples_per_day = 1;             //< ANNUAL_SAMPLES_PER_DAY
-    Real frierson2006_delta_s = 1.4;            //< FRIERSON2006_DELTA_s
+    std::string solarins_type = "ANNUAL_MEAN";  //!< SOLARINS_TYPE: CONST, ANNUAL_MEAN or FRIERSON2006
+    Real const_flux = 340.0;                    //!< CONST_FLUX [W/m2]
+    int orbit_reference_year = 2000;            //!< ORBIT_REFERENCE_YEAR
+    int annual_mean_year = 2000;                //!< ANNUAL_MEAN_YEAR
+    int annual_samples_per_day = 1;             //!< ANNUAL_SAMPLES_PER_DAY
+    Real frierson2006_delta_s = 1.4;            //!< FRIERSON2006_DELTA_s
 };
 
 //! The sun seen from the planet at a time.
 struct OrbitState {
-    Real re_factor;           //< factor of the distance, 1 / rho^2
-    Real sin_decl, cos_decl;  //< of the solar declination
+    Real re_factor;           //!< factor of the distance, 1 / rho^2
+    Real sin_decl, cos_decl;  //!< of the solar declination
 };
 
 struct SolarOrbit {
-    Real solar_constant = 0.0;        //< [W/m2]
-    std::vector<OrbitState> samples;  //< over a year, for the annual mean
+    Real solar_constant = 0.0;        //!< [W/m2]
+    std::vector<OrbitState> samples;  //!< over a year, for the annual mean
 };
 
 //! The times (year, month, day, hour, minute, second) of the samples in a year of the Gregorian calendar: the

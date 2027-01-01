@@ -213,7 +213,7 @@ void MatVec(const SparseMat& A, HostView<const SparseMat::Real, 1> b,
         for (std::size_t p = 0; p < A.M_; ++p) {
             SparseMat::Real s = 0;
             for (std::size_t n = A.rowPtr_[p]; n < A.rowPtr_[p + 1]; ++n) {
-                s += A.csrVal_[n] * b(static_cast<std::size_t>(A.csrColIdx_[n]));
+                s += A.csrVal_[n] * b(A.csrColIdx_[n]);
             }
             c(p) = s;
         }
@@ -241,7 +241,7 @@ void MatVec2(const SparseMat& A, HostView<const SparseMat::Real, 1> b1,
         for (std::size_t p = 0; p < A.M_; ++p) {
             SparseMat::Real s = 0;
             for (std::size_t n = A.rowPtr_[p]; n < A.rowPtr_[p + 1]; ++n) {
-                const auto col = static_cast<std::size_t>(A.csrColIdx_[n]);
+                const int col = A.csrColIdx_[n];
                 s += A.csrVal_[n] * b1(col) * b2(col);
             }
             c(p) = s;
@@ -271,7 +271,7 @@ void MatMat(const SparseMat& A, HostView<const SparseMat::Real, 2> b,
         for (std::size_t p = 0; p < A.M_; ++p) {
             for (std::size_t q = 0; q < NQ; ++q) c(q, p) = 0;
             for (std::size_t n = A.rowPtr_[p]; n < A.rowPtr_[p + 1]; ++n) {
-                const auto col = static_cast<std::size_t>(A.csrColIdx_[n]);
+                const int col = A.csrColIdx_[n];
                 const SparseMat::Real a = A.csrVal_[n];
                 for (std::size_t q = 0; q < NQ; ++q) c(q, p) += a * b(q, col);
             }
@@ -284,7 +284,7 @@ void MatMat(const SparseMat& A, HostView<const SparseMat::Real, 2> b,
         for (std::size_t i = 0; i < A.M_; ++i) {
             for (std::size_t q = 0; q < NQ; ++q) c(q, i) = 0;
             for (std::size_t k = 0; k < A.ellRowCount_[i]; ++k) {
-                const auto col = static_cast<std::size_t>(colIdx(i, k));
+                const int col = colIdx(i, k);
                 const SparseMat::Real a = val(i, k);
                 for (std::size_t q = 0; q < NQ; ++q) c(q, i) += a * b(q, col);
             }

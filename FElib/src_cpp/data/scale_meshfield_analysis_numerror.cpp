@@ -11,6 +11,9 @@
 namespace FElib {
 namespace data {
 
+using std::size_t;
+using utility::DeviceView;
+
 namespace {
 
 //! Fortran A25: right-justified in 25 columns, or the first 25 characters.
@@ -19,8 +22,14 @@ std::string FormatA25(const std::string& s)
     return s.size() >= 25 ? s.substr(0, 25) : std::string(25 - s.size(), ' ') + s;
 }
 
-constexpr int kNumErrSums = 5;   // l1, l2, linf, mean_num, mean_exact
-constexpr int kNumCovSums = 3;   // num_num, num_exact, exact_exact
+constexpr int kNumErrSums = 5;  // l1, l2, linf, numsol, exactsol
+constexpr int kNumCovSums = 3;  // numsol_numsol, numsol_exactsol, exactsol_exactsol
+constexpr int kMaxVars = 16;    // for the means in the kernel of the covariances
+
+//! The means of the variables. Trivially copyable: captured by value.
+struct Means {
+    Real numsol[kMaxVars], exactsol[kMaxVars];
+};
 
 }  // namespace
 
@@ -88,6 +97,13 @@ bool MeshFieldAnalysisNumerrorBase::DoStep(int tstep)
     return false;
 }
 
+std::vector<Real> MeshFieldAnalysisNumerrorBase::AllReduce(const std::vector<Real>& lc, MPI_Op op) const
+{
+    std::vector<Real> v(lc.size());
+    MPI_Allreduce(lc.data(), v.data(), static_cast<int>(lc.size()), MPI_DOUBLE, op, comm_);
+    return v;
+}
+
 void MeshFieldAnalysisNumerrorBase::EvaluateBase(
     int tstep, Real tsec, Real dom_vol, const std::function<ErrorSums(Real)>& error,
     const std::function<Covariances(Real, const std::vector<Real>&, const std::vector<Real>&)>& covariance)
@@ -100,43 +116,35 @@ void MeshFieldAnalysisNumerrorBase::EvaluateBase(
     }
     if (!DoStep(tstep)) return;
 
-    const std::size_t nv = static_cast<std::size_t>(var_num_);
+    //- The sums of the errors and of the solutions
+    const int nv = var_num_;
     const ErrorSums lc = error(tsec);
-    // l1, l2, mean_num, mean_exact are summed; linf is the maximum.
-    std::vector<Real> sum_lc(nv * 4), sum(nv * 4), linf(nv);
-    for (std::size_t v = 0; v < nv; ++v) {
-        sum_lc[v] = lc.l1[v];
-        sum_lc[v + nv] = lc.l2[v];
-        sum_lc[v + 2 * nv] = lc.mean_num[v];
-        sum_lc[v + 3 * nv] = lc.mean_exact[v];
+    const std::vector<Real> num_error_l1 = AllReduce(lc.l1, MPI_SUM), num_error_l2 = AllReduce(lc.l2, MPI_SUM);
+    const std::vector<Real> num_error_linf = AllReduce(lc.linf, MPI_MAX);
+    std::vector<Real> numsol_mean = AllReduce(lc.numsol, MPI_SUM), exactsol_mean = AllReduce(lc.exactsol, MPI_SUM);
+    for (int iv = 0; iv < nv; ++iv) {
+        numsol_mean[iv] /= dom_vol;
+        exactsol_mean[iv] /= dom_vol;
     }
-    MPI_Allreduce(sum_lc.data(), sum.data(), static_cast<int>(nv * 4), MPI_DOUBLE, MPI_SUM, comm_);
-    MPI_Allreduce(lc.linf.data(), linf.data(), static_cast<int>(nv), MPI_DOUBLE, MPI_MAX, comm_);
 
-    std::vector<Real> mean_num(nv), mean_exact(nv);
-    for (std::size_t v = 0; v < nv; ++v) {
-        mean_num[v] = sum[v + 2 * nv] / dom_vol;
-        mean_exact[v] = sum[v + 3 * nv] / dom_vol;
-    }
-    const Covariances clc = covariance(tsec, mean_num, mean_exact);
-    std::vector<Real> cov_lc(nv * 3), cov(nv * 3);
-    for (std::size_t v = 0; v < nv; ++v) {
-        cov_lc[v] = clc.num_num[v];
-        cov_lc[v + nv] = clc.num_exact[v];
-        cov_lc[v + 2 * nv] = clc.exact_exact[v];
-    }
-    MPI_Allreduce(cov_lc.data(), cov.data(), static_cast<int>(nv * 3), MPI_DOUBLE, MPI_SUM, comm_);
+    //- The covariances, which need the means of the whole domain
+    const Covariances cov_lc = covariance(tsec, numsol_mean, exactsol_mean);
+    const std::vector<Real> cov_numsol_numsol = AllReduce(cov_lc.numsol_numsol, MPI_SUM);
+    const std::vector<Real> cov_numsol_exactsol = AllReduce(cov_lc.numsol_exactsol, MPI_SUM);
+    const std::vector<Real> cov_exactsol_exactsol = AllReduce(cov_lc.exactsol_exactsol, MPI_SUM);
 
     if (!ismaster_) return;
     log_ << "tsec=" << FormatES18_8(tsec);
-    for (std::size_t v = 0; v < nv; ++v) {
-        const Real c_nn = cov[v], c_ne = cov[v + nv], c_ee = cov[v + 2 * nv];
-        const Real dm = mean_num[v] - mean_exact[v];
-        const Real ds = std::sqrt(c_nn / dom_vol) - std::sqrt(c_ee / dom_vol);
-        const Real ediss = ds * ds + dm * dm;
-        const Real edisp = 2.0 * (std::sqrt(c_nn * c_ee) - c_ne) / dom_vol;
-        log_ << ' ' << FormatES18_8(sum[v] / dom_vol) << ' ' << FormatES18_8(std::sqrt(sum[v + nv] / dom_vol)) << ' '
-             << FormatES18_8(linf[v]) << ' ' << FormatES18_8(ediss) << ' ' << FormatES18_8(edisp);
+    for (int iv = 0; iv < nv; ++iv) {
+        const Real cov_nn = cov_numsol_numsol[iv], cov_ne = cov_numsol_exactsol[iv], cov_ee = cov_exactsol_exactsol[iv];
+        const Real dmean = numsol_mean[iv] - exactsol_mean[iv];
+        const Real dstd = std::sqrt(cov_nn / dom_vol) - std::sqrt(cov_ee / dom_vol);
+        const Real Ediss = dstd * dstd + dmean * dmean;
+        const Real Edisp = 2.0 * (std::sqrt(cov_nn * cov_ee) - cov_ne) / dom_vol;
+        for (const Real v : {num_error_l1[iv] / dom_vol, std::sqrt(num_error_l2[iv] / dom_vol), num_error_linf[iv],
+                             Ediss, Edisp}) {
+            log_ << ' ' << FormatES18_8(v);
+        }
     }
     log_ << '\n';
     log_.flush();
@@ -170,8 +178,8 @@ std::vector<Real> IntrpPoints(const element::HexahedralElement::IntrpResult& r)
 template <int NDim>
 struct MeshFieldAnalysisNumerror<NDim>::LocalBuffers {
     utility::DualArray<Real> q, qexact, qexact_intrp;
-    utility::DualArray<Real> err;  //< (Ne, kNumErrSums, VarNum)
-    utility::DualArray<Real> cov;  //< (Ne, kNumCovSums, VarNum)
+    utility::DualArray<Real> err;  //!< (Ne, kNumErrSums, VarNum)
+    utility::DualArray<Real> cov;  //!< (Ne, kNumCovSums, VarNum)
 };
 
 template <int NDim>
@@ -205,33 +213,124 @@ template <int NDim>
 void MeshFieldAnalysisNumerror<NDim>::PrepareBuffers()
 {
     if (!buf_.empty()) return;
-    const std::size_t np = static_cast<std::size_t>(refElem_->Np());
-    const std::size_t ni = static_cast<std::size_t>(intrp_np_), nv = static_cast<std::size_t>(var_num_);
+    const size_t Np = refElem_->Np(), nv = var_num_;
     for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
-        const std::size_t ne = mesh_->LocalMesh(n).Ne();
+        const size_t Ne = mesh_->LocalMesh(n).Ne();
         auto b = std::make_unique<LocalBuffers>();
-        b->q = utility::DualArray<Real>(np * ne * nv);
-        b->qexact = utility::DualArray<Real>(np * ne * nv);
-        b->qexact_intrp = utility::DualArray<Real>(ni * ne * nv);
-        b->err = utility::DualArray<Real>(ne * kNumErrSums * nv);
-        b->cov = utility::DualArray<Real>(ne * kNumCovSums * nv);
+        b->q = utility::DualArray<Real>(Np * Ne * nv);
+        b->qexact = utility::DualArray<Real>(Np * Ne * nv);
+        b->qexact_intrp = utility::DualArray<Real>(intrp_np_ * Ne * nv);
+        b->err = utility::DualArray<Real>(Ne * kNumErrSums * nv);
+        b->cov = utility::DualArray<Real>(Ne * kNumCovSums * nv);
         buf_.push_back(std::move(b));
     }
 }
 
 template <int NDim>
-void MeshFieldAnalysisNumerror<NDim>::FillData(Real tsec)
+NumerrorData MeshFieldAnalysisNumerror<NDim>::Data(int n) const
 {
-    const std::size_t np = static_cast<std::size_t>(refElem_->Np());
-    const std::size_t ni = static_cast<std::size_t>(intrp_np_), nv = static_cast<std::size_t>(var_num_);
-    for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
-        const auto& lc = mesh_->LocalMesh(n);
-        const std::size_t ne = lc.Ne();
-        LocalBuffers& b = *buf_[static_cast<std::size_t>(n)];
-        const NumerrorData d{b.q.template DeviceView<3>(np, ne, nv), b.qexact.template DeviceView<3>(np, ne, nv),
-                             b.qexact_intrp.template DeviceView<3>(ni, ne, nv),
-                             epos_intrp_.DeviceView<2>(ni, static_cast<std::size_t>(NDim))};
-        set_data_(n, lc, tsec, d);
+    const int Np = refElem_->Np(), Ne = mesh_->LocalMesh(n).Ne();
+    const LocalBuffers& b = *buf_[n];
+    return {b.q.template DeviceView<3>(Np, Ne, var_num_), b.qexact.template DeviceView<3>(Np, Ne, var_num_),
+            b.qexact_intrp.template DeviceView<3>(intrp_np_, Ne, var_num_),
+            epos_intrp_.DeviceView<2>(intrp_np_, NDim)};
+}
+
+template <int NDim>
+void MeshFieldAnalysisNumerror<NDim>::EvaluateErrorLocal(int n, ErrorSums& sums)
+{
+    const auto lcmesh = mesh_->LocalMesh(n).DeviceData();
+    const NumerrorData d = Data(n);
+    const DeviceView<const Real, 3> q = d.q, qexact = d.qexact, qexact_intrp = d.qexact_intrp;
+    const size_t Np = refElem_->Np(), Ne = lcmesh.Ne, nv = var_num_, intrp_np = intrp_np_;
+    const DeviceView<const Real, 2> IntrpMat = intrp_mat_.DeviceView<2>(intrp_np, Np);
+    const DeviceView<const Real, 1> intw_intrp = intw_intrp_.DeviceView<1>(intrp_np);
+    const auto err = buf_[n]->err.template DeviceView<3>(Ne, kNumErrSums, nv);
+    utility::ParallelFor(Ne, [=](size_t ke) {
+        for (size_t iv = 0; iv < nv; ++iv) {
+            Real l1 = 0.0, l2 = 0.0, linf = 0.0, numsol = 0.0, exactsol = 0.0;
+            for (size_t i = 0; i < intrp_np; ++i) {
+                Real q_intrp = 0.0, JGsqrtxIntw = 0.0;
+                for (size_t p = 0; p < Np; ++p) {
+                    q_intrp += IntrpMat(i, p) * q(p, ke, iv);
+                    JGsqrtxIntw += IntrpMat(i, p) * (lcmesh.J(p, ke) * lcmesh.Gsqrt(p, ke));
+                }
+                JGsqrtxIntw *= intw_intrp(i);
+                const Real dq = q_intrp - qexact_intrp(i, ke, iv);
+                l1 += JGsqrtxIntw * std::fabs(dq);
+                l2 += JGsqrtxIntw * (dq * dq);
+                numsol += JGsqrtxIntw * q_intrp;
+                exactsol += JGsqrtxIntw * qexact_intrp(i, ke, iv);
+            }
+            for (size_t p = 0; p < Np; ++p) linf = std::fmax(linf, std::fabs(q(p, ke, iv) - qexact(p, ke, iv)));
+            err(ke, 0, iv) = l1;
+            err(ke, 1, iv) = l2;
+            err(ke, 2, iv) = linf;
+            err(ke, 3, iv) = numsol;
+            err(ke, 4, iv) = exactsol;
+        }
+    });
+    utility::Fence();
+
+    buf_[n]->err.UpdateHost();
+    const auto err_h = buf_[n]->err.template HostView<3>(Ne, kNumErrSums, nv);
+    for (size_t iv = 0; iv < nv; ++iv) {
+        for (size_t ke = 0; ke < Ne; ++ke) {
+            sums.l1[iv] += err_h(ke, 0, iv);
+            sums.l2[iv] += err_h(ke, 1, iv);
+            sums.linf[iv] = std::max(sums.linf[iv], err_h(ke, 2, iv));
+            sums.numsol[iv] += err_h(ke, 3, iv);
+            sums.exactsol[iv] += err_h(ke, 4, iv);
+        }
+    }
+}
+
+template <int NDim>
+void MeshFieldAnalysisNumerror<NDim>::EvaluateCovarianceLocal(int n, const std::vector<Real>& numsol_mean,
+                                                              const std::vector<Real>& exactsol_mean,
+                                                              Covariances& sums)
+{
+    const auto lcmesh = mesh_->LocalMesh(n).DeviceData();
+    const NumerrorData d = Data(n);
+    const DeviceView<const Real, 3> q = d.q, qexact_intrp = d.qexact_intrp;
+    const size_t Np = refElem_->Np(), Ne = lcmesh.Ne, nv = var_num_, intrp_np = intrp_np_;
+    const DeviceView<const Real, 2> IntrpMat = intrp_mat_.DeviceView<2>(intrp_np, Np);
+    const DeviceView<const Real, 1> intw_intrp = intw_intrp_.DeviceView<1>(intrp_np);
+    const auto cov = buf_[n]->cov.template DeviceView<3>(Ne, kNumCovSums, nv);
+    Means mean{};
+    std::copy(numsol_mean.begin(), numsol_mean.end(), mean.numsol);
+    std::copy(exactsol_mean.begin(), exactsol_mean.end(), mean.exactsol);
+    utility::ParallelFor(Ne, [=](size_t ke) {
+        for (size_t iv = 0; iv < nv; ++iv) {
+            Real cov_nn = 0.0, cov_ne = 0.0, cov_ee = 0.0;
+            for (size_t i = 0; i < intrp_np; ++i) {
+                Real q_intrp = 0.0, JGsqrtxIntw = 0.0;
+                for (size_t p = 0; p < Np; ++p) {
+                    q_intrp += IntrpMat(i, p) * q(p, ke, iv);
+                    JGsqrtxIntw += IntrpMat(i, p) * (lcmesh.J(p, ke) * lcmesh.Gsqrt(p, ke));
+                }
+                JGsqrtxIntw *= intw_intrp(i);
+                const Real dq = q_intrp - mean.numsol[iv];
+                const Real dq_exact = qexact_intrp(i, ke, iv) - mean.exactsol[iv];
+                cov_nn += JGsqrtxIntw * dq * dq;
+                cov_ne += JGsqrtxIntw * dq * dq_exact;
+                cov_ee += JGsqrtxIntw * dq_exact * dq_exact;
+            }
+            cov(ke, 0, iv) = cov_nn;
+            cov(ke, 1, iv) = cov_ne;
+            cov(ke, 2, iv) = cov_ee;
+        }
+    });
+    utility::Fence();
+
+    buf_[n]->cov.UpdateHost();
+    const auto cov_h = buf_[n]->cov.template HostView<3>(Ne, kNumCovSums, nv);
+    for (size_t iv = 0; iv < nv; ++iv) {
+        for (size_t ke = 0; ke < Ne; ++ke) {
+            sums.numsol_numsol[iv] += cov_h(ke, 0, iv);
+            sums.numsol_exactsol[iv] += cov_h(ke, 1, iv);
+            sums.exactsol_exactsol[iv] += cov_h(ke, 2, iv);
+        }
     }
 }
 
@@ -239,120 +338,25 @@ template <int NDim>
 void MeshFieldAnalysisNumerror<NDim>::Evaluate(int tstep, Real tsec)
 {
     PrepareBuffers();
-    const std::size_t np = static_cast<std::size_t>(refElem_->Np());
-    const std::size_t ni = static_cast<std::size_t>(intrp_np_), nv = static_cast<std::size_t>(var_num_);
+    const std::vector<Real> zero(var_num_, 0.0);
 
-    // The data are filled once, at the first call of error (only at the steps of the analysis).
+    // EvaluateBase calls these only at the steps of the analysis; the data are set in the first one.
     const auto error = [&](Real t) {
-        FillData(t);
-        ErrorSums s{std::vector<Real>(nv, 0.0), std::vector<Real>(nv, 0.0), std::vector<Real>(nv, 0.0),
-                    std::vector<Real>(nv, 0.0), std::vector<Real>(nv, 0.0)};
+        ErrorSums sums{zero, zero, zero, zero, zero};
         for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
-            const auto m = mesh_->LocalMesh(n).DeviceData();
-            const std::size_t ne = m.Ne;
-            LocalBuffers& b = *buf_[static_cast<std::size_t>(n)];
-            const utility::View<const Real, 3, utility::DeviceSpace> q = b.q.template DeviceView<3>(np, ne, nv);
-            const utility::View<const Real, 3, utility::DeviceSpace> qe = b.qexact.template DeviceView<3>(np, ne, nv);
-            const utility::View<const Real, 3, utility::DeviceSpace> qei = b.qexact_intrp.template DeviceView<3>(ni, ne, nv);
-            const utility::View<const Real, 2, utility::DeviceSpace> M = intrp_mat_.DeviceView<2>(ni, np);
-            const utility::View<const Real, 1, utility::DeviceSpace> w = intw_intrp_.DeviceView<1>(ni);
-            const auto err = b.err.template DeviceView<3>(ne, std::size_t(kNumErrSums), nv);
-            utility::ParallelFor(ne, [=](std::size_t ke) {
-                for (std::size_t v = 0; v < nv; ++v) {
-                    Real l1 = 0.0, l2 = 0.0, linf = 0.0, mn = 0.0, me = 0.0;
-                    for (std::size_t i = 0; i < ni; ++i) {
-                        Real qi = 0.0, jw = 0.0;
-                        for (std::size_t p = 0; p < np; ++p) {
-                            qi += M(i, p) * q(p, ke, v);
-                            jw += M(i, p) * (m.J(p, ke) * m.Gsqrt(p, ke));
-                        }
-                        jw *= w(i);
-                        const Real dq = qi - qei(i, ke, v);
-                        l1 += jw * std::fabs(dq);
-                        l2 += jw * (dq * dq);
-                        mn += jw * qi;
-                        me += jw * qei(i, ke, v);
-                    }
-                    for (std::size_t p = 0; p < np; ++p) linf = std::fmax(linf, std::fabs(q(p, ke, v) - qe(p, ke, v)));
-                    err(ke, 0, v) = l1;
-                    err(ke, 1, v) = l2;
-                    err(ke, 2, v) = linf;
-                    err(ke, 3, v) = mn;
-                    err(ke, 4, v) = me;
-                }
-            });
-            utility::Fence();
-            b.err.UpdateHost();
-            const auto eh = b.err.template HostView<3>(ne, std::size_t(kNumErrSums), nv);
-            for (std::size_t v = 0; v < nv; ++v) {
-                for (std::size_t ke = 0; ke < ne; ++ke) {
-                    s.l1[v] += eh(ke, 0, v);
-                    s.l2[v] += eh(ke, 1, v);
-                    s.linf[v] = std::max(s.linf[v], eh(ke, 2, v));
-                    s.mean_num[v] += eh(ke, 3, v);
-                    s.mean_exact[v] += eh(ke, 4, v);
-                }
-            }
+            set_data_(n, mesh_->LocalMesh(n), t, Data(n));
+            EvaluateErrorLocal(n, sums);
         }
-        return s;
+        return sums;
     };
-
-    const auto covariance = [&](Real, const std::vector<Real>& mean_num, const std::vector<Real>& mean_exact) {
-        Covariances c{std::vector<Real>(nv, 0.0), std::vector<Real>(nv, 0.0), std::vector<Real>(nv, 0.0)};
+    const auto covariance = [&](Real, const std::vector<Real>& numsol_mean, const std::vector<Real>& exactsol_mean) {
+        if (var_num_ > kMaxVars) throw std::logic_error("MeshFieldAnalysisNumerror: too many variables");
+        Covariances sums{zero, zero, zero};
         for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
-            const auto m = mesh_->LocalMesh(n).DeviceData();
-            const std::size_t ne = m.Ne;
-            LocalBuffers& b = *buf_[static_cast<std::size_t>(n)];
-            const utility::View<const Real, 3, utility::DeviceSpace> q = b.q.template DeviceView<3>(np, ne, nv);
-            const utility::View<const Real, 3, utility::DeviceSpace> qei = b.qexact_intrp.template DeviceView<3>(ni, ne, nv);
-            const utility::View<const Real, 2, utility::DeviceSpace> M = intrp_mat_.DeviceView<2>(ni, np);
-            const utility::View<const Real, 1, utility::DeviceSpace> w = intw_intrp_.DeviceView<1>(ni);
-            const auto cov = b.cov.template DeviceView<3>(ne, std::size_t(kNumCovSums), nv);
-            // At most a few variables: the means are passed in a fixed-size array.
-            constexpr std::size_t kMaxVars = 16;
-            if (nv > kMaxVars) throw std::logic_error("MeshFieldAnalysisNumerror: too many variables");
-            struct Means {
-                Real num[kMaxVars], exact[kMaxVars];
-            } mean{};
-            for (std::size_t v = 0; v < nv; ++v) {
-                mean.num[v] = mean_num[v];
-                mean.exact[v] = mean_exact[v];
-            }
-            utility::ParallelFor(ne, [=](std::size_t ke) {
-                for (std::size_t v = 0; v < nv; ++v) {
-                    Real c_nn = 0.0, c_ne = 0.0, c_ee = 0.0;
-                    for (std::size_t i = 0; i < ni; ++i) {
-                        Real qi = 0.0, jw = 0.0;
-                        for (std::size_t p = 0; p < np; ++p) {
-                            qi += M(i, p) * q(p, ke, v);
-                            jw += M(i, p) * (m.J(p, ke) * m.Gsqrt(p, ke));
-                        }
-                        jw *= w(i);
-                        const Real dq = qi - mean.num[v];
-                        const Real dqe = qei(i, ke, v) - mean.exact[v];
-                        c_nn += jw * dq * dq;
-                        c_ne += jw * dq * dqe;
-                        c_ee += jw * dqe * dqe;
-                    }
-                    cov(ke, 0, v) = c_nn;
-                    cov(ke, 1, v) = c_ne;
-                    cov(ke, 2, v) = c_ee;
-                }
-            });
-            utility::Fence();
-            b.cov.UpdateHost();
-            const auto ch = b.cov.template HostView<3>(ne, std::size_t(kNumCovSums), nv);
-            for (std::size_t v = 0; v < nv; ++v) {
-                for (std::size_t ke = 0; ke < ne; ++ke) {
-                    c.num_num[v] += ch(ke, 0, v);
-                    c.num_exact[v] += ch(ke, 1, v);
-                    c.exact_exact[v] += ch(ke, 2, v);
-                }
-            }
+            EvaluateCovarianceLocal(n, numsol_mean, exactsol_mean, sums);
         }
-        return c;
+        return sums;
     };
-
     EvaluateBase(tstep, tsec, mesh_->DomVol(), error, covariance);
 }
 

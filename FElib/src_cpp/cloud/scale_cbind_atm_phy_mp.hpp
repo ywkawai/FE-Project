@@ -12,7 +12,6 @@
  */
 #pragma once
 
-#include <cstddef>
 #include <string>
 
 #include "cloud/scale_atm_phy_cloud_dgm_common.hpp"
@@ -35,7 +34,7 @@ CloudTracers RegistMpTracers(MpType type);
 
 //! Sets up the scheme (ATMOS_PHY_MP_*_setup) for arrays of up to KA IA JA values. The schemes of the SCALE library
 //! have one setup in the process: the last one is used.
-void MpSetup(MpType type, std::size_t KA, std::size_t IA, std::size_t JA);
+void MpSetup(MpType type, int KA, int IA, int JA);
 
 //! The arrays of MpAdjustment, of n = KA IA JA values; the first index is the vertical one unless the scheme
 //! treats each node alone (kKessler, kTomita08).
@@ -50,14 +49,13 @@ struct MpAdjustmentArrays {
 
 //! Changes the state by the phase changes during dt [s] at a constant density (ATMOS_PHY_MP_*_adjustment).
 //! The kernels on the queues must have finished; so have those of the scheme on return.
-void MpAdjustment(MpType type, std::size_t KA, std::size_t IA, std::size_t JA, int nq, double dt,
-                  const MpAdjustmentArrays& a);
+void MpAdjustment(MpType type, int KA, int IA, int JA, int QA_MP, double dt, const MpAdjustmentArrays& a);
 
-//! The terminal velocities vterm (KA, nhyd, IA) [m/s] of the hydrometeors, negative downward, for the density [kg/m3]
-//! and the temperature [K] (KA, IA) and the densities of the hydrometeors RHOQ (KA, nhyd, IA) [kg/m3]
+//! The terminal velocities vterm (KA, QHA_MP, IA) [m/s] of the hydrometeors, negative downward, for the density [kg/m3]
+//! and the temperature [K] (KA, IA) and the densities of the hydrometeors RHOQ (KA, QHA_MP, IA) [kg/m3]
 //! (ATMOS_PHY_MP_*_terminal_velocity); only for kTomita08 (for kKessler, MpKesslerTerminalVelocity). For the queues,
 //! see MpAdjustment.
-void MpTerminalVelocity(MpType type, std::size_t KA, std::size_t IA, int nhyd, const double* DENS, const double* TEMP,
+void MpTerminalVelocity(MpType type, int KA, int IA, int QHA_MP, const double* DENS, const double* TEMP,
                         const double* RHOQ, double* vterm);
 
 //! The arrays of MpKesslerTerminalVelocity: (nodes of an element, elements of a local mesh without the halo).
@@ -67,11 +65,10 @@ struct MpKesslerVtermArrays {
     double *vterm_QC, *vterm_QR;     //!< (out) terminal velocities [m/s], negative downward
 };
 
-//! The terminal velocities of kKessler in the columns of a local mesh of nh nv nodes in an element and ne2d nez
+//! The terminal velocities of kKessler in the columns of a local mesh of Nh Nv nodes in an element and Ne2D NeZ
 //! elements (ATMOS_PHY_MP_KESSLER_terminal_velocity). For the queues, see MpAdjustment.
 //! The formula is not written in C++, because it differs between the versions of the SCALE library.
-void MpKesslerTerminalVelocity(std::size_t nh, std::size_t nv, std::size_t ne2d, std::size_t nez,
-                               const MpKesslerVtermArrays& a);
+void MpKesslerTerminalVelocity(int Nh, int Nv, int Ne2D, int NeZ, const MpKesslerVtermArrays& a);
 
 }  // namespace cloud
 }  // namespace FElib

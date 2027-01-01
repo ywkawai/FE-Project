@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "data/scale_localmeshfield_base.hpp"
+#include "mesh/scale_localmesh_3d.hpp"
 #include "mesh/scale_mesh_base3d.hpp"
 #include "mesh/scale_mesh_bndinfo.hpp"
 
@@ -63,10 +64,16 @@ constexpr int kDomBndNum = 6;
 //! The boundary conditions of the six boundaries (index kDomBnd*), as the
 //! variables of the namelist PARAM_ATMOS_DYN_BND. Defaults: NONSPEC, UNDEF8.
 struct AtmDynBndParams {
-    std::array<std::string, kDomBndNum> vel_bc;      //< velocity: SLIP, NOSLIP, ...
-    std::array<std::string, kDomBndNum> thermal_bc;  //< thermal: ADIABATIC, FIXVAL, ...
+    std::array<std::string, kDomBndNum> vel_bc;      //!< velocity: SLIP, NOSLIP, ...
+    std::array<std::string, kDomBndNum> thermal_bc;  //!< thermal: ADIABATIC, FIXVAL, ...
     std::array<Real, kDomBndNum> thermal_fixval;
     AtmDynBndParams();
+};
+
+//! The fields of AtmDynBnd::ApplyBCGradTbVars on one local mesh.
+struct TbVarsFields {
+    LocalMeshField3D &DDENS, &MOMX, &MOMY, &MOMZ, &PT;  //!< their halo is set
+    const LocalMeshField3D &PRES, &DENS_hyd, &Rtot, &CPtot;
 };
 
 class AtmDynBnd {
@@ -77,25 +84,22 @@ public:
     //! @throws std::invalid_argument for an unknown boundary type name.
     AtmDynBnd(const AtmDynBndParams& params, const mesh::MeshBase3D& mesh);
 
-    //! Velocity and thermal boundary information of local mesh lcdomID.
-    const mesh::MeshBndInfo& VelBC(int lcdomID) const { return vel_bc_list_.at(static_cast<std::size_t>(lcdomID)); }
-    const mesh::MeshBndInfo& ThermalBC(int lcdomID) const
-    {
-        return thermal_bc_list_.at(static_cast<std::size_t>(lcdomID));
-    }
-    int VelBCID(int b) const { return vel_bc_ids_.at(static_cast<std::size_t>(b)); }
-    int ThermalBCID(int b) const { return thermal_bc_ids_.at(static_cast<std::size_t>(b)); }
+    //! Velocity and thermal boundary information of local mesh domID.
+    const mesh::MeshBndInfo& VelBC(int domID) const { return vel_bc_list_.at(domID); }
+    const mesh::MeshBndInfo& ThermalBC(int domID) const { return thermal_bc_list_.at(domID); }
+    int VelBCID(int b) const { return vel_bc_ids_.at(b); }
+    int ThermalBCID(int b) const { return thermal_bc_ids_.at(b); }
 
     //! Sets the momentum in the halo at the face nodes with a velocity boundary
     //! condition (Fortran ApplyBC_PROGVARS_lc): SLIP reflects the momentum normal to
     //! the boundary (with the metrics of the general vertical coordinate), NOSLIP
-    //! reverses it. The fields are on local mesh lcdomID of the mesh.
+    //! reverses it. The fields are on local mesh domID of the mesh.
     //! @throws std::invalid_argument if the fields are not kNodesVal fields on that local mesh.
-    void ApplyBCPrgVars(int lcdomID, LocalMeshField3D& MOMX, LocalMeshField3D& MOMY, LocalMeshField3D& MOMZ) const;
+    void ApplyBCPrgVars(int domID, LocalMeshField3D& MOMX, LocalMeshField3D& MOMY, LocalMeshField3D& MOMZ) const;
 
-    //! Whether each face node (NfpTot * Ne, fp fastest) of local mesh lcdomID is on a
+    //! Whether each face node (NfpTot * Ne, fp fastest) of local mesh domID is on a
     //! boundary with a SLIP or NOSLIP condition (Fortran Inquire_bound_flag).
-    std::vector<bool> InquireBoundFlag(int lcdomID) const;
+    std::vector<bool> InquireBoundFlag(int domID) const;
 
     //! Numerical diffusion: sets the halo at the walls of a quantity that is even in the
     //! number of differentiations (the variable itself or its Laplacians; Fortran
@@ -103,39 +107,39 @@ public:
     //! SLIP reflects the component if it is normal to the wall, and NOSLIP reverses it; the
     //! other variables are not changed.
     //! @throws std::invalid_argument if a field is not a kNodesVal field on that local mesh (also below).
-    void ApplyBCNumdiffEven(int lcdomID, LocalMeshField3D& var, int var_id) const;
+    void ApplyBCNumdiffEven(int domID, LocalMeshField3D& var, int var_id) const;
     //! The same for the gradient (Gx, Gy, Gz) of such a quantity (Fortran
     //! ApplyBC_numdiff_odd_lc): with SLIP (MOMX, MOMY, MOMZ; the derivatives in the directions
     //! other than that of the momentum) or ADIABATIC (the scalars), the normal component is
     //! reversed.
-    void ApplyBCNumdiffOdd(int lcdomID, LocalMeshField3D& Gx, LocalMeshField3D& Gy, LocalMeshField3D& Gz,
+    void ApplyBCNumdiffOdd(int domID, LocalMeshField3D& Gx, LocalMeshField3D& Gy, LocalMeshField3D& Gz,
                            int var_id) const;
     //! Copies the interior values of var to the halo at the walls with a SLIP or NOSLIP
     //! condition (Fortran set_wall_val_even of the numerical diffusion).
-    void CopyToWallHalo(int lcdomID, LocalMeshField3D& var) const;
+    void CopyToWallHalo(int domID, LocalMeshField3D& var) const;
     //! Whether each face node (NfpTot * Ne) is on a boundary with a SLIP or an ADIABATIC
     //! condition (Fortran is_bound of ApplyBC_numdiff_odd_lc).
-    std::vector<bool> InquireNumdiffOddFlag(int lcdomID) const;
+    std::vector<bool> InquireNumdiffOddFlag(int domID) const;
 
     //! Turbulence: sets the halo at the walls before the gradients are calculated (Fortran
     //! ApplyBC_Grad_TBVARS_lc): the momentum as ApplyBCPrgVars and, with the thermal condition FIXVAL,
     //! PT and DDENS, such that the mean of the temperatures on both sides is the given value.
     //! PRES, Rtot, CPtot and DENS_hyd are read in the interior only.
     //! @throws std::invalid_argument if a field is not a kNodesVal field on that local mesh (also below).
-    void ApplyBCGradTbVars(int lcdomID, LocalMeshField3D& DDENS, LocalMeshField3D& MOMX, LocalMeshField3D& MOMY,
-                           LocalMeshField3D& MOMZ, LocalMeshField3D& PT, const LocalMeshField3D& PRES,
-                           const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& Rtot,
-                           const LocalMeshField3D& CPtot) const;
+    void ApplyBCGradTbVars(int domID, const TbVarsFields& f) const;
     //! Turbulence: sets the halo of the stress tensor T (T11, T12, T13, T21, ..., T33) with SLIP (the
     //! tangential stress on the wall is reversed) and of the diffusive heat flux DF with ADIABATIC (the
     //! normal component is reversed); Fortran ApplyBC_Grad_TBStress_lc. Without these conditions, the
     //! values of the halo exchange, which are those of the inner side at the walls, are kept.
     //! As in Fortran, the metric terms G13 and G23 are not included in the normal component of T3j.
-    void ApplyBCGradTbStress(int lcdomID, const std::array<LocalMeshField3D*, 9>& T,
+    void ApplyBCGradTbStress(int domID, const std::array<LocalMeshField3D*, 9>& T,
                              const std::array<LocalMeshField3D*, 3>& DF) const;
 
 private:
-    void CheckFields(const char* who, int lcdomID, std::initializer_list<const LocalMeshField3D*> fields) const;
+    //! Makes the boundary information of a local mesh (Fortran bnd_Init_lc).
+    void SetBCInfo(const mesh::LocalMesh3D& lmesh);
+    void CheckFields(const std::string& caller, int domID,
+                     std::initializer_list<const LocalMeshField3D*> fields) const;
 
     const mesh::MeshBase3D* mesh_ = nullptr;
     std::array<int, kDomBndNum> vel_bc_ids_{}, thermal_bc_ids_{};

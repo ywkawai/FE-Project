@@ -53,15 +53,15 @@ using element::Real;
 //! A dimension type in a file (Fortran FILE_common_meshfield_diminfo). The
 //! names have the postfix of the mesh.
 struct FileDimInfo {
-    std::string type;                        //< name of the dimension type (e.g. "XYZ"; "XY" for XYT in 3D)
-    int ndim = 0;                            //< number of the dimensions
-    std::array<std::string, 3> dims;         //< names of the dimensions (ndim)
-    std::string name, desc, unit;            //< of the MeshDimInfo of the dimension type
-    std::array<int, 3> count{1, 1, 1};       //< sizes of the dimensions (ndim)
-    std::size_t size = 1;                    //< product of count
-    std::array<int, 3> gsize{0, 0, 0};       //< sizes in the file aggregated over the processes (0: not supported)
-    std::array<int, 3> start{1, 1, 1};       //< start indices (from 1) of the process in the aggregated file
-    std::array<bool, 3> positive_down{};     //< positive downward (the Z dimension type of a 3D mesh)
+    std::string type;                        //!< name of the dimension type (e.g. "XYZ"; "XY" for XYT in 3D)
+    int ndim = 0;                            //!< number of the dimensions
+    std::array<std::string, 3> dims;         //!< names of the dimensions (ndim)
+    std::string name, desc, unit;            //!< of the MeshDimInfo of the dimension type
+    std::array<int, 3> count{1, 1, 1};       //!< sizes of the dimensions (ndim)
+    std::size_t size = 1;                    //!< product of count
+    std::array<int, 3> gsize{0, 0, 0};       //!< sizes in the file aggregated over the processes (0: not supported)
+    std::array<int, 3> start{1, 1, 1};       //!< start indices (from 1) of the process in the aggregated file
+    std::array<bool, 3> positive_down{};     //!< positive downward (the Z dimension type of a 3D mesh)
 };
 
 //! The layout of the fields of a mesh in a file: dimensions, axes and buffers.
@@ -105,7 +105,7 @@ public:
     const std::vector<FileDimInfo>& DimsInfo() const noexcept { return dimsinfo_; }
     //! The axis of dimension d (0: x, 1: y, 2: z; d < NDim()): the positions
     //! of the nodes along it (File_common_meshfield_get_axis*).
-    const std::vector<double>& Axis(int d) const { return axis_.at(static_cast<std::size_t>(d)); }
+    const std::vector<double>& Axis(int d) const { return axis_.at(d); }
 
     //! The start index (from 1) to write the axis of dimension d, or y_stacked
     //! (File_common_meshfield_get_axis_start). In the aggregated file, each part of an axis is written only by the
@@ -156,17 +156,17 @@ private:
         int ni = 0, nj = 0, nk = 1;
         std::vector<int> lcid;
         std::vector<std::size_t> xs, ys, zs;
-        int At(int i, int j, int k = 0) const { return lcid[static_cast<std::size_t>(i + (j + k * nj) * ni)]; }
+        int At(int i, int j, int k = 0) const { return lcid[i + (j + k * nj) * ni]; }
     };
 
     const mesh::MeshBase1D* mesh1D_ = nullptr;
-    const mesh::MeshBase2D* mesh2D_ = nullptr;     //< also the horizontal plane of mesh3D_
+    const mesh::MeshBase2D* mesh2D_ = nullptr;     //!< also the horizontal plane of mesh3D_
     const mesh::MeshBase3D* mesh3D_ = nullptr;
     std::string postfix_;
     int ndim_ = 0;
     bool aggregate_ = false;
     std::array<std::size_t, 3> dims_size_{1, 1, 1};
-    std::array<std::size_t, 3> dims_gsize_{0, 0, 0}, dims_start_{0, 0, 0};  //< in the aggregated file (from 0)
+    std::array<std::size_t, 3> dims_gsize_{0, 0, 0}, dims_start_{0, 0, 0};  //!< in the aggregated file (from 0)
     std::vector<FileDimInfo> dimsinfo_;
     std::vector<std::vector<double>> axis_;
     LocalGrid grid_;
@@ -179,6 +179,16 @@ private:
     //! of the 2D mesh) on their tiles, and set grid_ (but zs), dims_size_[0..1],
     //! dims_gsize_[0..1] and dims_start_[0..1].
     void ArrangeLocalMeshes(const mesh::MeshBase2D& mesh);
+    //! Set the offsets of the levels grid_.zs, and dims_size_[2], dims_gsize_[2] and dims_start_[2].
+    void SetZSizes(const mesh::MeshBase3D& mesh, bool is_cubedsphere);
+    //! Set dimsinfo_ (File_common_meshfield_get_dims2D/3D).
+    void SetDimsInfo2D(const mesh::MeshBase2D& mesh);
+    void SetDimsInfo3D(const mesh::MeshBase3D& mesh, bool is_cubedsphere);
+    //! Set layout2D_ and y_stacked_info_, and put the 2D fields of the 3D mesh on the dimension y_stacked.
+    void SetStackedY(const mesh::MeshBase3D& mesh);
+    //! Set axis_, the positions of the nodes along x, y (and z) (File_common_meshfield_get_axis2D/3D).
+    void SetAxes2D(const mesh::MeshBase2D& mesh);
+    void SetAxes3D(const mesh::MeshBase3D& mesh);
     //! Fortran set_dimension: the dimension type of the ID id, of the type
     //! type, along the axes (0: x, 1: y, 2: z), whose MeshDimInfo are xyz.
     void SetDimension(int id, const mesh::MeshDimInfo& di, const std::string& type, const std::vector<int>& axes,

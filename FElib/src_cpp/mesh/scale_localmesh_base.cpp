@@ -35,6 +35,12 @@ void LocalMeshBase::AllocateBase()
     MapP_ = DualArray<int>(nfpTot() * ne());
 }
 
+void LocalMeshBase::SetVMapB(const std::vector<int>& VMapB)
+{
+    VMapB_ = utility::DualArray<int>(VMapB.size());
+    std::copy(VMapB.begin(), VMapB.end(), VMapB_.HostData());
+}
+
 void LocalMeshBase::SyncToDeviceBase()
 {
     pos_ev_.UpdateDevice();

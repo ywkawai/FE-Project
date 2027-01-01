@@ -101,7 +101,7 @@ const TimeManagerComponent::ProcessState& TimeManagerComponent::Process(int id) 
     if (id < 0 || id >= ProcessNum()) {
         throw std::out_of_range("TimeManagerComponent(" + name_ + "): no process of ID " + std::to_string(id));
     }
-    return process_[static_cast<std::size_t>(id)];
+    return process_[id];
 }
 
 }  // namespace common

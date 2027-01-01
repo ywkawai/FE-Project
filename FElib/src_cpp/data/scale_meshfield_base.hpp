@@ -85,7 +85,7 @@ public:
         : MeshFieldBase(std::move(varname), std::move(unit)), mesh_(&mesh)
     {
         const int nlocal = mesh.LocalMeshNum();
-        local_.reserve(static_cast<std::size_t>(nlocal));
+        local_.reserve(nlocal);
         for (int n = 0; n < nlocal; ++n) local_.emplace_back(mesh.LocalMesh(n), data_type);
     }
 
@@ -94,8 +94,8 @@ public:
 
     //! Local mesh field n (Fortran local(n+1)).
     //! @throws std::out_of_range if n is not in [0, LocalMeshNum()).
-    LocalField_t& Local(int n) { return local_.at(static_cast<std::size_t>(n)); }
-    const LocalField_t& Local(int n) const { return local_.at(static_cast<std::size_t>(n)); }
+    LocalField_t& Local(int n) { return local_.at(n); }
+    const LocalField_t& Local(int n) const { return local_.at(n); }
 
     LocalMeshFieldBase& LocalField(int n) override { return Local(n); }
     const LocalMeshFieldBase& LocalField(int n) const override { return Local(n); }

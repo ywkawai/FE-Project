@@ -387,8 +387,8 @@ void TestTurbulence()
     }
     const auto d = [](std::vector<MeshField3D>& f, size_t i) { return f[i].Local(0).val().data(); };
     const std::vector<Real> pt0(d(v, 4), d(v, 4) + v[4].Local(0).val().size());
-    bnd.ApplyBCGradTbVars(0, v[0].Local(0), v[1].Local(0), v[2].Local(0), v[3].Local(0), v[4].Local(0), v[5].Local(0),
-                          v[6].Local(0), v[7].Local(0), v[8].Local(0));
+    bnd.ApplyBCGradTbVars(0, {v[0].Local(0), v[1].Local(0), v[2].Local(0), v[3].Local(0), v[4].Local(0),
+                              v[5].Local(0), v[6].Local(0), v[7].Local(0), v[8].Local(0)});
     for (auto& f : v) f.UpdateHost();
     Real err_t = 0.0, err_p = 0.0;
     bool mom = true, keep = true;

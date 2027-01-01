@@ -213,8 +213,10 @@ void RunCase(const std::string& name, int ph, int pv, bool tensorprod)
             // the second stage: other momenta
             const int u = stage == 0 ? MOMX : MOMY, v = stage == 0 ? MOMY : MOMX;
             const Real wh = stage == 0 ? 0.4 : 0.6, wv = stage == 0 ? 0.3 : 0.7;
-            trc::SaveMassFlux(mx.Local(0), my.Local(0), mz.Local(0), aM.V(), aP.V(), aVi.V(), L(DDENS), L(u), L(v),
-                              L(MOMZ), L(DPRES), L(DENS_hyd), L(PRES_hyd), stage, wh, wv, hevi);
+            const auto& unused = L(QTRC);  // DRHOT and THERM_hyd
+            trc::SaveMassFlux({mx.Local(0), my.Local(0), mz.Local(0)}, {aM.V(), aP.V()}, aVi.V(),
+                              {L(DDENS), L(u), L(v), L(MOMZ), unused}, {L(DENS_hyd), L(PRES_hyd), unused}, L(DPRES),
+                              stage, wh, wv, hevi);
             felib_cmp_trc_f_save_massflux(fnp, fnea, fnfp, fne, fx.data(), fy.data(), fz.data(), aM.f.data(),
                                           aP.f.data(), H(f[DDENS]), H(f[static_cast<size_t>(u)]),
                                           H(f[static_cast<size_t>(v)]), H(f[MOMZ]), H(f[DPRES]), H(f[DENS_hyd]),
@@ -231,7 +233,7 @@ void RunCase(const std::string& name, int ph, int pv, bool tensorprod)
     }
     {
         Arr bM(nfp, ne), bP(nfp, ne);
-        trc::CalAlphDensAdvtest(bM.V(), bP.V(), L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DENS_hyd));
+        trc::CalAlphDensAdvtest({bM.V(), bP.V()}, L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DENS_hyd));
         felib_cmp_trc_f_alphdens_advtest(fnp, fnea, fnfp, fne, bM.f.data(), bP.f.data(), H(f[DDENS]), H(f[MOMX]),
                                          H(f[MOMY]), H(f[MOMZ]), H(f[DENS_hyd]));
         bM.Cmp("CalAlphDensAdvtest alph_dens_M", nfp * ne);
@@ -260,8 +262,8 @@ void RunCase(const std::string& name, int ph, int pv, bool tensorprod)
         MeshField3D fct("FCT", "1", mesh);
         Arr nflx(nfp, ne), sgn(nfp, ne), tend(np, nea);
         std::vector<Real> ffct(np * nea, 0.0);
-        solver.CalcFctCoef(fct.Local(0), nflx.V(), sgn.V(), L(QTRC), mflx, L(RHOQ_tp), aM.V(), aP.V(), L(DENS_hyd),
-                           L(DDENS), L(DDENS0), rk_c, dt, disable);
+        solver.CalcFctCoef(fct.Local(0), {nflx.V(), sgn.V()}, L(QTRC), mflx, {aM.V(), aP.V()}, L(RHOQ_tp),
+                           {L(DENS_hyd), L(DDENS), L(DDENS0)}, rk_c, dt, disable);
         felib_cmp_trc_f_calc_fct_coef(fnp, fnea, fnfp, fne, ffct.data(), nflx.f.data(), sgn.f.data(), H(f[QTRC]),
                                       fM.H(), fP.H(), jf.H(), H(f[RHOQ_tp]), aM.H(), aP.H(), H(f[DENS_hyd]),
                                       H(f[DDENS]), H(f[DDENS0]), rk_c, dt, disable ? 1 : 0);
@@ -276,7 +278,7 @@ void RunCase(const std::string& name, int ph, int pv, bool tensorprod)
                   "some elements are limited: " + std::to_string(limited) + " of " + std::to_string(ne));
         }
         Exchange(mesh, {&fct});
-        solver.CalTend(tend.V(), L(QTRC), mflx, nflx.V(), sgn.V(), fct.Local(0), L(RHOQ_tp), op);
+        solver.CalTend(tend.V(), L(QTRC), mflx, {nflx.V(), sgn.V()}, fct.Local(0), L(RHOQ_tp), op);
         felib_cmp_trc_f_cal_tend(fnp, fnea, fnfp, fne, tend.f.data(), H(f[QTRC]), cx.H(), cy.H(), cz.H(), nflx.H(),
                                  fM.H(), sgn.H(), H(fct), H(f[RHOQ_tp]));
         tend.Cmp("CalTend" + s, np * ne);
@@ -339,7 +341,7 @@ void RunCase(const std::string& name, int ph, int pv, bool tensorprod)
         std::vector<Real> fq;
         for (const auto& x : q) fq.insert(fq.end(), H(x), H(x) + np * nea);
         FElib::cloud::NegativeFixer fixer(mesh, thermo);
-        fixer.Apply(qp, v[0], v[1], v[4], v[2], v[3], v[6], &v[5], f[DENS_hyd], v[7]);
+        fixer.Apply(qp, {v[0], v[1], v[4], v[2], v[3], v[6], &v[5], f[DENS_hyd], v[7]});
         felib_cmp_trc_f_negative_fixer(fnp, fnea, static_cast<int>(q.size()), fq.data(), fv[0].data(), fv[1].data(),
                                        fv[2].data(), fv[3].data(), fv[4].data(), fv[5].data(), H(f[DENS_hyd]),
                                        H(f[PRES_hyd]));

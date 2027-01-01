@@ -84,8 +84,12 @@ void CheckLayer(const std::string& name, const MeshBase3D& mesh, const SpongeLay
             mom[iv].UpdateDevice();
             tend[iv].UpdateDevice();
         }
-        sponge.AddTend(n, tend[0].Local(n).DeviceData().val, tend[1].Local(n).DeviceData().val,
-                       tend[2].Local(n).DeviceData().val, mom[0].Local(n), mom[1].Local(n), mom[2].Local(n));
+        const auto &MOMX = mom[0].Local(n), &MOMY = mom[1].Local(n), &MOMZ = mom[2].Local(n);
+        FElib::fluid_dyn_solver::nonhydro3d::TendViews dt;  // DENS_dt and RHOT_dt are not used
+        dt.MOMX_dt = tend[0].Local(n).DeviceVal();
+        dt.MOMY_dt = tend[1].Local(n).DeviceVal();
+        dt.MOMZ_dt = tend[2].Local(n).DeviceVal();
+        sponge.AddTend(n, dt, {MOMX /*DDENS: not used*/, MOMX, MOMY, MOMZ, MOMX /*DRHOT: not used*/});
         FElib::utility::Fence();
         for (auto& t : tend) t.UpdateHost();
 
@@ -134,7 +138,8 @@ void TestArgumentChecks(const MeshBase3D& mesh, const MeshBase3D& other)
     const AtmDynSpongeLayer sponge(mesh, {50.0, 1e3, -1, false}, kDt);
     MeshField3D q("q", "1", mesh), t("t", "1", mesh), qo("qo", "1", other);
     const auto dt = t.Local(0).DeviceData().val;
-    CheckThrows([&] { sponge.AddTend(0, dt, dt, dt, q.Local(0), q.Local(0), qo.Local(0)); },
+    const auto& q0 = q.Local(0);
+    CheckThrows([&] { sponge.AddTend(0, {dt, dt, dt, dt, dt}, {q0, q0, q0, qo.Local(0), q0}); },
                 "a field on another mesh throws");
 }
 

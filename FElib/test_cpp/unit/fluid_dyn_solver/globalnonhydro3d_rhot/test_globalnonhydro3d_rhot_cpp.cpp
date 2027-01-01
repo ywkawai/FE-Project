@@ -254,9 +254,7 @@ std::vector<MeshField3D> Tendencies(Case& c, bool hevi)
     comm_prg.Put({&c.prg[DDENS], &c.prg[THERM], &c.prg[MOMZ], &c.prg[MOMX], &c.prg[MOMY]}, 0);
     comm_prg.Exchange();
     comm_prg.Get({&c.prg[DDENS], &c.prg[THERM], &c.prg[MOMZ], &c.prg[MOMX], &c.prg[MOMY]}, 0);
-    nh::CalcPressure(c.aux[PRES], DPRES, c.prg[DDENS], c.prg[MOMX], c.prg[MOMY], c.prg[MOMZ], c.prg[THERM],
-                     c.aux[PRES_hyd], c.aux[DENS_hyd], c.aux[THERM_hyd], c.aux[Rtot], c.aux[CVtot], c.aux[CPtot],
-                     false);
+    nh::CalcPressure(c.aux[PRES], DPRES, c.Prg(), c.AuxV(), false);
     comm_s.Put({&DPRES, &c.aux[PRES_hyd], &c.aux[DENS_hyd], &c.aux[THERM_hyd], &c.aux[PRES_hyd_ref]}, 0);
     comm_s.Exchange();
     comm_s.Get({&DPRES, &c.aux[PRES_hyd], &c.aux[DENS_hyd], &c.aux[THERM_hyd], &c.aux[PRES_hyd_ref]}, 0);
@@ -278,11 +276,14 @@ std::vector<MeshField3D> Tendencies(Case& c, bool hevi)
             return nh::TendViews{v(DDENS), v(MOMX), v(MOMY), v(MOMZ), v(THERM)};
         };
         bnd.ApplyBCPrgVars(n, P(MOMX), P(MOMY), P(MOMZ));
-        nh::CalcPhydHGrad(gx.Local(n), gy.Local(n), A(PRES_hyd), A(PRES_hyd_ref));
+        nh::CalcPhydHGrad(gx.Local(n), gy.Local(n), A(PRES_hyd), A(PRES_hyd_ref), c.op);
         const auto call = [&](auto& s) {
-            s.CalTend(views(dt), P(DDENS), P(MOMX), P(MOMY), P(MOMZ), P(THERM), DPRES.Local(n), A(DENS_hyd),
-                      A(PRES_hyd), A(THERM_hyd), c.coriolis.Local(n), A(Rtot), A(CPtot), gx.Local(n), gy.Local(n), T(0),
-                      T(1), T(2), T(3), T(4), T(5), c.op);
+            s.CalTend(views(dt),
+                      {{P(DDENS), P(MOMX), P(MOMY), P(MOMZ), P(THERM)},
+                       {A(DENS_hyd), A(PRES_hyd), A(THERM_hyd)},
+                       DPRES.Local(n), gx.Local(n), gy.Local(n), A(Rtot), A(CPtot), c.coriolis.Local(n),
+                       {T(0), T(1), T(2), T(3), T(4), T(5)}},
+                      c.op);
         };
         if (!hevi) {
             call(heve);
@@ -291,8 +292,10 @@ std::vector<MeshField3D> Tendencies(Case& c, bool hevi)
         call(vi);
         const auto v = [&](int i) { return P(i).DeviceData().val; };
         vi.Implicit().Release();
-        vi.Implicit().CalVi(views(im), P(DDENS), P(MOMX), P(MOMY), P(MOMZ), P(THERM), A(DENS_hyd), A(PRES_hyd),
-                            A(THERM_hyd), {v(DDENS), v(MOMX), v(MOMY), v(MOMZ), v(THERM)}, A(Rtot), A(CVtot), A(CPtot),
+        vi.Implicit().CalVi(views(im),
+                            {{P(DDENS), P(MOMX), P(MOMY), P(MOMZ), P(THERM)},
+                             {A(DENS_hyd), A(PRES_hyd), A(THERM_hyd)},
+                             {v(DDENS), v(MOMX), v(MOMY), v(MOMZ), v(THERM)}, A(Rtot), A(CVtot), A(CPtot)},
                             0.0);
     }
     for (size_t i = 0; i < dt.size(); ++i) {
@@ -509,8 +512,10 @@ void TestArgs()
     const auto f = [&](int i) -> nh::LocalMeshField3D& { return c.aux[static_cast<size_t>(i)].Local(0); };
     const auto v = c.prg[0].Local(0).DeviceData().val;
     CheckThrows([&] {
-        heve.CalTend({v, v, v, v, v}, f(0), f(0), f(0), f(0), f(0), f(0), f(0), f(0), f(0), c.coriolis.Local(0), f(0),
-                     f(0), f(0), f(0), f(0), f(0), f(0), f(0), f(0), f(0), c.op);
+        heve.CalTend({v, v, v, v, v},
+                     {{f(0), f(0), f(0), f(0), f(0)}, {f(0), f(0), f(0)}, f(0), f(0), f(0), f(0), f(0),
+                      c.coriolis.Local(0), {f(0), f(0), f(0), f(0), f(0), f(0)}},
+                     c.op);
     }, "CalTend with the fields on another mesh");
 }
 

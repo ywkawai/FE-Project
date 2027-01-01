@@ -1,5 +1,7 @@
 #include "scale_atm_phy_tb_dgm_smg.hpp"
 
+#include "turbulence/scale_atm_phy_tb_dgm_kernel.hpp"
+
 namespace FElib {
 namespace turbulence {
 
@@ -10,11 +12,9 @@ AtmPhyTbDgmSmg::AtmPhyTbDgmSmg(const mesh::MeshBase3D& mesh, const TbSmgParams& 
     }
 }
 
-void AtmPhyTbDgmSmg::CalStressFlux(const AtmPhyTbDgmCommon& common, int n, TbVars& tb, const TbInput& in) const
+void AtmPhyTbDgmSmg::CalStressFlux(int n, TbVars& tb, const TbInput& in) const
 {
-    const Real* const pt = in.PT.Local(n).DeviceData().val.data();
-    common.CalStressFlux(n, tb, in,
-                         SmgEddyCoef(params_, lambda_[static_cast<std::size_t>(n)].DeviceView().data(), pt));
+    kernel::CalStressFlux(n, tb, in, SmgEddyCoef(params_, lambda_[n].DeviceData(), kernel::Val(in.PT, n)));
 }
 
 }  // namespace turbulence

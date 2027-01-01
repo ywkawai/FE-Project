@@ -174,7 +174,7 @@ void FactBlockLanes(Real* __restrict A, int* __restrict ipiv)
             // The rows are interchanged over all the columns, so that the pending updates of
             // this block stay consistent. The lanes almost always have the same pivot row.
             if (uniform) {
-                const std::size_t ip = static_cast<std::size_t>(ipiv[VL * k]);
+                const std::size_t ip = ipiv[VL * k];
                 if (ip != k) {
                     for (std::size_t j = 0; j < N; ++j) {
                         Real* const aj = A + kCol * j;
@@ -188,7 +188,7 @@ void FactBlockLanes(Real* __restrict A, int* __restrict ipiv)
                 }
             } else {
                 for (std::size_t v = 0; v < VL; ++v) {
-                    const std::size_t ip = static_cast<std::size_t>(ipiv[v + VL * k]);
+                    const std::size_t ip = ipiv[v + VL * k];
                     if (ip == k) continue;
                     for (std::size_t j = 0; j < N; ++j) {
                         const Real t = A[v + VL * k + kCol * j];
@@ -262,7 +262,7 @@ void SubstBlockLanes(const Real* __restrict A, const int* __restrict ipiv, Real*
     constexpr std::size_t kCol = VL * N;
     for (std::size_t i = 0; i + 1 < N; ++i) {
         for (std::size_t v = 0; v < VL; ++v) {
-            const std::size_t ip = static_cast<std::size_t>(ipiv[v + VL * i]);
+            const std::size_t ip = ipiv[v + VL * i];
             const Real t = x[v + VL * i];
             x[v + VL * i] = x[v + VL * ip];
             x[v + VL * ip] = t;
@@ -540,7 +540,7 @@ inline void SubstBlockColumn(const Real* A, const int* ipiv, Real* x, std::size_
 {
     const std::size_t kCol = s * N;
     for (std::size_t i = 0; i + 1 < N; ++i) {
-        const std::size_t ip = static_cast<std::size_t>(ipiv[s * i]);
+        const std::size_t ip = ipiv[s * i];
         const Real t = x[s * i];
         x[s * i] = x[s * ip];
         x[s * ip] = t;
@@ -564,7 +564,7 @@ inline void SubstBlockColumn4(const Real* A, const int* ipiv, Real* x, Real* g, 
     const std::size_t kCol = s * N;
     Real *g0 = g, *g1 = g0 + kCol, *g2 = g1 + kCol;
     for (std::size_t i = 0; i + 1 < N; ++i) {
-        const std::size_t ip = static_cast<std::size_t>(ipiv[s * i]);
+        const std::size_t ip = ipiv[s * i];
         if (ip == i) continue;
         const Real t = x[s * i], t0 = g0[s * i], t1 = g1[s * i], t2 = g2[s * i];
         x[s * i] = x[s * ip];

@@ -20,13 +20,12 @@ void ShuOsher2Butcher(HostView<const Real, 2> sig, HostView<const Real, 2> gam, 
 {
     // L = I - SIG(0:nstage-1, :) and GAM(0:nstage-1, :), built column-major
     // for linalgebra::SolveLinEq (HostView, LayoutLeft).
-    const auto ns = static_cast<std::size_t>(nstage);
-    std::vector<Real> L_buf(ns * ns);
-    std::vector<Real> gam_top_buf(ns * ns);
-    utility::HostView<Real, 2> L(L_buf.data(), ns, ns);
-    utility::HostView<Real, 2> gam_top(gam_top_buf.data(), ns, ns);
-    for (std::size_t j = 0; j < ns; ++j) {
-        for (std::size_t i = 0; i < ns; ++i) {
+    std::vector<Real> L_buf(nstage * nstage);
+    std::vector<Real> gam_top_buf(nstage * nstage);
+    utility::HostView<Real, 2> L(L_buf.data(), nstage, nstage);
+    utility::HostView<Real, 2> gam_top(gam_top_buf.data(), nstage, nstage);
+    for (int j = 0; j < nstage; ++j) {
+        for (int i = 0; i < nstage; ++i) {
             L(i, j) = -sig(i, j);
             gam_top(i, j) = gam(i, j);
         }
@@ -104,12 +103,12 @@ ButcherTable Get(std::string_view scheme_name)
 
     ButcherTable t;
     t.nstage = nstage;
-    t.coef_a_ex.assign(static_cast<std::size_t>(nstage) * nstage, 0.0);
+    t.coef_a_ex.assign(nstage * nstage, 0.0);
     t.coef_b_ex.assign(nstage, 0.0);
     t.coef_c_ex.assign(nstage, 0.0);
-    t.coef_sig_ex.assign(static_cast<std::size_t>(nstage + 1) * nstage, 0.0);
-    t.coef_gam_ex.assign(static_cast<std::size_t>(nstage + 1) * nstage, 0.0);
-    t.coef_a_im.assign(static_cast<std::size_t>(nstage) * nstage, 0.0);
+    t.coef_sig_ex.assign((nstage + 1) * nstage, 0.0);
+    t.coef_gam_ex.assign((nstage + 1) * nstage, 0.0);
+    t.coef_a_im.assign(nstage * nstage, 0.0);
     t.coef_b_im.assign(nstage, 0.0);
     t.coef_c_im.assign(nstage, 0.0);
     t.tend_buf_indmap.assign(nstage, 0);

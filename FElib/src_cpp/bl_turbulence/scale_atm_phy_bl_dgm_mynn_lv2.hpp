@@ -60,17 +60,19 @@ public:
     inline Stability Calc(Real Ri) const
     {
         constexpr Real kEpsRf = 1.0e-10;
-        const Real disc = Ri * Ri + 2.0 * AF12 * (Rf1 - 2.0 * Rf2) * Ri + (AF12 * Rf1) * (AF12 * Rf1);
-        const Real rf0 = 0.5 / AF12 * (Ri + AF12 * Rf1 - std::sqrt(disc > 0.0 ? disc : 0.0));
-        const Real rf = rf0 < Rfc - kEpsRf ? rf0 : Rfc - kEpsRf;
+        const Real discriminant = Ri * Ri + 2.0 * AF12 * (Rf1 - 2.0 * Rf2) * Ri + (AF12 * Rf1) * (AF12 * Rf1);
+        const Real Rf_root = 0.5 / AF12 * (Ri + AF12 * Rf1 - std::sqrt(Max(discriminant, 0.0)));
+        const Real Rf = Rf_root < Rfc - kEpsRf ? Rf_root : Rfc - kEpsRf;
 
-        const Real dh = 1.0 - rf > kEpsRf ? 1.0 - rf : kEpsRf;
-        const Real sh = 3.0 * A2 * (G1 + G2) * (Rfc - rf) / dh;
-        const Real dm0 = Rf2 - rf;
-        const Real dm = dm0 >= kEpsRf || dm0 <= -kEpsRf ? dm0 : (dm0 < 0.0 ? -kEpsRf : kEpsRf);
-        const Real sm = sh * AF12 * (Rf1 - rf) / dm;
-        return {rf, sm > 0.0 ? sm : 0.0, sh > 0.0 ? sh : 0.0};
+        const Real S_H = 3.0 * A2 * (G1 + G2) * (Rfc - Rf) / Max(1.0 - Rf, kEpsRf);
+        const Real diff = Rf2 - Rf;
+        const Real denom_m = std::abs(diff) >= kEpsRf ? diff : (diff < 0.0 ? -kEpsRf : kEpsRf);
+        const Real S_M = S_H * AF12 * (Rf1 - Rf) / denom_m;
+        return {Rf, Max(S_M, 0.0), Max(S_H, 0.0)};
     }
+
+    //! The larger one (not std::max, whose references prevent the vectorization).
+    static inline Real Max(Real a, Real b) { return a > b ? a : b; }
 
 private:
     static constexpr Real A1 = 1.18, A2 = 0.665, B2 = 15.0;
@@ -104,7 +106,7 @@ public:
 private:
     const mesh::MeshBase3D* mesh_;
     MynnLv2Params params_;
-    utility::DualArray<Real> jump_;  //< work of a local mesh: the terms of the bottom and top faces
+    utility::DualArray<Real> del_flux_;  //!< work of a local mesh: the terms of the bottom and top faces
 };
 
 }  // namespace bl_turbulence

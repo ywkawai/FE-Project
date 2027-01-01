@@ -114,7 +114,7 @@ at::HydrometeorTable CompareNode(bool exact)
         for (double sfc_temp = 250.0; sfc_temp <= 310.0; sfc_temp += 5.0) {
             const sf::SfNodeState s{4.0, -3.0, 288.0, 1.15, sfc_temp, 0.008, 9.8e4};
             const sf::SfNodeFlux c = simple ? sf_simple(s) : sf_const(s);
-            const double in[7] = {s.U, s.V, s.TEMP, s.DENS, s.SFC_TEMP, s.QV, s.SFC_PRES};
+            const double in[7] = {s.ATM_U, s.ATM_V, s.ATM_TEMP, s.SFC_DENS, s.SFC_TEMP, s.ATM_QV, s.SFC_PRES};
             double f[5];
             felib_cmp_moist_f_sf_flux(simple, in, f);
             const double v[5] = {c.MU, c.MV, c.SH, c.LH, c.QV};
