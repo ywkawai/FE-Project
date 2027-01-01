@@ -19,15 +19,19 @@ namespace FElib {
 namespace fluid_dyn_solver {
 namespace nonhydro3d {
 
-struct NoDynamics {
-    //! The tendencies over the interior elements of one local mesh, for DRHOT and the pressure PRES_hyd + DPRES.
-    //! The fields are on one local mesh, and the views of dt are (Np, n >= Ne) (checked by the driver).
+class NoDynamics {
+public:
+    //! The tendencies over the interior elements of one local mesh, with the same arguments as the schemes of the
+    //! dynamical core. elem_op is not used. The arguments are checked by the driver.
     //! The kernel is asynchronous (queue kQueueDefault).
-    void CalTend(const TendViews& dt, const LocalMeshField3D& DRHOT, const LocalMeshField3D& DPRES,
-                 const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& THERM_hyd, const LocalMeshField3D& Rtot,
-                 const LocalMeshField3D& CPtot, const LocalMeshField3D& DENS_tp, const LocalMeshField3D& MOMX_tp,
-                 const LocalMeshField3D& MOMY_tp, const LocalMeshField3D& MOMZ_tp, const LocalMeshField3D& RHOT_tp,
-                 const LocalMeshField3D& RHOH_p) const;
+    template <typename ElemOp>
+    void CalTend(const TendViews& dt, const TendInput& input, const ElemOp& /*elem_op*/) const
+    {
+        AssignPhyTend(dt, input);
+    }
+
+private:
+    static void AssignPhyTend(const TendViews& dt, const TendInput& input);
 };
 
 }  // namespace nonhydro3d

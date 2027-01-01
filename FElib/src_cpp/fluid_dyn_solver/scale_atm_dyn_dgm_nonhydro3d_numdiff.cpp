@@ -165,25 +165,14 @@ AtmDynNumdiff::~AtmDynNumdiff() = default;
 
 void AtmDynNumdiff::CheckParams() const
 {
+    CheckDriverArgs("AtmDynNumdiff", proc_, *mesh_, op_, params_.dt);
     const auto require = [](bool ok, const std::string& msg) {
         if (!ok) throw std::invalid_argument("AtmDynNumdiff: " + msg);
     };
-    require(params_.dt > 0.0, "dt must be positive");
     require(params_.laplacian_num >= 1, "ND_LAPLACIAN_NUM must be >= 1");
     require(params_.nsubstep >= 1, "ND_NSUBSTEP must be >= 1");
     require(params_.therm_type == "DRHOT" || params_.therm_type == "PT",
             "ND_THERM_TYPE must be DRHOT or PT, not " + params_.therm_type);
-    require(proc_.comm != MPI_COMM_NULL && proc_.nprocs == mesh_->PrcNum() && proc_.myrank == mesh_->PrcMyrank(),
-            "the process context does not match the mesh (nprocs, myrank)");
-    std::visit(
-        [&](const auto* elem_op) {
-            require(elem_op != nullptr, "the element operation is null");
-            const size_t Np = mesh_->RefElem3D().Np(), NfpTot = mesh_->RefElem3D().NfpTot();
-            const auto device_op = elem_op->DeviceOp();
-            require(device_op.Np() == Np && device_op.NfpTot() == NfpTot,
-                    "the element operation does not match the element");
-        },
-        op_);
 }
 
 //! The list of the diffused quantities in the order of the update (Fortran setup_targets). Their tendencies are
@@ -401,10 +390,10 @@ std::vector<AtmDynNumdiff::Quantity> AtmDynNumdiff::PrepareBatch(size_t iv_s, si
         scalars.push_back(q);
         batch.push_back({&target, q, var, work});
         for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
-            const int Np = mesh_->RefElem3D().Np(), Ne = mesh_->LocalMesh(n).Ne();
-            const auto q_ = q->Local(n).DeviceVal();
-            const ConstView2D var_ = var->Local(n).DeviceVal();
             if (target.kind == Target::kPT) {
+                const int Np = mesh_->RefElem3D().Np(), Ne = mesh_->LocalMesh(n).Ne();
+                const auto q_ = q->Local(n).DeviceVal();
+                const ConstView2D var_ = var->Local(n).DeviceVal();
                 const ConstView2D RHOT_hyd = aux.THERM_hyd.Local(n).DeviceVal();
                 const ConstView2D DENS_hyd = aux.DENS_hyd.Local(n).DeviceVal();
                 const ConstView2D DDENS = prg.DDENS.Local(n).DeviceVal();
@@ -413,7 +402,7 @@ std::vector<AtmDynNumdiff::Quantity> AtmDynNumdiff::PrepareBatch(size_t iv_s, si
                                 RHOT_hyd(p, ke) / DENS_hyd(p, ke);
                 });
             } else {
-                utility::ParallelFor(Np, Ne, [=](size_t p, size_t ke) { q_(p, ke) = var_(p, ke); });
+                CopyInterior(*q, *var, n);
             }
         }
     }
@@ -424,9 +413,7 @@ std::vector<AtmDynNumdiff::Quantity> AtmDynNumdiff::PrepareBatch(size_t iv_s, si
 void AtmDynNumdiff::Exchange(data::MeshFieldCommCubeDom3D& comm, const std::vector<MeshField3D*>& fields)
 {
     ProfScope prof("ND_comm", 3);
-    comm.Put({fields.begin(), fields.end()}, 0);
-    comm.Exchange();
-    comm.Get({fields.begin(), fields.end()}, 0);
+    ExchangeHalo(comm, {fields.begin(), fields.end()});
 }
 
 //! The boundary conditions of a quantity or its Laplacian.
