@@ -1,10 +1,10 @@
 #include "scale_atm_dyn_dgm_modalfilter.hpp"
 
 #include <algorithm>
-#include <initializer_list>
 #include <stdexcept>
 #include <string>
 
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_common.hpp"
 #include "mesh/scale_localmesh_3d.hpp"
 #include "utility/omp_pragma.hpp"
 #include "utility/parallel_for.hpp"
@@ -12,232 +12,230 @@
 namespace FElib {
 namespace fluid_dyn_solver {
 
+using std::size_t;
+
 namespace {
 
-void CheckTracerFields(const char* who, std::initializer_list<const LocalMeshField3D*> fields)
+template <typename DeviceOp>
+void CheckFilter(const std::string& caller, const DeviceOp& op, size_t Np)
 {
-    const mesh::LocalMesh3D* const m = &(*fields.begin())->Mesh();
-    for (const LocalMeshField3D* f : fields) {
-        if (&f->Mesh() != m || f->DataType() != data::LocalMeshFieldType::kNodesVal) {
-            throw std::invalid_argument(std::string("AtmDynModalFilter::") + who +
-                                        ": the fields must be kNodesVal fields on one local mesh");
-        }
-    }
+    if (op.Np() != Np) throw std::invalid_argument(caller + ": the filter does not match the element");
 }
+
+//! The fields of ApplyTracer, and the formulas at node i of them as 1D arrays.
+struct TracerFilterFields {
+    Real* QTRC;
+    const Real *DENS_hyd, *DDENS0, *DDENS;
+    const Real* Gsqrt;
+    const Real* IntWeight_lgl;  //!< (Np)
+
+    Real Weight(size_t i) const { return Gsqrt[i] * (DENS_hyd[i] + DDENS0[i]); }
+    //! The part that is not filtered: the mean of the element with the density after the filter.
+    Real GsqrtRHOQ_ref(size_t i, Real qtrc_avg) const { return Gsqrt[i] * (DENS_hyd[i] + DDENS[i]) * qtrc_avg; }
+    //! The part that is filtered: the deviation from the mean.
+    Real GsqrtRHOQ_dev(size_t i, Real qtrc_avg) const { return Weight(i) * (QTRC[i] - qtrc_avg); }
+};
+TracerFilterFields GetTracerFilterFields(LocalMeshField3D& QTRC, const LocalMeshField3D& DENS_hyd,
+                                         const LocalMeshField3D& DDENS0, const LocalMeshField3D& DDENS)
+{
+    const mesh::LocalMesh3D& lmesh = QTRC.Mesh();
+    return {QTRC.DeviceVal().data(),   DENS_hyd.DeviceVal().data(),
+            DDENS0.DeviceVal().data(), DDENS.DeviceVal().data(),
+            lmesh.DeviceData().Gsqrt.data(), lmesh.RefElem3D().DeviceData().IntWeightLgl.data()};
+}
+
+constexpr Real kRElemVolume = 0.125;  //!< 1 / the volume of the reference element (8)
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// Host: element by element, so that the fields are read and written once and the
+// work arrays stay in the cache (as in Fortran)
+// ---------------------------------------------------------------------------
 #ifndef _OPENACC
 namespace {
 
-//! The work arrays of a thread for one element (in, out, ref: np reals; work: 2 np).
+//! The work arrays of a thread for one element.
 struct HostWork {
-    explicit HostWork(std::size_t np)
-        : in(element::operation_detail::HostThreadBuffer(5 * np)), out(in + np), ref(in + 2 * np), work(in + 3 * np)
+    explicit HostWork(size_t Np)
+        : tmp(element::operation_detail::HostThreadBuffer(5 * Np)), tmp_out(tmp + Np), ref(tmp + 2 * Np),
+          work(tmp + 3 * Np)
     {
     }
-    Real *in, *out, *ref, *work;
+    Real *tmp, *tmp_out, *ref;  //!< (Np)
+    Real* work;                 //!< (2 Np)
 };
 
+//! Calls func(op, work, ke) for every element. op is the operator with the extents known at compile time.
+template <typename DeviceOp, typename Func>
+void ForEachElement(const DeviceOp& device_op, size_t Ne, Func func)
+{
+    element::DispatchExtents(device_op, [&](const auto& op) {
+        FELIB_OMP(omp parallel)
+        {
+            const HostWork work(op.Np());
+            FELIB_OMP(omp for)
+            for (size_t ke = 0; ke < Ne; ++ke) func(op, work, ke);
+        }
+    });
+}
+
 //! c = a * b
-inline void Multiply(std::size_t np, const Real* __restrict a, const Real* __restrict b, Real* __restrict c)
+inline void Multiply(size_t Np, const Real* __restrict a, const Real* __restrict b, Real* __restrict c)
 {
     FELIB_OMP_SIMD(omp simd)
-    for (std::size_t p = 0; p < np; ++p) c[p] = a[p] * b[p];
+    for (size_t p = 0; p < Np; ++p) c[p] = a[p] * b[p];
 }
 
 //! c = a / b
-inline void Divide(std::size_t np, const Real* __restrict a, const Real* __restrict b, Real* __restrict c)
+inline void Divide(size_t Np, const Real* __restrict a, const Real* __restrict b, Real* __restrict c)
 {
     FELIB_OMP_SIMD(omp simd)
-    for (std::size_t p = 0; p < np; ++p) c[p] = a[p] / b[p];
+    for (size_t p = 0; p < Np; ++p) c[p] = a[p] / b[p];
 }
 
-//! ApplyTracer, one element: the part that is not filtered (ref) and the rest (a).
-inline void TracerToFilter(std::size_t np, const Real* __restrict w, const Real* __restrict gsqrt,
-                           const Real* __restrict dens_hyd, const Real* __restrict ddens0,
-                           const Real* __restrict ddens, const Real* __restrict q, Real* __restrict ref,
-                           Real* __restrict a)
+//! Filters a variable var (Np) of one element, with the weight Gsqrt if do_weight_gsqrt.
+template <typename Op>
+inline void FilterElement(const Op& op, const HostWork& w, const Real* Gsqrt, bool do_weight_gsqrt, Real* var)
 {
-    Real avg = 0.0;
-    for (std::size_t p = 0; p < np; ++p) avg += w[p] * q[p];
-    avg *= 0.125;  // the volume of the reference element is 8
-    FELIB_OMP_SIMD(omp simd)
-    for (std::size_t p = 0; p < np; ++p) {
-        ref[p] = gsqrt[p] * (dens_hyd[p] + ddens[p]) * avg;
-        a[p] = gsqrt[p] * (dens_hyd[p] + ddens0[p]) * (q[p] - avg);
+    if (do_weight_gsqrt) {
+        Multiply(op.Np(), Gsqrt, var, w.tmp);
+        element::operation_detail::ModalFilterElementHost(op, w.tmp, w.work, w.tmp_out);
+        Divide(op.Np(), w.tmp_out, Gsqrt, var);
+    } else {
+        element::operation_detail::ModalFilterElementHost(op, var, w.work, w.tmp_out);
+        std::copy(w.tmp_out, w.tmp_out + op.Np(), var);
     }
 }
 
-//! ApplyTracer, one element: the filtered mixing ratio from ref and the filtered part o.
-inline void TracerFromFilter(std::size_t np, const Real* __restrict gsqrt, const Real* __restrict dens_hyd,
-                             const Real* __restrict ddens0, const Real* __restrict ref, const Real* __restrict o,
-                             Real* __restrict q)
+//! ApplyTracer for one element, whose first node is i0. f is passed by value: through a reference, the compiler
+//! would read its pointers again after every store.
+template <typename Op>
+inline void FilterTracerElement(const Op& op, const HostWork& w, TracerFilterFields f, size_t i0)
 {
+    const size_t Np = op.Np();
+    Real *const __restrict ref = w.ref, *const __restrict tmp = w.tmp;
+    const Real* const __restrict tmp_out = w.tmp_out;
+
+    Real qtrc_avg = 0.0;
+    for (size_t p = 0; p < Np; ++p) qtrc_avg += f.IntWeight_lgl[p] * f.QTRC[i0 + p];
+    qtrc_avg *= kRElemVolume;
+
     FELIB_OMP_SIMD(omp simd)
-    for (std::size_t p = 0; p < np; ++p) q[p] = (ref[p] + o[p]) / (gsqrt[p] * (dens_hyd[p] + ddens0[p]));
+    for (size_t p = 0; p < Np; ++p) {
+        ref[p] = f.GsqrtRHOQ_ref(i0 + p, qtrc_avg);
+        tmp[p] = f.GsqrtRHOQ_dev(i0 + p, qtrc_avg);
+    }
+    element::operation_detail::ModalFilterElementHost(op, w.tmp, w.work, w.tmp_out);
+    FELIB_OMP_SIMD(omp simd)
+    for (size_t p = 0; p < Np; ++p) f.QTRC[i0 + p] = (ref[p] + tmp_out[p]) / f.Weight(i0 + p);
 }
 
 }  // namespace
 #endif
 
-void AtmDynModalFilter::AdjustTracer(LocalMeshField3D& QTRC, const LocalMeshField3D& DENS_hyd,
-                                     const LocalMeshField3D& DDENS0, const LocalMeshField3D& DDENS)
-{
-    CheckTracerFields("AdjustTracer", {&QTRC, &DENS_hyd, &DDENS0, &DDENS});
-    const mesh::LocalMesh3D& lc = QTRC.Mesh();
-    const std::size_t np = static_cast<std::size_t>(lc.RefElem3D().Np()), ne = static_cast<std::size_t>(lc.Ne());
-    if (ne == 0) return;
-    Real* const q = QTRC.DeviceData().val.data();
-    const Real* const w = lc.RefElem3D().DeviceData().IntWeightLgl.data();
-    const Real* const dens_hyd = DENS_hyd.DeviceData().val.data();
-    const Real* const ddens0 = DDENS0.DeviceData().val.data();
-    const Real* const ddens = DDENS.DeviceData().val.data();
-    utility::ParallelForWithSums(
-        np, ne, [=](std::size_t p, std::size_t ke, Real& sum, Real&) { sum = w[p] * q[p + np * ke]; },
-        [=](std::size_t p, std::size_t ke, Real sum, Real) {
-            const Real avg = 0.125 * sum;  // the volume of the reference element is 8
-            const std::size_t i = p + np * ke;
-            const Real dens0 = dens_hyd[i] + ddens0[i];
-            q[i] = ((dens_hyd[i] + ddens[i]) * avg + dens0 * (q[i] - avg)) / dens0;
-        });
-    utility::Fence();
-}
-
-void AtmDynModalFilter::Reserve(std::size_t n)
-{
-    if (in_.size() < n) in_ = utility::DualArray<Real>(n);
-    if (out_.size() < n) out_ = utility::DualArray<Real>(n);
-    if (work_.size() < n) work_ = utility::DualArray<Real>(n);
-}
+// ---------------------------------------------------------------------------
+// Dynamical core
+// ---------------------------------------------------------------------------
 
 template <typename Filter>
 void AtmDynModalFilter::Apply(LocalMeshField3D& DDENS, LocalMeshField3D& MOMX, LocalMeshField3D& MOMY,
                               LocalMeshField3D& MOMZ, LocalMeshField3D& THERM, const Filter& filter,
                               bool do_weight_gsqrt)
 {
-    const mesh::LocalMesh3D& lc = DDENS.Mesh();
-    LocalMeshField3D* const vars[] = {&DDENS, &MOMX, &MOMY, &MOMZ, &THERM};
-    for (const LocalMeshField3D* f : vars) {
-        if (&f->Mesh() != &lc || f->DataType() != data::LocalMeshFieldType::kNodesVal) {
-            throw std::invalid_argument(
-                "AtmDynModalFilter::Apply: the fields must be kNodesVal fields on one local mesh");
-        }
-    }
-    const auto op = filter.DeviceOp();
-    const std::size_t np = static_cast<std::size_t>(lc.RefElem3D().Np()), ne = static_cast<std::size_t>(lc.Ne());
-    if (op.Np() != np) throw std::invalid_argument("AtmDynModalFilter::Apply: the filter does not match the element");
-    if (ne == 0) return;
+    nonhydro3d::CheckFields("AtmDynModalFilter::Apply", {&DDENS, &MOMX, &MOMY, &MOMZ, &THERM});
+    const mesh::LocalMesh3D& lmesh = DDENS.Mesh();
+    const size_t Np = lmesh.RefElem3D().Np(), Ne = lmesh.Ne();
+    const auto device_op = filter.DeviceOp();
+    CheckFilter("AtmDynModalFilter::Apply", device_op, Np);
+    if (Ne == 0) return;
 
-    const Real* const gsqrt = lc.DeviceData().Gsqrt.data();
+    const Real* const Gsqrt = lmesh.DeviceData().Gsqrt.data();
+    Real* const vars[] = {DDENS.DeviceVal().data(), MOMX.DeviceVal().data(), MOMY.DeviceVal().data(),
+                          MOMZ.DeviceVal().data(), THERM.DeviceVal().data()};
 #ifndef _OPENACC
-    // On the host, element by element for the five variables, so that the fields are read and
-    // written once and the work arrays stay in the cache (as in Fortran).
-    Real* const q[] = {DDENS.DeviceData().val.data(), MOMX.DeviceData().val.data(), MOMY.DeviceData().val.data(),
-                       MOMZ.DeviceData().val.data(), THERM.DeviceData().val.data()};
-    element::DispatchExtents(op, [&](const auto& o) {
-        FELIB_OMP(omp parallel)
-        {
-            const HostWork w(o.Np());
-            FELIB_OMP(omp for)
-            for (std::size_t ke = 0; ke < ne; ++ke) {
-                const Real* const g = gsqrt + o.Np() * ke;
-                for (Real* const qv : q) {
-                    Real* const qe = qv + o.Np() * ke;
-                    if (do_weight_gsqrt) {
-                        Multiply(o.Np(), g, qe, w.in);
-                        element::operation_detail::ModalFilterElementHost(o, w.in, w.work, w.out);
-                        Divide(o.Np(), w.out, g, qe);
-                    } else {
-                        element::operation_detail::ModalFilterElementHost(o, qe, w.work, w.out);
-                        std::copy(w.out, w.out + o.Np(), qe);
-                    }
-                }
-            }
-        }
+    ForEachElement(device_op, Ne, [&](const auto& op, const HostWork& work, size_t ke) {
+        const size_t i0 = op.Np() * ke;
+        for (Real* const var : vars) FilterElement(op, work, Gsqrt + i0, do_weight_gsqrt, var + i0);
     });
 #else
-    Reserve(np * ne);
-    const auto in = in_.DeviceView<2>(np, ne);
-    const auto out = out_.DeviceView<2>(np, ne);
-    const auto work = work_.DeviceView<2>(np, ne);
-
-    for (LocalMeshField3D* f : vars) {
-        Real* const q = f->DeviceData().val.data();
-        utility::DeviceView<const Real, 2> src(q, np, ne);  // the interior elements
+    const auto tmp = nonhydro3d::ReserveView<2>(tmp_, Np, Ne);
+    const auto tmp_out = nonhydro3d::ReserveView<2>(tmp_out_, Np, Ne);
+    const auto work = nonhydro3d::ReserveView<2>(work_, Np, Ne);
+    Real* const in = tmp.data();
+    const Real* const out = tmp_out.data();
+    for (Real* const var : vars) {
         if (do_weight_gsqrt) {
-            Real* const w = in.data();
-            utility::ParallelFor(np * ne, [=](std::size_t i) { w[i] = gsqrt[i] * q[i]; });
-            src = in;
-        }
-        element::ApplyModalFilter(op, src, out, work);
-        const Real* const o = out.data();
-        if (do_weight_gsqrt) {
-            utility::ParallelFor(np * ne, [=](std::size_t i) { q[i] = o[i] / gsqrt[i]; });
+            utility::ParallelFor(Np * Ne, [=](size_t i) { in[i] = Gsqrt[i] * var[i]; });
+            element::ApplyModalFilter(device_op, nonhydro3d::ConstView2D(tmp), tmp_out, work);
+            utility::ParallelFor(Np * Ne, [=](size_t i) { var[i] = out[i] / Gsqrt[i]; });
         } else {
-            utility::ParallelFor(np * ne, [=](std::size_t i) { q[i] = o[i]; });
+            element::ApplyModalFilter(device_op, nonhydro3d::ConstView2D(var, Np, Ne), tmp_out, work);
+            utility::ParallelFor(Np * Ne, [=](size_t i) { var[i] = out[i]; });
         }
     }
     utility::Fence();
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// Tracers
+// ---------------------------------------------------------------------------
+
 template <typename Filter>
 void AtmDynModalFilter::ApplyTracer(LocalMeshField3D& QTRC, const LocalMeshField3D& DENS_hyd,
                                     const LocalMeshField3D& DDENS0, const LocalMeshField3D& DDENS, const Filter& filter)
 {
-    const mesh::LocalMesh3D& lc = QTRC.Mesh();
-    CheckTracerFields("ApplyTracer", {&QTRC, &DENS_hyd, &DDENS0, &DDENS});
-    const auto op = filter.DeviceOp();
-    const std::size_t np = static_cast<std::size_t>(lc.RefElem3D().Np()), ne = static_cast<std::size_t>(lc.Ne());
-    if (op.Np() != np) {
-        throw std::invalid_argument("AtmDynModalFilter::ApplyTracer: the filter does not match the element");
-    }
-    if (ne == 0) return;
+    nonhydro3d::CheckFields("AtmDynModalFilter::ApplyTracer", {&QTRC, &DENS_hyd, &DDENS0, &DDENS});
+    const size_t Np = QTRC.Mesh().RefElem3D().Np(), Ne = QTRC.Mesh().Ne();
+    const auto device_op = filter.DeviceOp();
+    CheckFilter("AtmDynModalFilter::ApplyTracer", device_op, Np);
+    if (Ne == 0) return;
 
-    Real* const q = QTRC.DeviceData().val.data();
-    const Real* const gsqrt = lc.DeviceData().Gsqrt.data();
-    const Real* const w = lc.RefElem3D().DeviceData().IntWeightLgl.data();
-    const Real* const dens_hyd = DENS_hyd.DeviceData().val.data();
-    const Real* const ddens0 = DDENS0.DeviceData().val.data();
-    const Real* const ddens = DDENS.DeviceData().val.data();
-
+    const TracerFilterFields f = GetTracerFilterFields(QTRC, DENS_hyd, DDENS0, DDENS);
 #ifndef _OPENACC
-    element::DispatchExtents(op, [&](const auto& o) {  // element by element, as in Apply
-        FELIB_OMP(omp parallel)
-        {
-            const HostWork b(o.Np());
-            FELIB_OMP(omp for)
-            for (std::size_t ke = 0; ke < ne; ++ke) {
-                const std::size_t i0 = o.Np() * ke;
-                TracerToFilter(o.Np(), w, gsqrt + i0, dens_hyd + i0, ddens0 + i0, ddens + i0, q + i0, b.ref, b.in);
-                element::operation_detail::ModalFilterElementHost(o, b.in, b.work, b.out);
-                TracerFromFilter(o.Np(), gsqrt + i0, dens_hyd + i0, ddens0 + i0, b.ref, b.out, q + i0);
-            }
-        }
+    ForEachElement(device_op, Ne, [&](const auto& op, const HostWork& work, size_t ke) {
+        FilterTracerElement(op, work, f, op.Np() * ke);
     });
 #else
-    Reserve(np * ne);
-    if (ref_.size() < np * ne) ref_ = utility::DualArray<Real>(np * ne);
-    const auto in = in_.DeviceView<2>(np, ne);
-    const auto out = out_.DeviceView<2>(np, ne);
-    const auto work = work_.DeviceView<2>(np, ne);
-    Real *const a = in.data(), *const ref = ref_.DeviceData();
-    const Real* const o = out.data();
+    const auto tmp = nonhydro3d::ReserveView<2>(tmp_, Np, Ne);
+    const auto tmp_out = nonhydro3d::ReserveView<2>(tmp_out_, Np, Ne);
+    const auto work = nonhydro3d::ReserveView<2>(work_, Np, Ne);
+    const auto ref = nonhydro3d::ReserveView<2>(ref_, Np, Ne);
     utility::ParallelForWithSums(
-        np, ne, [=](std::size_t p, std::size_t ke, Real& sum, Real&) { sum = w[p] * q[p + np * ke]; },
-        [=](std::size_t p, std::size_t ke, Real sum, Real) {
-            const Real avg = 0.125 * sum;  // the volume of the reference element is 8
-            const std::size_t i = p + np * ke;
-            ref[i] = gsqrt[i] * (dens_hyd[i] + ddens[i]) * avg;
-            a[i] = gsqrt[i] * (dens_hyd[i] + ddens0[i]) * (q[i] - avg);
+        Np, Ne, [=](size_t p, size_t ke, Real& sum, Real&) { sum = f.IntWeight_lgl[p] * f.QTRC[p + Np * ke]; },
+        [=](size_t p, size_t ke, Real sum, Real) {
+            const Real qtrc_avg = kRElemVolume * sum;
+            ref(p, ke) = f.GsqrtRHOQ_ref(p + Np * ke, qtrc_avg);
+            tmp(p, ke) = f.GsqrtRHOQ_dev(p + Np * ke, qtrc_avg);
         });
-    element::ApplyModalFilter(op, utility::DeviceView<const Real, 2>(in), out, work);
-    utility::ParallelFor(np * ne, [=](std::size_t i) {
-        q[i] = (ref[i] + o[i]) / (gsqrt[i] * (dens_hyd[i] + ddens0[i]));
+    element::ApplyModalFilter(device_op, nonhydro3d::ConstView2D(tmp), tmp_out, work);
+    utility::ParallelFor(Np, Ne, [=](size_t p, size_t ke) {
+        const size_t i = p + Np * ke;
+        f.QTRC[i] = (ref(p, ke) + tmp_out(p, ke)) / f.Weight(i);
     });
     utility::Fence();
 #endif
+}
+
+void AtmDynModalFilter::AdjustTracer(LocalMeshField3D& QTRC, const LocalMeshField3D& DENS_hyd,
+                                     const LocalMeshField3D& DDENS0, const LocalMeshField3D& DDENS)
+{
+    nonhydro3d::CheckFields("AtmDynModalFilter::AdjustTracer", {&QTRC, &DENS_hyd, &DDENS0, &DDENS});
+    const size_t Np = QTRC.Mesh().RefElem3D().Np(), Ne = QTRC.Mesh().Ne();
+    if (Ne == 0) return;
+
+    const TracerFilterFields f = GetTracerFilterFields(QTRC, DENS_hyd, DDENS0, DDENS);
+    utility::ParallelForWithSums(
+        Np, Ne, [=](size_t p, size_t ke, Real& sum, Real&) { sum = f.IntWeight_lgl[p] * f.QTRC[p + Np * ke]; },
+        [=](size_t p, size_t ke, Real sum, Real) {
+            const size_t i = p + Np * ke;
+            const Real qtrc_avg = kRElemVolume * sum;
+            // ApplyTracer without the filter; Gsqrt cancels.
+            const Real DENS0 = f.DENS_hyd[i] + f.DDENS0[i], DENS = f.DENS_hyd[i] + f.DDENS[i];
+            f.QTRC[i] = (DENS * qtrc_avg + DENS0 * (f.QTRC[i] - qtrc_avg)) / DENS0;
+        });
+    utility::Fence();
 }
 
 template void AtmDynModalFilter::Apply<element::ModalFilter3DTensorProd>(

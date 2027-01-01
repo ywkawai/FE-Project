@@ -23,8 +23,6 @@
  */
 #pragma once
 
-#include <cstddef>
-
 #include "data/scale_localmeshfield_base.hpp"
 #include "element/scale_element_operation.hpp"
 #include "utility/dual_array.hpp"
@@ -56,15 +54,14 @@ public:
     template <typename Filter>
     void ApplyTracer(LocalMeshField3D& QTRC, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& DDENS0,
                      const LocalMeshField3D& DDENS, const Filter& filter);
-    //! ApplyTracer for the case that only the density is filtered (MF is the identity; Fortran: apply_filter = .false.).
+    //! ApplyTracer for the case that only the density is filtered (MF is the identity; Fortran:
+    //! apply_filter = .false.).
     void AdjustTracer(LocalMeshField3D& QTRC, const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& DDENS0,
                       const LocalMeshField3D& DDENS);
 
 private:
-    void Reserve(std::size_t n);
-
-    // on the device only
-    utility::DualArray<Real> in_, out_, work_;
+    // Work arrays (Np, Ne), used on the device only
+    utility::DualArray<Real> tmp_, tmp_out_, work_;
     utility::DualArray<Real> ref_;  //!< ApplyTracer: the part that is not filtered
 };
 

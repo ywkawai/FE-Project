@@ -41,49 +41,49 @@ enum class ZCoord {
 
 //! The hydrostatic state with a constant temperature T0
 //! (Fortran hydrostatic_calc_basicstate_constT):
-//!   PRES_hyd = pres_sfc exp(- z / H0), H0 = Rdry T0 / g, DENS_hyd = PRES_hyd / (Rdry T0).
+//!   PRES_hyd = PRES_sfc exp(- z / H0), H0 = Rdry T0 / g, DENS_hyd = PRES_hyd / (Rdry T0).
 //! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
-void CalcBasicStateConstT(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real temp0, Real pres_sfc,
+void CalcBasicStateConstT(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real Temp0, Real PRES_sfc,
                           ZCoord zcoord = ZCoord::kComputational);
 //! The same on every local mesh.
-void CalcBasicStateConstT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real temp0, Real pres_sfc,
+void CalcBasicStateConstT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real Temp0, Real PRES_sfc,
                           ZCoord zcoord = ZCoord::kComputational);
 
 //! The hydrostatic state with a constant potential temperature PT0
 //! (Fortran hydrostatic_calc_basicstate_constPT):
-//!   exner = (pres_sfc / PRE00)^(Rdry/CPdry) - g / (CPdry PT0) z,
+//!   exner = (PRES_sfc / PRE00)^(Rdry/CPdry) - g / (CPdry PT0) z,
 //!   PRES_hyd = PRE00 exner^(CPdry/Rdry), DENS_hyd = PRES_hyd / (Rdry exner PT0).
 //! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
-void CalcBasicStateConstPT(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real pt0, Real pres_sfc,
+void CalcBasicStateConstPT(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real PotTemp0, Real PRES_sfc,
                            ZCoord zcoord = ZCoord::kComputational);
 //! The same on every local mesh.
-void CalcBasicStateConstPT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real pt0, Real pres_sfc,
+void CalcBasicStateConstPT(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real PotTemp0, Real PRES_sfc,
                            ZCoord zcoord = ZCoord::kComputational);
 
 //! The hydrostatic state with a constant lapse rate PTLAPS of the potential temperature
 //! (Fortran hydrostatic_calc_basicstate_constPTLAPS):
 //!   PT = PT0 + PTLAPS z,
-//!   exner = (pres_sfc / PRE00)^(Rdry/CPdry) - g / (CPdry PTLAPS) log(1 + PTLAPS/PT0 z),
+//!   exner = (PRES_sfc / PRE00)^(Rdry/CPdry) - g / (CPdry PTLAPS) log(1 + PTLAPS/PT0 z),
 //!   PRES_hyd = PRE00 exner^(CPdry/Rdry), DENS_hyd = PRES_hyd / (Rdry exner PT).
-//! It is CalcBasicStateConstPT if ptlaps = 0.
+//! It is CalcBasicStateConstPT if PTLAPS = 0.
 //! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
-void CalcBasicStateConstPTLAPS(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real ptlaps, Real pt0,
-                               Real pres_sfc, ZCoord zcoord = ZCoord::kComputational);
+void CalcBasicStateConstPTLAPS(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real PTLAPS, Real PotTemp0,
+                               Real PRES_sfc, ZCoord zcoord = ZCoord::kComputational);
 //! The same on every local mesh.
-void CalcBasicStateConstPTLAPS(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real ptlaps, Real pt0, Real pres_sfc,
+void CalcBasicStateConstPTLAPS(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real PTLAPS, Real PotTemp0, Real PRES_sfc,
                                ZCoord zcoord = ZCoord::kComputational);
 
 //! The hydrostatic state with a constant Brunt-Vaisala frequency N
 //! (Fortran hydrostatic_calc_basicstate_constBVFreq):
 //!   PT = PT0 exp(N^2 z / g),
-//!   exner = (pres_sfc / PRE00)^(Rdry/CPdry) + g^2 / (CPdry N^2) (1/PT - 1/PT0),
+//!   exner = (PRES_sfc / PRE00)^(Rdry/CPdry) + g^2 / (CPdry N^2) (1/PT - 1/PT0),
 //!   PRES_hyd = PRE00 exner^(CPdry/Rdry), DENS_hyd = PRES_hyd / (Rdry exner PT).
 //! @throws std::invalid_argument if the fields are not kNodesVal fields on one local mesh.
-void CalcBasicStateConstBVFreq(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real bv_freq, Real pt0,
-                               Real pres_sfc, ZCoord zcoord = ZCoord::kComputational);
+void CalcBasicStateConstBVFreq(LocalMeshField3D& DENS_hyd, LocalMeshField3D& PRES_hyd, Real BruntVaisalaFreq,
+                               Real PotTemp0, Real PRES_sfc, ZCoord zcoord = ZCoord::kComputational);
 //! The same on every local mesh.
-void CalcBasicStateConstBVFreq(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real bv_freq, Real pt0, Real pres_sfc,
-                               ZCoord zcoord = ZCoord::kComputational);
+void CalcBasicStateConstBVFreq(MeshField3D& DENS_hyd, MeshField3D& PRES_hyd, Real BruntVaisalaFreq,
+                               Real PotTemp0, Real PRES_sfc, ZCoord zcoord = ZCoord::kComputational);
 
 //! The density in the discrete hydrostatic balance with the potential temperature PT of the dry air
 //! (Fortran hydrostatic_build_rho_XYZ): DDENS such that, for DENS = DENS_hyd + DDENS and

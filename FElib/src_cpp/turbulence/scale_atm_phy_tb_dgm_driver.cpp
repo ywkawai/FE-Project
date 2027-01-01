@@ -144,9 +144,9 @@ void AtmPhyTbDGMDriver::CalcTendencyImpl(const ElemOp& op, const std::vector<Mes
     for (int n = 0; n < nlocal; ++n) {
         {
             ProfScope prof("ATM_PHY_TB_bnd", 2);
-            bnd_->ApplyBCGradTbVars(n, in.prg.DDENS.Local(n), in.prg.MOMX.Local(n), in.prg.MOMY.Local(n),
-                                    in.prg.MOMZ.Local(n), in.PT.Local(n), in.PRES.Local(n), in.DENS_hyd.Local(n),
-                                    in.Rtot.Local(n), in.CPtot.Local(n));
+            bnd_->ApplyBCGradTbVars(
+                n, {in.prg.DDENS.Local(n), in.prg.MOMX.Local(n), in.prg.MOMY.Local(n), in.prg.MOMZ.Local(n),
+                    in.PT.Local(n), in.PRES.Local(n), in.DENS_hyd.Local(n), in.Rtot.Local(n), in.CPtot.Local(n)});
         }
         ProfScope prof("ATM_PHY_TB_cal_grad", 2);
         common_.CalGrad(op, n, tb, in, global != nullptr);

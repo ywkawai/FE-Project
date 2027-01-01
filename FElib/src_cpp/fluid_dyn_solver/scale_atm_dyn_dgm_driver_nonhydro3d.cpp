@@ -305,8 +305,7 @@ void AtmDynDGMDriverNonhydro3D::UpdateExplicitPart(const ElemOp& elem_op, const 
     }
     if (sponge_) {
         ProfScope prof("ATM_DYN_caltend_sponge");
-        sponge_->AddTend(n, dt.MOMX_dt, dt.MOMY_dt, dt.MOMZ_dt, f.prg.MOMX.Local(n), f.prg.MOMY.Local(n),
-                         f.prg.MOMZ.Local(n));
+        sponge_->AddTend(n, dt, GetPrgFields(f.prg, n));
     }
     if (f.trc_mflx != nullptr && !std::holds_alternative<nonhydro3d::NoDynamics>(scheme_)) {
         ProfScope prof("ATM_DYN_tavg_mflx");
