@@ -16,34 +16,29 @@ Matplotlib 3.8 or later is assumed.
 
 The code has been built successfully in the following environments:
 - Ubuntu 24.04 LTS (GNU compiler)
-  - GNU Fortran 13.2.0
+  - GNU Fortran 13.3.0
+  - GNU C++ 13.3.0 (for the experimental C++ version)
   - Open MPI 4.1.6
   - LAPACK 3.12.0
   - NetCDF 4.9.2
   - SCALE library 5.5.5
-- Ubuntu 22.04 LTS (GNU compiler)
-  - GNU Fortran 11.4.0
-  - Open MPI 4.1.2
-  - LAPACK 3.10.0
-  - NetCDF 4.8.1
-  - SCALE library 5.5.5
-- Ubuntu 22.04 LTS (Intel oneAPI HPC Toolkit 2025.0)
+- Ubuntu 24.04 LTS (Intel oneAPI HPC Toolkit 2026.2)
   - Intel Fortran Compiler
   - Intel MPI Library
   - Intel oneAPI Math Kernel Library
   - NetCDF 4.8.0
   - SCALE library (develop version)
-- Ubuntu 22.04 LTS (NVIDIA HPC SDK 26.1, for OpenACC/GPU execution)
+- Ubuntu 24.04 LTS (NVIDIA HPC SDK 26.1, for OpenACC/GPU execution)
   - NVIDIA Fortran compiler (nvfortran)
   - NVIDIA Performance Libraries (NVPL)
   - CUDA-aware Open MPI, or another MPI library compatible with nvfortran
   - NetCDF 4.8.1
   - SCALE library (develop version)
 - macOS Tahoe
-  - GNU Fortran 15.2.0
-  - Open MPI 5.0.8
-  - LAPACK 3.12.0
-  - NetCDF 4.9.3
+  - GNU Fortran 16.1.0
+  - Open MPI 5.0.9
+  - LAPACK 3.12.1
+  - NetCDF 4.10.1
   - SCALE library (develop version)
 
 The code has also been tested on Fugaku and Odyssey (Fujitsu compilers)
