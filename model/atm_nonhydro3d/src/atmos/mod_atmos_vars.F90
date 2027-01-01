@@ -219,7 +219,7 @@ contains
 
 !> Setup an object to manage variables with atmospheric component
 !!
-!! @param model_mesh Object to manage computational mesh of atmospheric model 
+!! @param atm_mesh Object to manage computational mesh of atmospheric model 
 !!
 !OCL SERIAL
   subroutine AtmosVars_Init( this, atm_mesh )

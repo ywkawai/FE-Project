@@ -1,5 +1,5 @@
 !-------------------------------------------------------------------------------
-!> module atmosphere / physics / cloud microphysics / Sundqvist-type cloud scheme
+!> module atmosphere / physics / cloud macrophysics / Sundqvist-type cloud scheme
 !!
 !! @par Description
 !!   Simple prognostic cloud-water scheme for coarse-resolution GCM simulations.
@@ -15,7 +15,7 @@
 !!
 !! @author Yuta Kawai, Team SCALE
 !!
-!! @Reference
+!! @par Reference
 !!   Sundqvist, H. (1978):
 !!     A parameterization scheme for non-convective condensation including prediction of cloud water content.
 !!     Quarterly Journal of the Royal Meteorological Society, 104, 677-690.
