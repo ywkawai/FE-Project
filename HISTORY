@@ -1,3 +1,35 @@
+= 2027-01-XX (1.3.0)
+
+* Changes that require attention when updating from version 1.2.0
+  * The large-scale condensation scheme (LSCOND) has moved from the cloud microphysics to the cloud macrophysics. MP_TYPE = 'LSCOND' stops with an error; use ATMOS_PHY_MAC_DO and MAC_TYPE = 'LSCOND'. See the users guide for details.
+  * Prepare to drop the support for the classic Intel compilers (icc/ifort). Recommend using the oneAPI compilers (icx/ifx) instead.
+  * Remove the option NONHYDRO3D_HEVE_ASIS of EQS_TYPE.
+* New features
+  * Add a cloud macrophysics component with a Sundqvist-type cloud scheme (experimental).
+  * Add an experimental C++ version of FElib and SCALE-DG, which also runs on GPUs with OpenACC.
+  * Extend OpenACC/GPU support to the regional and global HEVI dynamical cores and the sponge layer. The model stops with an error message if a feature without GPU support is used.
+  * Support aggregating the history and restart files into one file with PnetCDF.
+  * Extend the explicit numerical diffusion for the regional model to density, tracers, and potential temperature, with substepping.
+  * Extend the multigrid method to cubed-sphere meshes, and add sample programs for 2D and 3D Poisson problems on the sphere.
+  * The pressure and temperature are checked when restart files are read or written.
+* Improvements
+  * Improve the computational performance of the HEVE and HEVI dynamical cores, tracer advection, and halo exchange.
+  * Keep a uniform tracer uniform in the tracer advection with HEVI and the modal filter.
+  * Consider the heat transport associated with the surface water vapor flux in the surface heat flux.
+  * Introduce a unit testing framework and extend the unit tests of FElib.
+  * Reorganize README, and correct and extend the users guide and the description.
+* Fix bugs (some of these fixes may change the results from those of version 1.2.0)
+  * Fix the stabilization terms in the tracer advection and the vertically implicit part of the HEVI scheme, and the implicit matrix of the HEVI scheme with total energy.
+  * Fix the metric and Coriolis terms of the global dynamical core without the shallow-atmosphere approximation.
+  * Fix the tendencies of the surface and user-defined processes when their time steps differ from the main time step.
+  * Fix the treatment of vectors and tensors at the poles and panel boundaries of cubed-sphere meshes.
+  * Fix the metric terms in the turbulence schemes, and the vertical diffusion and shear in the boundary layer turbulence scheme.
+  * Fix the missing vertical metric over topography in the sedimentation, the surface fluxes, and the radiative heating.
+  * Fix the surface precipitation of the large-scale condensation scheme, and make that of the cloud microphysics consistent with the loss of water in the column.
+  * Fix the annual mean of the solar insolation and the radiative fluxes at the model top.
+  * Fix the output of 2D variables on the global mesh when a process has several panels.
+  * Fix the preprocessing of several test cases in the OpenACC build.
+
 = 2026-09-30 (1.2.0)
 
 * New features
