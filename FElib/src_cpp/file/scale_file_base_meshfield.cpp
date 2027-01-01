@@ -45,7 +45,7 @@ constexpr int kStrLen = 1025;  // buffers of the strings returned by the C bindi
 
 int ToInt(std::size_t n)
 {
-    if (n > static_cast<std::size_t>(INT_MAX)) {
+    if (n > INT_MAX) {
         throw std::invalid_argument("FileBaseMeshField: a dimension is too large for the C binding");
     }
     return static_cast<int>(n);
@@ -66,7 +66,7 @@ const FileDimInfo& DimInfo2D(const MeshFieldFileLayout& layout)
 {
     const int id = layout.Mesh3D() ? static_cast<int>(mesh::MeshBase3D::kDimTypeID_XY)
                                    : static_cast<int>(mesh::MeshBase2D::kDimTypeID_XY);
-    return layout.DimsInfo()[static_cast<std::size_t>(id)];
+    return layout.DimsInfo()[id];
 }
 
 }  // namespace
@@ -101,7 +101,7 @@ int FileBaseMeshField::AddComp(const std::string& comp_name, int var_num, std::u
     if (var_num < 0) throw std::invalid_argument("FileBaseMeshField: var_num must be >= 0");
     Component c;
     c.name = comp_name;
-    c.vars_ncid.assign(static_cast<std::size_t>(var_num), -1);
+    c.vars_ncid.assign(var_num, -1);
     c.layout = std::move(layout);
     comp_.push_back(std::move(c));
     return static_cast<int>(comp_.size()) - 1;
@@ -133,7 +133,7 @@ const FileBaseMeshField::Component& FileBaseMeshField::Comp(int comp_id) const
     if (comp_id < 0 || comp_id >= CompNum()) {
         throw std::out_of_range("FileBaseMeshField: invalid component ID " + std::to_string(comp_id));
     }
-    return comp_[static_cast<std::size_t>(comp_id)];
+    return comp_[comp_id];
 }
 
 FileBaseMeshField::Component& FileBaseMeshField::Comp(int comp_id)
@@ -143,11 +143,11 @@ FileBaseMeshField::Component& FileBaseMeshField::Comp(int comp_id)
 
 int FileBaseMeshField::VarNcid(int vid, const Component& c) const
 {
-    if (vid < 0 || static_cast<std::size_t>(vid) >= c.vars_ncid.size()) {
+    if (vid < 0 || vid >= static_cast<int>(c.vars_ncid.size())) {
         throw std::out_of_range("FileBaseMeshField: invalid variable index " + std::to_string(vid) +
                                 " of the component " + c.name);
     }
-    return c.vars_ncid[static_cast<std::size_t>(vid)];
+    return c.vars_ncid[vid];
 }
 
 // ---- open, create, define ------------------------------------------------------
@@ -203,7 +203,7 @@ void FileBaseMeshField::DefAxes(const Component& c, const std::string& dtype) co
     // Fortran def_axes: the X, Y (and Z) dimension types, each on its own dimension.
     const auto dim_size = [&](const FileDimInfo& di) { return c.layout->Aggregate() ? di.gsize[0] : ToInt(di.size); };
     for (int d = 0; d < c.layout->NDim(); ++d) {
-        const FileDimInfo& di = c.layout->DimsInfo()[static_cast<std::size_t>(d)];
+        const FileDimInfo& di = c.layout->DimsInfo()[d];
         felib_cbind_file_def_axis(fid_, di.name.c_str(), di.desc.c_str(), di.unit.c_str(), di.name.c_str(),
                                   dtype.c_str(), dim_size(di));
     }
@@ -219,7 +219,7 @@ void FileBaseMeshField::WriteAxes(const Component& c) const
     // Fortran write_axes (File_common_meshfield_get_axis*)
     const int ndim = c.layout->NDim();
     for (int d = 0; d < ndim; ++d) {
-        const FileDimInfo& di = c.layout->DimsInfo()[static_cast<std::size_t>(d)];
+        const FileDimInfo& di = c.layout->DimsInfo()[d];
         const std::vector<double>& v = c.layout->Axis(d);
         felib_cbind_file_write_axis(fid_, di.name.c_str(), v.data(), ToInt(v.size()), c.layout->AxisStart(d));
     }
@@ -240,14 +240,14 @@ void FileBaseMeshField::DefVar(const std::string& varname, const std::string& un
 {
     Component& c = Comp(comp_id);
     VarNcid(vid, c);  // the range of vid
-    const FileDimInfo& di = c.layout->DimsInfo().at(static_cast<std::size_t>(dim_type_id));
+    const FileDimInfo& di = c.layout->DimsInfo().at(dim_type_id);
     std::string dims;
-    for (int n = 0; n < di.ndim; ++n) dims += (n == 0 ? "" : " ") + di.dims[static_cast<std::size_t>(n)];
+    for (int n = 0; n < di.ndim; ++n) dims += (n == 0 ? "" : " ") + di.dims[n];
     int ncid = -1;
     felib_cbind_file_def_variable(fid_, varname.c_str(), desc.c_str(), units.c_str(), standard_name.c_str(),
                                   di.ndim, dims.c_str(), datatype.c_str(), timeinv ? 1 : 0,
                                   timeinv ? *timeinv : 0.0, &ncid);
-    c.vars_ncid[static_cast<std::size_t>(vid)] = ncid;
+    c.vars_ncid[vid] = ncid;
     c.write_buf_amount += static_cast<std::int64_t>(di.size * sizeof(double));
 }
 
@@ -357,7 +357,7 @@ void FileBaseMeshField::ReadVar(int dim_type_id, const std::string& varname, dat
     CheckMesh(field, c.layout->Mesh1D(), c.name);
     if (fid_ == -1) return;
     // Fortran: the size of the dimension type dim_type_id.
-    const FileDimInfo& di = c.layout->DimsInfo().at(static_cast<std::size_t>(dim_type_id));
+    const FileDimInfo& di = c.layout->DimsInfo().at(dim_type_id);
     const std::size_t n = di.size;
     std::vector<double> buf(n);
     Read(varname, c, di, buf.data(), step, allow_missing);
@@ -397,9 +397,9 @@ void FileBaseMeshField::ReadVar(int dim_type_id, const std::string& varname, con
 {
     const Component& c = Comp(comp_id);
     if (fid_ == -1) return;
-    const FileDimInfo& di = c.layout->DimsInfo().at(static_cast<std::size_t>(dim_type_id));
+    const FileDimInfo& di = c.layout->DimsInfo().at(dim_type_id);
     const std::size_t n = di.size;
-    if (i0_s + static_cast<std::size_t>(lcmesh.Ne()) * static_cast<std::size_t>(lcmesh.RefElem().Np()) > n) {
+    if (i0_s + lcmesh.Ne() * lcmesh.RefElem().Np() > n) {
         throw std::invalid_argument("FileBaseMeshField::ReadVar: the local mesh is beyond the dimension");
     }
     std::vector<double> buf(n);
@@ -414,9 +414,8 @@ void FileBaseMeshField::ReadVar(int, const std::string& varname, const mesh::Loc
     const Component& c = Comp(comp_id);
     if (fid_ == -1) return;
     const auto n = c.layout->Dims2DSize();
-    const std::size_t nfp = static_cast<std::size_t>(lcmesh.RefElem2D().Nfp());
-    if (i0_s + static_cast<std::size_t>(lcmesh.NeX()) * nfp > n[0] ||
-        j0_s + static_cast<std::size_t>(lcmesh.NeY()) * nfp > n[1]) {
+    const std::size_t nfp = lcmesh.RefElem2D().Nfp();
+    if (i0_s + lcmesh.NeX() * nfp > n[0] || j0_s + lcmesh.NeY() * nfp > n[1]) {
         throw std::invalid_argument("FileBaseMeshField::ReadVar: the local mesh is beyond the dimensions");
     }
     std::vector<double> buf(n[0] * n[1]);
@@ -432,10 +431,8 @@ void FileBaseMeshField::ReadVar(int, const std::string& varname, const mesh::Loc
     if (fid_ == -1) return;
     const auto& n = c.layout->DimsSize();
     const element::ElementBase3D& e = lcmesh.RefElem3D();
-    const std::size_t nh = static_cast<std::size_t>(e.Nnode_h1D()), nv = static_cast<std::size_t>(e.Nnode_v());
-    if (i0_s + static_cast<std::size_t>(lcmesh.NeX()) * nh > n[0] ||
-        j0_s + static_cast<std::size_t>(lcmesh.NeY()) * nh > n[1] ||
-        k0_s + static_cast<std::size_t>(lcmesh.NeZ()) * nv > n[2]) {
+    const std::size_t nh = e.Nnode_h1D(), nv = e.Nnode_v();
+    if (i0_s + lcmesh.NeX() * nh > n[0] || j0_s + lcmesh.NeY() * nh > n[1] || k0_s + lcmesh.NeZ() * nv > n[2]) {
         throw std::invalid_argument("FileBaseMeshField::ReadVar: the local mesh is beyond the dimensions");
     }
     std::vector<double> buf(c.layout->BufSize());

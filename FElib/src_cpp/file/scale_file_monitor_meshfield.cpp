@@ -34,19 +34,18 @@ template <typename FieldT>
 Real Integral(const FieldT& field)
 {
     const int nmesh = field.LocalMeshNum();
-    std::vector<std::size_t> offset(static_cast<std::size_t>(nmesh) + 1, 0);
+    std::vector<std::size_t> offset(nmesh + 1, 0);
     for (int n = 0; n < nmesh; ++n) {
-        const auto i = static_cast<std::size_t>(n);
-        offset[i + 1] = offset[i] + static_cast<std::size_t>(field.Mesh().LocalMesh(n).Ne());
+        offset[n + 1] = offset[n] + field.Mesh().LocalMesh(n).Ne();
     }
     const std::size_t ne_all = offset.back();
     utility::DualArray<Real> part(ne_all);
     const auto part_d = part.template DeviceView<1>(ne_all);
     for (int n = 0; n < nmesh; ++n) {
         const auto& lc = field.Mesh().LocalMesh(n);
-        const std::size_t np = static_cast<std::size_t>(lc.RefElem().Np());
-        const std::size_t ne = static_cast<std::size_t>(lc.Ne());
-        const std::size_t os = offset[static_cast<std::size_t>(n)];
+        const std::size_t np = lc.RefElem().Np();
+        const std::size_t ne = lc.Ne();
+        const std::size_t os = offset[n];
         const auto e = lc.RefElem().DeviceData();
         const auto m = lc.DeviceData();
         const auto val = field.Local(n).DeviceData().val;
@@ -77,8 +76,8 @@ Real Integral(const FieldT& field)
 //! node by node, as in Fortran (with OpenMP, a reduction over the elements, also as in Fortran).
 Real LocalMeshIntegral(const mesh::LocalMeshBase& lc, const data::LocalMeshFieldBase& field)
 {
-    const std::size_t np = static_cast<std::size_t>(lc.RefElem().Np());
-    const std::size_t ne = static_cast<std::size_t>(lc.Ne());
+    const std::size_t np = lc.RefElem().Np();
+    const std::size_t ne = lc.Ne();
     const auto w = lc.RefElem().IntWeightLgl();
     const auto J = lc.J();
     const auto G = lc.Gsqrt();
@@ -108,8 +107,8 @@ Real Integral(const FieldT& field)
 //! element by element. Computed on the host, as in Fortran.
 Real LocalMeshMeasure(const mesh::LocalMeshBase& lc)
 {
-    const std::size_t np = static_cast<std::size_t>(lc.RefElem().Np());
-    const std::size_t ne = static_cast<std::size_t>(lc.Ne());
+    const std::size_t np = lc.RefElem().Np();
+    const std::size_t ne = lc.Ne();
     const auto w = lc.RefElem().IntWeightLgl();
     const auto J = lc.J();
     const auto G = lc.Gsqrt();
