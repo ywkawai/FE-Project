@@ -82,10 +82,9 @@ module mod_atmos_phy_mac_vars
   integer, public, parameter :: ATMOS_PHY_MAC_MOMX_t_ID    = 2
   integer, public, parameter :: ATMOS_PHY_MAC_MOMY_t_ID    = 3
   integer, public, parameter :: ATMOS_PHY_MAC_MOMZ_t_ID    = 4
-  integer, public, parameter :: ATMOS_PHY_MAC_RHOT_t_ID    = 5
-  integer, public, parameter :: ATMOS_PHY_MAC_RHOH_ID      = 6 
-  integer, public, parameter :: ATMOS_PHY_MAC_EVAPORATE_ID = 7
-  integer, public, parameter :: ATMOS_PHY_MAC_TENDS_NUM1   = 7 
+  integer, public, parameter :: ATMOS_PHY_MAC_RHOH_ID      = 5
+  integer, public, parameter :: ATMOS_PHY_MAC_EVAPORATE_ID = 6
+  integer, public, parameter :: ATMOS_PHY_MAC_TENDS_NUM1   = 6
 
   type(VariableInfo), public :: ATMOS_PHY_MAC_TEND_VINFO(ATMOS_PHY_MAC_TENDS_NUM1)
   DATA ATMOS_PHY_MAC_TEND_VINFO / &
@@ -97,8 +96,6 @@ module mod_atmos_phy_mac_vars
                   'kg/m2/s2',  3, 'XYZ',  ''                                                          ),   &
     VariableInfo( ATMOS_PHY_MAC_MOMZ_t_ID, 'MAC_MOMZ_t', 'tendency of z-momentum in MAC process',          &
                   'kg/m2/s2',  3, 'XYZ',  ''                                                          ),   &
-    VariableInfo( ATMOS_PHY_MAC_RHOT_t_ID, 'MAC_RHOT_t', 'tendency of rho*PT in MAC process',              &
-                  'kg/m3.K/s', 3, 'XYZ',  ''                                                          ),   &
     VariableInfo( ATMOS_PHY_MAC_RHOH_ID  , 'MAC_RHOH', 'diabatic heating rate in MAC process',             &
                   'J/m3/s',   3, 'XYZ',  ''                                                           ),   & 
     VariableInfo( ATMOS_PHY_MAC_EVAPORATE_ID, 'MAC_EVAPORATE', 'number concentration of evaporated cloud in MAC process', &
@@ -245,7 +242,7 @@ contains
 
 !OCL SERIAL
   subroutine AtmosPhyMacVars_GetLocalMeshFields_tend( domID, mesh, MAC_tends_list,   &
-    MAC_DENS_t, MAC_MOMX_t, MAC_MOMY_t, MAC_MOMZ_t, MAC_RHOT_t, MAC_RHOH, MAC_EVAP,  &
+    MAC_DENS_t, MAC_MOMX_t, MAC_MOMY_t, MAC_MOMZ_t, MAC_RHOH, MAC_EVAP,              &
     MAC_RHOQ_t,                                                                      &
     lcmesh3D                                                                         )
     use scale_mesh_base, only: MeshBase
@@ -259,7 +256,6 @@ contains
     class(LocalMeshFieldBase), pointer, intent(out) :: MAC_MOMX_t
     class(LocalMeshFieldBase), pointer, intent(out) :: MAC_MOMY_t
     class(LocalMeshFieldBase), pointer, intent(out) :: MAC_MOMZ_t
-    class(LocalMeshFieldBase), pointer, intent(out) :: MAC_RHOT_t
     class(LocalMeshFieldBase), pointer, intent(out) :: MAC_RHOH
     class(LocalMeshFieldBase), pointer, intent(out) :: MAC_EVAP
     type(LocalMeshFieldBaseList), intent(out) :: MAC_RHOQ_t(:)
@@ -283,9 +279,6 @@ contains
 
     call MAC_tends_list%Get(ATMOS_PHY_MAC_MOMZ_t_ID, field)
     call field%GetLocalMeshField(domID, MAC_MOMZ_t)
-
-    call MAC_tends_list%Get(ATMOS_PHY_MAC_RHOT_t_ID, field)
-    call field%GetLocalMeshField(domID, MAC_RHOT_t)
 
     call MAC_tends_list%Get(ATMOS_PHY_MAC_RHOH_ID, field)
     call field%GetLocalMeshField(domID, MAC_RHOH)

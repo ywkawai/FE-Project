@@ -1,0 +1,188 @@
+\section{放射スキーム} \label{sec:basic_usel_radiation}
+%-------------------------------------------------------------------------------
+放射過程の設定は、2 つのネームリストで行う。
+まず、\namelist{PARAM_ATMOS}の\nmitem{ATMOS_PHY_RD_DO}で放射のコンポーネントを有効にする。
+次に、\namelist{PARAM_ATMOS_PHY_RD}で放射スキームとその呼び出しの時間間隔を指定する。
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS | & \\
+ \verb|ATMOS_PHY_RD_DO = .true.,| & ; 放射を有効にする \\
+ \verb|/ | & \\
+}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_RD | & \\
+ \verb|RD_TYPE          = "SIMPLE",| & ; 表\ref{tab:rd_scheme_list}の放射スキームより選択 \\
+ \verb|RD_SOLARINS_TYPE = "SIMPLE",| & ; 入射する太陽放射のスキームの種類 \\ 
+ \verb|TIME_DT      = 600.D0,|      & ; 放射過程の時間間隔 \\
+ \verb|TIME_DT_UNIT = "SEC",|      & ; \verb|TIME_DT|の単位 \\
+ \verb|/ | & \\
+}
+
+\nmitem{RD_TYPE}の選択肢を、表\ref{tab:rd_scheme_list}に示す。
+入射する太陽放射のスキームは、\nmitem{RD_SOLARINS_TYPE}で選択する。
+現在は、\verb|"SIMPLE"|と\verb|"NONE"|を利用できる。
+\verb|"SIMPLE"|を選択した場合、その詳細な設定は\namelist{PARAM_ATMOS_SOLARINS_SIMPLE}で行う (第\ref{subsec:physics_rd_solar_radiation}節)。
+
+%%%%%%%%%%%
+\begin{table}[htbp]
+\caption{\scaledg で利用できる放射スキーム}
+\label{tab:rd_scheme_list}
+\begin{center}
+\begin{tabularx}{150mm}{lXX}
+\hline
+\rowcolor[gray]{0.9}
+\verb|RD_TYPE| & スキームの説明 & 参考文献 \\
+\hline
+\verb|SIMPLE|  & 簡易放射スキーム & \cite{Geen2016,Vallis2018} \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+%%%%%%%%%%%
+
+%------------------------------------------------------------------------
+\subsection{入射する太陽放射の設定}
+\label{subsec:physics_rd_solar_radiation}
+
+簡易放射スキームで用いる入射太陽放射は、理想化された日射モデルによって与える。
+現在、2 種類の理想化された強制を利用できる。空間的に一様な一定のフラックスと、緯度によって変化する年平均日射である。
+これらは、\namelist{PARAM_ATMOS_SOLARINS_SIMPLE}で設定する。
+
+%%
+\editboxtwo{
+\verb|&PARAM_ATMOS_SOLARINS_SIMPLE | & \\
+\verb|SOLARINS_TYPE          = "ANNUAL_MEAN",| & ; 表\ref{tab:solarins_type_list}の日射の種類より選択 \\
+\verb|ORBIT_REFERENCE_YEAR   = 2000,|           & ; 軌道要素の基準年 \\
+\verb|ANNUAL_MEAN_YEAR       = 2000,|           & ; 年平均の計算に用いる年 \\
+\verb|ANNUAL_SAMPLES_PER_DAY = 1,|              & ; 1 日あたりのサンプル数 \\
+\verb|CACHE_ANNUAL_MEAN      = .true.,|         & ; 年平均の計算を 1 度だけ行うか? \\
+\verb|/ | & \\
+}
+%%
+\begin{table}[htbp]
+\caption{\scaledg で利用できる入射太陽放射のオプション}
+\label{tab:solarins_type_list}
+\begin{center}
+\begin{tabularx}{150mm}{lXX}
+\hline
+\rowcolor[gray]{0.9}
+\verb|SOLARINS_TYPE| & 説明 & 参考文献 \\
+\hline
+\verb|CONST|       & 空間的に一様な入射太陽放射             & \\
+\verb|ANNUAL_MEAN| & 年平均の入射太陽放射                   & \\
+\verb|FRIERSON2006| & 理想化された緯度分布を持つ入射太陽放射 & \cite{Frierson2006} \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+%%
+入射する太陽放射フラックスの与え方は、\nmitem{SOLARINS_TYPE}の選択によって決まる。
+利用できるオプションを、表\ref{tab:solarins_type_list}にまとめる。
+
+
+\verb|SOLARINS_TYPE="CONST"|を選択した場合、\nmitem{CONST_FLUX}がモデル領域全体に一様に適用される。
+%%
+\editboxtwo{
+\verb|&PARAM_ATMOS_SOLARINS_SIMPLE | & \\
+\verb|SOLARINS_TYPE          = "CONST",| & ; 理想化された日射の種類 \\
+\verb|CONST_FLUX             = 340.D0,|         & ; 一定の入射太陽放射フラックス [W m$^{-2}$] \\
+\verb|/ | & \\
+}
+
+\verb|SOLARINS_TYPE="ANNUAL_MEAN"|を選択した場合、軌道の設定と緯度から日平均の日射を計算し、\nmitem{ANNUAL_MEAN_YEAR}にわたって平均する。
+デフォルトは、\verb|"ANNUAL_MEAN"|である。
+\nmitem{ORBIT_REFERENCE_YEAR}は、SCALE の日射モジュールの軌道要素の初期化に用いる基準年を指定する。
+\nmitem{ANNUAL_SAMPLES_PER_DAY}は、年平均を求める際に各日の中で用いる、等間隔のサンプルの数を指定する。
+デフォルト値は、1 日あたり 1 サンプルである。
+\nmitem{CACHE_ANNUAL_MEAN}が\verb|.true.| (デフォルト) の場合、年平均は放射の最初の呼び出し時にのみ計算され、再利用される。
+結果は、この設定に依存しない。
+
+
+\verb|FRIERSON2006|を選択した場合、
+入射太陽放射は、\cite{Frierson2006}が提案した理想化された緯度分布を用いて与えられる。
+%
+\begin{equation}
+S(\phi) = \frac{S_0}{4} \left[1+ \frac{\Delta_s}{4}\left(1 - 3\sin^2\phi\right)\right],
+\label{eq:solarins_frierson2006}
+\end{equation}
+%
+ここで、$S_0$は太陽定数、$\phi$は緯度であり、
+$\Delta_s$は入射太陽放射の南北コントラストを制御する。
+パラメータ$\Delta_s$は、\namelist{PARAM_ATMOS_SOLARINS_SIMPLE}の\nmitem{FRIERSON2006_DELTA_s}で指定できる。
+デフォルト値は、\cite{Frierson2006}に従い 1.4 である。
+この入射太陽放射は経度と時刻に依存しないため、日変化と季節変化は含まれない。
+
+
+%------------------------------------------------------------------------
+\subsection{簡易放射スキーム}
+\label{subsec:physics_rd_simple}
+%%
+
+簡易放射スキームは、理想化された大気実験を対象としている。
+包括的な放射伝達モデルと比べて、波長方向の表現を簡略化しつつ、
+主要な放射加熱過程を保持している。
+
+灰色長波放射スキームと、長波 2 バンド・短波 1 バンドの放射スキームの、2 つの定式化を利用できる。
+定式化と、その光学的厚さのパラメータは、\namelist{PARAM_ATMOS_PHY_RD_DGM_SIMPLE}で設定する。
+デフォルトは、灰色長波放射スキームである。
+
+
+\subsubsection{灰色長波放射スキーム}
+例えば、デフォルトのパラメータを用いた基本的な設定は、次の通りである。
+%%
+\editboxtwo{
+\verb|&PARAM_ATMOS_PHY_RD_DGM_SIMPLE | & \\
+\verb|SIMPLE_RD_TYPE                  = "Gray",|  & ; 簡易放射スキームの種類 \\
+\verb|V2018_GRAY_OPTDEPTH_PARAMS_TYPE = "V2018",| & ; 灰色放射の光学的厚さのパラメータの組 \\
+\verb|DiffusivityFactor               = 1.D0,|    & ; 二流近似の拡散因子 (diffusivity factor) \\
+\verb|pCO2                            = 360.D0,|  & ; CO$_2$濃度 [ppmv] \\
+\verb|/ | & \\
+}
+
+灰色放射スキームの光学的厚さのパラメータは、\nmitem{V2018_GRAY_OPTDEPTH_PARAMS_TYPE}で指定する。
+選択肢は\verb|"BO2013"|、\verb|"V2018"|、\verb|"USER"|であり、デフォルトは\verb|"V2018"|である。
+\verb|"USER"|を選択した場合は、\cite{Vallis2018}の式 (5) に対応する 4 つの係数\nmitem{V2018_GRAY_OPTDEPTH_LW_PARAMS}を、
+$A,\mu,B,C$の順に指定しなければならない。
+
+内部で用いる既定の係数の値は、\verb|"BO2013"|では$(A,\mu,B,C)=(0.8678,1.0,1997.9,0.0)$、
+\verb|"V2018"|では$(0.1627,1.0,1997.9,0.17)$である。
+
+灰色放射スキームでは、短波の光学的厚さは 0 に設定される。
+そのため、与えた入射太陽放射フラックスは、大気の短波吸収による減衰を受けずに地表面に到達する。
+
+
+\subsubsection{長波 2 バンド・短波 1 バンドのスキーム}
+
+\editboxtwo{
+\verb|&PARAM_ATMOS_PHY_RD_DGM_SIMPLE | & \\
+\verb|SIMPLE_RD_TYPE = "LWbnd2+SWbnd1",| & ; 長波 2 バンドと短波 1 バンド \\
+\verb|V2018_LWbnd2SWbnd1_OPTDEPTH_PARAMS_TYPE = "V2018",| & ; 光学的厚さのパラメータの組 \\
+\verb|V2018_LWbnd2SWbnd1_OPTDEPTH_SW_kadd = 4,| & ; モデル上端より上に追加する層の数 \\
+\verb|V2018_LWbnd2SWbnd1_OPTDEPTH_SW_QV_above_MOT = 1.D-3,| & ; モデル上端より上の比湿 \\
+\verb|DiffusivityFactor = 1.D0,| & ; 拡散因子 \\
+\verb|pCO2              = 360.D0,| & ; CO$_2$濃度 [ppmv] \\
+\verb|/ | & \\
+}
+
+このスキームでは、\nmitem{V2018_LWbnd2SWbnd1_OPTDEPTH_PARAMS_TYPE}を\verb|"V2018"|または\verb|"USER"|に設定できる。
+\verb|"V2018"|を選択した場合、光学的厚さの係数と長波の各バンドの割合は、\cite{Vallis2018}に従って内部で与えられる。
+\verb|"USER"|を選択した場合は、ユーザが
+\nmitem{V2018_LWbnd2SWbnd1_OPTDEPTH_{SW,LW,LW_window}_PARAMS}と
+\nmitem{V2018_LWbnd2SWbnd1_LW_window_FRAC}を指定する。
+
+短波の係数は、$a_{\rm SW}$、$c_{\rm SW}$からなる。
+窓領域以外の長波の係数は、$a_{\rm LW}$、$b_{\rm LW}$、$c_{\rm LW}$、$d_{\rm LW}$からなる。
+長波の窓領域の係数は、$a_{\rm win}$、$b_{\rm win}$、$c_{\rm win}$、$d_{\rm win}$からなる。
+窓領域の割合は、長波スペクトルのうち$8-14~\mu\mathrm{m}$の窓領域バンドに割り当てる割合を指定する。
+
+SCALE-DG の鉛直座標は、高度に基づく地形に沿った座標である。
+そのため、モデル上端より上の光学的厚さは、明確に定義されない。
+これに対処するため、2 つのパラメータ
+\nmitem{V2018_LWbnd2SWbnd1_OPTDEPTH_SW_kadd}と
+\nmitem{V2018_LWbnd2SWbnd1_OPTDEPTH_SW_QV_above_MOT}で、モデル上端より上の短波の光学的厚さの扱いを制御する。
+これらのデフォルト値は、それぞれ$4$と$10^{-3}$である。
+
+\subsubsection{簡易放射スキームに共通のパラメータ}
+\nmitem{DiffusivityFactor}は、二流近似で用いる拡散因子である。等方散乱を伴う平行平板大気では 1.66 程度の値が一般に用いられるが、
+この理想化されたスキームでは、\cite{Vallis2018}に従い 1.0 を用いる。
+\nmitem{pCO2}は、CO$_2$濃度を ppmv で指定し、デフォルト値は 360 である。

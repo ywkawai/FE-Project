@@ -216,7 +216,7 @@ contains
 
   !> Setup an object to manage variables with ocean component
   !!
-  !! @param model_mesh Object to manage computational mesh of ocean model 
+  !! @param ocean_mesh Object to manage computational mesh of ocean model 
   !!
 !OCL SERIAL
   subroutine OceanVars_Init( this, ocean_mesh )

@@ -1,0 +1,73 @@
+\section{対象計算領域の設定} \label{sec:domain}
+%=======================================================================
+
+%-----------------------------------------------------------------------
+\subsection{領域の大きさと水平・鉛直要素数の設定} \label{subsec:relation_dom_reso3}
+%-----------------------------------------------------------------------
+
+デカルト座標を用いる領域モデルでは、
+領域の大きさと DG メッシュを、設定ファイルの\namelist{PARAM_ATMOS}と\namelist{PARAM_ATMOS_MESH}で指定する。
+\editboxtwo{
+\verb|&PARAM_ATMOS| & \\
+\verb| ATMOS_MESH_TYPE = "REGIONAL", | & ; メッシュの種類 \\
+\verb|/|\\
+}
+\editboxtwo{
+\verb|&PARAM_ATMOS_MESH| & \\
+\verb| NprcX = 2,|  & ; $x$-方向の MPI プロセス数 \\
+\verb| NeX   = 2,|  & ; 各 MPI プロセスにおける$x$-方向の有限要素数 \\
+\verb| NprcY = 2,|  & ; $y$-方向の MPI プロセス数 \\
+\verb| NeY   = 2,|  & ; 各 MPI プロセスにおける$y$-方向の有限要素数 \\
+\verb| NeZ   = 4,|  & ; $z$-方向の有限要素の総数 \\
+\verb| dom_xmin = 0D0,|    & ; $x$-座標の最小値 [m] \\
+\verb| dom_xmax = 100D3,|  & ; $x$-座標の最大値 [m] \\
+\verb| dom_ymin = 0D0,|    & ; $y$-座標の最小値 [m] \\
+\verb| dom_ymax = 100D3,|  & ; $y$-座標の最大値 [m] \\
+\verb| dom_zmin = 0D0,|   & ; 鉛直座標の最小値 [m] \\
+\verb| dom_zmax = 30D3,|  & ; 鉛直座標の最大値 [m] \\
+\verb| PolyOrder_h = 7,|  & ; 水平方向の多項式次数 \\
+\verb| PolyOrder_v = 7,|  & ; 鉛直方向の多項式次数 \\
+\verb| LumpedMassMatFlag = .false.,|  & ; 質量集中化 (mass lumping) を適用するかどうか \\
+\verb|/|\\
+}
+鉛直方向には、任意の不等間隔の要素幅を指定できる。
+%%
+\editboxtwo{
+\verb|&PARAM_ATMOS_MESH| & \\
+\verb| FZ = 0.0D0, 2760D0, 10340.0D0, 19528.0D0, 30000D0,|  & ; 鉛直方向の要素境界面の位置 [m] \\
+\verb|/|\\
+}
+
+
+立方球面座標を用いる全球モデルでは、
+領域の大きさと DG メッシュを、設定ファイルの\namelist{PARAM_ATMOS}と\namelist{PARAM_ATMOS_MESH}で指定する。
+\editboxtwo{
+\verb|&PARAM_ATMOS| & \\
+\verb| ATMOS_MESH_TYPE = "GLOBAL", | & ; メッシュの種類 \\
+\verb|/|\\
+}
+\editboxtwo{
+\verb|&PARAM_ATMOS_MESH| & \\
+\verb| Nprc  = 6,|  & ; MPI プロセスの総数 \\
+\verb| NeGX  = 6,|  & ; 立方球面の各パネルにおける$x$-方向の有限要素数 \\
+\verb| NeGY  = 6,|  & ; 立方球面の各パネルにおける$y$-方向の有限要素数 \\
+\verb| NeZ   = 4,|  & ; $z$-方向の有限要素の総数 \\
+\verb| dom_zmin = 0D0,|  & ; 鉛直座標の最小値 [m] \\
+\verb| dom_zmax = 30D3,|  & ; 鉛直座標の最大値 [m] \\
+\verb| PolyOrder_h = 7,|  & ; 水平方向の多項式次数 \\
+\verb| PolyOrder_v = 7,|  & ; 鉛直方向の多項式次数 \\
+\verb| LumpedMassMatFlag = .false.,|  & ; 質量集中化 (mass lumping) を適用するかどうか \\
+\verb|/|\\
+} 
+上述のように、鉛直方向には任意の不等間隔の要素幅を設定できる。
+惑星半径は、次のように\namelist{PARAM_CONST}で設定する。
+\editboxtwo{
+\verb|&PARAM_CONST| & \\
+\verb| CONST_RADIUS  = 6.37122D6,|  & ; 惑星半径 [m] \\
+\verb|/|\\
+}
+デフォルト値は、地球の半径である。
+
+
+
+%-----------------------------------------------------------------------

@@ -1,0 +1,57 @@
+%Setting the physical process
+
+\section{惑星境界層スキーム} \label{sec:basic_usel_pbl}
+%------------------------------------------------------
+惑星境界層 (PBL) スキームは、大気境界層における鉛直乱流混合をパラメタライズする。
+このスキームは、レイノルズ平均ナビエ・ストークス (RANS) シミュレーションを対象としている。
+PBL 過程の設定は、2 つのネームリストで行う。
+まず、\namelist{PARAM_ATMOS}の\nmitem{ATMOS_PHY_BL_DO}で PBL のコンポーネントを有効にする。
+次に、\namelist{PARAM_ATMOS_PHY_BL}で PBL スキームとその呼び出しの時間間隔を指定する。
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS | & \\
+ \verb|ATMOS_PHY_BL_DO = .true.,| & ; 惑星境界層パラメタリゼーションを有効にする \\
+ \verb|/ | & \\
+}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_BL | & \\
+ \verb|BL_TYPE      = "MYNN_LEVEL2",| & ; 表\ref{tab:bl_scheme_list}の PBL スキームより選択 \\
+ \verb|TIME_DT      = 600.D0,|      & ; PBL 過程の時間間隔 \\
+ \verb|TIME_DT_UNIT = "SEC",|      & ; \verb|TIME_DT|の単位 \\
+ \verb|/ | & \\
+}
+
+\nmitem{BL_TYPE}の選択肢を、表\ref{tab:bl_scheme_list}に示す。
+
+%%%%%%%%%%%
+\begin{table}[htbp]
+\caption{\scaledg で利用できる惑星境界層スキーム}
+\label{tab:bl_scheme_list}
+\begin{center}
+\begin{tabularx}{150mm}{lXX}
+\hline
+\rowcolor[gray]{0.9}
+\verb|BL_TYPE| & スキームの説明 & 参考文献 \\
+\hline
+\verb|MYNN_LEVEL2|  & MYNN level 2 スキーム & \cite{Nakanishi2006} \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+%%%%%%%%%%%
+
+%------------------------------------------------------
+\subsection{MYNN level 2 スキーム}
+\label{subsec:physics_bl_mynn}
+現在の実装では、Mellor--Yamada--Nakanishi--Niino (MYNN) level 2 の乱流クロージャスキーム \citep{Nakanishi2006}を提供する。
+MYNN level 2 スキームは、大気の局所的な安定度から運動量とスカラーの乱流拡散係数を診断し、惑星境界層内の鉛直乱流混合を適用する。
+鉛直拡散は、\nmitem{TIME_DT}にわたって陰的に時間積分される。
+
+混合距離の制限値は、\namelist{PARAM_ATMOS_PHY_BL_DGM_MYNN_LV2}で指定する。
+以下の値は、デフォルト値である。
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_BL_DGM_MYNN_LV2 | & \\
+ \verb|L_INF = 100.D0,| & ; 地表面から十分離れた場所での漸近的な混合距離 [m] \\
+ \verb|L_MIN = 1.D-6,|  & ; 混合距離の最小値 [m] \\
+ \verb|/ | & \\
+}

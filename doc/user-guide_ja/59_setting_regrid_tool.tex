@@ -1,0 +1,151 @@
+%-------------------------------------------------------------------------------
+\section{再格子化ツール (regrid\_tool)} \label{sec:regrid_tool}
+%-------------------------------------------------------------------------------
+
+\regridTool は、\scaledg が出力した netCDF ファイルの取り扱いを容易にするため、以下の機能を持つ。
+\begin{itemize}
+ \item 分割された複数のファイルを、1 つのファイルに結合する。
+ \item 1 つまたは複数のファイルを、領域分割の異なる複数のファイルに変換する。
+ \item データを、元の解像度から異なる解像度に再格子化する。
+ \item データを、モデル面から、高度面や気圧面といった異なる鉛直座標に再格子化する。
+ \item データを、モデル格子から経度・緯度座標に再格子化する。
+\end{itemize}
+
+\subsection{基本的な使い方}
+
+\regridTool のメッシュの設定は、\namelist{PARAM_REGRID_MESH}で指定する。
+%
+\editboxtwo{
+\verb|&PARAM_REGRID_MESH | & \\
+\verb| in_MeshType     = "CUBEDSPHERE3D", | & ; 入力データのメッシュの種類 \\
+\verb| out_MeshType    = "LONLAT3D",      | & ; 出力データのメッシュの種類 \\
+\verb|/                           | & \\
+}
+
+\regridTool のデータ内挿の設定は、\namelist{PARAM_REGRID_INTERP_FIELD}で指定する。
+%
+\editboxtwo{
+\verb|&PARAM_REGRID_INTERP_FIELD | & \\
+\verb| in_basename     = "history",   | & ; 入力ファイルのベース名 \\
+\verb| vars            = "W", "U", "V", | & ; 対象とする変数の名前 \\
+\verb| out_tinterval   = 1, | & ; データ出力の時間間隔 (デフォルト: 1) \\
+\verb|/                           | & \\
+}
+
+
+\regridTool の出力データの設定は、\namelist{PARAM_REGRID_FILE}で指定する。
+%
+\editboxtwo{
+\verb|&PARAM_REGRID_FILE | & \\
+\verb| out_basename     = "history",  | & ; 出力ファイルのベース名 \\
+\verb| out_UniformGrid  = .false.,    | & ; 出力ファイルで、データを等間隔格子に内挿するかどうか \\
+\verb|/                           | & \\
+}
+
+
+\regridTool の入力または出力メッシュの詳細な設定は、以下のように指定する。
+ネームリストの項目は、\scaledg の実行用の設定ファイルのものと同様である。
+
+3 次元立方球面メッシュの設定は、次のように指定する。
+%%
+\editboxtwo{
+\verb|&PARAM_REGRID_(IN/OUT)MESH3D_CUBEDSPHERE | & \\
+\verb|  NLocalMeshPerPrc = 1,  | & ; 各 MPI プロセスにおける局所メッシュの数 \\
+\verb|  Nprc             = 24, | & ; MPI プロセスの総数 \\
+\verb|  NeGX             = 8,  | & ; 各パネルにおける$x$-方向の有限要素数 \\
+\verb|  NeGY             = 8,  | & ; 各パネルにおける$y$-方向の有限要素数 \\
+\verb|  NeGZ             = 4,  | & ; 鉛直方向の有限要素の総数 \\
+\verb|  dom_zmin         = 0.0D0, | & ; 鉛直座標の最小値 [m] \\
+\verb|  dom_zmax         = 30.0D3, | & ; 鉛直座標の最大値 [m] \\
+\verb|  PolyOrder_h      = 7, | & ; 水平方向の多項式次数 \\
+\verb|  PolyOrder_v      = 7, | & ; 鉛直方向の多項式次数 \\
+\verb|  Fz               = 0.0D0, 3000D0, 8000.0D0, 15000.0D0, 30000.0D0, | & ; 鉛直方向の要素境界面の位置 [m] \\
+\verb|/ | & \\
+}
+2 次元立方球面メッシュでは、次の通りである。
+%%
+\editboxtwo{
+\verb|&PARAM_REGRID_(IN/OUT)MESH2D_CUBEDSPHERE | & \\
+\verb|  NLocalMeshPerPrc = 1,  | & ; 各 MPI プロセスにおける局所メッシュの数 \\
+\verb|  Nprc             = 24, | & ; MPI プロセスの総数 \\
+\verb|  NeGX             = 8,  | & ; 各パネルにおける$x$-方向の有限要素数 \\
+\verb|  NeGY             = 8,  | & ; 各パネルにおける$y$-方向の有限要素数 \\
+\verb|  PolyOrder_h      = 7, | & ; 水平方向の多項式次数 \\
+\verb|/ | & \\
+}
+
+デカルト座標や経度・緯度座標といった、
+3 次元構造格子メッシュの設定は、次のように指定する。
+%%
+\editboxtwo{
+\verb|&PARAM_REGRID_(IN/OUT)MESH3D_STRUCTURED | & \\
+\verb|  NprcX       = 4,  | & ; $x$-方向の MPI プロセス数 \\
+\verb|  NeX         = 16, | & ; 各 MPI プロセスにおける$x$-方向の有限要素数 \\
+\verb|  NprcY       = 2,  | & ; $y$-方向の MPI プロセス数 \\
+\verb|  NeY         = 16, | & ; 各 MPI プロセスにおける$y$-方向の有限要素数 \\
+\verb|  NeGZ        = 4,  | & ; 鉛直方向の有限要素の総数 \\
+\verb|  PolyOrder_h = 3,   | & ; 水平方向の多項式次数 \\
+\verb|  PolyOrder_v = 7,  | & ; 鉛直方向の多項式次数 \\
+\verb|  dom_xmin    =   0.0D0, | & ; $x$-座標の最小値 \\
+\verb|  dom_xmax    = 360.0D0, | & ; $x$-座標の最大値 \\
+\verb|  dom_ymin    = -90.0D0, | & ; $y$-座標の最小値 \\
+\verb|  dom_ymax    =  90.0D0, | & ; $y$-座標の最大値 \\
+\verb|  dom_zmin    = 0.0D0,   | & ; 鉛直座標の最小値 [m] \\
+\verb|  dom_zmax    = 30.0D3,  | & ; 鉛直座標の最大値 [m] \\
+\verb|  Fz          = 0.0D0, 3000D0, 8000.0D0, 15000.0D0, 30000.0D0,  | & ; 鉛直方向の要素境界面の位置 [m] \\
+\verb|/ | & \\
+}
+%%
+2 次元構造格子メッシュでは、次の通りである。
+%%
+\editboxtwo{
+\verb|&PARAM_REGRID_(IN/OUT)MESH2D_STRUCTURED | & \\
+\verb|  NprcX       = 4,  | & ; $x$-方向の MPI プロセス数 \\
+\verb|  NeX         = 16, | & ; 各 MPI プロセスにおける$x$-方向の有限要素数 \\
+\verb|  NprcY       = 2,  | & ; $y$-方向の MPI プロセス数 \\
+\verb|  NeY         = 16, | & ; 各 MPI プロセスにおける$y$-方向の有限要素数 \\
+\verb|  PolyOrder_h = 3,   | & ; 水平方向の多項式次数 \\
+\verb|  dom_xmin    =   0.0D0, | & ; $x$-座標の最小値 \\
+\verb|  dom_xmax    = 360.0D0, | & ; $x$-座標の最大値 \\
+\verb|  dom_ymin    = -90.0D0, | & ; $y$-座標の最小値 \\
+\verb|  dom_ymax    =  90.0D0, | & ; $y$-座標の最大値 \\
+\verb|/ | & \\
+}
+
+
+\subsection{モデル面座標から他の鉛直座標への再格子化}
+
+データをモデル面座標から他の鉛直座標に再格子化するには、
+\regridTool の設定ファイルに\namelist{PARAM_REGRID_VCOORD}を追加する。
+
+データを気圧座標に内挿するには、
+次のようにネームリストを指定する。
+\editboxtwo{
+\verb|&PARAM_REGRID_VCOORD | & \\
+\verb|  vintrp_name     = 'PRESSURE',  | & ; 出力の鉛直座標の種類 \\
+\verb|  out_NeZ     = 10, | & ; 出力の鉛直座標における有限要素数 \\
+\verb|  out_PolyOrder_v = 3,  | & ; 出力の鉛直座標における多項式次数 \\
+\verb|  out_dom_vmin    = 1000D2,  | & ; 出力領域の下端の気圧 [Pa] \\
+\verb|  out_dom_vmax    = 30D2,    | & ; 出力領域の上端の気圧 [Pa] \\
+\verb|  out_Fz          = 1000D2, 950D2, 850D2, 790D2, | & ; 出力の鉛直座標における要素境界面の位置 [Pa] \\
+\verb|                    680D2, 550D2, 400D2, 250D2, | & \\
+\verb|                    100D2, 50D2, 30D2, | & \\
+\verb|  extrapolate     = .true., | & ; 入力データの範囲外で、最下端と最上端の節点の値を用いるかどうか \\
+\verb|/ | & \\
+}
+
+データを実際の高度座標に内挿するには、
+次のようにネームリストを指定する。
+\editboxtwo{
+\verb|&PARAM_REGRID_VCOORD | & \\
+\verb|  vintrp_name     = 'HEIGHT',  | & ; 出力の鉛直座標の種類 \\
+\verb|  out_NeZ         = 6, | & ; 出力の鉛直座標における有限要素数 \\
+\verb|  out_PolyOrder_v = 7,  | & ; 出力の鉛直座標における多項式次数 \\
+\verb|  out_dom_vmin    = 0D0,  | & ; 出力領域の下端の高度 [m] \\
+\verb|  out_dom_vmax    = 40D3,    | & ; 出力領域の上端の高度 [m] \\
+\verb|  out_Fz          = 0D0, 4.0D3, 9.D3, 15D3, 22.D3, 30.D3, 40.D3,  | & ; 出力の鉛直座標における要素境界面の位置 [m] \\
+\verb|  in_topofile_basename = "outdata/topo", | & ; 地形ファイルのベース名 \\
+\verb|  topo_varname         = "topo", | & ; 地形の変数名 \\
+\verb|/ | & \\
+}
+\nmitem{in_topofile_basename}で指定する地形データは、\namelist{PARAM_REGRID_(IN/OUT)MESH3D_*}と整合する 2 次元メッシュに内挿しておく必要があることに注意されたい。 

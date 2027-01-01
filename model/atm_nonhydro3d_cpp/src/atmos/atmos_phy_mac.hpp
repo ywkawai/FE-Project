@@ -7,7 +7,7 @@
  *
  * Differences from the Fortran version:
  *  - Only LSCOND is supported, without the evaporation of the precipitation: evap_precip, whose default value is
- *    .true. as in Fortran, must be set to .false. with do_precipitation (std::invalid_argument).
+ *    .false. as in Fortran, cannot be set to .true. with do_precipitation (std::invalid_argument).
  *  - The filters of the tendencies (PostGLFilter_Type, PostModalFilter_ALPHA_*) are not supported
  *    (std::invalid_argument).
  *
@@ -50,7 +50,7 @@ public:
 
 private:
     //! ATMOS_PHY_MAC_*_ID; the tendencies of rho q follow.
-    enum Tend { DENS_t, MOMX_t, MOMY_t, MOMZ_t, RHOT_t, RHOH, EVAPORATE, kTendNum1 };
+    enum Tend { DENS_t, MOMX_t, MOMY_t, MOMZ_t, RHOH, EVAPORATE, kTendNum1 };
     //! ATMOS_PHY_MAC_AUX2D_*_ID.
     enum Aux2D { SFLX_RAIN, SFLX_SNOW, SFLX_ENGI };
 

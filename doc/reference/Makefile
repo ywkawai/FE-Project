@@ -6,25 +6,27 @@
 
 TOPDIR = ../..
 
-all: html tex
+# version number shown in the manual
+export FE_PROJECT_VERSION = $(shell cat $(TOPDIR)/model/atm_nonhydro3d/VERSION)
 
+all: html
+
+# "clean" removes the old files left for the modules that no longer exist
 dox:
+				$(MAKE) -C $(TOPDIR)/FElib/doc clean
 				$(MAKE) -C $(TOPDIR)/FElib/doc dox
+				$(MAKE) -C $(TOPDIR)/model/atm_nonhydro3d/doc clean
 				$(MAKE) -C $(TOPDIR)/model/atm_nonhydro3d/doc dox
 
 html: dox
+				rm -rf html
 				doxygen FE-Project.cfg
 
-tex: latex/refman.pdf
-
-latex/refman.pdf: latex/refman.tex
-				$(MAKE) -C latex
-
 clean:
-				rm -rf html latex
+				rm -rf html doxygen_warnings.log
 
 allclean: clean
 				$(MAKE) -C $(TOPDIR)/FElib/doc clean
 				$(MAKE) -C $(TOPDIR)/model/atm_nonhydro3d/doc clean
 
-.PHONY: doxygen clean
+.PHONY: all dox html clean allclean

@@ -24,8 +24,7 @@ MpType MpTypeFromName(const std::string& name)
     if (name == "TOMITA08") return MpType::kTomita08;
     if (name == "LSCOND") {
         throw std::invalid_argument("MP_TYPE = LSCOND is now a scheme of the macrophysics: set ATMOS_PHY_MAC_DO in "
-                                    "PARAM_ATMOS, and MAC_TYPE = 'LSCOND' and evap_precip = .false. in "
-                                    "PARAM_ATMOS_PHY_MAC");
+                                    "PARAM_ATMOS, and MAC_TYPE = 'LSCOND' in PARAM_ATMOS_PHY_MAC");
     }
     throw std::invalid_argument("MP_TYPE is not supported: " + name);
 }

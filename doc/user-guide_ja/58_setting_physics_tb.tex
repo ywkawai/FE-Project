@@ -1,0 +1,117 @@
+%------------------------------------------------------
+\section{乱流スキーム}
+\label{sec:basic_usel_turbulence}
+%------------------------------------------------------
+乱流スキームは、運動量、熱、トレーサーのサブグリッドスケールの乱流輸送を表現する。
+乱流のコンポーネントは、\namelist{PARAM_ATMOS}の\nmitem{ATMOS_PHY_TB_DO}で有効にする。
+乱流スキームとその呼び出しの時間間隔は、\namelist{PARAM_ATMOS_PHY_TB}で指定する。
+
+\editboxtwo{
+\verb|&PARAM_ATMOS | & \\
+\verb|ATMOS_PHY_TB_DO = .true.,| & ; 乱流過程を有効にする \\
+\verb|/ | & \\
+}
+\editboxtwo{
+\verb|&PARAM_ATMOS_PHY_TB | & \\
+\verb|TB_TYPE      = "SMAGORINSKY",| & ; 表\ref{tab:tb_scheme_list}の乱流スキームより選択 \\
+\verb|TIME_DT      = 60.D0,|         & ; 乱流過程の時間間隔 \\
+\verb|TIME_DT_UNIT = "SEC",|         & ; \verb|TIME_DT|の単位 \\
+\verb|/ | & \\
+}
+
+\nmitem{TB_TYPE}の選択肢を、表\ref{tab:tb_scheme_list}に示す。
+\nmitem{TIME_DT}と\nmitem{TIME_DT_UNIT}は、乱流過程の時間間隔を指定する。
+
+%%%%%%%%%%%
+\begin{table}[htbp]
+\caption{\scaledg で利用できる乱流スキーム}
+\label{tab:tb_scheme_list}
+\begin{center}
+\begin{tabularx}{150mm}{lXX}
+\hline
+\rowcolor[gray]{0.9}
+\verb|TB_TYPE| & スキームの説明 & 備考 \\
+\hline
+\verb|SMAGORINSKY|         & Smagorinsky--Lilly 型 SGS 乱流スキーム & 領域モデル用 \\
+\verb|SMAGORINSKY_GLOBAL|  & Smagorinsky--Lilly 型 SGS 乱流スキーム & 全球モデル用 \\
+\verb|DNS|                 & 一定の粘性係数と拡散係数 & 主に理想実験用 \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+%%%%%%%%%%%
+
+
+%------------------------------------------------------
+\subsection{Smagorinsky--Lilly 型スキーム}
+\label{subsec:physics_tb_smagorinsky}
+%%
+Smagorinsky--Lilly 型スキームは、\cite{smagorinsky1963general}と\cite{lilly1962numerical}に基づくサブグリッドスケール乱流モデルである。
+渦粘性係数は、局所的なひずみ速度と特徴的なフィルタ長から診断する。
+成層の効果も、\cite{brown1994largeeddy}に従って考慮する。
+このスキームは、サブグリッドスケールの乱流輸送を表現すべきラージ・エディ・シミュレーションや高解像度実験に適している。
+詳細な定式化は、モデルの記述文書を参照されたい。
+
+スキームに依存するパラメータは、\namelist{PARAM_ATMOS_PHY_TB_DGM_SMG}で指定する。
+%%
+\editboxtwo{
+\verb|&PARAM_ATMOS_PHY_TB_DGM_SMG | & \\
+\verb|Cs             = 0.13D0,|    & ; Smagorinsky 定数 \\
+\verb|NU_MAX         = 10000.D0,|  & ; 渦粘性係数の最大値 \\
+\verb|filter_fac     = 2.0D0,|     & ; フィルタ長の係数 \\
+\verb|consistent_tke = .true.,|    & ; SGS 応力で TKE を整合的に用いる \\
+\verb|/ | & \\
+}
+\nmitem{Cs}は、Smagorinsky 定数を指定する。
+\nmitem{NU_MAX}は、渦粘性係数の上限を指定する。
+\nmitem{filter_fac}は、SGS モデルで用いる特徴的なフィルタ長を制御する。
+\nmitem{consistent_tke}は、パラメタライズされた乱流運動エネルギーを SGS 応力に整合的に含めるかどうかを指定する。
+
+
+パラメタライズされた渦粘性係数、渦拡散係数、乱流運動エネルギーは、
+例えば\verb|NU|、\verb|KH|、\verb|TKE|として、ヒストリ変数に出力できる。
+
+
+%------------------------------------------------------
+\subsection{全球モデルのための Smagorinsky--Lilly 型スキーム}
+\label{subsec:physics_tb_smagorinsky_global}
+%%
+スキームに依存するパラメータは、\namelist{PARAM_ATMOS_PHY_TB_DGM_GLOBALSMG}で指定する。
+%%
+\editboxtwo{
+\verb|&PARAM_ATMOS_PHY_TB_DGM_GLOBALSMG | & \\
+\verb|Cs             = 0.13D0,|    & ; Smagorinsky 定数 \\
+\verb|NU_MAX         = 10000.D0,|  & ; 渦粘性係数の最大値 \\
+\verb|filter_fac     = 2.0D0,|     & ; フィルタ長の係数 \\
+\verb|consistent_tke = .true.,|    & ; SGS 応力で TKE を整合的に用いる \\
+\verb|/ | & \\
+}
+%%
+パラメータの意味は、\namelist{PARAM_ATMOS_PHY_TB_DGM_SMG}と同じである。
+全球版は、全球力学コアと共に用いる必要がある。
+
+
+%------------------------------------------------------
+\subsection{一定の粘性係数と拡散係数}
+\label{subsec:physics_tb_dns}
+%%
+理想実験や直接数値計算 (DNS) では、
+\nmitem{TB_TYPE}を\verb|DNS|に設定すると、一定の粘性係数と拡散係数を用いることができる。
+%%
+\editboxtwo{
+\verb|&PARAM_ATMOS_PHY_TB | & \\
+\verb|TB_TYPE      = "DNS",| & ; 一定の粘性係数と拡散係数 \\
+\verb|TIME_DT      = 60.D0,| & ; 乱流過程の時間間隔 \\
+\verb|TIME_DT_UNIT = "SEC",| & ; \verb|TIME_DT|の単位 \\
+\verb|/ | & \\
+}
+
+スキームに依存するパラメータは、\namelist{PARAM_ATMOS_PHY_TB_DGM_DNS}で指定する。
+以下の値は、デフォルト値である。
+%%
+\editboxtwo{
+\verb|&PARAM_ATMOS_PHY_TB_DGM_DNS | & \\
+\verb|DNS_NU = 1.512D-5,| & ; 一定の粘性係数 [m$^2$/s] \\
+\verb|DNS_MU = 1.8D-5,|   & ; 一定の拡散係数 [m$^2$/s] \\
+\verb|/ | & \\
+}

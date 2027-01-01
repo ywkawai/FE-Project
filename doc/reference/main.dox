@@ -1,22 +1,55 @@
-!> @mainpage
+!> @mainpage Overview
 !>
-!> \section intro What's FE-Project
-!> This project provides a library and sample programs for the discontinuous Galerkin methods (DGM). 
-!> Our DGM library includes regional and global atmospheric dynamical cores based DGM. 
-!> Furthermore, FE-Project provides SCALE-DG, a nonhydrostatic atmospheric model with DG dynamical cores and several physics processes. 
-!> For the physics processes, we use SCALE (Scalable Computing for Advanced Library and Environment) library. 
+!> **FE-Project** provides a library (FElib) and sample programs for the discontinuous Galerkin method (DGM),
+!> and **SCALE-DG**, a regional and global nonhydrostatic atmospheric model whose dynamical cores are based on the DGM.
+!> Most of the basic functions, such as file I/O and some of the physics schemes, are provided by the
+!> [SCALE library](https://scale.riken.jp/) (Scalable Computing for Advanced Library and Environment).
 !>
-!> \section list Reference manual
-!> - <a href="namespaces.html">Module List</a>
-!> - <a href="files.html">File List</a>
+!> This manual is generated from the Fortran source code of FElib and SCALE-DG.
+!> The experimental C++ version is not included.
+!> See the [documentation page](https://ywkawai.github.io/FE-Project_web/documents/) for the users guide
+!> (installation, tutorial, and model configuration) and the description (governing equations, discretization, and physical parameterizations).
 !>
-!> \section config Configuration List
-!> - @ref namelist
-!> - @ref history
+!> @section config Configuration of SCALE-DG
 !>
-!> \section link Links
-!> - <a href="https://ywkawai.github.io/FE-Project_web/">FE-Project Web Page</a>
+!> | Page | Contents |
+!> |---|---|
+!> | @subpage namelist | Parameters in the configuration files, with the namelist group and the module that reads them |
+!> | @subpage history  | Variables that can be output to the history files with `HISTORY_ITEM` |
 !>
-!> \section references References
-!> - <a href="https://journals.ametsoc.org/view/journals/mwre/151/6/MWR-D-22-0245.1.xml">Kawai and Tomita (2023, MWR) </a>
-!> - <a href="https://gmd.copernicus.org/articles/18/725/2025/">Kawai and Tomita (2025, GMD) </a>
+!> @section list Source code
+!>
+!> - <a href="namespaces.html">Module list</a>
+!> - <a href="annotated.html">Derived type list</a>
+!> - <a href="files.html">File list</a>
+!>
+!> The main modules are as follows.
+!>
+!> | Component | Modules |
+!> |---|---|
+!> | Reference elements | @ref scale_element_base, @ref scale_element_line, @ref scale_element_quadrilateral, @ref scale_element_hexahedral |
+!> | Element-wise operations | @ref scale_element_operation_base, @ref scale_element_operation_general, @ref scale_element_operation_tensorprod3d |
+!> | Meshes | @ref scale_mesh_linedom1d, @ref scale_mesh_rectdom2d, @ref scale_mesh_cubedom3d, @ref scale_mesh_cubedspheredom2d, @ref scale_mesh_cubedspheredom3d |
+!> | Field data and communication | @ref scale_meshfield_base, @ref scale_meshfieldcomm_base |
+!> | File I/O | @ref scale_file_base_meshfield, @ref scale_file_history_meshfield, @ref scale_file_restart_meshfield |
+!> | Time integration | @ref scale_timeint_rk |
+!> | Multigrid solvers | @ref scale_multigrid_solver_2d, @ref scale_multigrid_solver_3d |
+!> | Atmospheric dynamical cores | @ref scale_atm_dyn_dgm_driver_nonhydro3d, @ref scale_atm_dyn_dgm_driver_trcadv3d |
+!> | SCALE-DG: main program | @ref mod_dg_driver, @ref mod_dg_prep |
+!> | SCALE-DG: atmosphere | @ref mod_atmos_component, @ref mod_atmos_dyn, @ref mod_atmos_vars |
+!> | SCALE-DG: ocean and coupler | @ref mod_ocean_component, @ref mod_cpl_component |
+!> | SCALE-DG: user-defined processes | @ref mod_user_base |
+!>
+!> @section links Links
+!>
+!> - [FE-Project web page](https://ywkawai.github.io/FE-Project_web/)
+!> - [Source code on GitHub](https://github.com/ywkawai/FE-Project)
+!>
+!> @section references References
+!>
+!> - Kawai, Y. and H. Tomita, 2025: Development of a high-order global dynamical core using the discontinuous Galerkin method
+!>   for an atmospheric large-eddy simulation (LES) and proposal of test cases: SCALE-DG v0.8.0.
+!>   *Geosci. Model Dev.*, **18**, 725-762, https://doi.org/10.5194/gmd-18-725-2025
+!> - Kawai, Y. and H. Tomita, 2023: Numerical accuracy necessary for large-eddy simulation of planetary boundary layer turbulence
+!>   using the discontinuous Galerkin method.
+!>   *Mon. Wea. Rev.*, **151**, 1479-1508, https://doi.org/10.1175/MWR-D-22-0245.1

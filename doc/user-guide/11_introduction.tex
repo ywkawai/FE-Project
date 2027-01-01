@@ -9,11 +9,11 @@ Chapter \ref{chap:tutorial_ideal}
 explains the basic use of \scaledg
 using an example of an idealized experiment.
 Since this chapter is constructed as a tutorial, 
-it is recommended that beginning users of \scaledg read it meticulously.
+it is recommended that beginning users of \scaledg read it carefully.
 A tutorial on realistic atmospheric experiments is planned to be added in the future.
-Parts \ref{part:basic_usel} and \ref{part:advance_use}
-describe how to change the model configuration 
-and explain data format and available functions and tools.
+Part \ref{part:basic_usel}
+describes how to change the model configuration 
+and explains the available functions and tools.
 Since each section is basically self-contained, 
 these chapters can be used as a reference.
 
@@ -24,7 +24,7 @@ these chapters can be used as a reference.
 \section{What is FE-Project?} \label{subsec:scale_feature}
 %--------------------------------------------------------------%
 
-FE-project provides a library and sample programs for the discontinuous Galerkin methods
+FE-Project provides a library and sample programs for the discontinuous Galerkin methods
 (DGM). Furthermore, we provide an atmospheric model with a regional/global dynamical
 core based on DGM, SCALE-DG. In FE-Project, we use Scalable Computing for Advanced
 Library and Environment (SCALE) (\scaleweb), which is a basic software library of weather and
@@ -34,7 +34,7 @@ climate models of the earth and planets intended for widespread use.
 Our project has the following advantages:
 \begin{itemize}
 \item 
-FE-Project provides an open-source software under the ``MIT license''. It is free for use, modification, and redistribution, regardless of whether the user is a business or other enterprise.
+FE-Project provides open-source software under the ``MIT license''. It is free for use, modification, and redistribution, regardless of whether the user is a business or other enterprise.
 \item 
 FE-Project contains a regional and global atmospheric model called \scaledg (SCALE regional/global model with discontinuous Galerkin method).
 \item 
@@ -79,7 +79,7 @@ For this purpose, scientists in meteorology/climate science
 and computer science are cooperating. 
 As shown in Fig. \ref{fig:scale-rm}, 
 \scalelib manages the parallel processes,
-file I/O, and inner-communication. 
+file I/O, and internal communication. 
 \scalelib also provides the solver for atmospheric flow (dynamical core based on FVM with Arakawa C-grid)
 and physical processes such as micro-physics and radiation processes.
 SCALE-RM is a regional atmospheric model that fully uses \scalelib.
@@ -94,10 +94,10 @@ SCALE-RM is a regional atmospheric model that fully uses \scalelib.
 Figure \ref{fig:FE-Project_relation} represents the relationship between the library \scalelib and FE-Project.
 FElib provides Fortran modules for DGM which manage finite elements, data communication, various temporal schemes, 
 and many simple examples. 
-In FElib, \scalelib library is used for file IO, error handling, and physical processes, etc.
+In FElib, \scalelib library is used for file I/O, error handling, physical processes, etc.
 \scaledg is constructed by combining functions provided by FElib.
-\scaledg itself reads the input data of atmospheric status as prognostic variable,
-and conducts time-integration.
+\scaledg itself reads the input data of the atmospheric state as prognostic variables,
+and conducts time integration.
 Users can select a scheme in every component according to simulations they want.
 
 
@@ -175,10 +175,10 @@ framework, dynamical core, and physical processes.
 \begin{itemize}
 \item Turbulence process: selectable from among the following
   \begin{itemize}
-  \item \citet{smagorinsky1963general} \& \citet{lilly1962numerical}-type sub-grid scale turbulent model
+  \item \citet{smagorinsky1963general} \& \citet{lilly1962numerical}-type sub-grid scale turbulence model
     with the corrections by \citet{brown1994largeeddy} and \citet{Scotti_1993}
-  % \item \citet{Deardorff_1980} sub-grid scale turbulent model
-  \item MYNN level 2.0 boundary layer scheme \cite{Nakanishi2006}
+  % \item \citet{Deardorff_1980} sub-grid scale turbulence model
+  \item MYNN level 2.0 boundary layer scheme \citep{Nakanishi2006}
   % \item MYNN level 2.5 boundary scheme ( \citet{my_1982,nakanishi_2004,nakanishi_2009} )
   \end{itemize}
 \item Cloud microphysics: selectable from among the following

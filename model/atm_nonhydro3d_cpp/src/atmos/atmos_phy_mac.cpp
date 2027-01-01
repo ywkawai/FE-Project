@@ -28,7 +28,7 @@ cloud::DriverMacParams ReadMacParams(const std::string& conf, const atmosphere::
     p.tracers = tracers;
     double TIME_DT = Const().UNDEF8, tau_evap_precip = 3600.0;
     std::string TIME_DT_UNIT = "SEC", MAC_TYPE = "NONE";
-    bool evap_precip = true;
+    bool evap_precip = false;  // the default of LSCOND
     int atm_var_container_typeid = 1;  // ATM_VARS_CONTAINER_PRIMARY_ID
     std::string PostGLFilter_Type = "None";
     // without effect
@@ -74,7 +74,6 @@ std::vector<data::VariableInfo> AtmosPhyMac::TendInfo(const cloud::CloudTracers&
         {MOMX_t, "MAC_MOMX_t", "tendency of x-momentum in MAC process", "kg/m2/s2", 3, "XYZ", ""},
         {MOMY_t, "MAC_MOMY_t", "tendency of y-momentum in MAC process", "kg/m2/s2", 3, "XYZ", ""},
         {MOMZ_t, "MAC_MOMZ_t", "tendency of z-momentum in MAC process", "kg/m2/s2", 3, "XYZ", ""},
-        {RHOT_t, "MAC_RHOT_t", "tendency of rho*PT in MAC process", "kg/m3.K/s", 3, "XYZ", ""},
         {RHOH, "MAC_RHOH", "diabatic heating rate in MAC process", "J/m3/s", 3, "XYZ", ""},
         {EVAPORATE, "MAC_EVAPORATE", "number concentration of evaporated cloud in MAC process", "num/m3/s", 3, "XYZ",
          ""}};
