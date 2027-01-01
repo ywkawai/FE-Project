@@ -75,10 +75,13 @@ public:
                       const data::MeshField3D& Kh, Real dt);
 
 private:
+    void CheckArgs(const BlVDiffTendency& tend, const BlVDiffInput& in, const data::MeshField3D& Nu,
+                   const data::MeshField3D& Kh, Real dt) const;
+
     const mesh::MeshBase3D* mesh_;
     BlVDiffParams params_;
-    std::vector<Real> D1_, invM1_, weight_;  //< of the line element: (Nv, Nv), (Nv, Nv), (Nv)
-    utility::DualArray<Real> work_;          //< device: the arrays of all the columns of a local mesh
+    std::vector<Real> Dx1_, invM1_, weight_;  //!< of the line element: (Nv, Nv), (Nv, Nv), (Nv)
+    utility::DualArray<Real> work_;           //!< device: the arrays of all the columns of a local mesh
     utility::DualArray<int> ipiv_;
 };
 

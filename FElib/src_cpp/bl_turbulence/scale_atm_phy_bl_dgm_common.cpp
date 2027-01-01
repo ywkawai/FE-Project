@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
-#include <type_traits>
+#include <string>
 #include <utility>
 
 #include "element/scale_element_line.hpp"
@@ -11,6 +11,22 @@
 #include "utility/device.hpp"
 #include "utility/omp_pragma.hpp"
 #include "utility/parallel_for.hpp"
+
+// The structure of this file:
+//  1. the fields and their positions;
+//  2. the arrays of the columns (Columns) and the matrices of the line element (LineMatrices);
+//  3. the LU factorization of a block;
+//  4. ColumnSolver: the matrix (Fortran construct_matbnd_sip) and the block Thomas algorithm (Fortran vi_solve);
+//  5. CalcTendencyLocal: the loops over the columns. The GPU handles each column in a thread. On the CPU, each thread
+//     copies kLanes columns into a buffer, and handles them together;
+//  6. AtmPhyBlDgmVDiff.
+
+// The functions called in the loops over the lanes, which are vectorized only if all the calls are inlined.
+#if defined(__GNUC__) && !defined(__NVCOMPILER)
+#define FELIB_BL_INLINE __attribute__((always_inline)) inline
+#else
+#define FELIB_BL_INLINE inline
+#endif
 
 namespace FElib {
 namespace bl_turbulence {
@@ -21,26 +37,32 @@ namespace {
 
 namespace hevi = fluid_dyn_solver::hevi;
 
-//! The positions of the node k of the layer kz, and of its bottom (f = 0) and top faces, for the column l.
-struct ColumnIndex {
-    size_t nh2, np, nfptot, nfp_hface, ne2d;
-    inline size_t Node(size_t l, size_t k, size_t kz) const
+// ---------------------------------------------------------------------------
+// 1. The fields
+// ---------------------------------------------------------------------------
+
+//! The positions in the fields, (Np, Ne) and (NfpTot, Ne).
+//! l: the column, pv: the node in the vertical direction, f: the bottom (0) or top (1) face, ke_z: the layer.
+struct FieldIndex {
+    size_t Nfp_v, Np, NfpTot, Nfp_hface, Ne2D;
+    FELIB_BL_INLINE size_t Node(size_t l, size_t pv, size_t ke_z) const
     {
-        const size_t ke2d = l / nh2;
-        return (l - ke2d * nh2) + nh2 * k + np * (ke2d + ne2d * kz);
+        const size_t ke2D = l / Nfp_v, ij = l - ke2D * Nfp_v;
+        return ij + Nfp_v * pv + Np * (ke2D + Ne2D * ke_z);
     }
-    inline size_t Face(size_t l, size_t f, size_t kz) const
+    FELIB_BL_INLINE size_t Face(size_t l, size_t f, size_t ke_z) const
     {
-        const size_t ke2d = l / nh2;
-        return nfp_hface + (l - ke2d * nh2) + nh2 * f + nfptot * (ke2d + ne2d * kz);
+        const size_t ke2D = l / Nfp_v, ij = l - ke2D * Nfp_v;
+        return Nfp_hface + ij + Nfp_v * f + NfpTot * (ke2D + Ne2D * ke_z);
     }
 };
 
-//! The fields of a local mesh.
+//! The fields of a local mesh for the coefficients.
 struct Fields {
-    ColumnIndex ix;
-    const Real *ddens, *dens_hyd, *nu, *kh;
-    const Real *gsqrt, *gsqrth, *e33, *fscale;
+    FieldIndex index;
+    const Real *DDENS, *DENS_hyd, *Nu, *Kh;
+    const Real *Gsqrt, *GsqrtH, *Escale33, *Fscale;
+    FELIB_BL_INLINE Real DENS(size_t p) const { return DENS_hyd[p] + DDENS[p]; }
 };
 
 //! A variable X = q or rho q, and its tendency.
@@ -48,61 +70,93 @@ struct Var {
     const Real* q;
     Real* tend;
     bool times_rho;
-    inline Real Val(const Fields& f, size_t n) const
-    {
-        return times_rho ? (f.dens_hyd[n] + f.ddens[n]) * q[n] : q[n];
-    }
+    FELIB_BL_INLINE Real X(const Fields& f, size_t p) const { return times_rho ? f.DENS(p) * q[p] : q[p]; }
 };
+
+// The order of the variables: MOMX, MOMY (the coefficient Nu), rho PT, rho q of the tracers (the coefficient Kh)
+constexpr size_t kNu = 0, kKh = 1;
+constexpr size_t kMomentumNum = 2;
+
+// ---------------------------------------------------------------------------
+// 2. The arrays of the columns and the matrices of the line element
+// ---------------------------------------------------------------------------
 
 //! The matrices of the line element. The faces: 0 bottom, 1 top.
 template <size_t Nv>
-struct ElemMat {
-    Real D[Nv * Nv];       //< d/dx
-    Real P[Nv * Nv];       //< M^-1 D^T W
-    Real invM[Nv * 2];     //< the columns of M^-1 for the face nodes
-    Real invMDt[Nv * 2];   //< M^-1 D^T, the columns for the face nodes
+struct LineMatrices {
+    Real Dx1[Nv * Nv];
+    Real invMDtW[Nv * Nv];  //!< M^-1 Dx1^T W
+    Real invM[Nv * 2];      //!< the columns of M^-1 for the face nodes
+    Real invMDt[Nv * 2];    //!< the columns of M^-1 Dx1^T for the face nodes
+
+    //! @param D,Minv (Nv, Nv) of the line element. @param weight the weights of the LGL quadrature.
+    LineMatrices(const Real* D, const Real* Minv, const Real* weight)
+    {
+        std::copy(D, D + Nv * Nv, Dx1);
+        for (size_t i = 0; i < Nv; ++i) {
+            for (size_t j = 0; j < Nv; ++j) {
+                Real sum = 0.0;
+                for (size_t m = 0; m < Nv; ++m) sum += Minv[i + Nv * m] * D[j + Nv * m];
+                invMDtW[i + Nv * j] = sum * weight[j];
+                if (j == 0) invMDt[i] = sum;
+                if (j == Nv - 1) invMDt[i + Nv] = sum;
+            }
+            invM[i] = Minv[i];
+            invM[i + Nv] = Minv[i + Nv * (Nv - 1)];
+        }
+    }
 };
 
-//! The arrays of a group of columns, with the column (lane) index first, whose extent is s.
+//! The arrays of vl columns. The first index is the column (lane).
 struct Columns {
-    size_t s, nez;
-    Real *rdens, *rgsqrt, *e33;  //< (s, Nv, NeZ): 1/rho, 1/GsqrtV, Escale(3,3)
-    Real* mu;                    //< (s, Nv, NeZ, 2): rho Nu, rho Kh
-    Real* fscale;                //< (s, 2, NeZ)
-    Real *ga, *gc;               //< (s, Nv, NeZ): see SolveSystem
-    Real* A;                     //< (s, Nv, Nv): the diagonal block of the layer in use
-    Real* x;                     //< (s, Nv, NeZ, the number of the variables): X^n, then X^{n+1}
-    int* ipiv;                   //< (s, Nv)
+    size_t vl, NeZ;
+    Real *RDENS, *RGsqrtV, *Escale33;  //!< (vl, Nv, NeZ)
+    Real* mu;                          //!< (vl, Nv, NeZ, 2): rho Nu, rho Kh
+    Real *Ga, *Gc;                     //!< (vl, Nv, NeZ): see ColumnSolver
+    Real* Fscale;                      //!< (vl, 2, NeZ)
+    Real* D;                           //!< (vl, Nv, Nv): the diagonal block of the layer in use
+    Real* X;                           //!< (vl, Nv, NeZ, the number of the variables): X^n, then X^{n+1}
+    int* ipiv;                         //!< (vl, Nv)
 
-    static constexpr size_t Size(size_t nv, size_t nez, size_t nvar) { return nez * (nv * (7 + nvar) + 2) + nv * nv; }
-
-    Columns(Real* p, int* ip, size_t s_, size_t nv, size_t nez_) : s(s_), nez(nez_), ipiv(ip)
+    //! The size of the real array for a column.
+    static constexpr size_t Size(size_t Nv, size_t NeZ, size_t var_num)
     {
-        const size_t n = s * nv * nez;
-        rdens = p;
-        rgsqrt = rdens + n;
-        e33 = rgsqrt + n;
-        mu = e33 + n;
-        ga = mu + 2 * n;
-        gc = ga + n;
-        fscale = gc + n;
-        A = fscale + s * 2 * nez;
-        x = A + s * nv * nv;
+        return NeZ * (Nv * (7 + var_num) + 2) + Nv * Nv;
     }
 
-    //! Set the coefficients at a node (and those of the faces with k = 0, 1) from the column col of the fields.
-    inline void GatherCoef(const Fields& f, size_t l, size_t col, size_t k, size_t kz, size_t nv) const
+    //! @param work (vl * Size), @param ipiv_ (vl * Nv)
+    Columns(Real* work, int* ipiv_, size_t vl_, size_t Nv, size_t NeZ_) : vl(vl_), NeZ(NeZ_), ipiv(ipiv_)
     {
-        const size_t n = f.ix.Node(col, k, kz), i = l + s * (k + nv * kz);
-        const Real dens = f.dens_hyd[n] + f.ddens[n];
-        rdens[i] = 1.0 / dens;
-        rgsqrt[i] = f.gsqrth[col] / f.gsqrt[n];
-        e33[i] = f.e33[n];
-        mu[i] = dens * f.nu[n];
-        mu[i + s * nv * nez] = dens * f.kh[n];
-        if (k < 2) fscale[l + s * (k + 2 * kz)] = f.fscale[f.ix.Face(col, k, kz)];
+        const size_t size = vl * Nv * NeZ;
+        RDENS = work;
+        RGsqrtV = RDENS + size;
+        Escale33 = RGsqrtV + size;
+        mu = Escale33 + size;
+        Ga = mu + 2 * size;
+        Gc = Ga + size;
+        Fscale = Gc + size;
+        D = Fscale + vl * 2 * NeZ;
+        X = D + vl * Nv * Nv;
+    }
+
+    //! Sets the coefficients at the node (pv, ke_z) of the column l (and those of the faces with pv = 0, 1) from the
+    //! column l_field of the fields.
+    FELIB_BL_INLINE void SetCoef(const Fields& f, size_t l, size_t l_field, size_t pv, size_t ke_z, size_t Nv) const
+    {
+        const size_t p = f.index.Node(l_field, pv, ke_z), i = l + vl * (pv + Nv * ke_z);
+        const Real DENS = f.DENS(p);
+        RDENS[i] = 1.0 / DENS;
+        RGsqrtV[i] = f.GsqrtH[l_field] / f.Gsqrt[p];
+        Escale33[i] = f.Escale33[p];
+        mu[i + vl * Nv * NeZ * kNu] = DENS * f.Nu[p];
+        mu[i + vl * Nv * NeZ * kKh] = DENS * f.Kh[p];
+        if (pv < 2) Fscale[l + vl * (pv + 2 * ke_z)] = f.Fscale[f.index.Face(l_field, pv, ke_z)];
     }
 };
+
+// ---------------------------------------------------------------------------
+// 3. The LU factorization of a block
+// ---------------------------------------------------------------------------
 
 //! LU factorization of A (VL, N, N) for VL columns with partial pivoting, in the format of hevi::FactBlockLanes
 //! (which is only for multiples of 3).
@@ -115,10 +169,10 @@ void FactLanes(Real* __restrict A, int* __restrict ipiv)
         Real amax[VL], irow[VL];  // irow: real, the same width as the lanes
         for (size_t v = 0; v < VL; ++v) {
             amax[v] = std::abs(ak[v + VL * k]);
-            irow[v] = static_cast<Real>(k);
+            irow[v] = k;
         }
         for (size_t i = k + 1; i < N; ++i) {
-            const Real ri = static_cast<Real>(i);
+            const Real ri = i;
             FELIB_OMP_SIMD(omp simd)
             for (size_t v = 0; v < VL; ++v) {
                 const Real a = std::abs(ak[v + VL * i]);
@@ -127,8 +181,8 @@ void FactLanes(Real* __restrict A, int* __restrict ipiv)
             }
         }
         for (size_t v = 0; v < VL; ++v) {
-            const size_t ip = static_cast<size_t>(irow[v]);
-            ipiv[v + VL * k] = static_cast<int>(ip);
+            const size_t ip = irow[v];
+            ipiv[v + VL * k] = ip;
             if (ip == k) continue;
             for (size_t j = 0; j < N; ++j) std::swap(A[v + VL * k + kCol * j], A[v + VL * ip + kCol * j]);
         }
@@ -168,218 +222,362 @@ inline void Substitute(const Real* A, const int* ipiv, Real* x, size_t s)
     }
 }
 
-/*
- * Solve (I + dt A) x = x for the variables iv0..iv1-1 with the coefficient isys (0: Nu, 1: Kh), for the VL columns
- * from the column l0 (the host: VL = c.s and l0 = 0; the device: VL = 1).
- *
- * The equations of the layer k are L y_{k-1} + D y_k + U y_{k+1} = b_k, where
- *   U y = a_u (r_u . y) + c_u y(0),   L y = a_l (r_l . y) + c_l y(Nv-1).
- * After the elimination of L (D' = D - L G_{k-1}), y_k = D'^-1 b' - G_k y_{k+1} with
- *   G_k y = ga (r_u . y) + gc y(0),   ga = D'^-1 a_u,  gc = D'^-1 c_u.
- */
+// ---------------------------------------------------------------------------
+// 4. The solver for the columns
+// ---------------------------------------------------------------------------
+
+//! Solves (I + dt A) X^{n+1} = X^n for the VL columns from the column l0 (the host: VL = c.vl and l0 = 0; the device:
+//! VL = 1). The equations of the layer k (Fortran BndMatL, BndMatD and BndMatU) are
+//!   L X_{k-1} + D X_k + U X_{k+1} = b_k.
+//! L and U have rank 2: a term with the gradient and the value (row vector r), and a term with the value at the face
+//! node, which comes from the symmetric part of the SIP method,
+//!   L X = La (Lr . X) + Lc X(Nv-1),   U X = Ua (Ur . X) + Uc X(0).
+//! After the elimination of L (D' = D - L G_{k-1}),
+//!   X_k = D'^-1 b' - G_k X_{k+1},   G_k X = Ga (Ur . X) + Gc X(0),   Ga = D'^-1 Ua,   Gc = D'^-1 Uc.
+//!
+//! The indices: l is the lane, pv the node in the vertical direction, ke_z the layer, f the bottom (0) or top (1)
+//! face. At a face, M is the node of the layer itself, and P that of the neighboring layer.
 template <size_t VL, size_t Nv>
-inline void SolveSystem(const Columns& c, const ElemMat<Nv>& e, Real dt, Real penalty, size_t l0, size_t isys,
-                        size_t iv0, size_t iv1)
-{
-    const size_t s = VL == 1 ? c.s : VL, nez = c.nez;
-    const size_t top = s * (Nv - 1), nl = s * Nv;  // the offsets of the top node and of the next layer
-    Real* __restrict const A = c.A + l0;
-    int* const ipiv = c.ipiv + l0;
+struct ColumnSolver {
+    const Columns c;
+    const LineMatrices<Nv> elem;
+    const Real dt, penalty;
 
-    for (size_t kz = 0; kz < nez; ++kz) {
-        const Real* const rr = c.rdens + l0 + nl * kz;
-        const Real* const rg = c.rgsqrt + l0 + nl * kz;
-        const Real* const ez = c.e33 + l0 + nl * kz;
-        const Real* const mu = c.mu + l0 + nl * (kz + nez * isys);
-        const Real* const fs = c.fscale + l0 + s * 2 * kz;
-        Real* const ga = c.ga + l0 + nl * kz;
-        Real* const gc = c.gc + l0 + nl * kz;
+    //! The position of the columns and the coefficient in use (kNu or kKh).
+    struct System {
+        size_t l0, coef;
+    };
 
-        // The volume term: 1/GsqrtV M^-1 Dz^T W diag(mu/GsqrtV) Dz diag(1/rho)
-        Real w[VL * Nv];
-        for (size_t i = 0; i < Nv; ++i) {
-            FELIB_OMP_SIMD(omp simd)
-            for (size_t v = 0; v < VL; ++v) {
-                const size_t n = v + s * i;
-                w[v + VL * i] = dt * ez[n] * ez[n] * mu[n] * rg[n];
-            }
-        }
-        for (size_t j = 0; j < Nv; ++j) {
-            for (size_t i = 0; i < Nv; ++i) {
-                Real t[VL];
-                for (size_t v = 0; v < VL; ++v) t[v] = 0.0;
-                for (size_t q = 0; q < Nv; ++q) {
-                    const Real pd = e.P[i + Nv * q] * e.D[q + Nv * j];
-                    FELIB_OMP_SIMD(omp simd)
-                    for (size_t v = 0; v < VL; ++v) t[v] += pd * w[v + VL * q];
-                }
-                const Real diag = i == j ? 1.0 : 0.0;
-                FELIB_OMP_SIMD(omp simd)
-                for (size_t v = 0; v < VL; ++v) {
-                    A[v + s * (i + Nv * j)] = diag + rg[v + s * i] * t[v] * rr[v + s * j];
-                }
-            }
-        }
+    // --- Elements of the arrays -------------------------------------------------------
 
-        // The faces between the elements (f = 0: bottom, 1: top); no terms at the bounds of the domain.
-        for (size_t f = 0; f < 2; ++f) {
-            if (f == 0 ? kz == 0 : kz + 1 == nez) continue;
-            const size_t jM = f == 0 ? 0 : Nv - 1, jP = Nv - 1 - jM;  // the face nodes of the layer and the neighbor
-            const size_t nM = s * jM, nP = s * jP;
-            const Real sgn = f == 0 ? -1.0 : 1.0;
-            const Real* const rrP = f == 0 ? rr - nl : rr + nl;
-            const Real* const rgP = f == 0 ? rg - nl : rg + nl;
-            const Real* const ezP = f == 0 ? ez - nl : ez + nl;
-            const Real* const muP = f == 0 ? mu - nl : mu + nl;
-
-            // gM, gP: the halves of n rho K / GsqrtV dz'/dx for the gradients of both sides
-            Real gM[VL], gP[VL], sig[VL], fac[VL];
-            FELIB_OMP_SIMD(omp simd)
-            for (size_t v = 0; v < VL; ++v) {
-                const Real m0 = mu[v + nM], m1 = muP[v + nP];
-                gM[v] = 0.5 * sgn * m0 * rg[v + nM] * ez[v + nM];
-                gP[v] = 0.5 * sgn * m1 * rgP[v + nP] * ezP[v + nP];
-                sig[v] = penalty * (m0 > m1 ? m0 : m1);
-                fac[v] = dt * fs[v + s * f];
-            }
-
-            // the terms of the layer
-            for (size_t j = 0; j < Nv; ++j) {
-                Real rM[VL], cM[VL];
-                FELIB_OMP_SIMD(omp simd)
-                for (size_t v = 0; v < VL; ++v) {
-                    const Real r = rr[v + s * j];
-                    rM[v] = fac[v] * ((j == jM ? sig[v] * r : 0.0) - gM[v] * e.D[jM + Nv * j] * r);
-                    cM[v] = j == jM ? -fac[v] * gM[v] * r : 0.0;
-                }
-                for (size_t i = 0; i < Nv; ++i) {
-                    FELIB_OMP_SIMD(omp simd)
-                    for (size_t v = 0; v < VL; ++v) {
-                        A[v + s * (i + Nv * j)] +=
-                            rg[v + s * i] * (e.invM[i + Nv * f] * rM[v] + e.invMDt[i + Nv * f] * cM[v]);
-                    }
-                }
-            }
-
-            if (f == 1) {  // ga = a_u, gc = c_u
-                for (size_t i = 0; i < Nv; ++i) {
-                    FELIB_OMP_SIMD(omp simd)
-                    for (size_t v = 0; v < VL; ++v) {
-                        const Real a = fac[v] * rg[v + s * i];
-                        ga[v + s * i] = a * e.invM[i + Nv];
-                        gc[v + s * i] = a * e.invMDt[i + Nv] * gM[v] * rrP[v + nP];
-                    }
-                }
-                continue;
-            }
-
-            // the elimination of L y = a_l (r_l . y) + c_l y(Nv-1)
-            Real al[VL * Nv], cl[VL * Nv], rl[VL * Nv];
-            for (size_t i = 0; i < Nv; ++i) {
-                FELIB_OMP_SIMD(omp simd)
-                for (size_t v = 0; v < VL; ++v) {
-                    const Real a = fac[v] * rg[v + s * i];
-                    al[v + VL * i] = a * e.invM[i];
-                    cl[v + VL * i] = a * e.invMDt[i] * gM[v] * rrP[v + nP];
-                    rl[v + VL * i] = -(gP[v] * e.D[jP + Nv * i] + (i == jP ? sig[v] : 0.0)) * rrP[v + s * i];
-                }
-            }
-            const Real *const ga0 = ga - nl, *const gc0 = gc - nl;
-            Real ha[VL], hc[VL];
-            for (size_t v = 0; v < VL; ++v) ha[v] = hc[v] = 0.0;
-            for (size_t q = 0; q < Nv; ++q) {
-                FELIB_OMP_SIMD(omp simd)
-                for (size_t v = 0; v < VL; ++v) {
-                    ha[v] += rl[v + VL * q] * ga0[v + s * q];
-                    hc[v] += rl[v + VL * q] * gc0[v + s * q];
-                }
-            }
-            for (size_t j = 0; j < Nv; ++j) {
-                // r_u of the lower layer: its gP and sgn are -gM and -sgn of this face
-                Real ru[VL];
-                FELIB_OMP_SIMD(omp simd)
-                for (size_t v = 0; v < VL; ++v) {
-                    ru[v] = (gM[v] * e.D[Nv * j] - (j == 0 ? sig[v] : 0.0)) * rr[v + s * j];
-                }
-                for (size_t i = 0; i < Nv; ++i) {
-                    FELIB_OMP_SIMD(omp simd)
-                    for (size_t v = 0; v < VL; ++v) {
-                        const Real a = al[v + VL * i], b = cl[v + VL * i];
-                        A[v + s * (i + Nv * j)] -= (a * ha[v] + b * ga0[v + top]) * ru[v] +
-                                                   (j == 0 ? a * hc[v] + b * gc0[v + top] : 0.0);
-                    }
-                }
-            }
-            for (size_t iv = iv0; iv < iv1; ++iv) {
-                Real* const x = c.x + l0 + nl * (kz + nez * iv);
-                const Real* const x0 = x - nl;
-                Real h[VL];
-                for (size_t v = 0; v < VL; ++v) h[v] = 0.0;
-                for (size_t q = 0; q < Nv; ++q) {
-                    FELIB_OMP_SIMD(omp simd)
-                    for (size_t v = 0; v < VL; ++v) h[v] += rl[v + VL * q] * x0[v + s * q];
-                }
-                for (size_t i = 0; i < Nv; ++i) {
-                    FELIB_OMP_SIMD(omp simd)
-                    for (size_t v = 0; v < VL; ++v) {
-                        x[v + s * i] -= al[v + VL * i] * h[v] + cl[v + VL * i] * x0[v + top];
-                    }
-                }
-            }
-        }
-
-        Factorize<VL, Nv>(A, ipiv, s);
-        if (kz + 1 < nez) {
-            Substitute<VL, Nv>(A, ipiv, ga, s);
-            Substitute<VL, Nv>(A, ipiv, gc, s);
-        }
-        for (size_t iv = iv0; iv < iv1; ++iv) Substitute<VL, Nv>(A, ipiv, c.x + l0 + nl * (kz + nez * iv), s);
+    //! The distance between two nodes of a column, known at compile time on the host.
+    FELIB_BL_INLINE size_t vl() const { return VL == 1 ? c.vl : VL; }
+    FELIB_BL_INLINE size_t At(System sys, size_t l, size_t pv, size_t ke_z) const
+    {
+        return sys.l0 + l + vl() * (pv + Nv * ke_z);
     }
+    FELIB_BL_INLINE Real RDENS(System sys, size_t l, size_t pv, size_t ke_z) const
+    {
+        return c.RDENS[At(sys, l, pv, ke_z)];
+    }
+    FELIB_BL_INLINE Real RGsqrtV(System sys, size_t l, size_t pv, size_t ke_z) const
+    {
+        return c.RGsqrtV[At(sys, l, pv, ke_z)];
+    }
+    FELIB_BL_INLINE Real Escale33(System sys, size_t l, size_t pv, size_t ke_z) const
+    {
+        return c.Escale33[At(sys, l, pv, ke_z)];
+    }
+    FELIB_BL_INLINE Real mu(System sys, size_t l, size_t pv, size_t ke_z) const
+    {
+        return c.mu[At(sys, l, pv, ke_z + c.NeZ * sys.coef)];
+    }
+    FELIB_BL_INLINE Real& Ga(System sys, size_t l, size_t pv, size_t ke_z) const
+    {
+        return c.Ga[At(sys, l, pv, ke_z)];
+    }
+    FELIB_BL_INLINE Real& Gc(System sys, size_t l, size_t pv, size_t ke_z) const
+    {
+        return c.Gc[At(sys, l, pv, ke_z)];
+    }
+    FELIB_BL_INLINE Real& X(System sys, size_t l, size_t pv, size_t ke_z, size_t iv) const
+    {
+        return c.X[At(sys, l, pv, ke_z + c.NeZ * iv)];
+    }
+    FELIB_BL_INLINE Real& D(System sys, size_t l, size_t pv, size_t pv2) const { return c.D[At(sys, l, pv, pv2)]; }
+    FELIB_BL_INLINE Real Dx1(size_t pv, size_t pv2) const { return elem.Dx1[pv + Nv * pv2]; }
 
-    for (size_t kz = nez - 1; kz-- > 0;) {
-        const Real* const rr = c.rdens + l0 + nl * (kz + 1);
-        const Real* const rg = c.rgsqrt + l0 + nl * (kz + 1);
-        const Real* const ez = c.e33 + l0 + nl * (kz + 1);
-        const Real* const mu = c.mu + l0 + nl * (kz + 1 + nez * isys);
-        const Real* const ga = c.ga + l0 + nl * kz;
-        const Real* const gc = c.gc + l0 + nl * kz;
-        Real ru[VL * Nv];
-        for (size_t j = 0; j < Nv; ++j) {
+    // --- The matrix ---------------------------------------------------------------------
+
+    //! D = I + the volume term, dt/GsqrtV M^-1 Dz^T W diag(mu/GsqrtV) Dz diag(1/rho).
+    inline void SetVolumeTerm(System sys, size_t ke_z) const
+    {
+        Real coef[VL * Nv];
+        for (size_t pv = 0; pv < Nv; ++pv) {
             FELIB_OMP_SIMD(omp simd)
-            for (size_t v = 0; v < VL; ++v) {
-                const Real m0 = mu[v + top - nl], m1 = mu[v], sig = penalty * (m0 > m1 ? m0 : m1);
-                ru[v + VL * j] =
-                    -(0.5 * m1 * rg[v] * ez[v] * e.D[Nv * j] + (j == 0 ? sig : 0.0)) * rr[v + s * j];
+            for (size_t l = 0; l < VL; ++l) {
+                const Real E33 = Escale33(sys, l, pv, ke_z);
+                coef[l + VL * pv] = dt * E33 * E33 * mu(sys, l, pv, ke_z) * RGsqrtV(sys, l, pv, ke_z);
             }
         }
-        for (size_t iv = iv0; iv < iv1; ++iv) {
-            Real* const x = c.x + l0 + nl * (kz + nez * iv);
-            const Real* const x1 = x + nl;
-            Real h[VL];
-            for (size_t v = 0; v < VL; ++v) h[v] = 0.0;
-            for (size_t q = 0; q < Nv; ++q) {
+        for (size_t pv2 = 0; pv2 < Nv; ++pv2) {
+            for (size_t pv1 = 0; pv1 < Nv; ++pv1) {
+                Real sum[VL];
+                for (size_t l = 0; l < VL; ++l) sum[l] = 0.0;
+                for (size_t pv = 0; pv < Nv; ++pv) {
+                    const Real fac = elem.invMDtW[pv1 + Nv * pv] * Dx1(pv, pv2);
+                    FELIB_OMP_SIMD(omp simd)
+                    for (size_t l = 0; l < VL; ++l) sum[l] += fac * coef[l + VL * pv];
+                }
+                const Real identity = pv1 == pv2 ? 1.0 : 0.0;
                 FELIB_OMP_SIMD(omp simd)
-                for (size_t v = 0; v < VL; ++v) h[v] += ru[v + VL * q] * x1[v + s * q];
-            }
-            for (size_t i = 0; i < Nv; ++i) {
-                FELIB_OMP_SIMD(omp simd)
-                for (size_t v = 0; v < VL; ++v) x[v + s * i] -= ga[v + s * i] * h[v] + gc[v + s * i] * x1[v];
+                for (size_t l = 0; l < VL; ++l) {
+                    D(sys, l, pv1, pv2) =
+                        identity + RGsqrtV(sys, l, pv1, ke_z) * sum[l] * RDENS(sys, l, pv2, ke_z);
+                }
             }
         }
     }
-}
 
-struct Problem {
-    Fields f;
-    const std::vector<Var>& vars;  //< MOMX, MOMY, rho PT, rho q
-    size_t ncol, nez;
+    //! The coefficients at a face between two layers.
+    struct Face {
+        size_t f, pvM, pvP, ke_zP;
+        Real gradM[VL], gradP[VL];  //!< the factors of Dx1 (X/rho) in the central flux: n mu / GsqrtV dz'/dx / 2
+        Real sigma[VL];             //!< the penalty parameter
+        Real lift[VL];              //!< dt Fscale
+    };
+    //! @param f the bottom (0) or top (1) face of the layer ke_z; not at the bottom and the top of the domain.
+    inline void CalcFace(Face& face, System sys, size_t f, size_t ke_z) const
+    {
+        const size_t pvM = f == 0 ? 0 : Nv - 1, pvP = Nv - 1 - pvM;
+        const size_t ke_zP = f == 0 ? ke_z - 1 : ke_z + 1;
+        const Real nz = f == 0 ? -1.0 : 1.0;
+        face.f = f;
+        face.pvM = pvM;
+        face.pvP = pvP;
+        face.ke_zP = ke_zP;
+        FELIB_OMP_SIMD(omp simd)
+        for (size_t l = 0; l < VL; ++l) {
+            const Real muM = mu(sys, l, pvM, ke_z), muP = mu(sys, l, pvP, ke_zP);
+            face.gradM[l] = 0.5 * nz * muM * RGsqrtV(sys, l, pvM, ke_z) * Escale33(sys, l, pvM, ke_z);
+            face.gradP[l] = 0.5 * nz * muP * RGsqrtV(sys, l, pvP, ke_zP) * Escale33(sys, l, pvP, ke_zP);
+            face.sigma[l] = penalty * (muM > muP ? muM : muP);
+            face.lift[l] = dt * c.Fscale[sys.l0 + l + vl() * (f + 2 * ke_z)];
+        }
+    }
+
+    //! Adds the terms of the face with X of the layer itself to D.
+    inline void AddFaceTerm(const Face& face, System sys, size_t ke_z) const
+    {
+        const Real* const invM = elem.invM + Nv * face.f;
+        const Real* const invMDt = elem.invMDt + Nv * face.f;
+        for (size_t pv2 = 0; pv2 < Nv; ++pv2) {
+            const bool is_face_node = pv2 == face.pvM;
+            const Real DxM = Dx1(face.pvM, pv2);
+            Real flux[VL], sym[VL];  // the numerical flux, and the symmetric part
+            FELIB_OMP_SIMD(omp simd)
+            for (size_t l = 0; l < VL; ++l) {
+                const Real RDENS_ = RDENS(sys, l, pv2, ke_z);
+                flux[l] = face.lift[l] *
+                          ((is_face_node ? face.sigma[l] * RDENS_ : 0.0) - face.gradM[l] * DxM * RDENS_);
+                sym[l] = is_face_node ? -face.lift[l] * face.gradM[l] * RDENS_ : 0.0;
+            }
+            for (size_t pv1 = 0; pv1 < Nv; ++pv1) {
+                FELIB_OMP_SIMD(omp simd)
+                for (size_t l = 0; l < VL; ++l) {
+                    D(sys, l, pv1, pv2) += RGsqrtV(sys, l, pv1, ke_z) * (invM[pv1] * flux[l] + invMDt[pv1] * sym[l]);
+                }
+            }
+        }
+    }
+
+    //! Sets Ua and Uc to Ga and Gc; face is the top face of the layer.
+    inline void SetUpperBlock(const Face& face, System sys, size_t ke_z) const
+    {
+        for (size_t pv = 0; pv < Nv; ++pv) {
+            FELIB_OMP_SIMD(omp simd)
+            for (size_t l = 0; l < VL; ++l) {
+                const Real fac = face.lift[l] * RGsqrtV(sys, l, pv, ke_z);
+                Ga(sys, l, pv, ke_z) = fac * elem.invM[pv + Nv];
+                Gc(sys, l, pv, ke_z) =
+                    fac * elem.invMDt[pv + Nv] * face.gradM[l] * RDENS(sys, l, face.pvP, face.ke_zP);
+            }
+        }
+    }
+
+    //! The block L = (La, Lc, Lr).
+    struct LowerBlock {
+        Real a[VL * Nv], c[VL * Nv], r[VL * Nv];
+    };
+    //! @param face the bottom face of the layer
+    inline void CalcLowerBlock(LowerBlock& L, const Face& face, System sys, size_t ke_z) const
+    {
+        for (size_t pv = 0; pv < Nv; ++pv) {
+            FELIB_OMP_SIMD(omp simd)
+            for (size_t l = 0; l < VL; ++l) {
+                const Real fac = face.lift[l] * RGsqrtV(sys, l, pv, ke_z);
+                L.a[l + VL * pv] = fac * elem.invM[pv];
+                L.c[l + VL * pv] = fac * elem.invMDt[pv] * face.gradM[l] * RDENS(sys, l, face.pvP, face.ke_zP);
+                L.r[l + VL * pv] = -(face.gradP[l] * Dx1(face.pvP, pv) + (pv == face.pvP ? face.sigma[l] : 0.0)) *
+                                   RDENS(sys, l, pv, face.ke_zP);
+            }
+        }
+    }
+
+    // --- The block Thomas algorithm -------------------------------------------------------
+
+    //! D <- D - L G_{k-1}
+    inline void EliminateFromMatrix(const LowerBlock& L, const Face& face, System sys, size_t ke_z) const
+    {
+        const size_t ke_zP = face.ke_zP;
+        Real r_Ga[VL], r_Gc[VL];  // Lr . Ga and Lr . Gc of the lower layer
+        for (size_t l = 0; l < VL; ++l) r_Ga[l] = r_Gc[l] = 0.0;
+        for (size_t pv = 0; pv < Nv; ++pv) {
+            FELIB_OMP_SIMD(omp simd)
+            for (size_t l = 0; l < VL; ++l) {
+                r_Ga[l] += L.r[l + VL * pv] * Ga(sys, l, pv, ke_zP);
+                r_Gc[l] += L.r[l + VL * pv] * Gc(sys, l, pv, ke_zP);
+            }
+        }
+        for (size_t pv2 = 0; pv2 < Nv; ++pv2) {
+            // Ur of the lower layer, whose top face is this face with the opposite normal vector
+            Real Ur[VL];
+            FELIB_OMP_SIMD(omp simd)
+            for (size_t l = 0; l < VL; ++l) {
+                Ur[l] = (face.gradM[l] * Dx1(0, pv2) - (pv2 == 0 ? face.sigma[l] : 0.0)) * RDENS(sys, l, pv2, ke_z);
+            }
+            for (size_t pv1 = 0; pv1 < Nv; ++pv1) {
+                FELIB_OMP_SIMD(omp simd)
+                for (size_t l = 0; l < VL; ++l) {
+                    const Real La = L.a[l + VL * pv1], Lc = L.c[l + VL * pv1];
+                    D(sys, l, pv1, pv2) -=
+                        (La * r_Ga[l] + Lc * Ga(sys, l, Nv - 1, ke_zP)) * Ur[l] +
+                        (pv2 == 0 ? La * r_Gc[l] + Lc * Gc(sys, l, Nv - 1, ke_zP) : 0.0);
+                }
+            }
+        }
+    }
+
+    //! b <- b - L b_{k-1} for the variable iv
+    inline void EliminateFromRhs(const LowerBlock& L, System sys, size_t ke_z, size_t iv) const
+    {
+        Real r_X[VL];
+        for (size_t l = 0; l < VL; ++l) r_X[l] = 0.0;
+        for (size_t pv = 0; pv < Nv; ++pv) {
+            FELIB_OMP_SIMD(omp simd)
+            for (size_t l = 0; l < VL; ++l) r_X[l] += L.r[l + VL * pv] * X(sys, l, pv, ke_z - 1, iv);
+        }
+        for (size_t pv = 0; pv < Nv; ++pv) {
+            FELIB_OMP_SIMD(omp simd)
+            for (size_t l = 0; l < VL; ++l) {
+                X(sys, l, pv, ke_z, iv) -=
+                    L.a[l + VL * pv] * r_X[l] + L.c[l + VL * pv] * X(sys, l, Nv - 1, ke_z - 1, iv);
+            }
+        }
+    }
+
+    //! Ur of the layer ke_z, whose top face is the bottom face of the layer ke_z + 1.
+    inline void CalcUpperRow(Real* Ur, System sys, size_t ke_z) const
+    {
+        for (size_t pv = 0; pv < Nv; ++pv) {
+            FELIB_OMP_SIMD(omp simd)
+            for (size_t l = 0; l < VL; ++l) {
+                const Real muM = mu(sys, l, Nv - 1, ke_z), muP = mu(sys, l, 0, ke_z + 1);
+                const Real sigma = penalty * (muM > muP ? muM : muP);
+                const Real gradP = 0.5 * muP * RGsqrtV(sys, l, 0, ke_z + 1) * Escale33(sys, l, 0, ke_z + 1);
+                Ur[l + VL * pv] = -(gradP * Dx1(0, pv) + (pv == 0 ? sigma : 0.0)) * RDENS(sys, l, pv, ke_z + 1);
+            }
+        }
+    }
+
+    //! X <- X - G X_{k+1} for the variable iv
+    inline void BackSubstitute(const Real* Ur, System sys, size_t ke_z, size_t iv) const
+    {
+        Real r_X[VL];
+        for (size_t l = 0; l < VL; ++l) r_X[l] = 0.0;
+        for (size_t pv = 0; pv < Nv; ++pv) {
+            FELIB_OMP_SIMD(omp simd)
+            for (size_t l = 0; l < VL; ++l) r_X[l] += Ur[l + VL * pv] * X(sys, l, pv, ke_z + 1, iv);
+        }
+        for (size_t pv = 0; pv < Nv; ++pv) {
+            FELIB_OMP_SIMD(omp simd)
+            for (size_t l = 0; l < VL; ++l) {
+                X(sys, l, pv, ke_z, iv) -=
+                    Ga(sys, l, pv, ke_z) * r_X[l] + Gc(sys, l, pv, ke_z) * X(sys, l, 0, ke_z + 1, iv);
+            }
+        }
+    }
+
+    //! Solves the system with the coefficient coef (kNu or kKh) for the variables [iv_begin, iv_end).
+    inline void Solve(size_t l0, size_t coef, size_t iv_begin, size_t iv_end) const
+    {
+        const System sys{l0, coef};
+        Real* const D_ = c.D + l0;
+        int* const ipiv = c.ipiv + l0;
+
+        for (size_t ke_z = 0; ke_z < c.NeZ; ++ke_z) {
+            const bool has_lower = ke_z > 0, has_upper = ke_z + 1 < c.NeZ;
+            Face face;
+            SetVolumeTerm(sys, ke_z);
+            if (has_lower) {
+                LowerBlock L;
+                CalcFace(face, sys, 0, ke_z);
+                AddFaceTerm(face, sys, ke_z);
+                CalcLowerBlock(L, face, sys, ke_z);
+                EliminateFromMatrix(L, face, sys, ke_z);
+                for (size_t iv = iv_begin; iv < iv_end; ++iv) EliminateFromRhs(L, sys, ke_z, iv);
+            }
+            if (has_upper) {
+                CalcFace(face, sys, 1, ke_z);
+                AddFaceTerm(face, sys, ke_z);
+                SetUpperBlock(face, sys, ke_z);
+            }
+
+            Factorize<VL, Nv>(D_, ipiv, vl());
+            if (has_upper) {
+                Substitute<VL, Nv>(D_, ipiv, &Ga(sys, 0, 0, ke_z), vl());
+                Substitute<VL, Nv>(D_, ipiv, &Gc(sys, 0, 0, ke_z), vl());
+            }
+            for (size_t iv = iv_begin; iv < iv_end; ++iv) {
+                Substitute<VL, Nv>(D_, ipiv, &X(sys, 0, 0, ke_z, iv), vl());
+            }
+        }
+
+        for (size_t ke_z = c.NeZ - 1; ke_z-- > 0;) {
+            Real Ur[VL * Nv];
+            CalcUpperRow(Ur, sys, ke_z);
+            for (size_t iv = iv_begin; iv < iv_end; ++iv) BackSubstitute(Ur, sys, ke_z, iv);
+        }
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 5. The loops over the columns
+// ---------------------------------------------------------------------------
+
+//! The input of CalcTendencyLocal.
+struct LocalProblem {
+    Fields fields;
+    std::vector<Var> vars;
+    size_t column_num, NeZ;
     Real dt, penalty;
-    const Real *D, *invM, *weight;
-    Real* work;  //< device
+    const Real *Dx1, *invM, *weight;  //!< of the line element
+    Real* work;                       //!< work arrays on the device; not used on the host
     int* ipiv;
 };
 
-#ifndef _OPENACC
+#ifdef _OPENACC
+template <size_t Nv>
+void CalcTendencyLocal(const LocalProblem& pr)
+{
+    const Fields f = pr.fields;
+    const size_t column_num = pr.column_num, NeZ = pr.NeZ, var_num = pr.vars.size();
+    const Real rdt = 1.0 / pr.dt;
+    const Columns c(pr.work, pr.ipiv, column_num, Nv, NeZ);
+    const ColumnSolver<1, Nv> solver{c, {pr.Dx1, pr.invM, pr.weight}, pr.dt, pr.penalty};
+
+    utility::ParallelFor(column_num, Nv, NeZ,
+                         [=](size_t l, size_t pv, size_t ke_z) { c.SetCoef(f, l, l, pv, ke_z, Nv); });
+    for (size_t iv = 0; iv < var_num; ++iv) {
+        const Var var = pr.vars[iv];
+        Real* const X = c.X + column_num * Nv * NeZ * iv;
+        utility::ParallelFor(column_num, Nv, NeZ, [=](size_t l, size_t pv, size_t ke_z) {
+            X[l + column_num * (pv + Nv * ke_z)] = var.X(f, f.index.Node(l, pv, ke_z));
+        });
+    }
+    utility::ParallelFor(column_num, [=](size_t l) { solver.Solve(l, kNu, 0, kMomentumNum); });
+    utility::ParallelFor(column_num, [=](size_t l) { solver.Solve(l, kKh, kMomentumNum, var_num); });
+    for (size_t iv = 0; iv < var_num; ++iv) {
+        const Var var = pr.vars[iv];
+        const Real* const X = c.X + column_num * Nv * NeZ * iv;
+        utility::ParallelFor(column_num, Nv, NeZ, [=](size_t l, size_t pv, size_t ke_z) {
+            const size_t p = f.index.Node(l, pv, ke_z);
+            var.tend[p] = (X[l + column_num * (pv + Nv * ke_z)] - var.X(f, p)) * rdt;
+        });
+    }
+    utility::Fence();
+}
+#else
 //! A buffer of the calling thread, at least n elements, kept between calls.
 template <typename T>
 T* ThreadBuffer(size_t n)
@@ -388,160 +586,153 @@ T* ThreadBuffer(size_t n)
     if (buf.size() < n) buf.resize(n);
     return buf.data();
 }
-#endif
 
 template <size_t Nv>
-void Run(const Problem& pr)
+void CalcTendencyLocal(const LocalProblem& pr)
 {
-    ElemMat<Nv> e;
-    std::copy(pr.D, pr.D + Nv * Nv, e.D);
-    for (size_t i = 0; i < Nv; ++i) {
-        for (size_t q = 0; q < Nv; ++q) {
-            Real t = 0.0;
-            for (size_t r = 0; r < Nv; ++r) t += pr.invM[i + Nv * r] * pr.D[q + Nv * r];
-            e.P[i + Nv * q] = t * pr.weight[q];
-            if (q == 0) e.invMDt[i] = t;
-            if (q == Nv - 1) e.invMDt[i + Nv] = t;
-        }
-        e.invM[i] = pr.invM[i];
-        e.invM[i + Nv] = pr.invM[i + Nv * (Nv - 1)];
-    }
-    const Fields f = pr.f;
-    const size_t ncol = pr.ncol, nez = pr.nez, nvar = pr.vars.size();
-    const Real dt = pr.dt, rdt = 1.0 / pr.dt, penalty = pr.penalty;
-#ifdef _OPENACC
-    const Columns c(pr.work, pr.ipiv, ncol, Nv, nez);
-    utility::ParallelFor(ncol, Nv, nez, [=](size_t l, size_t k, size_t kz) { c.GatherCoef(f, l, l, k, kz, Nv); });
-    for (size_t iv = 0; iv < nvar; ++iv) {
-        const Var q = pr.vars[iv];
-        utility::ParallelFor(ncol, Nv, nez, [=](size_t l, size_t k, size_t kz) {
-            c.x[l + ncol * (k + Nv * (kz + nez * iv))] = q.Val(f, f.ix.Node(l, k, kz));
-        });
-    }
-    utility::ParallelFor(ncol, [=](size_t l) { SolveSystem<1, Nv>(c, e, dt, penalty, l, 0, 0, 2); });
-    utility::ParallelFor(ncol, [=](size_t l) { SolveSystem<1, Nv>(c, e, dt, penalty, l, 1, 2, nvar); });
-    for (size_t iv = 0; iv < nvar; ++iv) {
-        const Var q = pr.vars[iv];
-        utility::ParallelFor(ncol, Nv, nez, [=](size_t l, size_t k, size_t kz) {
-            const size_t n = f.ix.Node(l, k, kz);
-            q.tend[n] = (c.x[l + ncol * (k + Nv * (kz + nez * iv))] - q.Val(f, n)) * rdt;
-        });
-    }
-    utility::Fence();
-#else
     constexpr size_t VL = AtmPhyBlDgmVDiff::kLanes;
-    const size_t nblk = (ncol + VL - 1) / VL;
+    const Fields f = pr.fields;
+    const size_t NeZ = pr.NeZ, var_num = pr.vars.size();
+    const Real rdt = 1.0 / pr.dt;
+    const LineMatrices<Nv> elem(pr.Dx1, pr.invM, pr.weight);
+    const size_t block_num = (pr.column_num + VL - 1) / VL;
     FELIB_OMP(omp parallel for)
-    for (size_t ib = 0; ib < nblk; ++ib) {
-        const Columns c(ThreadBuffer<Real>(VL * Columns::Size(Nv, nez, nvar)), ThreadBuffer<int>(VL * Nv), VL, Nv, nez);
-        // The lanes after the last column repeat it.
-        size_t col[VL];
-        for (size_t l = 0; l < VL; ++l) col[l] = std::min(ib * VL + l, ncol - 1);
-        const size_t nl = std::min(VL, ncol - ib * VL);
-        for (size_t kz = 0; kz < nez; ++kz) {
-            for (size_t k = 0; k < Nv; ++k) {
-                for (size_t l = 0; l < VL; ++l) c.GatherCoef(f, l, col[l], k, kz, Nv);
-                for (size_t iv = 0; iv < nvar; ++iv) {
-                    Real* const x = c.x + VL * (k + Nv * (kz + nez * iv));
-                    for (size_t l = 0; l < VL; ++l) x[l] = pr.vars[iv].Val(f, f.ix.Node(col[l], k, kz));
+    for (size_t ib = 0; ib < block_num; ++ib) {
+        const Columns c(ThreadBuffer<Real>(VL * Columns::Size(Nv, NeZ, var_num)), ThreadBuffer<int>(VL * Nv), VL, Nv,
+                        NeZ);
+        const ColumnSolver<VL, Nv> solver{c, elem, pr.dt, pr.penalty};
+
+        // The columns of the fields. The lanes after the last column repeat it.
+        size_t l_field[VL];
+        for (size_t l = 0; l < VL; ++l) l_field[l] = std::min(ib * VL + l, pr.column_num - 1);
+        const size_t lane_num = std::min(VL, pr.column_num - ib * VL);
+
+        for (size_t ke_z = 0; ke_z < NeZ; ++ke_z) {
+            for (size_t pv = 0; pv < Nv; ++pv) {
+                for (size_t l = 0; l < VL; ++l) c.SetCoef(f, l, l_field[l], pv, ke_z, Nv);
+                for (size_t iv = 0; iv < var_num; ++iv) {
+                    Real* const X = c.X + VL * (pv + Nv * (ke_z + NeZ * iv));
+                    for (size_t l = 0; l < VL; ++l) X[l] = pr.vars[iv].X(f, f.index.Node(l_field[l], pv, ke_z));
                 }
             }
         }
-        SolveSystem<VL, Nv>(c, e, dt, penalty, 0, 0, 0, 2);
-        SolveSystem<VL, Nv>(c, e, dt, penalty, 0, 1, 2, nvar);
-        for (size_t iv = 0; iv < nvar; ++iv) {
-            const Var& q = pr.vars[iv];
-            for (size_t kz = 0; kz < nez; ++kz) {
-                for (size_t k = 0; k < Nv; ++k) {
-                    const Real* const x = c.x + VL * (k + Nv * (kz + nez * iv));
-                    for (size_t l = 0; l < nl; ++l) {
-                        const size_t n = f.ix.Node(col[l], k, kz);
-                        q.tend[n] = (x[l] - q.Val(f, n)) * rdt;
+        solver.Solve(0, kNu, 0, kMomentumNum);
+        solver.Solve(0, kKh, kMomentumNum, var_num);
+        for (size_t iv = 0; iv < var_num; ++iv) {
+            const Var& var = pr.vars[iv];
+            for (size_t ke_z = 0; ke_z < NeZ; ++ke_z) {
+                for (size_t pv = 0; pv < Nv; ++pv) {
+                    const Real* const X = c.X + VL * (pv + Nv * (ke_z + NeZ * iv));
+                    for (size_t l = 0; l < lane_num; ++l) {
+                        const size_t p = f.index.Node(l_field[l], pv, ke_z);
+                        var.tend[p] = (X[l] - var.X(f, p)) * rdt;
                     }
                 }
             }
         }
     }
-#endif
 }
+#endif
 
-constexpr size_t kNvMax = 16;
+constexpr int kNvMax = 16;
 
-template <size_t... P>
-void DispatchNv(size_t nv, const Problem& pr, std::index_sequence<P...>)
+//! Calls CalcTendencyLocal<Nv> for Nv = 2, ..., kNvMax.
+template <size_t... I>
+void DispatchNv(size_t Nv, const LocalProblem& pr, std::index_sequence<I...>)
 {
-    ((nv == P + 2 && (Run<P + 2>(pr), true)) || ...);
+    ((Nv == I + 2 && (CalcTendencyLocal<I + 2>(pr), true)) || ...);
 }
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// 6. AtmPhyBlDgmVDiff
+// ---------------------------------------------------------------------------
+
 AtmPhyBlDgmVDiff::AtmPhyBlDgmVDiff(const mesh::MeshBase3D& mesh, const BlVDiffParams& params)
     : mesh_(&mesh), params_(params)
 {
-    const int porder_v = mesh.RefElem3D().Nnode_v() - 1;
-    if (porder_v < 1 || porder_v + 1 > static_cast<int>(kNvMax)) {
+    const int Nv = mesh.RefElem3D().Nnode_v();
+    if (Nv < 2 || Nv > kNvMax) {
         throw std::invalid_argument("AtmPhyBlDgmVDiff: the polynomial order in the vertical direction must be 1..15");
     }
-    const element::LineElement line(porder_v, false);
-    const size_t nv = static_cast<size_t>(porder_v) + 1;
-    D1_.resize(nv * nv);
-    invM1_.resize(nv * nv);
-    weight_.resize(nv);
-    for (size_t j = 0; j < nv; ++j) {
-        for (size_t i = 0; i < nv; ++i) {
-            D1_[i + nv * j] = line.Dx1()(i, j);
-            invM1_[i + nv * j] = line.InvM()(i, j);
+    const element::LineElement line(Nv - 1, false);
+    for (int j = 0; j < Nv; ++j) {
+        for (int i = 0; i < Nv; ++i) {
+            Dx1_.push_back(line.Dx1()(i, j));
+            invM1_.push_back(line.InvM()(i, j));
         }
-        weight_[j] = line.IntWeightLgl()(j);
+        weight_.push_back(line.IntWeightLgl()(j));
+    }
+}
+
+void AtmPhyBlDgmVDiff::CheckArgs(const BlVDiffTendency& tend, const BlVDiffInput& in, const data::MeshField3D& Nu,
+                                 const data::MeshField3D& Kh, Real dt) const
+{
+    const auto require = [](bool ok, const char* msg) {
+        if (!ok) throw std::invalid_argument(std::string("AtmPhyBlDgmVDiff::CalcTendency: ") + msg);
+    };
+    require(dt > 0.0, "dt must be positive");
+    require(tend.RHOQ_t.size() == in.QTRC.size(), "the numbers of the tracers and tendencies differ");
+
+    std::vector<const data::MeshField3D*> fields = {&in.DDENS, &in.MOMX, &in.MOMY,     &in.PT,       &in.DENS_hyd,
+                                                    &Nu,       &Kh,      &tend.RHOU_t, &tend.RHOV_t, &tend.RHOT_t};
+    fields.insert(fields.end(), in.QTRC.begin(), in.QTRC.end());
+    fields.insert(fields.end(), tend.RHOQ_t.begin(), tend.RHOQ_t.end());
+    for (const data::MeshField3D* f : fields) {
+        for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
+            require(&f->Local(n).Mesh() == &mesh_->LocalMesh(n), "a field is not on the mesh");
+        }
     }
 }
 
 void AtmPhyBlDgmVDiff::CalcTendency(const BlVDiffTendency& tend, const BlVDiffInput& in, const data::MeshField3D& Nu,
                                     const data::MeshField3D& Kh, Real dt)
 {
-    if (!(dt > 0.0)) throw std::invalid_argument("AtmPhyBlDgmVDiff::CalcTendency: dt must be positive");
-    if (tend.RHOQ_t.size() != in.QTRC.size()) {
-        throw std::invalid_argument("AtmPhyBlDgmVDiff::CalcTendency: the numbers of the tracers and tendencies differ");
-    }
-    std::vector<const data::MeshField3D*> all = {&in.DDENS, &in.MOMX,     &in.MOMY,     &in.PT, &in.DENS_hyd, &Nu,
-                                                 &Kh,       &tend.RHOU_t, &tend.RHOV_t, &tend.RHOT_t};
-    all.insert(all.end(), in.QTRC.begin(), in.QTRC.end());
-    all.insert(all.end(), tend.RHOQ_t.begin(), tend.RHOQ_t.end());
+    CheckArgs(tend, in, Nu, Kh, dt);
 
     const auto& elem = mesh_->RefElem3D();
-    const size_t nh2 = static_cast<size_t>(elem.Nfp_v()), nv = static_cast<size_t>(elem.Nnode_v());
+    const size_t Nv = elem.Nnode_v(), Nfp_v = elem.Nfp_v(), Np = elem.Np(), NfpTot = elem.NfpTot();
+    const size_t Nfp_hface = elem.Nfp_h() * elem.Nfaces_h();
     for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
-        const auto& lc = mesh_->LocalMesh(n);
-        for (const auto* x : all) {
-            if (&x->Local(n).Mesh() != &lc) {
-                throw std::invalid_argument("AtmPhyBlDgmVDiff::CalcTendency: a field is not on the mesh");
-            }
-        }
-        const auto m = lc.DeviceData();
-        const size_t ncol = nh2 * m.Ne2D, nez = m.NeZ;
-        if (ncol * nez == 0) continue;
+        const auto lmesh = mesh_->LocalMesh(n).DeviceData();
+        const size_t column_num = Nfp_v * lmesh.Ne2D, NeZ = lmesh.NeZ;
+        if (column_num * NeZ == 0) continue;
 
-        const auto val = [n](const auto& f) { return f.Local(n).DeviceData().val.data(); };
-        std::vector<Var> vars = {{val(in.MOMX), val(tend.RHOU_t), false},
-                                 {val(in.MOMY), val(tend.RHOV_t), false},
-                                 {val(in.PT), val(tend.RHOT_t), true}};
+        const auto val = [n](const auto& f) { return f.Local(n).DeviceVal().data(); };
+        LocalProblem pr;
+        pr.fields.index = {Nfp_v, Np, NfpTot, Nfp_hface, lmesh.Ne2D};
+        pr.fields.DDENS = val(in.DDENS);
+        pr.fields.DENS_hyd = val(in.DENS_hyd);
+        pr.fields.Nu = val(Nu);
+        pr.fields.Kh = val(Kh);
+        pr.fields.Gsqrt = lmesh.Gsqrt.data();
+        pr.fields.GsqrtH = lmesh.GsqrtH.data();
+        pr.fields.Escale33 = &lmesh.Escale(0, 0, 2, 2);
+        pr.fields.Fscale = lmesh.Fscale.data();
+        pr.vars = {{val(in.MOMX), val(tend.RHOU_t), false},
+                   {val(in.MOMY), val(tend.RHOV_t), false},
+                   {val(in.PT), val(tend.RHOT_t), true}};
         for (size_t iq = 0; iq < in.QTRC.size(); ++iq) {
-            vars.push_back({val(*in.QTRC[iq]), val(*tend.RHOQ_t[iq]), true});
+            pr.vars.push_back({val(*in.QTRC[iq]), val(*tend.RHOQ_t[iq]), true});
         }
-        Problem pr{{{nh2, nh2 * nv, static_cast<size_t>(elem.NfpTot()),
-                     static_cast<size_t>(elem.Nfp_h() * elem.Nfaces_h()), m.Ne2D},
-                    val(in.DDENS), val(in.DENS_hyd), val(Nu), val(Kh), m.Gsqrt.data(), m.GsqrtH.data(),
-                    &m.Escale(0, 0, 2, 2), m.Fscale.data()},
-                   vars, ncol, nez, dt, params_.C_IP * static_cast<Real>(nv * nv), D1_.data(), invM1_.data(),
-                   weight_.data(), nullptr, nullptr};
+        pr.column_num = column_num;
+        pr.NeZ = NeZ;
+        pr.dt = dt;
+        pr.penalty = params_.C_IP * (Nv * Nv);
+        pr.Dx1 = Dx1_.data();
+        pr.invM = invM1_.data();
+        pr.weight = weight_.data();
+        pr.work = nullptr;
+        pr.ipiv = nullptr;
         if (utility::kHasDevice) {
-            const size_t size = ncol * Columns::Size(nv, nez, vars.size());
+            const size_t size = column_num * Columns::Size(Nv, NeZ, pr.vars.size());
             if (work_.size() < size) work_ = utility::DualArray<Real>(size);
-            if (ipiv_.size() < ncol * nv) ipiv_ = utility::DualArray<int>(ncol * nv);
+            if (ipiv_.size() < column_num * Nv) ipiv_ = utility::DualArray<int>(column_num * Nv);
             pr.work = work_.DeviceData();
             pr.ipiv = ipiv_.DeviceData();
         }
-        DispatchNv(nv, pr, std::make_index_sequence<kNvMax - 1>{});
+        DispatchNv(Nv, pr, std::make_index_sequence<kNvMax - 1>{});
     }
 }
 
