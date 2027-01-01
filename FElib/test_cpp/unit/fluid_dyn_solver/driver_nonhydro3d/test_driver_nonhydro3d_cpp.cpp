@@ -401,8 +401,7 @@ void TestEulerStep()
     comm_prg.Exchange();
     comm_prg.Get({&b.prg[DDENS], &b.prg[THERM], &b.prg[MOMZ], &b.prg[MOMX], &b.prg[MOMY]}, 0);
     MeshField3D dpres("DPRES", "Pa", b.mesh), zero("zero", "1", b.mesh);  // flat: DPhydDx = DPhydDy = 0
-    nh::CalcPressure(b.aux[PRES], dpres, b.prg[DDENS], b.prg[MOMX], b.prg[MOMY], b.prg[MOMZ], b.prg[THERM],
-                     b.aux[PRES_hyd], b.aux[DENS_hyd], b.aux[THERM_hyd], b.aux[Rtot], b.aux[CVtot], b.aux[CPtot], false);
+    nh::CalcPressure(b.aux[PRES], dpres, b.Prg(), b.AuxV(), false);
     comm1.Put({&dpres}, 0);
     comm1.Exchange();
     comm1.Get({&dpres}, 0);
@@ -496,9 +495,7 @@ void TestFilterAtEndOfStep()
             apply.Apply(b.prg[DDENS].Local(n), b.prg[MOMX].Local(n), b.prg[MOMY].Local(n), b.prg[MOMZ].Local(n),
                         b.prg[THERM].Local(n), filter, true);
         }
-        nh::CalcPressure(b.aux[PRES], dpres, b.prg[DDENS], b.prg[MOMX], b.prg[MOMY], b.prg[MOMZ], b.prg[THERM],
-                         b.aux[PRES_hyd], b.aux[DENS_hyd], b.aux[THERM_hyd], b.aux[Rtot], b.aux[CVtot], b.aux[CPtot],
-                         false);
+        nh::CalcPressure(b.aux[PRES], dpres, b.Prg(), b.AuxV(), false);
     }
     a.ToHost();
     b.ToHost();

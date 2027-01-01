@@ -2,15 +2,13 @@
 
 #include <cmath>
 #include <cstddef>
-#include <initializer_list>
 #include <stdexcept>
 #include <string>
 
 #include "common/scale_const.hpp"
-#include "element/scale_element_operation.hpp"
 #include "mesh/scale_localmesh_3d.hpp"
+#include "utility/device.hpp"
 #include "utility/dual_array.hpp"
-#include "utility/omp_pragma.hpp"
 #include "utility/parallel_for.hpp"
 #include "utility/simd_math.hpp"
 
@@ -18,30 +16,12 @@ namespace FElib {
 namespace fluid_dyn_solver {
 namespace nonhydro3d {
 
-namespace {
-
-using data::LocalMeshFieldType;
 using data::VariableInfo;
+using std::size_t;
 
-//! The fields are kNodesVal fields on the local mesh of the first one.
-void CheckFields(const char* who, std::initializer_list<const LocalMeshField3D*> fields)
-{
-    const mesh::LocalMesh3D* m = &(*fields.begin())->Mesh();
-    for (const LocalMeshField3D* f : fields) {
-        if (&f->Mesh() != m) throw std::invalid_argument(std::string(who) + ": the fields are on different local meshes");
-        if (f->DataType() != LocalMeshFieldType::kNodesVal) {
-            throw std::invalid_argument(std::string(who) + ": the fields must be of type kNodesVal");
-        }
-    }
-}
-
-Real* Ptr(LocalMeshField3D& f) { return f.DeviceData().val.data(); }
-const Real* Ptr(const LocalMeshField3D& f) { return f.DeviceData().val.data(); }
-
-std::size_t Np(const LocalMeshField3D& f) { return static_cast<std::size_t>(f.Mesh().RefElem3D().Np()); }
-std::size_t Ne(const LocalMeshField3D& f) { return static_cast<std::size_t>(f.Mesh().Ne()); }
-
-}  // namespace
+// ---------------------------------------------------------------------------
+// Information of the variables
+// ---------------------------------------------------------------------------
 
 const std::array<VariableInfo, kPrgVarNum>& PrgVarInfo()
 {
@@ -85,300 +65,293 @@ const std::array<VariableInfo, kPhyTendNum>& PhyTendInfo()
     return info;
 }
 
-void DRHOT2PRES(LocalMeshField3D& PRES, LocalMeshField3D& DPRES, const LocalMeshField3D& DRHOT,
-                const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& THERM_hyd, const LocalMeshField3D& Rtot,
-                const LocalMeshField3D& CVtot, const LocalMeshField3D& CPtot)
+// ---------------------------------------------------------------------------
+// Conversions between the thermodynamic variables
+// ---------------------------------------------------------------------------
+
+void DRHOT2PRES(LocalMeshField3D& PRES_, LocalMeshField3D& DPRES_, const LocalMeshField3D& DRHOT_,
+                const HydroFields& hyd, const SpecificHeatFields& heat)
 {
-    CheckFields("nonhydro3d::DRHOT2PRES", {&PRES, &DPRES, &DRHOT, &PRES_hyd, &THERM_hyd, &Rtot, &CVtot, &CPtot});
-    const std::size_t np = Np(PRES);
-    const Real P00 = common::Const().PRE00, rP0 = 1.0 / P00;
-    Real* const pres = Ptr(PRES);
-    Real* const dpres = Ptr(DPRES);
-    const Real *const drhot = Ptr(DRHOT), *const phyd = Ptr(PRES_hyd), *const thyd = Ptr(THERM_hyd);
-    const Real *const rtot = Ptr(Rtot), *const cv = Ptr(CVtot), *const cp = Ptr(CPtot);
-    utility::ParallelFor(np, Ne(PRES), [=](std::size_t p, std::size_t ke) {
-        const std::size_t i = p + np * ke;
-        const Real rhot = thyd[i] + drhot[i];
-        pres[i] = P00 * std::pow(rtot[i] * rP0 * rhot, cp[i] / cv[i]);
-        dpres[i] = pres[i] - phyd[i];
+    CheckFields("nonhydro3d::DRHOT2PRES", {&PRES_, &DPRES_, &DRHOT_, &hyd.PRES_hyd, &hyd.THERM_hyd, &heat.Rtot,
+                                           &heat.CVtot, &heat.CPtot});
+    const auto PRES = PRES_.DeviceVal(), DPRES = DPRES_.DeviceVal();
+    const ConstView2D DRHOT = DRHOT_.DeviceVal();
+    const ConstView2D PRES_hyd = hyd.PRES_hyd.DeviceVal(), THERM_hyd = hyd.THERM_hyd.DeviceVal();
+    const ConstView2D Rtot = heat.Rtot.DeviceVal(), CVtot = heat.CVtot.DeviceVal(), CPtot = heat.CPtot.DeviceVal();
+    const Real PRES00 = common::Const().PRE00, rP0 = 1.0 / PRES00;
+
+    utility::ParallelFor(PRES_.Mesh().RefElem3D().Np(), PRES_.Mesh().Ne(), [=](size_t p, size_t ke) {
+        const Real RHOT = THERM_hyd(p, ke) + DRHOT(p, ke);
+        PRES(p, ke) = PRES00 * std::pow(Rtot(p, ke) * rP0 * RHOT, CPtot(p, ke) / CVtot(p, ke));
+        DPRES(p, ke) = PRES(p, ke) - PRES_hyd(p, ke);
     });
     utility::Fence();
 }
 
 namespace {
 
-//! Kinetic energy and DENS * GRAV * zlev at node (p, ke) (Fortran EnTot2PRES, DRHOT2EnTot).
-struct EnergyTerms {
-    mesh::LocalMesh3DData<utility::DeviceSpace> m;
-    utility::View<const int, 1, utility::DeviceSpace> h2d;
-    Real grav;
+//! The density, and the kinetic and potential energy, at a node.
+struct MechanicalEnergy {
+    ConstView2D DDENS, MOMX, MOMY, MOMZ, DENS_hyd;
+    mesh::LocalMesh3DData<utility::DeviceSpace> lmesh;
+    utility::DeviceView<const int, 1> IndexH2Dto3D;
+    Real Grav;
 
-    // Returns the kinetic energy; dens_gz = GRAV * DENS * zlev.
-    Real operator()(std::size_t p, std::size_t ke, Real dens, Real momx, Real momy, Real momz, Real& dens_gz) const
+    MechanicalEnergy(const PrgFields& prg, const HydroFields& hyd)
+        : DDENS(prg.DDENS.DeviceVal()),
+          MOMX(prg.MOMX.DeviceVal()),
+          MOMY(prg.MOMY.DeviceVal()),
+          MOMZ(prg.MOMZ.DeviceVal()),
+          DENS_hyd(hyd.DENS_hyd.DeviceVal()),
+          lmesh(prg.DDENS.Mesh().DeviceData()),
+          IndexH2Dto3D(prg.DDENS.Mesh().RefElem3D().DeviceData().IndexH2Dto3D),
+          Grav(common::Const().GRAV)
     {
-        const std::size_t ke2 = static_cast<std::size_t>(m.EMap3Dto2D(ke));
-        const std::size_t ph = static_cast<std::size_t>(h2d(p));
-        const Real g11 = m.G_ij(ph, ke2, 0, 0), g21 = m.G_ij(ph, ke2, 1, 0), g22 = m.G_ij(ph, ke2, 1, 1);
-        // As in Fortran: mom_u1 = G11 MOMX + G21 MOMY, mom_u2 = G21 MOMX + G22 MOMY.
-        const Real mom_u1 = g11 * momx + g21 * momy;
-        const Real mom_u2 = g21 * momx + g22 * momy;
-        dens_gz = grav * dens * m.zlev(p, ke);
-        return 0.5 * (momx * mom_u1 + momy * mom_u2 + momz * momz) / dens;
     }
-};
 
-EnergyTerms MakeEnergyTerms(const LocalMeshField3D& f)
-{
-    return EnergyTerms{f.Mesh().DeviceData(), f.Mesh().RefElem3D().DeviceData().IndexH2Dto3D, common::Const().GRAV};
-}
+    Real DENS(size_t p, size_t ke) const { return DENS_hyd(p, ke) + DDENS(p, ke); }
+
+    //! MOM^i G_ij MOM^j / (2 DENS)
+    Real Kinetic(size_t p, size_t ke) const
+    {
+        const size_t ph = IndexH2Dto3D(p), ke2D = lmesh.EMap3Dto2D(ke);
+        const Real G11 = lmesh.G_ij(ph, ke2D, 0, 0), G21 = lmesh.G_ij(ph, ke2D, 1, 0), G22 = lmesh.G_ij(ph, ke2D, 1, 1);
+        const Real mom_u1 = G11 * MOMX(p, ke) + G21 * MOMY(p, ke);
+        const Real mom_u2 = G21 * MOMX(p, ke) + G22 * MOMY(p, ke);
+        return 0.5 * (MOMX(p, ke) * mom_u1 + MOMY(p, ke) * mom_u2 + MOMZ(p, ke) * MOMZ(p, ke)) / DENS(p, ke);
+    }
+
+    Real Potential(size_t p, size_t ke) const { return Grav * DENS(p, ke) * lmesh.zlev(p, ke); }
+};
 
 }  // namespace
 
-void EnTot2PRES(LocalMeshField3D& PRES, LocalMeshField3D& DPRES, const LocalMeshField3D& DDENS,
-                const LocalMeshField3D& MOMX, const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ,
-                const LocalMeshField3D& EnTot, const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& DENS_hyd,
-                const LocalMeshField3D& Rtot, const LocalMeshField3D& CVtot)
+void EnTot2PRES(LocalMeshField3D& PRES_, LocalMeshField3D& DPRES_, const LocalMeshField3D& EnTot_,
+                const PrgFields& prg, const HydroFields& hyd, const SpecificHeatFields& heat)
 {
-    CheckFields("nonhydro3d::EnTot2PRES",
-                {&PRES, &DPRES, &DDENS, &MOMX, &MOMY, &MOMZ, &EnTot, &PRES_hyd, &DENS_hyd, &Rtot, &CVtot});
-    const std::size_t np = Np(PRES);
-    const EnergyTerms en = MakeEnergyTerms(PRES);
-    Real* const pres = Ptr(PRES);
-    Real* const dpres = Ptr(DPRES);
-    const Real *const ddens = Ptr(DDENS), *const momx = Ptr(MOMX), *const momy = Ptr(MOMY), *const momz = Ptr(MOMZ);
-    const Real *const entot = Ptr(EnTot), *const phyd = Ptr(PRES_hyd), *const dhyd = Ptr(DENS_hyd);
-    const Real *const rtot = Ptr(Rtot), *const cv = Ptr(CVtot);
-    utility::ParallelFor(np, Ne(PRES), [=](std::size_t p, std::size_t ke) {
-        const std::size_t i = p + np * ke;
-        const Real dens = dhyd[i] + ddens[i];
-        Real dens_gz = 0.0;
-        const Real ke_ = en(p, ke, dens, momx[i], momy[i], momz[i], dens_gz);
-        pres[i] = (entot[i] - dens_gz - ke_) * rtot[i] / cv[i];
-        dpres[i] = pres[i] - phyd[i];
+    CheckFields("nonhydro3d::EnTot2PRES", {&PRES_, &DPRES_, &EnTot_, &prg.DDENS, &prg.MOMX, &prg.MOMY, &prg.MOMZ,
+                                           &hyd.PRES_hyd, &hyd.DENS_hyd, &heat.Rtot, &heat.CVtot});
+    const auto PRES = PRES_.DeviceVal(), DPRES = DPRES_.DeviceVal();
+    const ConstView2D EnTot = EnTot_.DeviceVal(), PRES_hyd = hyd.PRES_hyd.DeviceVal();
+    const ConstView2D Rtot = heat.Rtot.DeviceVal(), CVtot = heat.CVtot.DeviceVal();
+    const MechanicalEnergy energy(prg, hyd);
+
+    utility::ParallelFor(PRES_.Mesh().RefElem3D().Np(), PRES_.Mesh().Ne(), [=](size_t p, size_t ke) {
+        PRES(p, ke) = (EnTot(p, ke) - energy.Potential(p, ke) - energy.Kinetic(p, ke)) * Rtot(p, ke) / CVtot(p, ke);
+        DPRES(p, ke) = PRES(p, ke) - PRES_hyd(p, ke);
     });
     utility::Fence();
 }
 
-void DRHOT2EnTot(LocalMeshField3D& EnTot, const LocalMeshField3D& DDENS, const LocalMeshField3D& MOMX,
-                 const LocalMeshField3D& MOMY, const LocalMeshField3D& MOMZ, const LocalMeshField3D& DRHOT,
-                 const LocalMeshField3D& DENS_hyd, const LocalMeshField3D& PRES_hyd,
-                 const LocalMeshField3D& THERM_hyd, const LocalMeshField3D& Rtot, const LocalMeshField3D& CVtot,
-                 const LocalMeshField3D& CPtot)
+void DRHOT2EnTot(LocalMeshField3D& EnTot_, const PrgFields& prg, const HydroFields& hyd,
+                 const SpecificHeatFields& heat)
 {
-    CheckFields("nonhydro3d::DRHOT2EnTot", {&EnTot, &DDENS, &MOMX, &MOMY, &MOMZ, &DRHOT, &DENS_hyd, &PRES_hyd,
-                                            &THERM_hyd, &Rtot, &CVtot, &CPtot});
-    (void)PRES_hyd;  // only for DPRES in Fortran, which is not used here
-    const std::size_t np = Np(EnTot);
-    const EnergyTerms en = MakeEnergyTerms(EnTot);
-    const Real P00 = common::Const().PRE00, rP0 = 1.0 / P00;
-    Real* const entot = Ptr(EnTot);
-    const Real *const ddens = Ptr(DDENS), *const momx = Ptr(MOMX), *const momy = Ptr(MOMY), *const momz = Ptr(MOMZ);
-    const Real *const drhot = Ptr(DRHOT), *const dhyd = Ptr(DENS_hyd), *const thyd = Ptr(THERM_hyd);
-    const Real *const rtot = Ptr(Rtot), *const cv = Ptr(CVtot), *const cp = Ptr(CPtot);
-    utility::ParallelFor(np, Ne(EnTot), [=](std::size_t p, std::size_t ke) {
-        const std::size_t i = p + np * ke;
-        const Real pres = P00 * std::pow(rtot[i] * rP0 * (thyd[i] + drhot[i]), cp[i] / cv[i]);
-        const Real dens = dhyd[i] + ddens[i];
-        Real dens_gz = 0.0;
-        const Real ke_ = en(p, ke, dens, momx[i], momy[i], momz[i], dens_gz);
-        entot[i] = pres * cv[i] / rtot[i] + ke_ + dens_gz;
+    CheckFields("nonhydro3d::DRHOT2EnTot", {&EnTot_, &prg.DDENS, &prg.MOMX, &prg.MOMY, &prg.MOMZ, &prg.DRHOT,
+                                            &hyd.DENS_hyd, &hyd.THERM_hyd, &heat.Rtot, &heat.CVtot, &heat.CPtot});
+    const auto EnTot = EnTot_.DeviceVal();
+    const ConstView2D DRHOT = prg.DRHOT.DeviceVal(), THERM_hyd = hyd.THERM_hyd.DeviceVal();
+    const ConstView2D Rtot = heat.Rtot.DeviceVal(), CVtot = heat.CVtot.DeviceVal(), CPtot = heat.CPtot.DeviceVal();
+    const MechanicalEnergy energy(prg, hyd);
+    const Real PRES00 = common::Const().PRE00, rP0 = 1.0 / PRES00;
+
+    utility::ParallelFor(EnTot_.Mesh().RefElem3D().Np(), EnTot_.Mesh().Ne(), [=](size_t p, size_t ke) {
+        const Real RHOT = THERM_hyd(p, ke) + DRHOT(p, ke);
+        const Real PRES = PRES00 * std::pow(Rtot(p, ke) * rP0 * RHOT, CPtot(p, ke) / CVtot(p, ke));
+        EnTot(p, ke) = PRES * CVtot(p, ke) / Rtot(p, ke) + energy.Kinetic(p, ke) + energy.Potential(p, ke);
     });
     utility::Fence();
 }
 
-void CalcRHOTHyd(LocalMeshField3D& RHOT_hyd, const LocalMeshField3D& PRES_hyd)
+void CalcRHOTHyd(LocalMeshField3D& RHOT_hyd_, const LocalMeshField3D& PRES_hyd_)
 {
-    CheckFields("nonhydro3d::CalcRHOTHyd", {&RHOT_hyd, &PRES_hyd});
-    const std::size_t np = Np(RHOT_hyd);
-    const auto c = common::Const();
-    const Real P00 = c.PRE00, Rdry = c.Rdry, kappa = c.CVdry / c.CPdry;
-    Real* const rhot = Ptr(RHOT_hyd);
-    const Real* const phyd = Ptr(PRES_hyd);
-    utility::ParallelFor(np, Ne(RHOT_hyd), [=](std::size_t p, std::size_t ke) {
-        const std::size_t i = p + np * ke;
-        rhot[i] = P00 / Rdry * std::pow(phyd[i] / P00, kappa);
+    CheckFields("nonhydro3d::CalcRHOTHyd", {&RHOT_hyd_, &PRES_hyd_});
+    const auto RHOT_hyd = RHOT_hyd_.DeviceVal();
+    const ConstView2D PRES_hyd = PRES_hyd_.DeviceVal();
+    const auto& c = common::Const();
+    const Real PRES00 = c.PRE00, Rdry = c.Rdry, kappa = c.CVdry / c.CPdry;
+
+    utility::ParallelFor(RHOT_hyd_.Mesh().RefElem3D().Np(), RHOT_hyd_.Mesh().Ne(), [=](size_t p, size_t ke) {
+        RHOT_hyd(p, ke) = PRES00 / Rdry * std::pow(PRES_hyd(p, ke) / PRES00, kappa);
     });
     utility::Fence();
 }
+
+// ---------------------------------------------------------------------------
+// The tendencies of the physical processes
+// ---------------------------------------------------------------------------
 
 namespace {
 
-//! X_dt += X_tp for X = DENS, MOMX, MOMY, MOMZ; therm_dt += f(i) with f from the EXNER function.
-template <class F>
-void AddPhyTend(const char* who, LocalMeshField3D& DENS_dt, LocalMeshField3D& MOMX_dt, LocalMeshField3D& MOMY_dt,
-                LocalMeshField3D& MOMZ_dt, LocalMeshField3D& THERM_dt, const LocalMeshField3D& DENS_tp,
-                const LocalMeshField3D& MOMX_tp, const LocalMeshField3D& MOMY_tp, const LocalMeshField3D& MOMZ_tp,
-                const LocalMeshField3D& RHOT_tp, const LocalMeshField3D& RHOH_p, const LocalMeshField3D& DPRES,
-                const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot, F f)
+//! @tparam kEnTot false: RHOT scheme, true: total energy scheme (dt.RHOT_dt is the tendency of the total energy)
+template <bool kEnTot>
+void AddPhyTend(const std::string& caller, const TendViews& dt, const PhyTendFields& phytend,
+                const LocalMeshField3D& DPRES_, const LocalMeshField3D& PRES_hyd_, const LocalMeshField3D& Rtot_,
+                const LocalMeshField3D& CPtot_)
 {
-    CheckFields(who, {&DENS_dt, &MOMX_dt, &MOMY_dt, &MOMZ_dt, &THERM_dt, &DENS_tp, &MOMX_tp, &MOMY_tp, &MOMZ_tp,
-                      &RHOT_tp, &RHOH_p, &DPRES, &PRES_hyd, &Rtot, &CPtot});
-    const std::size_t np = Np(DENS_dt);
+    CheckFields(caller, {&phytend.DENS_tp, &phytend.MOMX_tp, &phytend.MOMY_tp, &phytend.MOMZ_tp, &phytend.RHOT_tp,
+                         &phytend.RHOH_p, &DPRES_, &PRES_hyd_, &Rtot_, &CPtot_});
+    const size_t Np = DPRES_.Mesh().RefElem3D().Np(), Ne = DPRES_.Mesh().Ne();
+    CheckTendViews(caller, dt, Np, Ne);
+
+    const ConstView2D DENS_tp = phytend.DENS_tp.DeviceVal(), MOMX_tp = phytend.MOMX_tp.DeviceVal();
+    const ConstView2D MOMY_tp = phytend.MOMY_tp.DeviceVal(), MOMZ_tp = phytend.MOMZ_tp.DeviceVal();
+    const ConstView2D RHOT_tp = phytend.RHOT_tp.DeviceVal(), RHOH_p = phytend.RHOH_p.DeviceVal();
+    const ConstView2D DPRES = DPRES_.DeviceVal(), PRES_hyd = PRES_hyd_.DeviceVal();
+    const ConstView2D Rtot = Rtot_.DeviceVal(), CPtot = CPtot_.DeviceVal();
     const Real rP0 = 1.0 / common::Const().PRE00;
-    Real *const dens_dt = Ptr(DENS_dt), *const momx_dt = Ptr(MOMX_dt), *const momy_dt = Ptr(MOMY_dt);
-    Real *const momz_dt = Ptr(MOMZ_dt), *const therm_dt = Ptr(THERM_dt);
-    const Real *const dens_tp = Ptr(DENS_tp), *const momx_tp = Ptr(MOMX_tp), *const momy_tp = Ptr(MOMY_tp);
-    const Real *const momz_tp = Ptr(MOMZ_tp), *const rhot_tp = Ptr(RHOT_tp), *const rhoh_p = Ptr(RHOH_p);
-    const Real *const dpres = Ptr(DPRES), *const phyd = Ptr(PRES_hyd), *const rtot = Ptr(Rtot), *const cp = Ptr(CPtot);
-    utility::ParallelFor(np, Ne(DENS_dt), [=](std::size_t p, std::size_t ke) {
-        const std::size_t i = p + np * ke;
-        const Real exner = std::pow((phyd[i] + dpres[i]) * rP0, rtot[i] / cp[i]);
-        dens_dt[i] += dens_tp[i];
-        momx_dt[i] += momx_tp[i];
-        momy_dt[i] += momy_tp[i];
-        momz_dt[i] += momz_tp[i];
-        therm_dt[i] += f(rhot_tp[i], rhoh_p[i], cp[i], exner);
+
+    utility::ParallelFor(Np, Ne, [=](size_t p, size_t ke) {
+        dt.DENS_dt(p, ke) += DENS_tp(p, ke);
+        dt.MOMX_dt(p, ke) += MOMX_tp(p, ke);
+        dt.MOMY_dt(p, ke) += MOMY_tp(p, ke);
+        dt.MOMZ_dt(p, ke) += MOMZ_tp(p, ke);
+
+        const Real EXNER = std::pow((PRES_hyd(p, ke) + DPRES(p, ke)) * rP0, Rtot(p, ke) / CPtot(p, ke));
+        if constexpr (kEnTot) {
+            dt.RHOT_dt(p, ke) += RHOH_p(p, ke) + (CPtot(p, ke) * EXNER) * RHOT_tp(p, ke);
+        } else {
+            dt.RHOT_dt(p, ke) += RHOT_tp(p, ke) + RHOH_p(p, ke) / (CPtot(p, ke) * EXNER);
+        }
     });
     utility::Fence();
 }
-
-struct RHOTTend {
-    Real operator()(Real rhot_tp, Real rhoh_p, Real cp, Real exner) const { return rhot_tp + rhoh_p / (cp * exner); }
-};
-struct EnTotTend {
-    Real operator()(Real rhot_tp, Real rhoh_p, Real cp, Real exner) const { return rhoh_p + (cp * exner) * rhot_tp; }
-};
 
 }  // namespace
 
-void AddPhyTendRHOT(LocalMeshField3D& DENS_dt, LocalMeshField3D& MOMX_dt, LocalMeshField3D& MOMY_dt,
-                    LocalMeshField3D& MOMZ_dt, LocalMeshField3D& RHOT_dt, const LocalMeshField3D& DENS_tp,
-                    const LocalMeshField3D& MOMX_tp, const LocalMeshField3D& MOMY_tp,
-                    const LocalMeshField3D& MOMZ_tp, const LocalMeshField3D& RHOT_tp,
-                    const LocalMeshField3D& RHOH_p, const LocalMeshField3D& DPRES, const LocalMeshField3D& PRES_hyd,
-                    const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot)
+void AddPhyTendRHOT(const TendViews& dt, const PhyTendFields& phytend, const LocalMeshField3D& DPRES,
+                    const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot)
 {
-    AddPhyTend("nonhydro3d::AddPhyTendRHOT", DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt, DENS_tp, MOMX_tp, MOMY_tp,
-               MOMZ_tp, RHOT_tp, RHOH_p, DPRES, PRES_hyd, Rtot, CPtot, RHOTTend{});
+    AddPhyTend</*kEnTot=*/false>("nonhydro3d::AddPhyTendRHOT", dt, phytend, DPRES, PRES_hyd, Rtot, CPtot);
 }
 
-void AddPhyTendEnTot(LocalMeshField3D& DENS_dt, LocalMeshField3D& MOMX_dt, LocalMeshField3D& MOMY_dt,
-                     LocalMeshField3D& MOMZ_dt, LocalMeshField3D& EnTot_dt, const LocalMeshField3D& DENS_tp,
-                     const LocalMeshField3D& MOMX_tp, const LocalMeshField3D& MOMY_tp,
-                     const LocalMeshField3D& MOMZ_tp, const LocalMeshField3D& RHOT_tp,
-                     const LocalMeshField3D& RHOH_p, const LocalMeshField3D& DPRES, const LocalMeshField3D& PRES_hyd,
-                     const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot)
+void AddPhyTendEnTot(const TendViews& dt, const PhyTendFields& phytend, const LocalMeshField3D& DPRES,
+                     const LocalMeshField3D& PRES_hyd, const LocalMeshField3D& Rtot, const LocalMeshField3D& CPtot)
 {
-    AddPhyTend("nonhydro3d::AddPhyTendEnTot", DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, EnTot_dt, DENS_tp, MOMX_tp,
-               MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, DPRES, PRES_hyd, Rtot, CPtot, EnTotTend{});
+    AddPhyTend</*kEnTot=*/true>("nonhydro3d::AddPhyTendEnTot", dt, phytend, DPRES, PRES_hyd, Rtot, CPtot);
 }
 
-void CalcPhydHGrad(LocalMeshField3D& DPhydDx, LocalMeshField3D& DPhydDy, const LocalMeshField3D& PRES_hyd,
-                   const LocalMeshField3D& PRES_hyd_ref)
+// ---------------------------------------------------------------------------
+// The horizontal gradient of the hydrostatic pressure
+// ---------------------------------------------------------------------------
+
+namespace {
+
+//! The jump of the numerical flux (central flux) times Fscale / 2 at the face nodes, del_flux (NfpTot, 2, Ne)
+//! for DPhydDx and DPhydDy (Fortran get_phyd_hgrad_numflux_generalhvc).
+void CalcPhydHGradDelFlux(utility::DeviceView<Real, 3> del_flux, const LocalMeshField3D& PRES_hyd_,
+                          const LocalMeshField3D& PRES_hyd_ref_)
 {
-    CheckFields("nonhydro3d::CalcPhydHGrad", {&DPhydDx, &DPhydDy, &PRES_hyd, &PRES_hyd_ref});
-    const mesh::LocalMesh3D& lc = DPhydDx.Mesh();
-    const auto m = lc.DeviceData();
-    const auto e = lc.RefElem3D().DeviceData();
-    const std::size_t np = e.Np, nfp = e.NfpTot, ne = m.Ne, nall = np * m.NeA;
-    const Real *const phyd = Ptr(PRES_hyd), *const pref = Ptr(PRES_hyd_ref);
-    const Real* const gsqrt = m.Gsqrt.data();
-    const Real* const gam = m.gam.data();
-    const Real* const gi3 = m.GI3.data();  // (Np*NeA, 2)
+    const mesh::LocalMesh3D& mesh = PRES_hyd_.Mesh();
+    const auto lmesh = mesh.DeviceData();
+    const auto IndexH2Dto3D_bnd = mesh.RefElem3D().DeviceData().IndexH2Dto3D_bnd;
+    const Real *PRES_hyd = PRES_hyd_.DeviceVal().data(), *PRES_hyd_ref = PRES_hyd_ref_.DeviceVal().data();
+    const Real *Gsqrt = lmesh.Gsqrt.data(), *gam = lmesh.gam.data();
+    const Real *G13 = &lmesh.GI3(0, 0, 0), *G23 = &lmesh.GI3(0, 0, 1);
 
-    // Numerical flux (Fortran get_phyd_hgrad_numflux_generalhvc): (NfpTot, 2, Ne).
-    utility::DualArray<Real> del(nfp * 2 * ne);
-    Real* const d = del.DeviceData();
-    utility::ParallelFor(nfp, ne, [=](std::size_t fp, std::size_t ke) {
-        const std::size_t iM = static_cast<std::size_t>(m.VMapM(fp, ke));
-        const std::size_t iP = static_cast<std::size_t>(m.VMapP(fp, ke));
-        const std::size_t ke2 = static_cast<std::size_t>(m.EMap3Dto2D(ke));
-        const Real gh = m.GsqrtH(static_cast<std::size_t>(e.IndexH2Dto3D_bnd(fp)), ke2);
-        const Real gvM = gsqrt[iM] / (gam[iM] * gam[iM]) / gh;
-        const Real gvP = gsqrt[iP] / (gam[iP] * gam[iP]) / gh;
-        const Real nx = m.normal_fn(fp, ke, 0), ny = m.normal_fn(fp, ke, 1), nz = m.normal_fn(fp, ke, 2);
-        const Real tmp1 = m.Fscale(fp, ke) * 0.5 * gvP * (phyd[iP] - pref[iP]);
-        const Real tmp2 = m.Fscale(fp, ke) * 0.5 * gvM * (phyd[iM] - pref[iM]);
-        d[fp + nfp * (0 + 2 * ke)] = (nx + gi3[iP] * nz) * tmp1 - (nx + gi3[iM] * nz) * tmp2;
-        d[fp + nfp * (1 + 2 * ke)] = (ny + gi3[iP + nall] * nz) * tmp1 - (ny + gi3[iM + nall] * nz) * tmp2;
-    });
+    utility::ParallelFor(mesh.RefElem3D().NfpTot(), mesh.Ne(), [=](size_t fp, size_t ke) {
+        const size_t iM = lmesh.VMapM(fp, ke), iP = lmesh.VMapP(fp, ke);
+        const Real nx = lmesh.normal_fn(fp, ke, 0), ny = lmesh.normal_fn(fp, ke, 1), nz = lmesh.normal_fn(fp, ke, 2);
 
-    Real *const dx = Ptr(DPhydDx), *const dy = Ptr(DPhydDy);
-#ifndef _OPENACC
-    // On the host, element by element, with the matrices read along the columns. The terms are added
-    // in the same order as in the kernel for the device below.
-    using element::operation_detail::DenseMatVecHost;
-    FELIB_OMP(omp parallel)
-    {
-        Real* const w = element::operation_detail::HostThreadBuffer(10 * np);
-        Real *const gv = w, *const flux = w + np, *const fz1 = w + 2 * np, *const fz2 = w + 3 * np;
-        Real *const df1 = w + 4 * np, *const df2 = w + 5 * np, *const df3x = w + 6 * np, *const df3y = w + 7 * np;
-        Real *const l1 = w + 8 * np, *const l2 = w + 9 * np;
-        FELIB_OMP(omp for)
-        for (std::size_t ke = 0; ke < ne; ++ke) {
-            const std::size_t ke2 = static_cast<std::size_t>(m.EMap3Dto2D(ke));
-            for (std::size_t q = 0; q < np; ++q) {
-                const std::size_t iq = q + np * ke;
-                gv[q] = gsqrt[iq] /
-                        (gam[iq] * gam[iq] * m.GsqrtH(static_cast<std::size_t>(e.IndexH2Dto3D(q)), ke2));
-                flux[q] = gv[q] * (phyd[iq] - pref[iq]);
-                fz1[q] = gi3[iq] * flux[q];
-                fz2[q] = gi3[iq + nall] * flux[q];
-            }
-            DenseMatVecHost(np, np, e.Dx1.data(), flux, 1, df1);
-            DenseMatVecHost(np, np, e.Dx2.data(), flux, 1, df2);
-            DenseMatVecHost(np, np, e.Dx3.data(), fz1, 1, df3x);
-            DenseMatVecHost(np, np, e.Dx3.data(), fz2, 1, df3y);
-            DenseMatVecHost(np, nfp, e.Lift.data(), d + nfp * (0 + 2 * ke), 1, l1);
-            DenseMatVecHost(np, nfp, e.Lift.data(), d + nfp * (1 + 2 * ke), 1, l2);
-            for (std::size_t p = 0; p < np; ++p) {
-                const Real e33 = m.Escale(p, ke, 2, 2);
-                dx[p + np * ke] = (m.Escale(p, ke, 0, 0) * df1[p] + e33 * df3x[p] + l1[p]) / gv[p];
-                dy[p + np * ke] = (m.Escale(p, ke, 1, 1) * df2[p] + e33 * df3y[p] + l2[p]) / gv[p];
-            }
-        }
-    }
-#else
-    utility::ParallelFor(np, ne, [=](std::size_t p, std::size_t ke) {
-        const std::size_t ke2 = static_cast<std::size_t>(m.EMap3Dto2D(ke));
-        // Flux = GsqrtV * (PRES_hyd - PRES_hyd_ref); Div(Flux, Flux, G13 Flux), Dz(G23 Flux).
-        Real df1 = 0.0, df2 = 0.0, df3x = 0.0, df3y = 0.0, gvp = 1.0;
-        for (std::size_t q = 0; q < np; ++q) {
-            const std::size_t iq = q + np * ke;
-            const Real gv = m.Gsqrt(q, ke) / (m.gam(q, ke) * m.gam(q, ke) *
-                                              m.GsqrtH(static_cast<std::size_t>(e.IndexH2Dto3D(q)), ke2));
-            if (q == p) gvp = gv;
-            const Real flux = gv * (phyd[iq] - pref[iq]);
-            df1 += e.Dx1(p, q) * flux;
-            df2 += e.Dx2(p, q) * flux;
-            df3x += e.Dx3(p, q) * (gi3[iq] * flux);
-            df3y += e.Dx3(p, q) * (gi3[iq + nall] * flux);
-        }
-        Real l1 = 0.0, l2 = 0.0;
-        for (std::size_t fp = 0; fp < nfp; ++fp) {
-            l1 += e.Lift(p, fp) * d[fp + nfp * (0 + 2 * ke)];
-            l2 += e.Lift(p, fp) * d[fp + nfp * (1 + 2 * ke)];
-        }
-        const Real e33 = m.Escale(p, ke, 2, 2);
-        const Real gx = m.Escale(p, ke, 0, 0) * df1 + e33 * df3x + l1;
-        const Real gy = m.Escale(p, ke, 1, 1) * df2 + e33 * df3y + l2;
-        dx[p + np * ke] = gx / gvp;
-        dy[p + np * ke] = gy / gvp;
+        // GsqrtV * (PRES_hyd - PRES_hyd_ref) * Fscale / 2 on each side
+        const Real GsqrtH = lmesh.GsqrtH(IndexH2Dto3D_bnd(fp), lmesh.EMap3Dto2D(ke));
+        const Real GsqrtV_M = Gsqrt[iM] / (gam[iM] * gam[iM]) / GsqrtH;
+        const Real GsqrtV_P = Gsqrt[iP] / (gam[iP] * gam[iP]) / GsqrtH;
+        const Real flux_M = lmesh.Fscale(fp, ke) * 0.5 * GsqrtV_M * (PRES_hyd[iM] - PRES_hyd_ref[iM]);
+        const Real flux_P = lmesh.Fscale(fp, ke) * 0.5 * GsqrtV_P * (PRES_hyd[iP] - PRES_hyd_ref[iP]);
+
+        del_flux(fp, 0, ke) = (nx + G13[iP] * nz) * flux_P - (nx + G13[iM] * nz) * flux_M;
+        del_flux(fp, 1, ke) = (ny + G23[iP] * nz) * flux_P - (ny + G23[iM] * nz) * flux_M;
     });
-#endif
+}
+
+//! GsqrtV = Gsqrt / (gam^2 GsqrtH) at the nodes of the interior elements, (Np, Ne).
+void CalcGsqrtV(utility::DeviceView<Real, 2> GsqrtV, const mesh::LocalMesh3D& mesh)
+{
+    const auto lmesh = mesh.DeviceData();
+    const auto IndexH2Dto3D = mesh.RefElem3D().DeviceData().IndexH2Dto3D;
+    utility::ParallelFor(mesh.RefElem3D().Np(), mesh.Ne(), [=](size_t p, size_t ke) {
+        const Real GsqrtH = lmesh.GsqrtH(IndexH2Dto3D(p), lmesh.EMap3Dto2D(ke));
+        GsqrtV(p, ke) = lmesh.Gsqrt(p, ke) / (lmesh.gam(p, ke) * lmesh.gam(p, ke) * GsqrtH);
+    });
+}
+
+}  // namespace
+
+template <typename ElemOp>
+void CalcPhydHGrad(LocalMeshField3D& DPhydDx_, LocalMeshField3D& DPhydDy_, const LocalMeshField3D& PRES_hyd_,
+                   const LocalMeshField3D& PRES_hyd_ref_, const ElemOp& elem_op)
+{
+    CheckFields("nonhydro3d::CalcPhydHGrad", {&DPhydDx_, &DPhydDy_, &PRES_hyd_, &PRES_hyd_ref_});
+    const mesh::LocalMesh3D& mesh = PRES_hyd_.Mesh();
+    const auto lmesh = mesh.DeviceData();
+    const int Np = mesh.RefElem3D().Np(), NfpTot = mesh.RefElem3D().NfpTot(), Ne = mesh.Ne();
+
+    // This function is called only when the hydrostatic state is set, so the work arrays are not kept.
+    utility::DualArray<Real> del_flux_work, GsqrtV_work, flux_work;
+
+    // 1. The numerical flux at the element boundaries
+    const auto del_flux = ReserveView<3>(del_flux_work, NfpTot, 2, Ne);
+    CalcPhydHGradDelFlux(del_flux, PRES_hyd_, PRES_hyd_ref_);
+
+    // 2. The fluxes at a node: Flux[direction][0: for DPhydDx, 1: for DPhydDy]
+    const auto GsqrtV = ReserveView<2>(GsqrtV_work, Np, Ne);
+    CalcGsqrtV(GsqrtV, mesh);
+    const ConstView2D PRES_hyd = PRES_hyd_.DeviceVal(), PRES_hyd_ref = PRES_hyd_ref_.DeviceVal();
+    const auto flux = [=](const auto& /*op*/, const element::NodeIndex& node, Real(&Flux)[3][2]) {
+        const size_t p = node.n, ke = node.ke;
+        const Real GsqrtV_DPRES = GsqrtV(p, ke) * (PRES_hyd(p, ke) - PRES_hyd_ref(p, ke));
+        Flux[0][0] = GsqrtV_DPRES;
+        Flux[1][0] = 0.0;
+        Flux[2][0] = lmesh.GI3(p, ke, 0) * GsqrtV_DPRES;
+        Flux[0][1] = 0.0;
+        Flux[1][1] = GsqrtV_DPRES;
+        Flux[2][1] = lmesh.GI3(p, ke, 1) * GsqrtV_DPRES;
+    };
+
+    // 3. The gradient at a node: the divergence of the fluxes divided by GsqrtV
+    const auto DPhydDx = DPhydDx_.DeviceVal(), DPhydDy = DPhydDy_.DeviceVal();
+    const auto gradient = [=](const auto& /*op*/, const element::NodeIndex& node, const Real(&DFlux)[2]) {
+        DPhydDx(node.n, node.ke) = DFlux[0];
+        DPhydDy(node.n, node.ke) = DFlux[1];
+    };
+
+    // Calculate them at all nodes. Only the GPU needs the array of the fluxes.
+    element::DivMetric metric = GetDivMetric(lmesh);
+    metric.gsqrt = GsqrtV;
+    utility::DeviceView<Real, 4> flux_view;
+    if (utility::kHasDevice) flux_view = ReserveView<4>(flux_work, Np, 3, 2, Ne);
+    element::FusedDiv<2>(elem_op.DeviceOp(), Ne, flux, del_flux, metric, gradient, flux_view);
     utility::Fence();
 }
 
-void CalcPressure(MeshField3D& PRES, MeshField3D& DPRES, const MeshField3D& DDENS, const MeshField3D& MOMX,
-                  const MeshField3D& MOMY, const MeshField3D& MOMZ, const MeshField3D& THERM,
-                  const MeshField3D& PRES_hyd, const MeshField3D& DENS_hyd, const MeshField3D& THERM_hyd,
-                  const MeshField3D& Rtot, const MeshField3D& CVtot, const MeshField3D& CPtot, bool entot_conserve)
+template void CalcPhydHGrad(LocalMeshField3D&, LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+                            const element::ElementOperationTensorProd3D&);
+template void CalcPhydHGrad(LocalMeshField3D&, LocalMeshField3D&, const LocalMeshField3D&, const LocalMeshField3D&,
+                            const element::ElementOperationGeneral&);
+
+// ---------------------------------------------------------------------------
+// Calculations on a mesh
+// ---------------------------------------------------------------------------
+
+void CalcPressure(MeshField3D& PRES, MeshField3D& DPRES, const PrgVars& prg, const AuxVars& aux, bool entot_conserve)
 {
     for (int n = 0; n < PRES.LocalMeshNum(); ++n) {
+        const LocalMeshField3D& THERM = prg.THERM.Local(n);
+        const HydroFields hyd{aux.DENS_hyd.Local(n), aux.PRES_hyd.Local(n), aux.THERM_hyd.Local(n)};
+        const SpecificHeatFields heat{aux.Rtot.Local(n), aux.CVtot.Local(n), aux.CPtot.Local(n)};
         if (entot_conserve) {
-            EnTot2PRES(PRES.Local(n), DPRES.Local(n), DDENS.Local(n), MOMX.Local(n), MOMY.Local(n), MOMZ.Local(n),
-                       THERM.Local(n), PRES_hyd.Local(n), DENS_hyd.Local(n), Rtot.Local(n), CVtot.Local(n));
+            const PrgFields prg_fields{prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n),
+                                       THERM};
+            EnTot2PRES(PRES.Local(n), DPRES.Local(n), /*EnTot=*/THERM, prg_fields, hyd, heat);
         } else {
-            DRHOT2PRES(PRES.Local(n), DPRES.Local(n), THERM.Local(n), PRES_hyd.Local(n), THERM_hyd.Local(n),
-                       Rtot.Local(n), CVtot.Local(n), CPtot.Local(n));
+            DRHOT2PRES(PRES.Local(n), DPRES.Local(n), /*DRHOT=*/THERM, hyd, heat);
         }
     }
 }
 
-void CalcThermPhyd(MeshField3D& THERM_hyd, const MeshField3D& PRES_hyd, const MeshField3D& DENS_hyd,
+void CalcThermPhyd(MeshField3D& THERM_hyd, const MeshField3D& PRES_hyd, const MeshField3D& /*DENS_hyd*/,
                    bool entot_conserve)
 {
-    (void)DENS_hyd;
     if (entot_conserve) {
         throw std::invalid_argument("nonhydro3d::CalcThermPhyd: the total energy scheme is not implemented");
     }

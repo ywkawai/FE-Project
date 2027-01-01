@@ -124,6 +124,9 @@ void CheckFaceNormal(const mesh::MeshBase3D& mesh);
 //! @throws std::invalid_argument unless the fields are kNodesVal fields on the same local mesh.
 void CheckFields(const std::string& caller, std::initializer_list<const LocalMeshField3D*> fields);
 
+//! @throws std::invalid_argument unless the views of dt are (Np, n >= Ne).
+void CheckTendViews(const std::string& caller, const TendViews& dt, std::size_t Np, std::size_t Ne);
+
 //! Checks the arguments of CalTend. The functions called by CalTend do not check them again.
 //! @param Np,NfpTot the numbers of nodes and face nodes in the element operator
 //! @throws std::invalid_argument if the 3D fields are not kNodesVal fields on the same local mesh,

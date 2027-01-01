@@ -195,10 +195,14 @@ void AtmDynDGMDriverNonhydro3D::SetHydrostaticState(AuxVars& aux)
     comm_hyd_->Put({&aux.PRES_hyd, &aux.DENS_hyd, &aux.THERM_hyd, &aux.PRES_hyd_ref}, 0);
     comm_hyd_->Exchange();
     comm_hyd_->Get({&aux.PRES_hyd, &aux.DENS_hyd, &aux.THERM_hyd, &aux.PRES_hyd_ref}, 0);
-    for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
-        nonhydro3d::CalcPhydHGrad(DPhydDx_.Local(n), DPhydDy_.Local(n), aux.PRES_hyd.Local(n),
-                                  aux.PRES_hyd_ref.Local(n));
-    }
+    std::visit(
+        [&](const auto* elem_op) {
+            for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
+                nonhydro3d::CalcPhydHGrad(DPhydDx_.Local(n), DPhydDy_.Local(n), aux.PRES_hyd.Local(n),
+                                          aux.PRES_hyd_ref.Local(n), *elem_op);
+            }
+        },
+        op_);
     utility::Fence();
     hyd_set_ = true;
 }
@@ -320,9 +324,7 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
         }
         {
             ProfScope prof("ATM_DYN_cal_pres");
-            nonhydro3d::CalcPressure(aux.PRES, DPRES_, prg.DDENS, prg.MOMX, prg.MOMY, prg.MOMZ, prg.THERM,
-                                     aux.PRES_hyd, aux.DENS_hyd, aux.THERM_hyd, aux.Rtot, aux.CVtot, aux.CPtot,
-                                     false);
+            nonhydro3d::CalcPressure(aux.PRES, DPRES_, prg, aux, /*entot_conserve=*/false);
         }
         {
             ProfScope prof("ATM_DYN_exchange_prgv");
@@ -397,8 +399,7 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
 
     {
         ProfScope prof("ATM_DYN_update_post");
-        nonhydro3d::CalcPressure(aux.PRES, DPRES_, prg.DDENS, prg.MOMX, prg.MOMY, prg.MOMZ, prg.THERM, aux.PRES_hyd,
-                                 aux.DENS_hyd, aux.THERM_hyd, aux.Rtot, aux.CVtot, aux.CPtot, false);
+        nonhydro3d::CalcPressure(aux.PRES, DPRES_, prg, aux, /*entot_conserve=*/false);
     }
     utility::Fence();
 }

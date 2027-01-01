@@ -78,6 +78,7 @@
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_globalnonhydro3d_rhot.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_modalfilter.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_none.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_heve.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_hevi.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_spongelayer.hpp"
@@ -107,27 +108,6 @@ struct DriverNonhydro3DParams {
     SpongeLayerParams sponge;        //< used with sponge_layer_flag
     AtmDynBndParams bnd;      //< boundary conditions
     bool vi_reuse_lu = true;  //< VI_reuse_lu_flag (HEVI): see RhotHevi::RhotHevi
-};
-
-//! The prognostic variables (kNodesVal fields on the mesh of the driver).
-struct PrgVars {
-    MeshField3D& DDENS;
-    MeshField3D& MOMX;
-    MeshField3D& MOMY;
-    MeshField3D& MOMZ;
-    MeshField3D& THERM;  //< DRHOT
-};
-
-//! The auxiliary variables of the model (Fortran AUX_VARS) used by the dynamical core.
-struct AuxVars {
-    MeshField3D& PRES_hyd;
-    MeshField3D& DENS_hyd;
-    MeshField3D& THERM_hyd;
-    MeshField3D& PRES_hyd_ref;  //< reference for DPhydDx/DPhydDy (continuous across the elements)
-    MeshField3D& PRES;          //< output: the pressure
-    MeshField3D& Rtot;
-    MeshField3D& CVtot;
-    MeshField3D& CPtot;
 };
 
 //! What the tracer advection needs from a step of the dynamical core (output of Update; Fortran

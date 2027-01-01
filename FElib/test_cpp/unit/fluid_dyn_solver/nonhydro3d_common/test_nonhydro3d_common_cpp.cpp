@@ -30,6 +30,7 @@
 #include "data/scale_meshfieldcomm_cubedom3d.hpp"
 #include "data/scale_meshfieldcomm_rectdom2d.hpp"
 #include "element/scale_element_hexahedral.hpp"
+#include "element/scale_element_operation.hpp"
 #include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_common.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
 #include "mesh/scale_meshutil_vcoord.hpp"
@@ -37,8 +38,11 @@
 using namespace FElib::test;
 using FElib::data::MeshField2D;
 using FElib::data::MeshField3D;
+using FElib::element::ElementOperationGeneral;
+using FElib::element::ElementOperationTensorProd3D;
 using FElib::element::HexahedralElement;
 using FElib::mesh::MeshCubeDom3D;
+namespace fd = FElib::fluid_dyn_solver;
 namespace nh = FElib::fluid_dyn_solver::nonhydro3d;
 using Real = double;
 
@@ -137,6 +141,8 @@ void TestThermo()
     MeshField3D &PRES = f[0], &DPRES = f[1], &DDENS = f[2], &MOMX = f[3], &MOMY = f[4], &MOMZ = f[5], &DRHOT = f[6];
     MeshField3D &PRES_hyd = f[7], &DENS_hyd = f[8], &THERM_hyd = f[9], &Rtot = f[10], &CVtot = f[11], &CPtot = f[12];
     MeshField3D& EnTot = f[13];
+    const auto prg = [&](MeshField3D& THERM) { return fd::PrgVars{DDENS, MOMX, MOMY, MOMZ, THERM}; };
+    const fd::AuxVars aux{PRES_hyd, DENS_hyd, THERM_hyd, PRES_hyd, PRES, Rtot, CVtot, CPtot};
     Fill(PRES_hyd, Phyd);
     Fill(DENS_hyd, Dhyd);
     Fill(Rtot, [&](Real, Real, Real) { return c.Rdry; });
@@ -152,16 +158,14 @@ void TestThermo()
 
     // DRHOT = 0: the hydrostatic pressure.
     Fill(DRHOT, [](Real, Real, Real) { return 0.0; });
-    nh::CalcPressure(PRES, DPRES, DDENS, MOMX, MOMY, MOMZ, DRHOT, PRES_hyd, DENS_hyd, THERM_hyd, Rtot, CVtot, CPtot,
-                     false);
+    nh::CalcPressure(PRES, DPRES, prg(DRHOT), aux, false);
     Check(MaxErr(PRES, Phyd) < 1e-9, "DRHOT = 0: PRES = PRES_hyd");
     Check(MaxErr(DPRES, [](Real, Real, Real) { return 0.0; }) < 1e-9, "DRHOT = 0: DPRES = 0");
 
     // A perturbation: PRES against the closed form.
     const Fn drhot = [](Real x, Real y, Real z) { return 0.5 * std::sin(x / 700.0) * std::cos(y / 500.0) + z * 1e-5; };
     Fill(DRHOT, drhot);
-    nh::CalcPressure(PRES, DPRES, DDENS, MOMX, MOMY, MOMZ, DRHOT, PRES_hyd, DENS_hyd, THERM_hyd, Rtot, CVtot, CPtot,
-                     false);
+    nh::CalcPressure(PRES, DPRES, prg(DRHOT), aux, false);
     const Fn pres = [&](Real x, Real y, Real z) {
         return c.PRE00 * std::pow(c.Rdry * (rhot_hyd(x, y, z) + drhot(x, y, z)) / c.PRE00, c.CPdry / c.CVdry);
     };
@@ -179,9 +183,10 @@ void TestThermo()
     Fill(MOMY, momy);
     Fill(MOMZ, momz);
     for (int n = 0; n < b.mesh.LocalMeshNum(); ++n) {
-        nh::DRHOT2EnTot(EnTot.Local(n), DDENS.Local(n), MOMX.Local(n), MOMY.Local(n), MOMZ.Local(n), DRHOT.Local(n),
-                        DENS_hyd.Local(n), PRES_hyd.Local(n), THERM_hyd.Local(n), Rtot.Local(n), CVtot.Local(n),
-                        CPtot.Local(n));
+        nh::DRHOT2EnTot(EnTot.Local(n),
+                        {DDENS.Local(n), MOMX.Local(n), MOMY.Local(n), MOMZ.Local(n), DRHOT.Local(n)},
+                        {DENS_hyd.Local(n), PRES_hyd.Local(n), THERM_hyd.Local(n)},
+                        {Rtot.Local(n), CVtot.Local(n), CPtot.Local(n)});
     }
     const Fn entot = [&](Real x, Real y, Real z) {
         const Real dens = Dhyd(x, y, z) + ddens(x, y, z);
@@ -189,8 +194,7 @@ void TestThermo()
         return pres(x, y, z) * c.CVdry / c.Rdry + kin + c.GRAV * dens * z;
     };
     Check(MaxErr(EnTot, entot) < 1e-7, "DRHOT2EnTot: PRES CV/R + kinetic + GRAV DENS zlev (G_ij = identity)");
-    nh::CalcPressure(PRES, DPRES, DDENS, MOMX, MOMY, MOMZ, EnTot, PRES_hyd, DENS_hyd, THERM_hyd, Rtot, CVtot, CPtot,
-                     true);
+    nh::CalcPressure(PRES, DPRES, prg(EnTot), aux, true);
     Check(MaxErr(PRES, pres) < 1e-8, "EnTot2PRES recovers the PRES of DRHOT");
 
     // Errors.
@@ -223,11 +227,11 @@ void TestPhyTend()
         Fill(f[14], [&](Real, Real, Real) { return c.CPdry; });
         for (int n = 0; n < b.mesh.LocalMeshNum(); ++n) {
             auto L = [&](int i) -> FElib::data::LocalMeshField3D& { return f[static_cast<std::size_t>(i)].Local(n); };
-            if (entot) {
-                nh::AddPhyTendEnTot(L(0), L(1), L(2), L(3), L(4), L(5), L(6), L(7), L(8), L(9), L(10), L(11), L(12), L(13), L(14));
-            } else {
-                nh::AddPhyTendRHOT(L(0), L(1), L(2), L(3), L(4), L(5), L(6), L(7), L(8), L(9), L(10), L(11), L(12), L(13), L(14));
-            }
+            const nh::TendViews dt{L(0).DeviceVal(), L(1).DeviceVal(), L(2).DeviceVal(), L(3).DeviceVal(),
+                                   L(4).DeviceVal()};
+            const nh::PhyTendFields phytend{L(5), L(6), L(7), L(8), L(9), L(10)};
+            (entot ? nh::AddPhyTendEnTot : nh::AddPhyTendRHOT)(dt, phytend, L(11), L(12), L(13), L(14));
+            CheckThrows([&] { nh::AddPhyTendRHOT({}, phytend, L(11), L(12), L(13), L(14)); }, "empty tendency views");
         }
         Real err = 0.0;
         for (int i = 0; i < 4; ++i) {
@@ -247,8 +251,9 @@ void TestPhyTend()
 }
 
 //! DPhydDx, DPhydDy of PRES_hyd = PRES_hyd_ref + fn on mesh, against dfdx, dfdy.
-void CheckPhydHGrad(const std::string& name, MeshCubeDom3D& mesh, const Fn& fn, const Fn& dfdx, const Fn& dfdy,
-                    Real tol)
+template <typename ElemOp>
+void CheckPhydHGrad(const std::string& name, MeshCubeDom3D& mesh, const ElemOp& op, const Fn& fn, const Fn& dfdx,
+                    const Fn& dfdy, Real tol)
 {
     auto f = MakeFields(mesh, 4);
     MeshField3D &DPhydDx = f[0], &DPhydDy = f[1], &PRES_hyd = f[2], &PRES_hyd_ref = f[3];
@@ -257,7 +262,7 @@ void CheckPhydHGrad(const std::string& name, MeshCubeDom3D& mesh, const Fn& fn, 
     Fill(PRES_hyd, [&](Real x, Real y, Real z) { return ref(x, y, z) + fn(x, y, z); });
     Exchange(mesh, {&PRES_hyd, &PRES_hyd_ref});
     for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
-        nh::CalcPhydHGrad(DPhydDx.Local(n), DPhydDy.Local(n), PRES_hyd.Local(n), PRES_hyd_ref.Local(n));
+        nh::CalcPhydHGrad(DPhydDx.Local(n), DPhydDy.Local(n), PRES_hyd.Local(n), PRES_hyd_ref.Local(n), op);
     }
     const Real ex = MaxErr(DPhydDx, dfdx), ey = MaxErr(DPhydDy, dfdy);
     Check(ex < tol, name + ": DPhydDx (err " + std::to_string(ex) + ")");
@@ -269,7 +274,8 @@ void TestPhydHGradFlat()
     std::cout << "TestPhydHGradFlat\n";
     Box b;
     const Real a = 1e-4, bb = 2e-4, cc = -3e-4;
-    CheckPhydHGrad("flat, quadratic", b.mesh, [=](Real x, Real y, Real z) { return a * x * x + bb * x * y + cc * x * z; },
+    const ElementOperationTensorProd3D op(b.elem);
+    CheckPhydHGrad("flat, quadratic", b.mesh, op, [=](Real x, Real y, Real z) { return a * x * x + bb * x * y + cc * x * z; },
                    [=](Real x, Real y, Real z) { return 2.0 * a * x + bb * y + cc * z; },
                    [=](Real x, Real, Real) { return bb * x; }, 1e-9);
 }
@@ -284,6 +290,7 @@ void TestPhydHGradJump()
 {
     std::cout << "TestPhydHGradJump\n";
     Box b;
+    const ElementOperationTensorProd3D op(b.elem);
     auto f = MakeFields(b.mesh, 4);
     MeshField3D &DPhydDx = f[0], &DPhydDy = f[1], &PRES_hyd = f[2], &PRES_hyd_ref = f[3];
     const Real dx = 1000.0, dy = 1000.0;  // element widths (4000 / 4, 2000 / 2)
@@ -304,7 +311,7 @@ void TestPhydHGradJump()
     Fill(PRES_hyd_ref, [](Real, Real, Real) { return 0.0; });
     Exchange(b.mesh, {&PRES_hyd, &PRES_hyd_ref});
     for (int n = 0; n < b.mesh.LocalMeshNum(); ++n) {
-        nh::CalcPhydHGrad(DPhydDx.Local(n), DPhydDy.Local(n), PRES_hyd.Local(n), PRES_hyd_ref.Local(n));
+        nh::CalcPhydHGrad(DPhydDx.Local(n), DPhydDy.Local(n), PRES_hyd.Local(n), PRES_hyd_ref.Local(n), op);
     }
     DPhydDx.UpdateHost();
     DPhydDy.UpdateHost();
@@ -361,8 +368,13 @@ void TestPhydHGradTerrain()
 
     // f = alpha x + beta z (z: actual height); its horizontal gradient at constant z is (alpha, 0).
     const Real alpha = 2e-3, beta = -11.0;
-    CheckPhydHGrad("terrain, linear in (x, z)", mesh, [=](Real x, Real, Real z) { return alpha * x + beta * z; },
-                   [=](Real, Real, Real) { return alpha; }, [](Real, Real, Real) { return 0.0; }, 1e-9);
+    const auto check = [&](const char* op_name, const auto& op) {
+        CheckPhydHGrad(std::string("terrain, linear in (x, z), ") + op_name, mesh, op,
+                       [=](Real x, Real, Real z) { return alpha * x + beta * z; },
+                       [=](Real, Real, Real) { return alpha; }, [](Real, Real, Real) { return 0.0; }, 1e-9);
+    };
+    check("TensorProd3D", ElementOperationTensorProd3D(elem));
+    check("General", ElementOperationGeneral(elem));
 }
 
 }  // namespace

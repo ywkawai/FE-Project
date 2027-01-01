@@ -118,6 +118,15 @@ void CheckFields(const std::string& caller, std::initializer_list<const LocalMes
     }
 }
 
+void CheckTendViews(const std::string& caller, const TendViews& dt, std::size_t Np, std::size_t Ne)
+{
+    for (const auto* v : {&dt.DENS_dt, &dt.MOMX_dt, &dt.MOMY_dt, &dt.MOMZ_dt, &dt.RHOT_dt}) {
+        if (v->extent(0) != Np || v->extent(1) < Ne || v->data() == nullptr) {
+            throw std::invalid_argument(caller + ": a tendency array is not (Np, n >= Ne)");
+        }
+    }
+}
+
 void CheckTendArgs(const std::string& caller, const TendViews& dt, const TendInput& input, std::size_t Np,
                    std::size_t NfpTot)
 {
@@ -134,11 +143,7 @@ void CheckTendArgs(const std::string& caller, const TendViews& dt, const TendInp
     if (Np != Np_mesh || NfpTot != NfpTot_mesh) {
         throw std::invalid_argument(caller + ": the element operator does not match the element");
     }
-    for (const auto* v : {&dt.DENS_dt, &dt.MOMX_dt, &dt.MOMY_dt, &dt.MOMZ_dt, &dt.RHOT_dt}) {
-        if (v->extent(0) != Np || v->extent(1) < lmesh.Ne || v->data() == nullptr) {
-            throw std::invalid_argument(caller + ": a tendency array is not (Np, n >= Ne)");
-        }
-    }
+    CheckTendViews(caller, dt, Np, lmesh.Ne);
 
     const mesh::LocalMesh2D* lmesh2D = DDENS.Mesh().LcMesh2D();
     if (lmesh2D == nullptr || &input.CORIOLIS.Mesh() != lmesh2D ||

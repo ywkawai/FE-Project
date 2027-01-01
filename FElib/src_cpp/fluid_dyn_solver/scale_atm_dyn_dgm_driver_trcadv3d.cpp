@@ -231,8 +231,7 @@ void AtmDynDGMDriverTrcAdv3D::UpdateMoist(const std::vector<MeshField3D*>& qtrc,
 {
     atmosphere::CalcSpecificHeat(moist_->qdry, aux.Rtot, aux.CVtot, aux.CPtot, {qtrc.begin(), qtrc.end()},
                                  moist_->thermo);
-    nonhydro3d::CalcPressure(aux.PRES, moist_->dpres, prg.DDENS, prg.MOMX, prg.MOMY, prg.MOMZ, prg.THERM, aux.PRES_hyd,
-                             aux.DENS_hyd, aux.THERM_hyd, aux.Rtot, aux.CVtot, aux.CPtot, false);
+    nonhydro3d::CalcPressure(aux.PRES, moist_->dpres, prg, aux, /*entot_conserve=*/false);
     if (params_.disable_limiter || params_.only_traceradv) return;
     ProfScope prof("ATM_DYN_trc_negative_fixer");
     moist_->fixer.Apply(qtrc, prg.DDENS, aux.PRES, aux.Rtot, aux.CVtot, aux.CPtot, moist_->qdry, &prg.THERM,
