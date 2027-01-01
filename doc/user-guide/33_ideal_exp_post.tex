@@ -13,8 +13,9 @@ The method of execution of \regridTool is the same as that of \scaledg, i.e.,
 \begin{verbatim}
  $ mpirun -n [the number of the processes] ./regrid_tool [the configuration file]
 \end{verbatim}
-The configuration file \verb|regrid.conf| is intended for special uses of \regridTool.
-Give this configuration file and execute it as follows:
+Two configuration files for \regridTool are used here:
+\verb|regrid_topo.conf| for the topography and \verb|regrid.conf| for the history data.
+Execute them in this order as follows:
 % \begin{verbatim}
 %   $ cp  sample/sno_R20kmDX500m.conf  ./sno_R20kmDX500m.conf
 %   $ mpirun  -n  2  ./sno  ./sno_R20kmDX500m.conf
@@ -43,7 +44,7 @@ create a figure by the following command
 \begin{verbatim}
   $ bash visualize/visualize.sh
 \end{verbatim}
-This shell script call a Python script for visualizing simulation results. 
+This shell script calls a Python script for visualizing simulation results. 
 If it is successfully completed, 
 the following files are generated in the directory of analysis/:
 

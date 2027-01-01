@@ -18,14 +18,14 @@ In general, the specific intensity depends on the position, propagation directio
 For a given wavelength and propagation direction, the radiative transfer equation is written as
 %%
 \begin{equation}
-  \frac{dI_\lambda(\bm{\sigma})}{ds} =
-  -\chi_\lambda I_\lambda(\bm{\sigma})
+  \frac{dI_\lambda(\bm{\Omega})}{ds} =
+  -\chi_\lambda I_\lambda(\bm{\Omega})
   +\kappa_\lambda B_\lambda
-  +\sigma_{s,\lambda}\mathcal{S}_\lambda(\bm{\sigma}),
+  +\sigma_{s,\lambda}\mathcal{S}_\lambda(\bm{\Omega}),
 \label{eq:radiation_transfer_equation_general_form}
 \end{equation}
 %%
-where $I_\lambda(\bm{\sigma})$ is the specific intensity at wavelength $\lambda$ in the propagation direction $\bm{\sigma}$,
+where $I_\lambda(\bm{\Omega})$ is the specific intensity at wavelength $\lambda$ in the propagation direction $\bm{\Omega}$,
 $s$ is the distance along the radiation path,
 $\kappa_\lambda$ and $\sigma_{s,\lambda}$ are the absorption and scattering coefficients, respectively,
 $\chi_\lambda=\kappa_\lambda+\sigma_{s,\lambda}$ is the extinction coefficient,
@@ -73,7 +73,7 @@ Thus, we can rewrite Eq.\,\eqref{eq:radiation_transfer_equation_general_form_tau
   \mu \frac{dI_\lambda}{d\tau_{\lambda,z}} = I_\lambda - S_\lambda. 
 \label{eq:radiation_transfer_equation_general_form_plane_parallel}
 \end{equation}
-The equation for the radiative fluxes is obtained by integrating Eq.\,\eqref{eq:radiation_transfer_equation_general_form_plane_parallel} over the semi-sphere as
+The equation for the radiative fluxes is obtained by integrating Eq.\,\eqref{eq:radiation_transfer_equation_general_form_plane_parallel} over each hemisphere as
 %%
 \begin{align}
  \dfrac{dF_\lambda^\uparrow}{d\tau_{\lambda,z}} =&  
@@ -128,7 +128,7 @@ the spectral dependence is treated separately in each radiation scheme by dividi
 Furthermore, the scattering is neglected in all radiation schemes.
 Consequently, 
 $\sigma_{s,\lambda} = 0$ and $\chi_\lambda = \kappa_\lambda$, and the source function is simplified as $S_\lambda = B_\lambda$.
-The radiation transfer equation in Eq.\,\eqref{eq:rte_twostream_approx} using the two-stream approximation therefore becomes
+The radiative transfer equation in Eq.\,\eqref{eq:rte_twostream_approx} using the two-stream approximation therefore becomes
 %%
 \begin{align}
   \frac{dF_\lambda^\uparrow}{d\tau_{\lambda,z}} = D^\uparrow_\lambda \left( F_\lambda^\uparrow - \pi B_\lambda \right), \\

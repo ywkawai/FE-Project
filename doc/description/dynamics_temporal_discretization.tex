@@ -85,7 +85,7 @@ whereas the other terms were treated as slow terms.
 
 
 In SCALE-DG, 
-several implicit and explicit (IMEX) RK schemes in Table \ref{tb:HEVI_temporal_integ_choice} are available. 
+several implicit-explicit (IMEX) RK schemes in Table \ref{tb:HEVI_temporal_integ_choice} are available. 
 To minimize contaminating the spatial accuracy of high-order DGM by temporal errors present in low-order HEVI scheme, 
 a third-order scheme proposed by \cite{kennedy2003additive} was adopted in our previous studies \citep{KT2025SCALEDG};  
 it includes four explicit and three implicit evaluations. 
@@ -119,10 +119,10 @@ Obtaining accurate solutions of the nonlinear equation system generally requires
 However, 
 this study performed a single iteration in Newton's method (i.e., Rosenbrock approach), 
 significantly reducing the computational cost. 
-Similar approach has been used in previous studies \citep{Ullrich2012Resenbrock}. 
+A similar approach has been used in previous studies \citep{Ullrich2012Resenbrock}. 
 In the case of the collocation approach, 
 because the horizontal dependency between all nodes within an element vanishes,  
-the vertical implicit evaluation can be parallelly performed at each horizontal node. 
+the vertical implicit evaluation can be performed in parallel at each horizontal node. 
 
 
 For the case of HEVI, mass lumping is available as an option. 
