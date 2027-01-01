@@ -18,6 +18,7 @@
   * Consider the heat transport associated with the surface water vapor flux in the surface heat flux.
   * Introduce a unit testing framework and extend the unit tests of FElib.
   * Reorganize README, and correct and extend the users guide and the description.
+  * Add the Japanese version of the users guide.
 * Fix bugs (some of these fixes may change the results from those of version 1.2.0)
   * Fix the stabilization terms in the tracer advection and the vertically implicit part of the HEVI scheme, and the implicit matrix of the HEVI scheme with total energy.
   * Fix the metric and Coriolis terms of the global dynamical core without the shallow-atmosphere approximation.
