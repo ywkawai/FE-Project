@@ -1,0 +1,138 @@
+\section{ソースコードのダウンロードと環境設定} \label{sec:download}
+%====================================================================================
+
+\subsubsection{ソースコードの入手} %\label{subsec:get_source_code}
+%-----------------------------------------------------------------------------------
+最新リリース版のソースコードは、
+\url{https://ywkawai.github.io/FE-Project_web/download/}からダウンロードできる。\\
+ソースコードの tarball ファイルを展開すると、\texttt{FE-Project-{\version}/}というディレクトリができる。
+\begin{alltt}
+ $ tar -zxvf FE-Project-{\version}.tar.gz
+ $ ls ./FE-Project-{\version}/
+\end{alltt}
+
+\subsubsection{Makedef ファイルと環境変数の設定} \label{subsec:environment}
+%-----------------------------------------------------------------------------------
+
+\scaledg は、環境変数「\verb|SCALE_FE_SYS|」で指定した
+Makedef ファイルを用いてコンパイルされる。
+\texttt{FE-Project-{\version}/sysdep/}ディレクトリに、数種類の Makedef ファイルが用意されている。
+自身の計算環境に応じて、
+表\ref{tab:makedef}から Makedef ファイルを選択し、次のように環境変数を設定する。
+\begin{verbatim}
+ $ export SCALE_FE_SYS="Linux64-gnu-ompi" (一例)
+\end{verbatim}
+自身の環境に合う Makedef ファイルがない場合は、
+既存のファイルを修正して Makedef ファイルを作成されたい。
+FE-Project は SCALE ライブラリを使用するため、
+次のように SCALE ライブラリのあるディレクトリを設定する必要がある。
+\begin{verbatim}
+ $ export SCALE=$HOME/workspace/scale-5.X.X (一例)
+\end{verbatim}
+
+\begin{table}[htb]
+\begin{center}
+\caption{環境の例と、それに対応する Makedef ファイル。Odyssey と Aquarius は、Wisteria/BDEC-01 のサブシステムである。}
+\begin{tabularx}{150mm}{|l|l|X|l|} \hline
+ \rowcolor[gray]{0.9} OS/計算機 & コンパイラ & MPI & Makedef ファイル \\ \hline
+                 & GNU            & Open MPI & Makedef.Linux64-gnu-ompi \\ \cline{2-4}
+ Linux OS x86-64 & Intel OneAPI   & Intel MPI & Makedef.Linux64-llvm-intel-impi \\ \cline{2-4}
+                 & NVIDIA HPC SDK & CUDA-aware Open MPI & Makedef.Linux64-nvidia \\ \hline
+ Mac OS          & GNU            & Open MPI  & Makedef.MacOSX-gnu-ompi \\ \hline
+ 富岳            & Fujitsu        & Fujitsu MPI & Makedef.FUGAKU \\ \hline
+ Odyssey         & Fujitsu        & Fujitsu MPI & Makedef.Odyssey \\ \hline
+ Aquarius        & NVIDIA HPC SDK & HPC-X MPI   & Makedef.Aquarius \\ \hline
+ Miyabi-G        & NVIDIA HPC SDK & HPC-X MPI   & Makedef.Miyabi-g \\ \hline
+\end{tabularx}
+\label{tab:makedef}
+\end{center}
+\end{table}
+
+
+コンパイル時に適用されるすべての環境変数を、表\ref{tab:env_var_list}に示す。
+例えば、OpenMP によるスレッド並列を有効にする場合は、
+次のように変数を設定する。
+\begin{verbatim}
+ $ export SCALE_ENABLE_OPENMP=T
+\end{verbatim}
+
+\begin{table}[htb]
+\begin{center}
+\caption{コンパイル時に適用される環境変数の一覧}
+\begin{tabularx}{150mm}{|l|X|} \hline
+ \rowcolor[gray]{0.9} 環境変数 & 説明 \\ \hline
+ SCALE                    & SCALE ライブラリのパス (必須) \\ \hline
+ SCALE\_FE\_SYS           & システムの選択 (必須) \\ \hline
+ SCALE\_DEVELOP           & SCALE ライブラリの開発版を使用する場合に\verb|T|に設定 \\ \hline
+ SCALE\_ENABLE\_OPENMP    & OpenMP を有効にする \\ \hline
+ SCALE\_DEBUG             & デバッグ用のコンパイルオプションを使用する \\ \hline
+ SCALE\_QUICKDEBUG        & クイックデバッグ用のコンパイルオプションを使用する (高速化オプションを維持したまま浮動小数点エラーを検出) \\ \hline
+ SCALE\_ENABLE\_OPENACC   & OpenACC を有効にする \\ 
+ NVIDIA\_GPU\_COMPATIBILITY & NVIDIA HPC SDK で用いる、対象の NVIDIA GPU の compute capability \\ \hline
+ SCALE\_USE\_AGGRESSIVEOPT & Makedef ファイルで定義された積極的な最適化オプションを追加する (副作用を伴う可能性がある) \\ \hline
+ SCALE\_NETCDF\_INCLUDE   & NetCDF ライブラリのインクルードパス \\ \hline
+ SCALE\_NETCDF\_LIBS      & NetCDF ライブラリのディレクトリパスとライブラリの指定 \\ \hline
+ SCALE\_ENABLE\_PNETCDF   & Parallel NetCDF を使用する (ヒストリファイルやリスタートファイルを 1 つのファイルに集約する際に必要) \\ \hline
+ SCALE\_MATHLIB\_LIBS     & 数値計算ライブラリのディレクトリパスとライブラリの指定 \\ \hline
+ SCALE\_IGNORE\_SRCDEP    & コンパイル時の依存関係の確認を無視する \\ \hline
+\end{tabularx}
+\label{tab:env_var_list}
+\end{center}
+\end{table}
+
+\verb|SCALE_ENABLE_OPENACC=T|を設定した場合、本バージョンで GPU 上で実行できるのは、\scaledg の乾燥力学コアのみである。
+\nmitem{EQS_TYPE}には、\verb|NONHYDRO3D_HEVE_GPU|のように、末尾に\verb|_GPU|の付くものを選択する。
+これらのオプションは実験的なものであり、選択方法は将来のバージョンで変わる可能性がある。
+また、\namelist{PARAM_ATMOS_MESH}で\verb|Element_operation_type = 'TensorProd3D'|を指定する。デフォルト (\verb|General|) は GPU に対応していないためである。
+数値拡散、トレーサー (水蒸気と水物質を含む)、物理過程には、まだ対応していない。
+時間積分でこれらのいずれかを使用すると、モデルは開始時にエラーメッセージを出力して停止する。
+
+
+\scaledg は、ファイル I/O に\netcdf を必要とする。
+多くの場合、\netcdf のパスは「nc-config」コマンドを用いて自動的に検出される。
+パスが自動的に検出されない場合は、
+次のように\netcdf に関する環境変数を設定する必要がある。
+\begin{verbatim}
+ $ export SCALE_NETCDF_INCLUDE="-I/opt/netcdf/include"
+ $ export SCALE_NETCDF_LIBS="-L/opt/hdf5/lib64 -L/opt/netcdf/lib64 \
+        -lnetcdff -lnetcdf -lhdf5_hl -lhdf5 -lm -lz"
+\end{verbatim}
+
+
+\section{コンパイル} \label{sec:compile}
+%-----------------------------------------------------------------------------------
+
+\subsubsection{\scaledg のコンパイル}
+
+\scaledg をビルドして、理想化された山岳波のようなテストケースを実行するには、
+テストケースのディレクトリに移動し、次のコマンドを実行する。
+\begin{alltt}
+ $ cd FE-Project-{\version}/model/atm_nonhydro3d/test/case/
+ $ cd mountain_wave/linear_hydrostatic_case/
+ $ make -j 4
+\end{alltt}
+\verb|-j|オプションに与えた数字は、コンパイルの並列プロセス数である。
+自身の環境に応じて指定されたい。
+コンパイルが成功すると、
+現在のディレクトリに以下の 3 つの実行ファイルが生成される。
+\begin{verbatim}
+ scale-dg  scale-dg_init  scale-dg_pp
+\end{verbatim}
+
+なお、様々な数値実験が用意されている。
+それらの設定ファイルは、
+FE-Project-{\version}/\allowbreak model/\allowbreak atm\_nonhydro3d/\allowbreak test/\allowbreak case/* ディレクトリにある。
+これらは、新しい実験設定を作成する際に役立つ。
+
+\subsubsection{注意点}
+
+\noindent プログラムを再度コンパイルしたい場合は、次のコマンドを用いて、作成されたバイナリファイルを消去する。
+\begin{verbatim}
+ $ make clean
+\end{verbatim}
+このコマンドでは、コンパイル済みのライブラリは消去されないことに注意されたい。
+コンパイル環境やオプションを変更して再コンパイルする場合は、
+次のコマンドを用いて、コンパイルで作成されたファイルをすべて消去する。
+\begin{verbatim}
+ $ make allclean
+\end{verbatim}

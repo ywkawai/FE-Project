@@ -58,7 +58,13 @@ contains
     do p=1, Np
       geo_p(p,3) = sqrt( orth_p(p,1)**2 + orth_p(p,2)**2 + orth_p(p,3)**2 )
       geo_p(p,2) = asin( orth_p(p,3) / geo_p(p,3) )
-      geo_p(p,1) = atan( orth_p(p,2) / orth_p(p,1) )
+      ! Avoid the division by zero when orth_p(p,1) = 0
+      ! (geo_p(p,1) is set in the next loop in this case)
+      if ( orth_p(p,1) /= 0.0_RP ) then
+        geo_p(p,1) = atan( orth_p(p,2) / orth_p(p,1) )
+      else
+        geo_p(p,1) = 0.0_RP
+      end if
     end do
     
     !$omp do
@@ -122,7 +128,7 @@ contains
     real(RP) :: cos_geo_p2    
     !---------------------------------------------------------  
 
-    !$omp parallel do private(p, cos_geo_p2)
+    !$omp parallel do private(p, sin_geo_p1, cos_geo_p1, sin_geo_p2, cos_geo_p2)
     do p=1, Np
       sin_geo_p1 = sin(geo_p(p,1))
       cos_geo_p1 = cos(geo_p(p,1))

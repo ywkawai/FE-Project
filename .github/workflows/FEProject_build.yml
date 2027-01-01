@@ -7,10 +7,27 @@ on:
   #  branches: 
   #  - feature/ci_* 
 
+# A new push to a pull request stops the run of the previous one
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SCALE_SYS: Linux64-gnu-ompi
+  PACKAGE_NAME: scalelib_ubuntu_latest_ubuntu2404_gnu_ompi
+  # Launcher of the C++ tests: some use up to 24 MPI processes, more than the cores of the runner
+  TEST_MPIEXEC: mpiexec --oversubscribe -n
+
 jobs:
+  # The Fortran version and the experimental C++ version (FElib/src_cpp etc.) are checked by two jobs at the same
+  # time. Both need FElib (Fortran): the C++ tests compare the results with it.
   build:
-    name: Build
-    runs-on: ubuntu-latest
+    name: Build (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [Fortran, C++]
     steps:
     
     - name: Checkout FE-project repository
@@ -18,14 +35,15 @@ jobs:
 
     - name: Install Fortran compiler & NetCDF  & OpenMPI & lapack & openssh
       run: |
-        sudo apt-get update
-
         echo "Update information of package list.."
         sudo apt-get update
 
         echo "Install Fortran compiler .."
         sudo apt-get install -y gfortran
-        
+
+        echo "Install C++ compiler (for the experimental C++ version of FElib) .."
+        sudo apt-get install -y g++
+
         echo "Install NetCDF library .."
         sudo apt-get install -y libnetcdf-dev libnetcdff-dev
 
@@ -53,23 +71,24 @@ jobs:
     - name: Install SCALE library
       run: |
         cd ${GITHUB_WORKSPACE}/.. 
-        scp scalelib_host:FE-Project_GitActions/scalelib_ubuntu_latest.zip .
-        unzip scalelib_ubuntu_latest.zip && mv scalelib_ubuntu_latest scale
+        scp scalelib_host:FE-Project_GitActions/${{ env.PACKAGE_NAME }}.zip .
+        unzip ${{ env.PACKAGE_NAME }}.zip && mv ${{ env.PACKAGE_NAME }} scale
   
     - name: Build FElib
       run: |
         echo "Build FE library .."
         export SCALE_FE_SYS=Linux64-gnu-ompi
         export SCALE=${GITHUB_WORKSPACE}/../scale
-        make -j 2 -C FElib/src
+        make -j $(nproc) -C FElib/src
 
     - name: unit test for common
+      if: matrix.part == 'Fortran'
       env: 
         testdirs: linkedlist linalgebra time_manager sparsemat timeint_rk fast_fourier_transform
       run: | 
         echo "Perform unit tests .."
 
-        export SCALE_FE_SYS=Linux64-gnu-ompi
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
         export SCALE=${GITHUB_WORKSPACE}/../scale
 
         cd FElib/test/common
@@ -78,12 +97,13 @@ jobs:
         done
 
     - name: unit test for FE
+      if: matrix.part == 'Fortran'
       env: 
         testdirs: polynomial element_operation_hexahedral mesh_linedom1d mesh_rectdom2d_quadrilateral mesh_cubedsphere2d mesh_cubedom3d_hexahedral mesh_cubedsphere3d field_linedom1d field_rectdom2d_quadrilateral field_cubedspheredom2d field_cubedom3d_hexahedral field_cubedspheredom3d
       run: | 
         echo "Perform unit tests .."
 
-        export SCALE_FE_SYS=Linux64-gnu-ompi
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
         export SCALE=${GITHUB_WORKSPACE}/../scale
 
         cd FElib/test/FE
@@ -92,12 +112,13 @@ jobs:
         done
     
     - name: unit test for model framework
+      if: matrix.part == 'Fortran'
       env: 
         testdirs: model_framework
       run: | 
         echo "Perform unit tests .."
 
-        export SCALE_FE_SYS=Linux64-gnu-ompi
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
         export SCALE=${GITHUB_WORKSPACE}/../scale
 
         cd FElib/test/framework
@@ -105,11 +126,44 @@ jobs:
           make -C ${testdir} && make -C ${testdir} run
         done
 
+    - name: Build FElib C++ & unit tests
+      if: matrix.part == 'C++'
+      run: |
+        echo "Build the C++ version of FE library and run its unit tests .."
+
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
+        export SCALE=${GITHUB_WORKSPACE}/../scale
+
+        make -j $(nproc) -C FElib/src_cpp test TEST_RUN_JOBS=$(nproc)
+
+    - name: C binding & comparison tests for FElib C++
+      if: matrix.part == 'C++'
+      run: |
+        echo "Perform the C binding tests and the comparisons with the Fortran version .."
+
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
+        export SCALE=${GITHUB_WORKSPACE}/../scale
+
+        make -j $(nproc) -C FElib/src_cpp test_cbind TEST_RUN_JOBS=$(nproc)
+        make -j $(nproc) -C FElib/src_cpp test_compare TEST_RUN_JOBS=$(nproc)
+
+    - name: Build benchmarks & samples for FElib C++
+      if: matrix.part == 'C++'
+      run: |
+        echo "Build the benchmarks and the samples of the C++ version .."
+
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
+        export SCALE=${GITHUB_WORKSPACE}/../scale
+
+        make -j $(nproc) -C FElib/src_cpp bench_build
+        printf '%s\n' advect1d advect2dGlobal advect3dGlobal tools | xargs -P $(nproc) -I{} make -C FElib/sample_cpp/{}
+
     - name: samples
+      if: matrix.part == 'Fortran'
       run: | 
         echo "Build samples .."
 
-        export SCALE_FE_SYS=Linux64-gnu-ompi
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
         export SCALE=${GITHUB_WORKSPACE}/../scale
 
         cd sample/
@@ -127,26 +181,36 @@ jobs:
         make -C post_processing_1d      
         make -C post_processing_2d
 
+    - name: Build model (C++ version)
+      if: matrix.part == 'C++'
+      run: |
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
+        export SCALE=${GITHUB_WORKSPACE}/../scale
+
+        echo "Build 3D nonhydrostatic atmospheric model (C++ version)"
+        make -j $(nproc) -C model/atm_nonhydro3d_cpp/src
+
     - name: Build model
+      if: matrix.part == 'Fortran'
       run: |
         echo "Build models .."      
         cd model/
-        export SCALE_FE_SYS=Linux64-gnu-ompi
+        export SCALE_FE_SYS=${{ env.SCALE_SYS }}
         export SCALE=${GITHUB_WORKSPACE}/../scale
 
         echo "Build global shallow water model"
-        make -j 2 -C global_shallow_water/src
+        make -j $(nproc) -C global_shallow_water/src
 
         echo "Build 2D nonhydrostatic atmospheric model"
-        make -j 2 -C atm_nonhydro2d/src
+        make -j $(nproc) -C atm_nonhydro2d/src
 
         echo "Build 3D nonhydrostatic atmospheric model"
-        make -j 2 -C atm_nonhydro3d/src
+        make -j $(nproc) -C atm_nonhydro3d/src
       
         echo "Build 3D nonhydrostatic atmospheric model / util / regrid_tool"
-        make -j 2 -C atm_nonhydro3d/util/regrid_tool
+        make -j $(nproc) -C atm_nonhydro3d/util/regrid_tool
 
         echo "Build 3D nonhydrostatic atmospheric model / util / spectra_analysis"
-        make -j 2 -C atm_nonhydro3d/util/spectral_analysis        
+        make -j $(nproc) -C atm_nonhydro3d/util/spectral_analysis        
 
 

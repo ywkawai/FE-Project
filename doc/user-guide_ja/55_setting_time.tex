@@ -1,0 +1,24 @@
+\section{積分時間と時間刻み幅の設定} \label{sec:timeintiv}
+%------------------------------------------------------
+
+積分時間と時間刻み幅は、実験設定に応じて適切に設定する。
+時間刻み幅は、モデルの空間解像度に依存する。
+数値不安定を避けるために、時間刻み幅を短くする必要がある場合もある。
+積分時間と時間刻み幅は、\runconf の\namelist{PARAM_TIME}で設定する。
+
+
+\editboxtwo{
+\verb|&PARAM_TIME| & \\
+\verb| TIME_STARTDATE               = 2014, 8, 10, 0, 0, 0,| & ; 積分の開始日時: 放射過程の計算に必要 \\
+\verb| TIME_STARTMS                 = 0.D0,                | & ; 開始日時 [ミリ秒] \\
+\verb| TIME_DURATION                = 12.0D0,              | & ; 積分時間 [単位は\verb|TIME_DURATION_UNIT|で設定] \\
+\verb| TIME_DURATION_UNIT           = "HOUR",              | & ; \verb|TIME_DURATION|の単位 \\
+\verb| TIME_DT                      = 60.0D0,              | & ; 時間積分の時間刻み幅 \\
+\verb| TIME_DT_UNIT                 = "SEC",               | & ; \verb|TIME_DT|の単位 \\
+\verb|/|\\
+}
+
+\namelist{PARAM_TIME}の\nmitem{TIME_DT}は時間積分の時間刻み幅であり、通常$\Delta t$と記述されるものである。
+大気や海洋等の各コンポーネントの時間刻み幅は、
+そのコンポーネントのネームリストの\nmitem{TIME_DT}と\nmitem{TIME_DT_UNIT}で指定する。
+

@@ -11,7 +11,7 @@ BINDIR2     = .
 include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
 include $(TOPDIR)/Mkinclude
 
-LIBS = $(LIBDIR)/libScaleFECore.a
+LIBS = $(LIBDIR)/libScaleFECore$(POSTFIX).a
 
 ifeq ($(origin PPNAME), undefined)
    PPNAME = NONE
@@ -80,6 +80,12 @@ clean:
 	$(MAKE) $(patsubst %.f90,%.o,$<)
 
 $(BUILD_DIR)/%.o: %.f90
+	$(FC) $(FFLAGS) $(ADDITIONAL_FFLAGS) -DVERSION_MACRO=\"$(VERSION)\" -I$(BUILD_DIR) -I$(MODDIR) $(CONTRIB_INCLUDE) -I$(SCALEFELIBDIR)/include  $(SCALE_NETCDF_INCLUDE) $(MODDIROPT) $(BUILD_DIR) -o $@ -c $<
+
+# Common utility modules for unit tests (FElib/test/util)
+#  (These are compiled in the build directory of each test when listed in OBJS)
+FELIB_TEST_UTIL_DIR = $(FELIB_TEST_DIR)/util
+$(BUILD_DIR)/%.o: $(FELIB_TEST_UTIL_DIR)/%.f90
 	$(FC) $(FFLAGS) $(ADDITIONAL_FFLAGS) -DVERSION_MACRO=\"$(VERSION)\" -I$(BUILD_DIR) -I$(MODDIR) $(CONTRIB_INCLUDE) -I$(SCALEFELIBDIR)/include  $(SCALE_NETCDF_INCLUDE) $(MODDIROPT) $(BUILD_DIR) -o $@ -c $<
 
 run: jobshell

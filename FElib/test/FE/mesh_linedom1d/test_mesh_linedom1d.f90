@@ -8,6 +8,8 @@ program test_mesh_linedom1d
   use scale_localmesh_1d
   use scale_mesh_linedom1d
 
+  use scale_unittest_util, only: UNITTEST_init, UNITTEST_final
+  use scale_unittest_assert, only: UNITTEST_assert_equal
   implicit none
 
   integer, parameter :: NeGX = 4
@@ -28,6 +30,7 @@ program test_mesh_linedom1d
   do n=1, mesh%LOCAL_MESH_NUM
     call check_connectivity( mesh%lcmesh_list(n) )
   end do
+  call check_reinit()
   call final()
 
 contains
@@ -35,19 +38,9 @@ contains
     integer :: comm, myrank, nprocs
     logical :: ismaster
 
-    call PRC_MPIstart( comm )
-    
-    call PRC_SINGLECOM_setup( comm,    & ! [IN]
-      nprocs, myrank, ismaster )         ! [OUT]
-    
-    call PRC_ERRHANDLER_setup( .false., ismaster ) ! [IN]
-    
-    ! setup scale_io
-    call IO_setup( "test", allow_noconf = .true. )
-    
-    ! setup log
-    call IO_LOG_setup( myrank, ismaster )   
-    
+    call UNITTEST_init( "test_mesh_linedom1d",          &
+      comm=comm, myrank=myrank, nprocs=nprocs, ismaster=ismaster )
+
     !------
     call refElem%Init(PolyOrder, .true.)
 
@@ -65,9 +58,29 @@ contains
     call mesh%Final()
     call refElem%Final()
     
-    call PRC_MPIfinish()
+    call UNITTEST_final()
 
   end subroutine final
+
+  !> Init again after Final, with several local meshes: they must cover the domain in order
+  subroutine check_reinit()
+    use scale_unittest_assert, only: UNITTEST_assert_close
+    integer, parameter :: NLocalMesh = 2
+    real(RP) :: FX(NeGX+1)
+    integer :: m, Ne
+    !---------------------------
+
+    FX(:) = (/ -1.0_RP, -0.7_RP, -0.1_RP, 0.4_RP, 1.0_RP /)
+    call mesh%Final()
+    call mesh%Init( NeGX, dom_xmin, dom_xmax, refElem, NLocalMesh, FX=FX )
+    call mesh%Generate()
+    Ne = NeGX / NLocalMesh
+    do m=1, NLocalMesh
+      call UNITTEST_assert_equal( (/ mesh%lcmesh_list(m)%Ne /), (/ Ne /), "Ne of a local mesh", idx=m )
+      call UNITTEST_assert_close( mesh%lcmesh_list(m)%pos_ev(:,1), FX((m-1)*Ne+1:m*Ne+1), "pos_ev of a local mesh", rtol=0.0_RP, atol=0.0_RP )
+    end do
+    return
+  end subroutine check_reinit
 
   subroutine check_connectivity( lcmesh )
     type(LocalMesh1D), intent(in) :: lcmesh
@@ -115,10 +128,10 @@ contains
 
     do k=1, lcmesh%Ne
       write(*,*) "k=", k
-      call assert(k, lcmesh%EToE(k,:), EToE_ans(:,k), "EtoE")
-      call assert(k, lcmesh%EToF(k,:), EToF_ans(:,k), "EtoF")
-      call assert(k, lcmesh%VMapM(:,k), VMapM_ans(:,k), "VMapM")
-      call assert(k, lcmesh%VMapP(:,k), VMapP_ans(:,k), "VMapP")
+      call UNITTEST_assert_equal( lcmesh%EToE(k,:), EToE_ans(:,k), "EtoE", idx=k )
+      call UNITTEST_assert_equal( lcmesh%EToF(k,:), EToF_ans(:,k), "EtoF", idx=k )
+      call UNITTEST_assert_equal( lcmesh%VMapM(:,k), VMapM_ans(:,k), "VMapM", idx=k )
+      call UNITTEST_assert_equal( lcmesh%VMapP(:,k), VMapP_ans(:,k), "VMapP", idx=k )
       write(*,*) "--------------------------"
     end do 
 
@@ -126,22 +139,5 @@ contains
     write(*,*) "***********************************************************************"
   end subroutine check_connectivity
 
-  subroutine assert(k, vals, ans, name)
-    integer, intent(in) :: k
-    integer, intent(in) :: vals(:)
-    integer, intent(in) :: ans(size(vals))
-    character(*), intent(in) :: name
-
-    real(RP), parameter :: EPS = 1.0E-15_RP
-
-    !--------------------------------------
-
-    write(*,*) trim(name), "=", vals(:)
-    if ( sum((vals(:) - ans(:))**2) > EPS ) then
-      LOG_ERROR('chechk_connectivity',*) 'The value of '//trim(name)//' is unexcepted!', &
-        ' k=', k, ": val=", vals(:), " ans=", ans(:)
-      call PRC_abort
-    end if    
-  end subroutine assert
 
 end program test_mesh_linedom1d

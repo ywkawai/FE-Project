@@ -1,8 +1,8 @@
 \section{Cumulus parameterization}
 
 Cumulus parameterization represents the effects of unresolved moist convection on the resolved atmospheric state.
-The cumulus parameterization component is activated by (\verb|ATMOS_PHY_CP_DO|) in [\verb|PARAM_ATMOS|].
-The cumulus parameterization scheme and its calling interval are specified in [\verb|PARAM_ATMOS_PHY_CP|].
+The cumulus parameterization component is activated by \nmitem{ATMOS_PHY_CP_DO} in \namelist{PARAM_ATMOS}.
+The cumulus parameterization scheme and its calling interval are specified in \namelist{PARAM_ATMOS_PHY_CP}.
 
 \editboxtwo{
  \verb|&PARAM_ATMOS | & \\
@@ -17,8 +17,8 @@ The cumulus parameterization scheme and its calling interval are specified in [\
  \verb|/ | & \\
 }
 
-The available choices of (\verb|CP_TYPE|) are listed in Table \ref{tab:cp_scheme_list}.
-(\verb|TIME_DT|) and (\verb|TIME_DT_UNIT|) specify the time interval of the cumulus parameterization process.
+The available choices of \nmitem{CP_TYPE} are listed in Table \ref{tab:cp_scheme_list}.
+\nmitem{TIME_DT} and \nmitem{TIME_DT_UNIT} specify the time interval of the cumulus parameterization process.
 
 \begin{table}[htbp]
 \caption{Cumulus parameterization schemes available in SCALE-DG.}

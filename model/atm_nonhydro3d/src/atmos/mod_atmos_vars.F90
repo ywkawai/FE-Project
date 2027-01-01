@@ -93,6 +93,7 @@ module mod_atmos_vars
    
     !-
     type(ModelVarManager), pointer :: ptr_MP_AUXVARS2D_manager
+    type(ModelVarManager), pointer :: ptr_MAC_AUXVARS2D_manager
     type(ModelVarManager), pointer :: ptr_CP_AUXVARS2D_manager
 
     logical :: moist
@@ -105,10 +106,14 @@ module mod_atmos_vars
 
     type(FILE_restart_meshfield_component) :: restart_file !< Object to manage restart file for atmospheric component
     
-    character(len=H_MID) :: phy_preproc_file_basename !< Basename of configuration file for preprocesses before physics
+    character(len=H_MID) :: phy_preproc_file_basename      !< Basename of configuration file for preprocesses before physics
 
     logical :: check_range
     logical :: check_total
+    real(RP) :: PRES_check_min !< Lower limit of pressure in the check of the range [Pa]
+    real(RP) :: PRES_check_max !< Upper limit of pressure in the check of the range [Pa]
+    real(RP) :: TEMP_check_min !< Lower limit of temperature in the check of the range [K]
+    real(RP) :: TEMP_check_max !< Upper limit of temperature in the check of the range [K]
 
   contains
     procedure :: Init => AtmosVars_Init
@@ -159,14 +164,14 @@ module mod_atmos_vars
   integer, public, parameter :: ATMOS_DIAGVARS_T_ID      = 5  
   integer, public, parameter :: ATMOS_DIAGVARS_Umet_ID   = 6
   integer, public, parameter :: ATMOS_DIAGVARS_Vmet_ID   = 7
-  integer, public, parameter :: ATMOS_DIAGVARS_QDRY_ID   = 8
-  integer, public, parameter :: ATMOS_DIAGVARS_RH_ID     = 9
-  integer, public, parameter :: ATMOS_DIAGVARS_ENGT_ID   = 10
-  integer, public, parameter :: ATMOS_DIAGVARS_ENGP_ID   = 11
-  integer, public, parameter :: ATMOS_DIAGVARS_ENGK_ID   = 12
-  integer, public, parameter :: ATMOS_DIAGVARS_ENGI_ID   = 13
-  integer, public, parameter :: ATMOS_DIAGVARS3D_NUM     = 13
+  integer, public, parameter :: ATMOS_DIAGVARS_RH_ID     = 8
+  integer, public, parameter :: ATMOS_DIAGVARS_ENGT_ID   = 9
+  integer, public, parameter :: ATMOS_DIAGVARS_ENGP_ID   = 10
+  integer, public, parameter :: ATMOS_DIAGVARS_ENGK_ID   = 11
+  integer, public, parameter :: ATMOS_DIAGVARS_ENGI_ID   = 12
+  integer, public, parameter :: ATMOS_DIAGVARS3D_NUM     = 12
 
+  ! Note: QDRY is not included here, because it is output as an auxiliary variable (AUXVAR_QDRY_ID).
   type(VariableInfo), public :: ATMOS_DIAGVARS3D_VINFO(ATMOS_DIAGVARS3D_NUM)
   DATA ATMOS_DIAGVARS3D_VINFO / &
     VariableInfo( ATMOS_DIAGVARS_DENS_ID, 'DENS',  'density'              , 'kg/m3', 3, 'XYZ', 'air_density'          ), &
@@ -176,7 +181,6 @@ module mod_atmos_vars
     VariableInfo( ATMOS_DIAGVARS_T_ID   , 'T'   ,  'temperature'          , 'K'    , 3, 'XYZ', 'air_temperature'      ), &
     VariableInfo( ATMOS_DIAGVARS_Umet_ID, 'Umet',  'eastward velocity'    , 'm/s'  , 3, 'XYZ', 'x_wind'               ), &
     VariableInfo( ATMOS_DIAGVARS_Vmet_ID, 'Vmet',  'northward velocity'   , 'm/s'  , 3, 'XYZ', 'y_wind'               ), &  
-    Variableinfo( ATMOS_DIAGVARS_QDRY_ID, 'QDRY',  'dry air'              , 'kg/kg', 3, 'XYZ', ''                     ), &
     Variableinfo( ATMOS_DIAGVARS_RH_ID  ,   'RH', 'relative humidity(liq)',     '%', 3, 'XYZ', 'relative_humidity'    ), &
     Variableinfo( ATMOS_DIAGVARS_ENGT_ID, 'ENGT',  'total energy'         , 'J/m3' , 3, 'XYZ', ''                     ), &
     Variableinfo( ATMOS_DIAGVARS_ENGP_ID, 'ENGP',  'potential energy'     , 'J/m3' , 3, 'XYZ', ''                     ), &
@@ -215,7 +219,7 @@ contains
 
 !> Setup an object to manage variables with atmospheric component
 !!
-!! @param model_mesh Object to manage computational mesh of atmospheric model 
+!! @param atm_mesh Object to manage computational mesh of atmospheric model 
 !!
 !OCL SERIAL
   subroutine AtmosVars_Init( this, atm_mesh )
@@ -237,25 +241,36 @@ contains
 
     logical :: CHECK_RANGE    = .false.  !< Flag whether the range of values is checked
     logical :: CHECK_TOTAL    = .false.
+    ! The default ranges are wide, because planetary atmospheres and nondimensional experiments are also calculated.
+    real(RP) :: PRES_CHECK_MIN = 0.0_RP    !< Lower limit of pressure in the check of the range [Pa]
+    real(RP) :: PRES_CHECK_MAX = 1.0E8_RP  !< Upper limit of pressure in the check of the range [Pa]
+    real(RP) :: TEMP_CHECK_MIN = 0.0_RP    !< Lower limit of temperature in the check of the range [K]
+    real(RP) :: TEMP_CHECK_MAX = 1.0E4_RP  !< Upper limit of temperature in the check of the range [K]
 
     character(len=H_MID) :: PHY_PREPROC_FILE_BASENAME = 'phy_preoperation' !< Basename of configuration file for preprocesses before physics
 
     namelist / PARAM_ATMOS_VARS / &
       PHY_PREPROC_FILE_BASENAME, &
       CHECK_RANGE, &
-      CHECK_TOTAL
+      CHECK_TOTAL, &
+      PRES_CHECK_MIN, PRES_CHECK_MAX, &
+      TEMP_CHECK_MIN, TEMP_CHECK_MAX
 
     character(len=H_LONG) :: IN_BASENAME           = ''        !< Basename of the input  file
+    logical :: IN_AGGREGATE                        = .false.   !< Are the data of all processes in one input file? (PnetCDF)
     logical :: IN_POSTFIX_TIMELABEL                = .false.   !< Add timelabel to the basename of input  file?
     character(len=H_LONG) :: OUT_BASENAME          = ''        !< Basename of the output file
+    logical :: OUT_AGGREGATE                       = .false.   !< Aggregate the data of all processes to one output file? (PnetCDF)
     logical :: OUT_POSTFIX_TIMELABEL               = .true.    !< Add timelabel to the basename of output file?
     character(len=H_MID) :: OUT_TITLE              = ''        !< Title    of the output file
     character(len=H_SHORT) :: OUT_DTYPE            = 'DEFAULT' !< REAL4 or REAL8  
 
     namelist / PARAM_ATMOS_VARS_RESTART / &
       IN_BASENAME,           &
+      IN_AGGREGATE,          &
       IN_POSTFIX_TIMELABEL,  &
       OUT_BASENAME,          &
+      OUT_AGGREGATE,         &
       OUT_POSTFIX_TIMELABEL, &
       OUT_TITLE,             &
       OUT_DTYPE    
@@ -342,7 +357,8 @@ contains
       call atm_mesh%Setup_restartfile( this%restart_file,           &
         IN_BASENAME, IN_POSTFIX_TIMELABEL,                          &
         OUT_BASENAME, OUT_POSTFIX_TIMELABEL, OUT_DTYPE, OUT_TITLE,  &
-        PRGVAR_NUM + AUXVAR_NUM, ""                                 )
+        PRGVAR_NUM + AUXVAR_NUM, "",                                &
+        IN_AGGREGATE, OUT_AGGREGATE                                 )
     else
       call atm_mesh%Setup_restartfile( this%restart_file, &
         PRGVAR_NUM + AUXVAR_NUM                           )
@@ -375,9 +391,17 @@ contains
     LOG_INFO("ATMOS_vars_setup",*) 'Check value range of variables?     : ', CHECK_RANGE
     LOG_INFO("ATMOS_vars_setup",*) 'Check total value of variables?     : ', CHECK_TOTAL
 
+    if ( PRES_CHECK_MIN > PRES_CHECK_MAX .or. TEMP_CHECK_MIN > TEMP_CHECK_MAX ) then
+      LOG_ERROR("ATMOS_vars_setup",*) 'The lower limit of PRES or TEMP is larger than the upper limit in PARAM_ATMOS_VARS. Check!'
+      call PRC_abort
+    end if
+    this%PRES_check_min = PRES_CHECK_MIN; this%PRES_check_max = PRES_CHECK_MAX
+    this%TEMP_check_min = TEMP_CHECK_MIN; this%TEMP_check_max = TEMP_CHECK_MAX
+
     !-- Set the pointer of 2D auxiliary variable manager with MP and CP components to output precipitation fluxes
 
     nullify( this%ptr_MP_AUXVARS2D_manager )
+    nullify( this%ptr_MAC_AUXVARS2D_manager )
     nullify( this%ptr_CP_AUXVARS2D_manager )
 
     return
@@ -468,16 +492,20 @@ contains
   !! to output surface variables with precipitation fluxes
 !OCL SERIAL
   subroutine AtmosVars_Regist_physvar_manager( this, &
-    mp_AUXVARS2D_manager, cp_AUXVARS2D_manager )
+    mp_AUXVARS2D_manager, mac_AUXVARS2D_manager, cp_AUXVARS2D_manager )
     implicit none
 
     class(AtmosVars), target, intent(inout) :: this
     type(ModelVarManager), intent(in), target, optional:: mp_AUXVARS2D_manager
+    type(ModelVarManager), intent(in), target, optional:: mac_AUXVARS2D_manager
     type(ModelVarManager), intent(in), target, optional:: cp_AUXVARS2D_manager
     !----------------------------------------------
 
     if ( present(mp_AUXVARS2D_manager) ) then
       this%ptr_MP_AUXVARS2D_manager => mp_AUXVARS2D_manager
+    end if
+    if ( present(mac_AUXVARS2D_manager) ) then
+      this%ptr_MAC_AUXVARS2D_manager => mac_AUXVARS2D_manager
     end if
     if ( present(cp_AUXVARS2D_manager) ) then
       this%ptr_CP_AUXVARS2D_manager => cp_AUXVARS2D_manager
@@ -741,6 +769,8 @@ contains
 
 !> Check the range of values with atmospheric variables
 !!
+!! The pressure in the container must be consistent with the prognostic variables.
+!!
 !OCL SERIAL
   subroutine AtmosVars_Check( this, force )
 
@@ -754,16 +784,9 @@ contains
 
     integer :: iv
     integer :: iv_diag
-    integer :: n
     logical  :: check
 
     class(MeshBase3D), pointer :: mesh3D
-    class(LocalMeshBase), pointer :: lcmesh
-    class(LocalMeshFieldBase), pointer :: lcfield
-    type(ElementBase), pointer :: elem
-    character(len=H_MID) :: varname
-
-    type(MeshField3D), pointer :: var    
     type(MeshField3D) :: vel_fields(3)
     type(MeshField3D) :: work
 
@@ -779,23 +802,18 @@ contains
     if (check) then
       mesh3D => this%container%PROG_VARS(1)%mesh
 
+      ! The thermodynamic variable (DRHOT or ETOT) is checked by means of the pressure and temperature
       do iv=1, PRGVAR_NUM
         if ( iv == PRGVAR_THERM_ID ) cycle
-        
-        var => this%container%PROG_VARS(iv)        
-        do n=1, mesh3D%LOCAL_MESH_NUM
-          lcmesh => mesh3D%lcmesh_list(n)
-          elem => lcmesh%refElem
-
-          call var%GetLocalMeshField(n, lcfield)
-
-          write(varname,'(a,i3.3,a)') var%varname//'(domID=', n, ')' 
-
-          ! Note : *acc update host* is called in VALCHECK of SCALE library. 
-          call VALCHECK( elem%Np, 1, elem%Np, lcmesh%NeA, lcmesh%NeS, lcmesh%NeE, lcfield%val, &
-            PROGVARS_check_min(iv), PROGVARS_check_max(iv), trim(varname), __FILE__, __LINE__  )
-        end do
+        call check_field( this%container%PROG_VARS(iv), PROGVARS_check_min(iv), PROGVARS_check_max(iv) )
       end do
+
+      call check_field( this%container%AUX_VARS(AUXVAR_PRES_ID), this%PRES_check_min, this%PRES_check_max )
+
+      call work%Init( ATMOS_DIAGVARS3D_VINFO(ATMOS_DIAGVARS_T_ID)%NAME, "", mesh3D )
+      call AtmosVars_CalcDiagvar( this, ATMOS_DIAGVARS3D_VINFO(ATMOS_DIAGVARS_T_ID)%NAME, work )
+      call check_field( work, this%TEMP_check_min, this%TEMP_check_max )
+      call work%Final()
 
       do iv=1, 3
         iv_diag = ATMOS_DIAGVARS_U_ID + iv - 1
@@ -818,6 +836,41 @@ contains
     end if
 
     return
+  contains
+!OCL SERIAL
+    subroutine check_field( var, val_min, val_max )
+      implicit none
+      class(MeshField3D), intent(in), target :: var
+      real(RP), intent(in) :: val_min
+      real(RP), intent(in) :: val_max
+
+      class(LocalMeshBase), pointer :: lcmesh
+      class(LocalMeshFieldBase), pointer :: lcfield
+      type(ElementBase), pointer :: elem
+      character(len=H_MID) :: varname
+      real(RP), pointer, contiguous :: val3D(:,:,:)
+      integer :: n
+      !------------------------------------------------------------------------
+
+      do n=1, mesh3D%LOCAL_MESH_NUM
+        lcmesh => mesh3D%lcmesh_list(n)
+        elem => lcmesh%refElem
+
+        call var%GetLocalMeshField(n, lcfield)
+
+        write(varname,'(a,i3.3,a)') trim(var%varname)//'(domID=', n, ')' 
+
+        ! Note : The array is passed as a 3D array to call VALCHECK_3D of SCALE library, which checks the values 
+        !        on the device and updates the host only if there is an invalid value (VALCHECK_2D always updates it). 
+        !        The pointer must be contiguous: with a temporary array, the old values on the host would be checked. 
+        !        With nvfortran (24.11), VALCHECK_3D does not detect NaN on the device, because its condition 
+        !        var*0 /= 0 is optimized away. The values out of the range and infinity are detected. 
+        val3D(1:elem%Np,1:1,1:lcmesh%NeA) => lcfield%val
+        call VALCHECK( elem%Np, 1, elem%Np, 1, 1, 1, lcmesh%NeA, lcmesh%NeS, lcmesh%NeE, val3D, &
+          val_min, val_max, trim(varname), __FILE__, __LINE__  )
+      end do
+      return
+    end subroutine check_field
   end subroutine AtmosVars_Check
 
 !> Put the stastics with atmospheric variables
@@ -962,25 +1015,28 @@ contains
 
     do n=1, field_work%mesh%LOCAL_MESH_NUM
       lcmesh2D => field_work%mesh%lcmesh_list(n)
-      call vars_calc_diagnoseVar2D_lc( field_name, field_work%local(n)%val,  &
-        this%ptr_MP_AUXVARS2D_manager, this%ptr_CP_AUXVARS2D_manager,        &
-        field_work%mesh, lcmesh2D, lcmesh2D%refElem2D                        )
+      call vars_calc_diagnoseVar2D_lc( field_name, field_work%local(n)%val,                           &
+        this%ptr_MP_AUXVARS2D_manager, this%ptr_MAC_AUXVARS2D_manager, this%ptr_CP_AUXVARS2D_manager, &
+        field_work%mesh, lcmesh2D, lcmesh2D%refElem2D                                                 )
     end do
     !$acc wait(1)
     return
   end subroutine AtmosVars_CalcDiagvar2D
 
-!--- private -----
+!--- private subroutines --------------------------------------------------
 
 !OCL SERIAL
   subroutine vars_calc_diagnoseVar2D_lc( field_name, & ! (in)
     var_out,                                         & ! (out)
-    MP_auxvars2D, CP_auxvars2D, mesh2D, lcmesh, elem )  ! (in)
+    MP_auxvars2D, MAC_auxvars2D, CP_auxvars2D,       & ! (inout)
+    mesh2D, lcmesh, elem )  ! (in)
 
     use mod_atmos_phy_mp_vars, only: &
       AtmosPhyMpVars_GetLocalMeshFields_sfcflx
     use mod_atmos_phy_cp_vars, only: &
       AtmosPhyCpVars_GetLocalMeshFields_sfcflx
+    use mod_atmos_phy_mac_vars, only: &
+      AtmosPhyMacVars_GetLocalMeshFields_sfcflx
 
     implicit none
     class(LocalMesh2D), intent(in) :: lcmesh
@@ -988,17 +1044,21 @@ contains
     character(*), intent(in) :: field_name
     real(RP), intent(out) :: var_out(elem%Np,lcmesh%NeA)
     type(ModelVarManager), intent(inout), pointer :: MP_auxvars2D
+    type(ModelVarManager), intent(inout), pointer :: MAC_auxvars2D
     type(ModelVarManager), intent(inout), pointer :: CP_auxvars2D
     class(MeshBase2D), intent(in) :: mesh2D
 
     integer :: ke, p
 
-    logical :: sw_MP, sw_CP
+    logical :: sw_MP, sw_MAC
+    logical :: sw_CP
     class(LocalMeshFieldBase), pointer :: SFLX_rain_MP, SFLX_snow_MP, SFLX_ENGI_MP
+    class(LocalMeshFieldBase), pointer :: SFLX_rain_MAC, SFLX_snow_MAC, SFLX_ENGI_MAC
     class(LocalMeshFieldBase), pointer :: SFLX_rain_CP, SFLX_snow_CP, SFLX_ENGI_CP
     !-------------------------------------------------------------------------
 
     sw_MP = associated(MP_auxvars2D)
+    sw_MAC = associated(MAC_auxvars2D)
     sw_CP = associated(CP_auxvars2D)
 
     select case(trim(field_name))
@@ -1007,6 +1067,11 @@ contains
         call AtmosPhyMpVars_GetLocalMeshFields_sfcflx( &
           lcmesh%lcdomID, mesh2D, MP_auxvars2D,        &
           SFLX_rain_MP, SFLX_snow_MP, SFLX_ENGI_MP     )
+      end if
+      if ( sw_MAC ) then
+        call AtmosPhyMacVars_GetLocalMeshFields_sfcflx( &
+          lcmesh%lcdomID, mesh2D, MAC_auxvars2D,        &
+          SFLX_rain_MAC, SFLX_snow_MAC, SFLX_ENGI_MAC     )
       end if
       if ( sw_CP ) then
         call AtmosPhyCpVars_GetLocalMeshFields_sfcflx( &
@@ -1032,6 +1097,15 @@ contains
         do ke=lcmesh%NeS, lcmesh%NeE
         do p=1, elem%Np
           var_out(p,ke) = var_out(p,ke) + SFLX_rain_MP%val(p,ke)
+        end do
+        end do
+      end if
+      if ( sw_MAC ) then
+        !$omp do
+        !$acc loop collapse(2)
+        do ke=lcmesh%NeS, lcmesh%NeE
+        do p=1, elem%Np
+          var_out(p,ke) = var_out(p,ke) + SFLX_rain_MAC%val(p,ke)
         end do
         end do
       end if
@@ -1062,6 +1136,15 @@ contains
         do ke=lcmesh%NeS, lcmesh%NeE
         do p=1, elem%Np
           var_out(p,ke) = var_out(p,ke) + SFLX_snow_MP%val(p,ke)
+        end do
+        end do
+      end if
+      if ( sw_MAC ) then
+        !$omp do
+        !$acc loop collapse(2)
+        do ke=lcmesh%NeS, lcmesh%NeE
+        do p=1, elem%Np
+          var_out(p,ke) = var_out(p,ke) + SFLX_snow_MAC%val(p,ke)
         end do
         end do
       end if

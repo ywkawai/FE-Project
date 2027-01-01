@@ -335,11 +335,15 @@ contains
       MOMY_met(:,ke) = 0.0_RP
     end do
 
+    ! DENS_hyd, PRES_hyd, and the horizontal wind are calculated on the host.
+    !$acc update device( DENS_hyd(:,lcmesh%NeS:lcmesh%NeE), PRES_hyd(:,lcmesh%NeS:lcmesh%NeE) )
+    !$acc data copyin( MOMX_met, MOMY_met )
     call CubedSphereCoordCnv_LonLat2CSVec( &
       lcmesh%panelID, lcmesh%pos_en(:,:,1), lcmesh%pos_en(:,:,2),    & ! (in)
       lcmesh%gam(:,lcmesh%NeS:lcmesh%NeE), elem%Np * lcmesh%Ne,      & ! (in)
       MOMX_met(:,:), MOMY_met(:,:),                                  & ! (in)
       MOMX(:,lcmesh%NeS:lcmesh%NeE), MOMY(:,lcmesh%NeS:lcmesh%NeE)   ) ! (out)
+    !$acc end data
 
     return
   contains

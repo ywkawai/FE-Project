@@ -1,0 +1,54 @@
+\section{後処理と描画} \label{sec:ideal_exp_regrid}
+%------------------------------------------------------
+本節では、計算結果の後処理と描画の方法について説明する。
+本チュートリアルでは、\regridTool で地形ファイルとヒストリファイルを読み込み、
+ヒストリデータを地形に沿った座標から実際の高度座標に内挿する。
+結果は、\verb|reg_outdata/|ディレクトリの\netcdf ファイルに書き込まれる。
+第\ref{sec:compile_post}節でコンパイルした後処理ツール\regridTool へのリンクを張る。
+\begin{verbatim}
+  $ ln -s ../../../../../../bin/regrid_tool  ./
+\end{verbatim}
+
+\regridTool の実行方法は、\scaledg と同様に次の通りである。
+\begin{verbatim}
+ $ mpirun -n [プロセス数] ./regrid_tool [設定ファイル]
+\end{verbatim}
+ここでは、\regridTool の設定ファイルを 2 つ使用する。
+\verb|regrid_topo.conf|は地形のため、\verb|regrid.conf|はヒストリデータのためのものである。
+次のように、この順に実行する。
+\begin{verbatim}
+  $ mpirun  -n  4  ./regrid_tool  ./regrid_topo.conf
+  $ mpirun  -n  4  ./regrid_tool  ./regrid.conf
+\end{verbatim}
+エラーメッセージがなく、標準出力に以下のメッセージが表示されれば、
+変換は問題なく完了している。
+\msgbox{
+\verb|*** End   regrid_tool| \\
+}
+
+流れの計算が成功したかどうかを確認するため、
+次のコマンドで図を作成する。
+\begin{verbatim}
+  $ bash visualize/visualize.sh
+\end{verbatim}
+このシェルスクリプトは、シミュレーション結果を描画する Python スクリプトを呼び出す。
+実行が成功すると、
+analysis/ ディレクトリに以下のファイルが作成される。
+
+\begin{verbatim}
+   U_t{0,7200,18000,36000}s.png
+   W_t{0,7200,18000,36000}s.png
+\end{verbatim}
+図\ref{fig_ideal}に、$t=10$時間における水平風$U$と鉛直風$W$の結果を示す。
+図\ref{fig_ideal}と同じ図が得られれば、
+後処理は正常に完了している。
+
+\begin{figure}[htb]
+\begin{center}
+  \includegraphics[width=0.65\hsize]{./../figure/mountain_wave_U_t36000s.png}\\
+  \includegraphics[width=0.65\hsize]{./../figure/mountain_wave_W_t36000s.png}\\
+  \caption{$t=10$時間後の水平風と鉛直風の鉛直断面}
+  \label{fig_ideal}
+\end{center}
+\end{figure}
+

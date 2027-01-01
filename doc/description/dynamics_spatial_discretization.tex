@@ -53,7 +53,7 @@ By applying the Galerkin approximation to Eq.\,\eqref{eq:GovernEq_Nonhydrostatic
 a strong form of the semi-discretized equations can be obtained as 
 %%
 \begin{align}
-  \dfrac{D}{Dt} \int_{\Omega_e} \bm{q}^e (\tilde{\bm{x}},t) \; l_{\bm{m}} (\tilde{\bm{x}}) \; J^E \; d\tilde{\bm{x}}
+  \dfrac{d}{dt} \int_{\Omega_e} \bm{q}^e (\tilde{\bm{x}},t) \; l_{\bm{m}} (\tilde{\bm{x}}) \; J^E \; d\tilde{\bm{x}}
   = 
    &- \sum_{j=1}^3  
     \int_{\Omega_e} \dfrac{\partial \bm{F}_j (\bm{q}^e,\bm{G})}{\partial \xi^j}  l_{\bm{m}} (\tilde{\bm{x}}) \; J^E \; d\tilde{\bm{x}} \nonumber \\
@@ -65,7 +65,7 @@ a strong form of the semi-discretized equations can be obtained as
 %%
 where 
 %$\bm{q}^e_{\rm dyn}=( \sqrt{G} \rho', \sqrt{G} \rho u^\xi, \sqrt{G} \rho u^\eta, \sqrt{G} \rho u^\zeta, \sqrt{G} (\rho \theta)')$ is the solution vector without tracer variables, 
-$(\bm{F}_1,\bm{F}_2,\bm{F}_3)=(\bm{f}+\bm{f}_{\rm SGS},\bm{g}+\bm{g}_{\rm SGS},\bm{h}+\bm{h}_{\rm SGS})$ is the flux vector tensor, 
+$(\bm{F}_1,\bm{F}_2,\bm{F}_3)=(\bm{f}+\bm{f}_{\rm SGS},\bm{g}+\bm{g}_{\rm SGS},\bm{h}+\bm{h}_{\rm SGS})$ is the flux tensor, 
 $\hat{\bm{F}}$ is the numerical flux at the element boundary $\partial\Omega_E$, 
 and 
 $\bm{n}$ is the outward unit vector normal to $\partial\Omega_E$; 
@@ -76,7 +76,7 @@ Note that, because of the linear mapping in Eq.\,\eqref{eq:linear_mapping},
 the associated geometric factors such as $J^E$ and $J^{\partial E}$ have constant values  
 when the volume and surface integrals are calculated. 
 
-For turbulent models,  
+For turbulence models,  
 we need to evaluate 
 the eddy viscous flux tensor and diffusion flux, 
 which include a few gradient terms with quantities such as $\bm{\chi}=(u^\xi,u^\eta,u^\zeta,\theta,q_{v,l,s})$, 
@@ -126,7 +126,7 @@ where
 $\lambda_{\rm max}$ is the maximum of the absolute value of eigenvalues of the flux Jacobian in the direction $\bm{n}$, and 
 $\bm{q}^-$ and $\bm{q}^+$ represent the interior and exterior values at $\partial \Omega_e$. 
 Previous studies \citep[e.g.,][]{li2020development} formulated 
-the Rusanov flux taken into account the horizontal and vertical coordinate transformations. 
+the Rusanov flux taking into account the horizontal and vertical coordinate transformations. 
 Based on their works, 
 at the element boundaries in the horizontal directions ($\xi$ and $\eta$), 
 $\lambda_{\rm max}$ can be represented as  
@@ -144,7 +144,7 @@ $\lambda_{\rm max}$ can be represented as
 \begin{equation}
   \lambda_{{\rm max},\zeta} 
     = \left|\widetilde{u^\zeta} \right| 
-    + \left[ 1/\sqrt{G_v} + G_v^{13}G_X + G_v^{23}G_Y \right]^{1/2} c_s, 
+    + \left[ 1/G_v + G_v^{13}G_X + G_v^{23}G_Y \right]^{1/2} c_s, 
 \end{equation}
 %%%
 where
@@ -156,7 +156,7 @@ $G_Y=G_v^{13}G_h^{21} + G_v^{23}G_h^{22}$.
 We adopt the central flux  
 as the numerical flux of the gradient $\bm{G}$ and 
 the SGS fluxes $(\bm{f}_{\rm SGS},\bm{g}_{\rm SGS},\bm{h}_{\rm SGS})$ 
-with the turbulent model. 
+with the turbulence model. 
 
 
 \subsubsection{Matrix form of semi-discretized equation}
@@ -165,7 +165,7 @@ When the same nodes are used for interpolation and integration (i.e., collocatio
 a matrix form of Eqs.\,\eqref{eq:semidiscrete_eqs} and \eqref{eq:semidiscrete_grad} can be obtained as   
 %%
 \begin{align}
-    \dfrac{D \bm{q}^e}{Dt} 
+    \dfrac{d \bm{q}^e}{dt} 
     =&
       - \sum_{j=1}^{3} d_j D_{\tilde{x}^j} \bm{F}_j  (\bm{q}^e,\bm{G})
       - \sum_{f=1}^{6} s_{\partial \Omega_{e,f}} L_{\partial \Omega_{e,f}} \left[ \hat{\bm{F}} (\bm{q}^e,\bm{G}) 
@@ -212,7 +212,7 @@ The density gradient term is calculated as
 \left(\dfrac{\partial \rho}{\partial \xi^j}\right)^e
 = 
 d_j  D_{\tilde{x}^j} \rho^e
-- \sum_{f'=1}^2 s_{\partial \Omega_{e,f'}} L_{\partial \Omega_{e,f'}} \left( \widehat{\rho} - \rho^e \right)\bm{n}_{\tilde{x}^j}  \cdot \bm{n}.   
++ \sum_{f'=1}^2 s_{\partial \Omega_{e,f'}} L_{\partial \Omega_{e,f'}} \left( \widehat{\rho} - \rho^e \right)\bm{n}_{\tilde{x}^j}  \cdot \bm{n}.   
 \label{eq:semidiscrete_density_gradient_matform}
 \end{equation}
 %%

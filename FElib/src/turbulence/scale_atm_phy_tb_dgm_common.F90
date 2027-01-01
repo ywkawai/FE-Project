@@ -141,7 +141,7 @@ contains
 
     type(VariableInfo) :: ATMOS_PHY_TB_DIAG_VINFO(ATMOS_PHY_TB_DIAG_NUM)
     DATA ATMOS_PHY_TB_DIAG_VINFO / &
-      VariableInfo( ATMOS_PHY_TB_DIAG_TKE_ID, 'TKE', 'SGS turbluence kinetic energy',   &
+      VariableInfo( ATMOS_PHY_TB_DIAG_TKE_ID, 'TKE', 'SGS turbulence kinetic energy',   &
                     'm2/s2',  3, 'XYZ',  ''                                          ), &
       VariableInfo( ATMOS_PHY_TB_DIAG_NU_ID, 'NU', 'eddy viscosity',                    &
                     'm2/s',  3, 'XYZ',  ''                                           ), &
@@ -475,10 +475,8 @@ contains
       call sparsemat_matmul( Dz, DENS(:) * DF3(:,ke), Fz )
       call sparsemat_matmul( Lift, lmesh%Fscale(:,ke) * bnd_flux_rhot(:,ke), LiftDelFlx )
 
-      RHOT_t(:,ke)  = ( lmesh%Escale(:,ke,1,1) * Fx(:) &
-                      + lmesh%Escale(:,ke,2,2) * Fy(:) &
-                      + lmesh%Escale(:,ke,3,3) * Fz(:) &
-                      + LiftDelFlx(:) ) / lmesh%Gsqrt(:,ke)
+      RHOT_t(:,ke) = lmesh%Escale(:,ke,1,1) * Fx(:) + lmesh%Escale(:,ke,2,2) * Fy(:) &
+                   + lmesh%Escale(:,ke,3,3) * Fz(:) + LiftDelFlx(:)
 
     end do
 
@@ -793,8 +791,8 @@ contains
     b2 = atan( a2/a1 )
 
    fact = 1.736_RP * (a1*a2)**oot &
-         * ( 4.0_RP*p1(b1)*a1**oot + 0.222_RP*p2(b1)*a1**fot + 0.077*p3(b1)*a1**eot - 3.0_RP*b1 &
-           + 4.0_RP*p1(b2)*a2**oot + 0.222_RP*p2(b2)*a2**fot + 0.077*p3(b2)*a2**eot - 3.0_RP*b2 &
+         * ( 4.0_RP*p1(b1)*a1**oot + 0.222_RP*p2(b1)*a1**fot + 0.077_RP*p3(b1)*a1**eot - 3.0_RP*b1 &
+           + 4.0_RP*p1(b2)*a2**oot + 0.222_RP*p2(b2)*a2**fot + 0.077_RP*p3(b2)*a2**eot - 3.0_RP*b2 &
            )**tof
    return
   end function fact

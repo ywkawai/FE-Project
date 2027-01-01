@@ -153,7 +153,7 @@ contains
        EToF(ke,:) = (/ 1, 2, 3, 4 /)
     end do
 
-    face_ids(:) = nodes(:,1)*Nnodes + nodes(:,2) + 1
+    face_ids(:) = int(nodes(:,1), kind=8) * Nnodes + nodes(:,2) + 1
 
     do f=1, Nfaces
     do ke=1, Ne

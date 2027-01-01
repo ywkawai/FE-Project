@@ -165,7 +165,10 @@ contains
       if ( atmos  %IsActivated() .and. atmos%time_manager%do_step ) call atmos%calc_tendency( force=.false. )
       if ( ocean  %IsActivated() .and. ocean%time_manager%do_step ) call ocean%calc_tendency( force=.false. )
       if ( coupler%IsActivated() .and. atmos%time_manager%do_step ) call atmos%calc_tendency_from_sflux(force=.false.)
-      call user_%calc_tendency( atmos )
+
+      ! The user part may add its tendencies to the existing ones. Hence, it is called only in the steps in which
+      ! atmos%calc_tendency resets them; otherwise, they are added repeatedly until the next step of the dynamics.
+      if ( ( .not. atmos%IsActivated() ) .or. atmos%time_manager%do_step ) call user_%calc_tendency( atmos )
   
       !* output history files *************************
 
@@ -173,6 +176,7 @@ contains
       if ( atmos%dyn_proc%IsActivated() ) call atmos%dyn_proc%dyn_vars%History()
       if ( atmos%phy_tb_proc%IsActivated() ) call atmos%phy_tb_proc%vars%History()
       if ( atmos%phy_mp_proc%IsActivated() ) call atmos%phy_mp_proc%vars%History()
+      if ( atmos%phy_mac_proc%IsActivated() ) call atmos%phy_mac_proc%vars%History()
       if ( atmos%phy_sfc_proc%IsActivated() ) call atmos%phy_sfc_proc%vars%History()
       if ( atmos%phy_rd_proc%IsActivated() ) call atmos%phy_rd_proc%vars%History()
       if ( atmos%phy_bl_proc%IsActivated() ) call atmos%phy_bl_proc%vars%History()
@@ -252,8 +256,9 @@ contains
     ! setup a module for restart file
     call FILE_restart_meshfield_setup
     call TIME_manager_Init( &
-      setup_TimeIntegration = .true.,                   &
-      restart_in_basename   =  restart_file%in_basename )
+      setup_TimeIntegration = .true.,                    &
+      restart_in_basename   =  restart_file%in_basename, &
+      restart_in_aggregate  =  restart_file%in_aggregate )
 
     ! setup statistics
     call MeshField_statistics_setup
@@ -266,16 +271,19 @@ contains
     call ocean%setup()
     call coupler%setup()
     call user_%setup( atmos )
+    call atmos%check_gpu_support()
 
     call coupler%evaluate_activation( ocean )
     call atmos%set_coupler( coupler )
     call ocean%set_coupler( coupler )
 
-    call atmos%setup_vars()
+    ! setup variables
 
+    call atmos%setup_vars()
     if ( ocean%IsActivated() ) call ocean%setup_vars()
     if ( coupler%IsActivated() ) call coupler%setup_vars( atmos%mesh%ptr_mesh, ocean%mesh%ptr_mesh )
-    
+    call user_%setup_vars( atmos )
+
     ! report information of time intervals
     call TIME_manager_report_timeintervals
 
@@ -364,6 +372,7 @@ contains
       if ( atmos%phy_sfc_proc%IsActivated() ) call atmos%phy_sfc_proc%vars%History()
       if ( atmos%phy_tb_proc%IsActivated() ) call atmos%phy_tb_proc%vars%History()
       if ( atmos%phy_mp_proc%IsActivated() ) call atmos%phy_mp_proc%vars%History()
+      if ( atmos%phy_mac_proc%IsActivated() ) call atmos%phy_mac_proc%vars%History()
       if ( atmos%phy_rd_proc%IsActivated() ) call atmos%phy_rd_proc%vars%History()
       if ( atmos%phy_bl_proc%IsActivated() ) call atmos%phy_bl_proc%vars%History()
       if ( atmos%phy_cp_proc%IsActivated() ) call atmos%phy_cp_proc%vars%History()
@@ -419,6 +428,5 @@ contains
 
     return
   end subroutine restart_write
-
 
 end module mod_dg_driver

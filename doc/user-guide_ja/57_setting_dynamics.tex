@@ -1,0 +1,418 @@
+%------------------------------------------------------
+本章では、領域および全球の力学コアの設定方法を説明する。
+メッシュの種類と有限要素のパラメータには、
+第\ref{sec:domain}節で説明するように、\namelist{PARAM_ATMOS}と\namelist{PARAM_ATMOS_MESH}を用いることに注意されたい。
+
+
+\section{時間積分スキーム}
+\label{sec:atmos_dynamics_temporal_scheme}
+
+時間積分スキームの設定は、\namelist{PARAM_ATMOS_DYN}で行う。
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN  | & \\
+ \verb|EQS_TYPE            = "NONHYDRO3D_RHOT_HEVE",| & ; 表\ref{tab:nml_atm_dyn_governeq}の支配方程式系より選択 \\
+ \verb|TINTEG_TYPE         = "ERK_SSP_10s4o_2N",|     & ; HEVE では表\ref{tb:HEVE_temporal_integ_choice}、 \\
+                                                    & ; HEVI では表\ref{tb:HEVI_temporal_integ_choice}の時間積分スキームより選択 \\
+ \verb|TINTEG_TYPE_TRACER  = "ERK_SSP_10s4o_2N",|     & ; 表\ref{tb:HEVE_temporal_integ_choice}の時間積分スキームより選択 \\
+ \verb|TIME_DT             = 5D-2,|           & ; 力学過程の計算の時間刻み幅 \\
+ \verb|TIME_DT_UNIT        = "SEC",|            & ; \verb|TIME_DT|の単位 \\
+ \verb|MODALFILTER_FLAG    = .false.,|         & ; モーダルフィルタを使用するかどうか (第\ref{sec:modal_filter}節を参照) \\
+\verb|/             | & \\
+}
+%%
+\nmitem{TIME_DT}は、力学過程の時間積分の時間刻み幅である。
+トレーサー移流の時間刻み幅としても用いられる。
+
+力学コアとトレーサー移流の時間積分スキームは、それぞれ\nmitem{TINTEG_TYPE}と\nmitem{TINTEG_TYPE_TRACER}で別々に指定する。
+トレーサー移流は、力学コアに HEVI を用いる場合でも、常に水平・鉛直の両方向について陽的に時間積分される。
+そのため、\nmitem{TINTEG_TYPE_TRACER}はどちらの場合も表\ref{tb:HEVE_temporal_integ_choice}より選択する。
+スキームを選択する際の指針は、次の通りである。
+\begin{itemize}
+\item \textbf{HEVE}:
+\nmitem{TINTEG_TYPE}と\nmitem{TINTEG_TYPE_TRACER}に同じスキームを用いることを推奨する。
+デフォルトは、両方とも\verb|ERK_SSP_10s4o_2N|である。
+トレーサー移流の数値フラックスには音速を含む安定化項があるため、
+トレーサーの時間刻み幅は力学コアと同様に制限される。
+\nmitem{TIME_DT}を\verb|ERK_SSP_10s4o_2N|に合わせて設定したまま、
+\verb|ERK_SSP_3s3o|のような段数の少ないスキームをトレーサーのみに用いると、トレーサー移流が不安定になることがあり、
+水蒸気を含む実験では、その結果モデル全体の計算が破綻する。
+\item \textbf{HEVI}:
+\nmitem{TINTEG_TYPE}は表\ref{tb:HEVI_temporal_integ_choice}より指定する必要があるが、
+\nmitem{TINTEG_TYPE_TRACER}には陽的スキームを選択する必要がある。
+この場合、安定化項によるトレーサーの拡散は、水平方向についてのみ音速を含む。
+そのため、トレーサーのスキームは、\nmitem{TIME_DT}に対して、
+水平方向の音速と鉛直流速に関して安定である必要があるが、
+音波の鉛直伝播に関して安定である必要はない。
+例えば、湿潤 Held--Suarez テストでは、\verb|IMEX_ARK324|と共に\verb|ERK_SSP_4s3o|を用いている。
+デフォルトの\verb|ERK_SSP_10s4o_2N|は、より長い時間刻み幅を取れるが、1 ステップあたりの計算量は多い。
+\end{itemize}
+
+
+\begin{table}[bth]
+\begin{center}
+  \caption{力学過程で利用できる EQS\_TYPE の一覧。
+  THERM は、熱力学の式で用いる変数を表す。
+  $\rho \theta$と$\rho e_t$は、それぞれ密度で重み付けした温位と全エネルギーを表す。}
+  \label{tab:nml_atm_dyn_governeq}
+  \begin{tabularx}{150mm}{lcXX} \hline
+    \rowcolor[gray]{0.9}  EQS\_TYPE & THERM & 時間積分の方法 & 備考 \\ \hline
+      \verb|NONHYDRO3D_RHOT_HEVE|  & $\rho \theta$ & HEVE & 領域 \\
+      \verb|NONHYDRO3D_RHOT_HEVI|  & $\rho \theta$ & HEVI & 領域 \\
+      \verb|NONHYDRO3D_ETOT_HEVE|  & $\rho e_t$ & HEVE & 領域、実験的 \\
+      \verb|NONHYDRO3D_ETOT_HEVI|  & $\rho e_t$ & HEVI & 領域、実験的 \\
+    \hline
+      \verb|GLOBALNONHYDRO3D_RHOT_HEVE|  & $\rho \theta$ & HEVE & 全球 \\
+      \verb|GLOBALNONHYDRO3D_RHOT_HEVI|  & $\rho \theta$ & HEVI & 全球 \\
+      \verb|GLOBALNONHYDRO3D_ETOT_HEVE|  & $\rho e_t$ & HEVE & 全球、実験的 \\
+      \verb|GLOBALNONHYDRO3D_ETOT_HEVI|  & $\rho e_t$ & HEVI & 全球、実験的 \\
+    \hline
+  \end{tabularx}
+\end{center}
+\end{table}
+
+特別な用途のために、\nmitem{EQS_TYPE}には以下のオプションも用意されている。
+\begin{itemize}
+\item \verb|NONE|: 力学コアを計算せず、物理過程のみが大気の状態を変化させる。力学過程を含まない物理過程のテスト (表\ref{tab:available_test_cases_phys}) で用いる。
+\item \verb|NONHYDRO3D_HEVE_GPU|と\verb|NONHYDRO3D_HEVI_GPU| (領域)、および \\
+\verb|GLOBALNONHYDRO3D_HEVE_GPU|と\verb|GLOBALNONHYDRO3D_HEVI_GPU| (全球): \\
+$\rho\theta$を用いるスキームの GPU 版であり、\scaledg を OpenACC を有効にしてコンパイルした場合にのみ利用できる。これらは実験的なものであり、名称や選択方法は将来のバージョンで変わる可能性がある。
+\item \verb|NONHYDRO3D_HEVE_CCO|: MPI 通信と計算をオーバーラップできる\verb|NONHYDRO3D_RHOT_HEVE|の別版である。有効にするには、\namelist{PARAM_ATMOS_DYN}の\nmitem{HIDE_MPI_COMM_FLAG}を\verb|.true.|にする。このフラグを他のオプションと共に用いると、モデルはエラーで停止する。
+\end{itemize}
+
+%t
+\begin{table}[t]
+\caption{HEVI の時間積分で利用できる陰的・陽的 (IMEX) ルンゲ・クッタスキーム}
+%% Explicit part
+\begin{tabular}{l|cccc}
+%\tophline
+\hline
+略称 & 精度 & 段数 (I,E) & 備考 & 参考文献 \\
+\hline
+IMEX\_ARK232 & 2 & (2,3) &  & \cite{Giraldo2013} \\
+\hline
+IMEX\_ARK324 & 3 & (3,4) &  & \cite{kennedy2003additive} \\
+\hline
+\end{tabular}
+%%%%%
+%\belowtable{} % Table Footnotes
+\label{tb:HEVI_temporal_integ_choice}
+\end{table}
+
+
+
+\begin{table}[t]
+\caption{HEVE の時間積分で利用できる陽的ルンゲ・クッタスキーム}
+%% Explicit part
+\begin{tabular}{l|cccc}
+%\tophline
+\hline
+略称 & 精度 & 段数 & 備考 & 参考文献 \\
+\hline
+ERK\_Euler & 1 & 1 & デバッグ用 & \\
+\hline
+ERK\_SSP\_2s2o & 2 & 2 & SSP & \cite{SHU1988439} \\
+\hline
+ERK\_SSP\_3s3o & 3 & 3 & SSP & \cite{SHU1988439} \\
+ERK\_SSP\_4s3o & 3 & 4 & SSP & \\
+ERK\_SSP\_5s3o\_2N2* & 3 & 5 & SSP & \cite{higueras2019new} \\
+\hline
+ERK\_RK4 & 4 & 4 & 古典的 RK4 & \\
+ERK\_SSP\_10s4o\_2N & 4 & 10 & SSP & \cite{Ketcheson2008RK4o10s} \\
+\hline
+\end{tabular}
+%%%%%
+%\belowtable{} % Table Footnotes
+\label{tb:HEVE_temporal_integ_choice}
+\end{table}
+
+\section{モーダルフィルタ} \label{sec:modal_filter}
+
+高次の DGM では、
+風上型の数値フラックスに伴う数値散逸が弱くなるため、
+移流が支配的な流れにおいて数値不安定が生じやすい。
+さらに、
+計算効率の観点から選点法 (collocation approach) を採用している。
+その欠点の 1 つは、
+非線形項の評価に伴うエイリアシング誤差が数値不安定を引き起こしうることである。
+
+この数値不安定を抑制するため、
+付加的な安定化機構として、指数関数型のモーダルフィルタを用いる。
+基本的なパラメータは、次数$p_m$と無次元の減衰強度$\alpha_m$である。
+フィルタは、時間刻み幅$\Delta t$の RK スキームの最終段で、
+解ベクトルに適用される。
+このとき、最高次モードの減衰の時間スケールは、およそ$\Delta t/\alpha_m$である。
+
+
+\scaledg では、モーダルフィルタを力学変数とトレーサー変数で別々に設定できる。
+モーダルフィルタを使用するかどうかは\namelist{PARAM_ATMOS_DYN}で、
+パラメータは\namelist{PARAM_ATMOS_DYN_MODALFILTER}と\namelist{PARAM_ATMOS_DYN_TRACER_MODALFILTER}で指定する。
+モーダルフィルタのフラグは、次のように設定する。
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN  | & \\
+ \verb|MODALFILTER_FLAG           = .true.,|  & ; モーダルフィルタを使用するかどうか \\
+ \verb|TRACERADV_MODALFILTER_FLAG = .true.,| & ; トレーサー変数にモーダルフィルタを使用するかどうか \\
+\verb|/             | & \\
+}
+力学変数のモーダルフィルタのパラメータは、次のように設定する。
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN_MODALFILTER  | & \\
+ \verb|MF_ALPHA_h          = 1D-1,| & ; 水平モーダルフィルタの無次元強度  \\
+ \verb|MF_ORDER_h          = 16,  | & ; 水平モーダルフィルタの次数 \\
+ \verb|MF_ALPHA_v          = 1D-1,| & ; 鉛直モーダルフィルタの無次元強度  \\
+ \verb|MF_ORDER_v          = 16,  | & ; 鉛直モーダルフィルタの次数 \\
+\verb|/             | & \\
+}
+一方、トレーサー変数のモーダルフィルタのパラメータは、次のように設定する。
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN_TRACER_MODALFILTER | & \\
+ \verb|MF_ALPHA_h = 1D-1,| & ; 水平モーダルフィルタの無次元強度 \\
+ \verb|MF_ORDER_h = 16, |  & ; 水平モーダルフィルタの次数 \\
+ \verb|MF_ALPHA_v = 1D-1,| & ; 鉛直モーダルフィルタの無次元強度 \\
+ \verb|MF_ORDER_v = 16, |  & ; 鉛直モーダルフィルタの次数 \\
+ \verb|/ | & \\
+}
+トレーサー変数のパラメータは、力学変数のパラメータと異なっていてもよく、
+モーダルフィルタを力学変数のみに適用することもできる。
+どちらの場合も、空間的に一様なトレーサーは一様に保たれる。
+
+次数$p_m$と減衰係数$\alpha_m$は、
+数値安定性を維持しつつ、フィルタができるだけ弱くなるように設定する。
+
+
+\section{数値拡散} \label{sec:numerical_diffusion}
+
+モーダルフィルタに加えて、予報変数に陽的な数値拡散を適用できる。
+数値拡散は、指定した係数による 2 階 (ラプラシアン) の拡散やより高階の超拡散が必要な場合、
+または付加的な安定化機構として用いる。
+数値拡散は、領域モデルの力学コアでのみ利用できる。
+
+
+数値拡散を使用するかどうかは\namelist{PARAM_ATMOS_DYN}で、
+そのパラメータは\namelist{PARAM_ATMOS_DYN_NUMDIFF}で指定する。
+
+以下の例は、密度流のテストケースから引用したもので、
+係数 75~m$^2$~s$^{-1}$の 2 階の拡散を適用している。
+設定ファイルは、以下のディレクトリにある。
+\begin{verbatim}
+ model/atm_nonhydro3d/test/case/density_current
+\end{verbatim}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN  | & \\
+ \verb|NUMDIFF_FLAG     = .true.,|  & ; 数値拡散を使用するかどうか (デフォルト: \verb|.false.|) \\
+\verb|/             | & \\
+}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN_NUMDIFF  | & \\
+ \verb|ND_LAPLACIAN_NUM = 1,|       & ; ラプラシアンを適用する回数 \\
+ \verb|ND_COEF_h        = 75.0D0,|  & ; 水平拡散係数 \\
+ \verb|ND_COEF_v        = 75.0D0,|  & ; 鉛直拡散係数 \\
+\verb|/             | & \\
+}
+すべてのパラメータとそのデフォルト値を、表\ref{tab:nml_atm_dyn_numdiff}に示す。
+
+\begin{table}[htbp]
+\begin{center}
+  \caption{PARAM\_ATMOS\_DYN\_NUMDIFF のパラメータ}
+  \label{tab:nml_atm_dyn_numdiff}
+  \begin{tabularx}{150mm}{llX} \hline
+    \rowcolor[gray]{0.9} パラメータ & デフォルト & 説明 \\ \hline
+      \verb|ND_LAPLACIAN_NUM| & \verb|1| & ラプラシアンを適用する回数$N$。拡散の階数は$2N$である (1: ラプラシアン、2: 重調和)。 \\
+      \verb|ND_COEF_h| & \verb|0.D0| & 水平拡散係数 [m$^{2N}$ s$^{-1}$] \\
+      \verb|ND_COEF_v| & \verb|0.D0| & 鉛直拡散係数 [m$^{2N}$ s$^{-1}$]。0 の場合、鉛直拡散の計算は省略される。 \\
+      \verb|ND_DIFFUSE_DENS| & \verb|.true.| & 密度擾乱を拡散させるかどうか \\
+      \verb|ND_DIFFUSE_QTRC| & \verb|.false.| & 移流されるトレーサーを拡散させるかどうか \\
+      \verb|ND_THERM_TYPE| & \verb|'DRHOT'| & 拡散させる熱力学量。\verb|'DRHOT'|: 熱力学変数の擾乱を密度で割ったもの、\verb|'PT'|: 静水圧平衡の基準状態からの温位の偏差。\verb|'PT'|は、熱力学変数が$\rho\theta$の場合にのみ利用できる。 \\
+      \verb|ND_NSUBSTEP| & \verb|1| & 力学過程の 1 時間ステップ内のサブステップ数 \\
+      \verb|ND_BATCH_SIZE| & \verb|-1| & まとめて処理する変数の数。0 または負の場合、すべての変数を一度に処理する。値を小さくすると、作業用のメモリが減る。 \\
+    \hline
+  \end{tabularx}
+\end{center}
+\end{table}
+
+
+以下の点に注意されたい。
+\begin{itemize}
+ \item どちらの拡散係数も、デフォルトは 0 である。そのため、\nmitem{NUMDIFF_FLAG}を設定しただけでは効果がない。
+ \item 係数の単位は、\nmitem{ND_LAPLACIAN_NUM}に依存する。これを変更した場合は、係数も変更する必要がある。
+ \item 拡散は、前進オイラー法を用いて陽的に時間積分される。係数や時間刻み幅が大きすぎると計算が不安定になり、この制限は、空間解像度が高いほど、多項式次数が高いほど、また\nmitem{ND_LAPLACIAN_NUM}が大きいほど厳しくなる。その場合は、\nmitem{ND_NSUBSTEP}を増やすか、係数を小さくする。
+ \item 地形に伴うメトリック項は考慮されない。地形がある場合、拡散は地形に沿った座標面に沿って働く。
+ \item 密度を拡散させる場合 (\nmitem{ND_DIFFUSE_DENS}がデフォルトの\verb|.true.|の場合)、トレーサーの質量は厳密には保存されない。
+\end{itemize}
+適切な係数は、問題と解像度に依存する。
+ユーザは、自身の実験に応じて慎重に調整されたい。
+
+\section{スポンジ層} \label{sec:sponge_layer}
+
+上部境界での波の反射を減らすために、モデル上端付近にスポンジ層を設けることができる。
+この層では、鉛直運動量に対して、またオプションで水平運動量に対しても、レイリー摩擦が適用される。
+領域モデルと全球モデルの両方で利用できる。
+
+減衰係数は、$\zeta_s$における 0 からモデル上端$\zeta_{\rm top}$における$1/\tau$まで、高度と共に滑らかに増加する。
+\begin{equation}
+ \alpha(\zeta) = \frac{1}{2\tau} \left[ 1 - \cos\left( \pi \frac{\zeta-\zeta_s}{\zeta_{\rm top}-\zeta_s} \right) \right]
+ \quad (\zeta \ge \zeta_s),
+\end{equation}
+ここで、$\zeta$は地形に沿った鉛直座標である。
+
+スポンジ層を使用するかどうかは\namelist{PARAM_ATMOS_DYN}で、
+そのパラメータは\namelist{PARAM_ATMOS_DYN_SPONGELAYER}で指定する。
+以下の例は、惑星境界層乱流のテストケース (\verb|pbl_turbulence|) から引用したもので、
+モデル上端の高度は 3~km である。
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN  | & \\
+ \verb|SPONGELAYER_FLAG = .true.,|  & ; スポンジ層を使用するかどうか (デフォルト: \verb|.false.|) \\
+\verb|/             | & \\
+}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN_SPONGELAYER  | & \\
+ \verb|SL_WDAMP_TAU     = 10D0,|    & ; モデル上端における減衰の時間スケール [s] \\
+ \verb|SL_WDAMP_HEIGHT  = 2000D0,|  & ; スポンジ層の下端高度 [m] \\
+\verb|/             | & \\
+}
+すべてのパラメータとそのデフォルト値を、表\ref{tab:nml_atm_dyn_spongelayer}に示す。
+
+\begin{table}[htbp]
+\begin{center}
+  \caption{PARAM\_ATMOS\_DYN\_SPONGELAYER のパラメータ}
+  \label{tab:nml_atm_dyn_spongelayer}
+  \begin{tabularx}{150mm}{llX} \hline
+    \rowcolor[gray]{0.9} パラメータ & デフォルト & 説明 \\ \hline
+      \verb|SL_WDAMP_TAU| & \verb|-1.D0| & モデル上端における減衰の時間スケール$\tau$ [s]。負の場合、力学過程の時間刻み幅の 10 倍を用いる。 \\
+      \verb|SL_WDAMP_HEIGHT| & \verb|-1.D0| & スポンジ層の下端高度$\zeta_s$ [m] \\
+      \verb|SL_WDAMP_LAYER| & \verb|-1| & 下側の境界を$\zeta_s$として用いる鉛直要素の番号 (下から数える)。正の場合、\verb|SL_WDAMP_HEIGHT|は無視される。 \\
+      \verb|SL_HORIVELDAMP_FLAG| & \verb|.false.| & 水平運動量も減衰させるかどうか \\
+    \hline
+  \end{tabularx}
+\end{center}
+\end{table}
+
+以下の点に注意されたい。
+\begin{itemize}
+ \item \nmitem{SL_WDAMP_HEIGHT}と\nmitem{SL_WDAMP_LAYER}のどちらかを指定する。どちらも与えない場合、減衰は鉛直カラム全体に働く。
+ \item \nmitem{SL_WDAMP_TAU}は、力学過程の時間刻み幅より小さくしてはならない。小さい場合、モデルはエラーで停止する。
+ \item \nmitem{SL_HORIVELDAMP_FLAG}が\verb|.true.|の場合、水平運動量は、背景風ではなく 0 に向かって減衰する。
+ \item 領域モデルの山岳波のテストケースでは、独自のスポンジ層を用いている。これらは\verb|mod_user.F90|で実装され、\namelist{PARAM_USER}で設定する。
+\end{itemize}
+
+\section{境界条件の設定} \label{sec:atm_dynamics_bc}
+
+大気の力学コアの境界条件は、\namelist{PARAM_ATMOS_DYN_BND}で指定する。
+デフォルトでは条件が課されないため、固体壁の境界では明示的に指定する必要がある。
+一般に、速度には滑り条件、熱には断熱条件を用いる。
+上端と下端の境界条件は、次のように指定する。
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN_BND  | & \\
+  \verb|btm_vel_bc       = "SLIP",| &; 下端境界の速度の境界条件 \\
+  \verb|top_vel_bc       = "SLIP", | &; 上端境界の速度の境界条件 \\
+  \verb|btm_thermal_bc   = "ADIABATIC",| &; 下端境界の熱の境界条件  \\
+  \verb|top_thermal_bc   = "ADIABATIC",|  &; 上端境界の熱の境界条件 \\
+\verb|/             | & \\
+}
+
+
+領域モデルにおいて、
+側面境界が周期的でない場合は、
+次のように側面境界条件を課す必要がある。
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN_BND  | & \\
+  \verb|north_vel_bc       = "SLIP",| &; 北側境界の速度の境界条件 \\
+  \verb|south_vel_bc       = "SLIP",| &; 南側境界の速度の境界条件 \\
+  \verb|west_vel_bc       = "SLIP",| &; 西側境界の速度の境界条件  \\
+  \verb|east_vel_bc       = "SLIP",| &; 東側境界の速度の境界条件 \\
+  \verb|north_thermal_bc   = "ADIABATIC",| &; 北側境界の熱の境界条件 \\
+  \verb|south_thermal_bc   = "ADIABATIC",|  &; 南側境界の熱の境界条件 \\
+  \verb|west_thermal_bc   = "ADIABATIC",| &; 西側境界の熱の境界条件  \\
+  \verb|east_thermal_bc   = "ADIABATIC",|  &; 東側境界の熱の境界条件  \\
+\verb|/             | & \\
+}
+
+速度の条件は\verb|SLIP|と\verb|NOSLIP|から、
+熱の条件は\verb|ADIABATIC|と\verb|FIXVAL|から選択する。
+\verb|FIXVAL|は、乱流拡散項の計算において、境界の温度を固定する。
+温度 [K] は、下端境界については\nmitem{btm_thermal_fixval}で、
+他の境界については同様のパラメータで与える。
+
+
+\section{コリオリ力の設定} \label{sec:coriolis}
+
+\subsection{領域モデル}
+
+領域モデルでは、
+コリオリパラメータはデフォルトで 0 である。
+そのため、シミュレーションにコリオリ力を導入するには、パラメータを設定する必要がある。
+コリオリパラメータの設定には、$f$-/$\beta$-平面と球面の 2 種類がある。
+種類は、\namelist{PARAM_ATMOS_DYN_CORIOLIS}の\nmitem{CORIOLIS_type}で指定する。
+
+\nmitem{CORIOLIS_type}を「PLANE」に設定した場合、コリオリパラメータ$f$は$f=f_0 + \beta (y-y_0)$である。
+$\beta=0$の平面を$f$-平面、それ以外を$\beta$-平面と呼ぶ。
+パラメータ$f_0$、$\beta$、$y_0$は、次のように\namelist{PARAM_ATMOS_DYN_CORIOLIS}で設定する。
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS_DYN_CORIOLIS  | & \\
+  \verb|CORIOLIS_type    = "NONE",| &; コリオリ力の種類: NONE, PLANE, SPHERE\\
+  \verb|CORIOLIS_f0      = 0D0,| &; $f_0$  \\
+  \verb|CORIOLIS_beta    = 0D0,| &; $\beta$  \\
+  \verb|CORIOLIS_y0      = 0D0,| &; $y_0$ (デフォルト: $y$-方向の領域の中心) \\
+\verb|/             | & \\
+}
+
+一方、\nmitem{CORIOLIS_type}を「SPHERE」に設定した場合、
+コリオリパラメータは$f = 2\Omega \sin(\phi)$として緯度に依存する。
+ここで、$\Omega$と$\phi$は、それぞれ球の自転角速度と緯度である。
+球の自転角速度は、\namelist{PARAM_CONST}の\nmitem{CONST_OHM}で設定する。
+各格子の緯度は、地図投影法に応じて決まる。
+
+\subsection{全球モデル}
+全球モデルでは、
+コリオリパラメータはデフォルトで 0 ではなく、緯度に依存する。
+自転角速度は、\namelist{PARAM_CONST}の\nmitem{CONST_OHM}で設定する。
+コリオリ力を考慮しない場合は、\nmitem{CONST_OHM}を 0 に設定する。
+
+
+%————————————————————————
+\section{変数の範囲の確認}
+\label{sec:check_range}
+%%
+\namelist{PARAM_ATMOS_VARS}の\nmitem{CHECK_RANGE}によって、大気の変数の値を時間ステップごとに確認できる。
+
+\editboxtwo{
+\verb|&PARAM_ATMOS_VARS | & \\
+\verb|CHECK_RANGE = .false.,| & ; 時間ステップごとに変数の範囲を確認するか? \\
+\verb|PRES_CHECK_MIN = 0D0,| & ; 圧力の下限 [Pa] \\
+\verb|PRES_CHECK_MAX = 1D8,| & ; 圧力の上限 [Pa] \\
+\verb|TEMP_CHECK_MIN = 0D0,| & ; 温度の下限 [K] \\
+\verb|TEMP_CHECK_MAX = 1D4,| & ; 温度の上限 [K] \\
+\verb|/ | & \\
+}
+
+密度擾乱、運動量、圧力、温度が確認の対象である。
+値が範囲外または非数 (NaN) の場合、実行は停止し、その変数の名前と位置がログファイルに書き込まれる。
+また、確認のたびに、速度の最大値と最小値がログファイルに書き込まれる。
+圧力と温度の範囲は、上記のように設定できる。デフォルトの範囲は広いため、負の値と数値不安定のみを検出する。
+必要に応じて、自身の実験に適したより狭い範囲を設定されたい。他の変数の範囲は、ソースコード内で固定されている。
+これらの範囲を用いた同様の確認は、\nmitem{CHECK_RANGE}が\verb|.false.|の場合でも、初期値データを含むリスタートファイルの入出力時に常に行われる。
+
+
+%————————————————————————
+\section{浅い大気近似の設定}
+\label{sec:shallow_atmosphere_approx}
+%%
+全球モデルでは、\namelist{PARAM_ATMOS_MESH}の\nmitem{SHALLOW_ATM_APPROX_FLAG}で、浅い大気近似の有無を切り替えられる。
+
+\editboxtwo{
+\verb|&PARAM_ATMOS_MESH | & \\
+\verb|SHALLOW_ATM_APPROX_FLAG = .true.,| & ; 浅い大気近似を有効にする \\
+\verb|/ | & \\
+}
+
+デフォルトでは浅い大気近似が適用され、
+メトリック項とコリオリ項は、この近似のもとでの支配方程式系と整合的に簡略化される。
+\nmitem{SHALLOW_ATM_APPROX_FLAG}を\verb|.false.|に設定すると、
+深い大気の定式化が用いられ、
+全球力学コアにおいて幾何学的な量の動径方向の変化が保持される。
+
+
+現在、深い大気の定式化を利用できるのは、
+\verb|GLOBALNONHYDRO3D_RHOT_HEVE|と、その GPU 版である\verb|GLOBALNONHYDRO3D_HEVE_GPU|のみである。
+全球力学コアの他のオプションを用いる場合は、
+\nmitem{SHALLOW_ATM_APPROX_FLAG}を\verb|.true.|に設定しなければならない。そうでない場合、モデルはエラーで停止する。

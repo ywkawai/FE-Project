@@ -6,6 +6,51 @@ After the last stage,
 a nonlinear truncation and mass aware rescaling (TMAR) limiter is used to eliminate negatives at nodes within the element.
 
 
-The discretization of tracer transport equations should be consistent to the mass conservation equation for the total density. 
+The discretization of tracer transport equations should be consistent with the mass conservation equation for the total density. 
 Otherwise, consistency with continuity (CWC) would be violated, which may produce spurious sources and sinks of tracer mass.
-To satisfy of ``narrow CWC'',  mass flux temporally averaged during the dynamics is used.
+To satisfy the ``narrow CWC'', the mass flux temporally averaged during the dynamics is used.
+For the same reason, 
+the numerical flux of the tracers is determined so that it equals the numerical flux of the density for a uniform tracer.
+For a mixing ratio $q$, the numerical flux at the element boundaries is given by
+%%
+\begin{equation}
+ \widehat{F}_q = \dfrac{1}{2} \left\{ \left( q^+ \overline{m}^+ + q^- \overline{m}^- \right)
+  - \left( A^+ q^+ - A^- q^- \right) \right\},
+\;\;\;
+ A^\pm = B \pm H,
+\end{equation}
+%%
+where $\overline{m}$ is the temporally averaged mass flux normal to the boundary multiplied by $\sqrt{G}$, and
+%%
+\begin{equation}
+ B = \left\langle \lambda_q \dfrac{(\sqrt{G}\rho)^+ + (\sqrt{G}\rho)^-}{2} \right\rangle,
+\;\;\;
+ H = \left\langle \dfrac{\lambda_{\rm max}}{2} \left[ (\sqrt{G}\rho')^+ - (\sqrt{G}\rho')^- \right] \right\rangle.
+\end{equation}
+%%
+Here, $\langle \; \rangle$ denotes the temporal average with the weights of the Runge--Kutta scheme for the dynamics.
+The term with $H$ is the stabilization term in the numerical flux of the density,
+where $\lambda_{\rm max}$ is that in Sect.\,\ref{sec:dynamics_spatial_discretization}.
+It ensures that a uniform tracer remains uniform.
+The term with $B$ gives the diffusion of the tracers.
+With the HEVE approach, $\lambda_q$ is the same as $\lambda_{\rm max}$.
+With the HEVI approach, the sound speed is excluded from $\lambda_q$ in the vertical direction,
+because the tracer transport equations are integrated explicitly also in the vertical direction
+and the time step would otherwise be limited by the vertical propagation of sound waves.
+
+When the modal filter is applied to the density,
+the tracers need to be modified consistently.
+Let $\rho^*$ and $q^*$ be the density and mixing ratio before the filtering, $\rho^{n+1}$ the filtered density,
+$\overline{q}$ the average of $q^*$ over the nodes in each element with the weights of the quadrature,
+and $\mathcal{F}_q$ the modal filter for the tracers.
+The tracer density after the filtering is given by
+%%
+\begin{equation}
+ \sqrt{G} \rho^{n+1} q^{n+1}
+ = \sqrt{G} \rho^{n+1} \overline{q}
+ + \mathcal{F}_q \left[ \sqrt{G} \rho^* \left( q^* - \overline{q} \right) \right].
+\end{equation}
+%%
+A uniform tracer remains uniform and the tracer mass in each element is conserved
+even if the filters for the density and the tracers are different.
+If only the density is filtered, $\mathcal{F}_q$ is the identity.

@@ -189,34 +189,40 @@ contains
       Up, Lp, Xc, Yc
 
     real(RP) :: Ly
-    real(RP) :: y_
+    real(RP) :: y_, z_
     real(RP) :: geopot_hvari
     real(RP), allocatable :: pres_z(:,:)
     real(RP), allocatable :: temp_z(:,:)
     real(RP), allocatable :: pres_yz(:,:,:,:)
     real(RP), allocatable :: temp_yz(:,:,:,:)
+    integer,  allocatable :: itr_info(:,:,:,:)   !< Convergence status of the Newton iteration at each (y,z) point (0: converged, >0: number of iterations when stopped)
+    real(RP), allocatable :: del_eta_yz(:,:,:,:) !< Last increment of eta in the Newton iteration at each (y,z) point
+    integer :: err_flag
 
     integer :: ke, ke2D
     integer :: i, j, k
-    integer :: p1, p2, p3, p_, p2D_
-      
-    integer, parameter :: IntrpPolyOrder_h = 8
-    integer, parameter :: IntrpPolyOrder_v = 8
+    integer :: p, p1, p2, p3, p_, p2D_
+
+    integer, parameter :: IntrpPolyOrder_min = 8 !< Minimum polynomial order of the element used for the interpolation
+    integer :: IntrpPolyOrder_h
+    integer :: IntrpPolyOrder_v
     type(HexahedralElement) :: elem_intrp
-    real(RP), allocatable :: x_intrp(:), y_intrp(:), z_intrp(:)
-    real(RP) :: vx(elem%Nv), vy(elem%Nv), vz(elem%Nv)
+    real(RP), allocatable :: x1_ref(:), x2_ref(:), x3_ref(:) !< Coordinates of nodes in the reference element used for the interpolation
+    real(RP) :: vy(elem%Nv), vz(elem%Nv)
     real(RP), allocatable :: GPMat(:,:)
     real(RP), allocatable :: IntrpVM1Mat(:,:)
+    real(RP), allocatable :: dens_tmp(:,:)       !< Density projected onto the DG nodes before the modal truncation
     integer :: p_intrp
 
-    real(RP), allocatable :: pres_intrp(:)
-    real(RP), allocatable :: temp_intrp(:)
-    real(RP), allocatable :: dens_intrp(:)
-    real(RP), allocatable :: pres_hyd_intrp(:)
-    real(RP), allocatable :: rhot_hyd_intrp(:)  
-    real(RP), allocatable :: temp_hyd_intrp(:)
-    real(RP), allocatable :: dens_hyd_intrp(:)
-    real(RP), allocatable :: ln_eta_intrp(:)
+    ! Local copies of scalars used in the device kernels
+    integer :: NeX, NeY, NeZ, Ne, Np, Np_intrp, Nnode_h1D_intrp, Nnode_v_intrp
+    real(RP) :: y0_, f0_, beta0_
+
+    ! Work variables in the device kernels
+    real(RP) :: vx1, vx2, vy1, vy4
+    real(RP) :: x_intrp, y_intrp
+    real(RP) :: pres_, temp_, dens_, ln_eta_, gmat
+    real(RP) :: sum_pres, sum_dens, sum_momx
 
     real(RP) :: Gamm, RGamma
     real(RP) :: Fy(elem%Np)
@@ -235,7 +241,10 @@ contains
     LOG_NML(PARAM_EXP)
 
     !---
-    
+
+    ! The order should be higher than that of elem; otherwise, the number of quadrature points is insufficient for the L2 projection.
+    IntrpPolyOrder_h = max( IntrpPolyOrder_min, elem%PolyOrder_h + 1 )
+    IntrpPolyOrder_v = max( IntrpPolyOrder_min, elem%PolyOrder_v + 1 )
     call elem_intrp%Init( IntrpPolyOrder_h, IntrpPolyOrder_v, elem%IsLumpedMatrix() )
 
     allocate( GPMat(elem%Np,elem_intrp%Np) )
@@ -245,20 +254,26 @@ contains
     allocate( IntrpVm1Mat(elem%Np,elem%Np) )
     call elem%Generate_ModalTruncationMat( elem%PolyOrder_h, elem%PolyOrder_v-1, & ! (in)
       IntrpVm1Mat ) ! (out)
-
     !---
 
-    allocate( pres_z(elem_intrp%Nnode_v,lcmesh%NeZ) )
-    allocate( temp_z(elem_intrp%Nnode_v,lcmesh%NeZ) )
-    allocate( pres_yz(elem_intrp%Nnode_h1D,elem_intrp%Nnode_v,lcmesh%NeY,lcmesh%NeZ) )
-    allocate( temp_yz(elem_intrp%Nnode_h1D,elem_intrp%Nnode_v,lcmesh%NeY,lcmesh%NeZ) )
+    NeX = lcmesh%NeX; NeY = lcmesh%NeY; NeZ = lcmesh%NeZ; Ne = lcmesh%Ne
+    Np  = elem%Np
+    Np_intrp        = elem_intrp%Np
+    Nnode_h1D_intrp = elem_intrp%Nnode_h1D
+    Nnode_v_intrp   = elem_intrp%Nnode_v
 
-    allocate( x_intrp(elem_intrp%Np), y_intrp(elem_intrp%Np), z_intrp(elem_intrp%Np) )
-    allocate( pres_intrp(elem_intrp%Np), pres_hyd_intrp(elem_intrp%Np) )
-    allocate( rhot_hyd_intrp(elem_intrp%Np) )
-    allocate( temp_intrp(elem_intrp%Np), temp_hyd_intrp(elem_intrp%Np) )
-    allocate( dens_intrp(elem_intrp%Np), dens_hyd_intrp(elem_intrp%Np) )
-    allocate( ln_eta_intrp(elem_intrp%Np) )
+    allocate( x1_ref(Np_intrp), x2_ref(Np_intrp), x3_ref(Np_intrp) )
+    x1_ref(:) = elem_intrp%x1(:)
+    x2_ref(:) = elem_intrp%x2(:)
+    x3_ref(:) = elem_intrp%x3(:)
+
+    allocate( pres_z(Nnode_v_intrp,NeZ) )
+    allocate( temp_z(Nnode_v_intrp,NeZ) )
+    allocate( pres_yz(Nnode_h1D_intrp,Nnode_v_intrp,NeY,NeZ) )
+    allocate( temp_yz(Nnode_h1D_intrp,Nnode_v_intrp,NeY,NeZ) )
+    allocate( itr_info(Nnode_h1D_intrp,Nnode_v_intrp,NeY,NeZ) )
+    allocate( del_eta_yz(Nnode_h1D_intrp,Nnode_v_intrp,NeY,NeZ) )
+    allocate( dens_tmp(Np,Ne) )
 
     Ly = dom_ymax - dom_ymin
     y0 = 0.5_RP * ( dom_ymax + dom_ymin )
@@ -267,98 +282,158 @@ contains
     f0 = 2.0_RP * OHM * sin( phi0Deg * PI / 180.0_RP )
     beta0 = ( 2.0_RP * OHM / RPlanet ) * cos( phi0Deg * PI / 180.0_RP )
 
+    y0_ = y0; f0_ = f0; beta0_ = beta0
+
+    !$acc data copyin( GPMat, IntrpVm1Mat, x1_ref, x2_ref, x3_ref )             &
+    !$acc      create( pres_z, temp_z, pres_yz, temp_yz, itr_info, del_eta_yz, dens_tmp )
+
     ! Calculate eta(=p/p_s) level corresponding to z level of each (y,z) grid point
     ! using Newton's iteration method
-    
-    !$omp parallel do collapse(2) private(    &
-    !$omp   ke2D, p2D_, vy, y_, geopot_hvari, &
-    !$omp   k, ke, vz, z_intrp, p3, p_        )
-    do j=1, lcmesh%NeY
-    do p2=1, elem_intrp%Nnode_h1D
+    !
+    err_flag = 0
+    !$omp parallel do collapse(4) private( ke, ke2D, p2D_, p_, y_, z_, geopot_hvari ) &
+    !$omp   reduction(max:err_flag)
+    !$acc parallel loop gang vector collapse(4) private( ke, ke2D, p2D_, p_, y_, z_, geopot_hvari ) &
+    !$acc   present( lcmesh ) reduction(max:err_flag)
+    do k=1, NeZ
+    do j=1, NeY
+    do p3=1, Nnode_v_intrp
+    do p2=1, Nnode_h1D_intrp
 
-      ke2D = 1 + (j-1)*lcmesh%NeX
-      p2D_ = 1 + (p2-1)*elem_intrp%Nnode_h1D
+      ke2D = 1 + (j-1)*NeX
+      ke   = ke2D + (k-1)*NeX*NeY
+      p2D_ = 1 + (p2-1)*Nnode_h1D_intrp
+      p_   = p2D_ + (p3-1)*Nnode_h1D_intrp**2
 
-      vy(:) = lcmesh%pos_ev(lcmesh%EToV(ke2D,:),2)
-      y_ = vy(1) + 0.5_RP*(elem_intrp%x2(p2D_) + 1.0_RP)*(vy(4) - vy(1))
-      
+      y_ = lcmesh%pos_ev(lcmesh%EToV(ke2D,1),2) &
+         + 0.5_RP*(x2_ref(p2D_) + 1.0_RP)*( lcmesh%pos_ev(lcmesh%EToV(ke2D,4),2) - lcmesh%pos_ev(lcmesh%EToV(ke2D,1),2) )
+      z_ = lcmesh%pos_ev(lcmesh%EToV(ke,1),3) &
+         + 0.5_RP*(x3_ref(p_) + 1.0_RP)*( lcmesh%pos_ev(lcmesh%EToV(ke,5),3) - lcmesh%pos_ev(lcmesh%EToV(ke,1),3) )
+
       call get_thermal_wind_balance_1point_geopot_hvari( geopot_hvari, & ! (out)
-        y_, y0, Ly, f0, beta0, U0 )                                      ! (in)
+        y_, y0_, Ly, f0_, beta0_, U0 )                                   ! (in)
 
-      do k=1, lcmesh%NeZ
-        ke = ke2D + (k-1)*lcmesh%NeX*lcmesh%NeY
+      call get_thermal_wind_balance_1point_itr( &
+        pres_yz(p2,p3,j,k), temp_yz(p2,p3,j,k),          & ! (out)
+        geopot_hvari, b, REF_TEMP, REF_PRES, LAPSE_RATE, & ! (in)
+        p_, ke, y_, z_,                                  & ! (in)
+        itr_info(p2,p3,j,k), del_eta_yz(p2,p3,j,k)       ) ! (out)
+      err_flag = max( err_flag, itr_info(p2,p3,j,k) )
 
-        vz(:) = lcmesh%pos_ev(lcmesh%EToV(ke,:),3)    
-        z_intrp(:) = vz(1) + 0.5_RP*(elem_intrp%x3(:) + 1.0_RP)*(vz(5) - vz(1))
-  
-        do p3=1, elem_intrp%Nnode_v
-          p_ = p2D_ + (p3-1)*elem_intrp%Nnode_h1D**2
+      if (j==1 .and. p2==1) then
+        temp_z(p3,k) = REF_TEMP - LAPSE_RATE * z_
+        pres_z(p3,k) = REF_PRES * (temp_z(p3,k) / REF_TEMP)**(Grav / (Rdry * LAPSE_RATE))
+      end if
 
-          call get_thermal_wind_balance_1point_itr( &
-            pres_yz(p2,p3,j,k), temp_yz(p2,p3,j,k),          & ! (out)
-            geopot_hvari, b, REF_TEMP, REF_PRES, LAPSE_RATE, & ! (in)
-            p_, ke, y_, z_intrp(p_) )                          ! (in)
-
-          if (j==1 .and. p2==1) then
-            temp_z(p3,k) = REF_TEMP - LAPSE_RATE * z_intrp(p_)
-            pres_z(p3,k) = REF_PRES * (temp_z(p3,k) / REF_TEMP)**(Grav / (Rdry * LAPSE_RATE))
-          end if
-
-        end do ! for p3
-      end do ! for k
     end do ! for p2
+    end do ! for p3
     end do ! for j
-    
+    end do ! for k
+
+    ! Report the points where the Newton iteration did not converge (on the host)
+    if ( err_flag > 0 ) then
+      !$acc update host(itr_info, del_eta_yz, pres_yz, temp_yz)
+      LOG_ERROR("BAROCLINIC_WAVE_setup",*) "Fail the convergence of iteration. Check!"
+      do k=1, NeZ
+      do j=1, NeY
+      do p3=1, Nnode_v_intrp
+      do p2=1, Nnode_h1D_intrp
+        if ( itr_info(p2,p3,j,k) /= 0 ) then
+          ke2D = 1 + (j-1)*NeX
+          ke   = ke2D + (k-1)*NeX*NeY
+          p2D_ = 1 + (p2-1)*Nnode_h1D_intrp
+          p_   = p2D_ + (p3-1)*Nnode_h1D_intrp**2
+
+          vy(:) = lcmesh%pos_ev(lcmesh%EToV(ke2D,:),2)
+          vz(:) = lcmesh%pos_ev(lcmesh%EToV(ke,:),3)
+          y_ = vy(1) + 0.5_RP*(x2_ref(p2D_) + 1.0_RP)*(vy(4) - vy(1))
+          z_ = vz(1) + 0.5_RP*(x3_ref(p_) + 1.0_RP)*(vz(5) - vz(1))
+          LOG_ERROR_CONT(*) "* (Y,Z)=", y_, z_, " (j,k,p2,p3)=", j, k, p2, p3
+          ! Note: pres_yz and temp_yz hold the values of eta*REF_PRES and temp at the time the iteration stopped.
+          LOG_ERROR_CONT(*) "itr=", itr_info(p2,p3,j,k), "del_eta=", del_eta_yz(p2,p3,j,k), &
+                            "eta=", pres_yz(p2,p3,j,k) / REF_PRES, "temp=", temp_yz(p2,p3,j,k)
+        end if
+      end do
+      end do
+      end do
+      end do
+      call PRC_abort
+    end if
+
     Gamm = CpDry/CvDry
     RGamma = CvDry/CpDry
 
-   !$omp parallel do collapse(3) private(& 
-   !$omp  ke, p3, p2, p1, p_,                              &
-   !$omp  pres_intrp, temp_intrp, ln_eta_intrp,            &
-   !$omp  pres_hyd_intrp, temp_hyd_intrp, dens_hyd_intrp,  &
-   !$omp  rhot_hyd_intrp,                                  &
-   !$omp  vx, vy, x_intrp, y_intrp                         )
-    do k = 1, lcmesh%NeZ
-    do j = 1, lcmesh%NeY
-    do i = 1, lcmesh%NeX
-      ke = i + (j-1)*lcmesh%NeX + (k-1)*lcmesh%NeX*lcmesh%NeY
+    ! Project the fields evaluated at the interpolation nodes onto the DG nodes
+    !   PRES_hyd = GPMat * pres,  dens_tmp = GPMat * dens,  MOMX = GPMat * ( dens * u )
+    
+    !$omp parallel do collapse(3) private( &
+    !$omp   ke, p, p_intrp, p1, p2, p3, vx1, vx2, vy1, vy4, x_intrp, y_intrp, &
+    !$omp   pres_, temp_, dens_, ln_eta_, gmat, sum_pres, sum_dens, sum_momx  )
+    !$acc parallel loop gang collapse(3) private( ke ) &
+    !$acc   present( lcmesh, DENS_hyd, PRES_hyd, DDENS, MOMX, DRHOT )
+    do k = 1, NeZ
+    do j = 1, NeY
+    do i = 1, NeX
+      ke = i + (j-1)*NeX + (k-1)*NeX*NeY
 
-      do p3 = 1, elem_intrp%Nnode_v
-      do p2 = 1, elem_intrp%Nnode_h1D
-      do p1 = 1, elem_intrp%Nnode_h1D
-        p_ = p1 + (p2-1)*elem_intrp%Nnode_h1D + (p3-1)*elem_intrp%Nnode_h1D**2
-        pres_intrp(p_) = pres_yz(p2,p3,j,k)
-        temp_intrp(p_) = temp_yz(p2,p3,j,k)
+      !$acc loop vector private( p_intrp, p1, p2, p3, vx1, vx2, vy1, vy4, x_intrp, y_intrp, &
+      !$acc   pres_, temp_, dens_, ln_eta_, gmat, sum_pres, sum_dens, sum_momx            )
+      do p = 1, Np
+        vx1 = lcmesh%pos_ev(lcmesh%EToV(ke,1),1)
+        vx2 = lcmesh%pos_ev(lcmesh%EToV(ke,2),1)
+        vy1 = lcmesh%pos_ev(lcmesh%EToV(ke,1),2)
+        vy4 = lcmesh%pos_ev(lcmesh%EToV(ke,4),2)
+
+        sum_pres = 0.0_RP
+        sum_dens = 0.0_RP
+        sum_momx = 0.0_RP
+        !$acc loop seq
+        do p_intrp = 1, Np_intrp
+          p1 = mod( p_intrp-1, Nnode_h1D_intrp ) + 1
+          p2 = mod( (p_intrp-1) / Nnode_h1D_intrp, Nnode_h1D_intrp ) + 1
+          p3 = (p_intrp-1) / Nnode_h1D_intrp**2 + 1
+
+          pres_   = pres_yz(p2,p3,j,k)
+          temp_   = temp_yz(p2,p3,j,k)
+          dens_   = pres_ / ( Rdry * temp_ )
+          ln_eta_ = log( pres_ / REF_PRES )
+
+          x_intrp = vx1 + 0.5_RP*(x1_ref(p_intrp) + 1.0_RP)*(vx2 - vx1)
+          y_intrp = vy1 + 0.5_RP*(x2_ref(p_intrp) + 1.0_RP)*(vy4 - vy1)
+
+          gmat = GPMat(p,p_intrp)
+          sum_pres = sum_pres + gmat * pres_
+          sum_dens = sum_dens + gmat * dens_
+          sum_momx = sum_momx + gmat * dens_ * (                                          &
+              - U0 * sin(PI * y_intrp / Ly)**2 * ln_eta_ * exp(- (ln_eta_ / b)**2)         &
+              + Up * exp(- ( (x_intrp - Xc)**2 + (y_intrp - Yc)**2 ) / Lp**2 )             )
+        end do
+
+        PRES_hyd(p,ke) = sum_pres
+        dens_tmp(p,ke) = sum_dens
+        MOMX    (p,ke) = sum_momx
+        DDENS   (p,ke) = 0.0_RP
+        DRHOT   (p,ke) = 0.0_RP
       end do
-      end do  
-      end do
-      pres_hyd_intrp(:) = pres_intrp(:)
-      temp_hyd_intrp(:) = temp_intrp(:)
-
-      rhot_hyd_intrp(:) = PRES00 / Rdry * (pres_hyd_intrp(:) / PRES00)**RGamma
-
-      PRES_hyd(:,ke) = matmul(GPMat, pres_hyd_intrp(:))    
-      DRHOT(:,ke) =  0.0_RP
-      ln_eta_intrp(:) = log(pres_hyd_intrp(:) / REF_PRES)
-
-      dens_hyd_intrp(:) = pres_hyd_intrp(:) / ( Rdry * temp_hyd_intrp(:) )
-      DENS_hyd(:,ke) = matmul(GPMat, dens_hyd_intrp) 
-      DENS_hyd(:,ke) = matmul(IntrpVm1Mat, DENS_hyd(:,ke))
-      DDENS(:,ke) = 0.0_RP 
-
-      vx(:) = lcmesh%pos_ev(lcmesh%EToV(ke,:),1)
-      vy(:) = lcmesh%pos_ev(lcmesh%EToV(ke,:),2)
-      x_intrp(:) = vx(1) + 0.5_RP*(elem_intrp%x1(:) + 1.0_RP)*(vx(2) - vx(1))
-      y_intrp(:) = vy(1) + 0.5_RP*(elem_intrp%x2(:) + 1.0_RP)*(vy(4) - vy(1))
-
-      MOMX(:,ke) =  & 
-        + matmul( GPMat,                                                                       &
-          dens_hyd_intrp(:) * (                                                                   &
-          - U0 * sin(PI * y_intrp(:) / Ly)**2 * ln_eta_intrp(:) * exp(- (ln_eta_intrp(:) / b)**2) &
-          + Up * exp(- ( (x_intrp - Xc)**2 + (y_intrp - Yc)**2 ) / Lp**2 )                      ) )
-    end do    
-    end do  
     end do
+    end do
+    end do
+
+    ! Apply the modal truncation to the hydrostatic density: DENS_hyd = IntrpVm1Mat * dens_tmp
+    !$omp parallel do collapse(2) private( ke, p, p_, sum_dens )
+    !$acc parallel loop gang vector collapse(2) private( sum_dens ) present( DENS_hyd )
+    do ke = 1, Ne
+    do p = 1, Np
+      sum_dens = 0.0_RP
+      !$acc loop seq
+      do p_ = 1, Np
+        sum_dens = sum_dens + IntrpVm1Mat(p,p_) * dens_tmp(p_,ke)
+      end do
+      DENS_hyd(p,ke) = sum_dens
+    end do
+    end do
+
+    !$acc end data
 
     !------
     call elem_intrp%Final()
@@ -366,6 +441,7 @@ contains
     return
   end subroutine exp_SetInitCond_baroclinicwave
 
+  !> Calculate horizontal variation of geopotential height
   subroutine get_thermal_wind_balance_1point_geopot_hvari( geopot_hvari, &
     y_, y0, Ly, f0, beta0, U0 )
     implicit none
@@ -381,9 +457,10 @@ contains
     real(RP) :: yphase
     !-------------------------------------------
 
+    !$acc routine seq
+  
     yphase = 2.0_RP * PI * y_ / Ly
 
-    ! Calc horizontal variation of geopotential height
     geopot_hvari = 0.5_RP * U0 * (                                                  &
       ( f0 - beta0 * y0 ) * ( y_ - 0.5_RP * Ly * ( 1.0_RP + sin(yphase) / PI ) )    &
       + 0.5_RP * beta0 * ( y_**2 - Ly * y_ / PI * sin(yphase)                       &
@@ -396,7 +473,8 @@ contains
   subroutine get_thermal_wind_balance_1point_itr( &
     pres_yz, temp_yz,                                &
     geopot_hvari, b, REF_TEMP, REF_PRES, LAPSE_RATE, &
-    p_, ke, y, z )
+    p_, ke, y, z,                                    &
+    info, del_eta_out                                )
 
     implicit none
 
@@ -406,6 +484,8 @@ contains
     real(RP), intent(in) :: b, REF_TEMP, REF_PRES, LAPSE_RATE
     integer, intent(in) :: p_, ke
     real(RP), intent(in) :: y, z
+    integer,  intent(out) :: info         !< 0: converged, >0: not converged within ITRMAX iterations (the value is the number of iterations when stopped)
+    real(RP), intent(out) :: del_eta_out  !< Last increment of eta (for error reporting)
 
     integer :: itr
     real(RP) :: eta, del_eta
@@ -418,6 +498,9 @@ contains
     real(RP), parameter :: CONV_EPS = 1E-15_RP    
     !------------------------------------------------
 
+    !$acc routine seq
+
+    info    = 0
     del_eta = 1.0_RP
 
     !-- The loop for iteration
@@ -437,15 +520,16 @@ contains
       itr = itr + 1
 
       if ( itr > ITRMAX ) then
-          LOG_ERROR("BAROCLINIC_WAVE_setup",*) "Fail the convergence of iteration. Check!"
-          LOG_ERROR_CONT(*) "* (Y,Z)=", y, z
-          LOG_ERROR_CONT(*) "itr=", itr, "del_eta=", del_eta, "eta=", eta, "temp=", temp_
-          call PRC_abort
-      end if                                   
+        ! Logging and abort are not allowed on the device.
+        ! The caller reports the error on the host.
+        info = itr
+        exit
+      end if
     end do  !- End of loop for iteration ----------------------------
 
     pres_yz = eta*REF_PRES
     temp_yz = temp_
+    del_eta_out = del_eta
 
     return
   end subroutine get_thermal_wind_balance_1point_itr

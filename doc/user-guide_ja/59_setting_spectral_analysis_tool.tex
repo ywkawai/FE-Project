@@ -1,0 +1,86 @@
+%-------------------------------------------------------------------------------
+\section{スペクトル解析ツール}
+\label{sec:postprocess_spectral_analysis}
+%-------------------------------------------------------------------------------
+
+\verb|spectral_analysis|は、\scaledg の出力ファイルから水平スペクトルを計算する後処理ツールである。
+SCALE-netCDF ファイルの変数を読み込み、スペクトル係数と 1 次元スペクトルを NetCDF ファイルに出力する。
+このツールは、例えば、指定した鉛直レベルにおける運動エネルギースペクトルの解析に役立つ。
+現在、このツールを利用できるのは、デカルト座標における領域シミュレーションの出力データのみである。
+
+\verb|spectral_analysis|をコンパイルするには、\scaledg のコンパイル後に、トップディレクトリで次のコマンドを実行する。
+%%
+\begin{verbatim}
+$ cd model/atm_nonhydro3d/util/spectral_analysis/
+$ make
+\end{verbatim}
+%%
+コンパイルが成功すると、\verb|bin|ディレクトリに実行バイナリファイルが生成される。
+
+基本的な設定は、\namelist{PARAM_SPECTRAL_ANALYSIS}で指定する。
+例えば、次の通りである。
+
+\editboxtwo{
+\verb|&PARAM_SPECTRAL_ANALYSIS | & \\
+\verb|in_bs_filebase      = "init_00010101-000000.000",| & ; 基本場の入力ファイルのベース名 \\
+\verb|in_filebase         = "history",|                  & ; 入力するヒストリファイルのベース名 \\
+\verb|out_filebase        = "energy_spectra",|           & ; 出力ファイルのベース名 \\
+\verb|target_proc_num_tot = 32,|                         & ; 元の計算で用いた MPI プロセスの総数 \\
+\verb|LevelNum            = 1,|                          & ; 対象とする鉛直レベルの数 \\
+\verb|TARGET_LEVELS       = 800.D0,|                     & ; 対象とする鉛直レベル \\
+\verb|level_units         = "m",|                        & ; 対象とする鉛直レベルの単位 \\
+\verb|VARS                = "U", "V", "W",|              & ; 対象とする 3 次元変数 \\
+\verb|SpectralAnalysisType = "Uniform_Sampling",|        & ; スペクトル解析の種類 \\
+\verb|ST_NsamplePtPerElem1D = 8,|                        & ; 要素あたりのサンプリング点の数 \\
+\verb|ST_ks = -64, ST_ke = 64,|                          & ; 第 1 方向の波数の範囲 \\
+\verb|ST_ls = -64, ST_le = 64,|                          & ; 第 2 方向の波数の範囲 \\
+\verb|KinEnergyAnalysisFlag = .true.,|                   & ; 運動エネルギースペクトルを出力する \\
+\verb|/ | & \\
+}
+%%
+\nmitem{in_filebase}は入力するヒストリファイルのベース名を、\nmitem{out_filebase}は出力する NetCDF ファイルのベース名を指定する。
+\nmitem{target_proc_num_tot}には、元のシミュレーションで用いた MPI プロセスの総数を設定する。
+\nmitem{TARGET_LEVELS}と\nmitem{level_units}は、3 次元変数を解析する鉛直レベルを指定する。
+\nmitem{VARS}は、対象とする 3 次元変数を指定する。
+\nmitem{VARS2D}を指定すると、2 次元変数も解析できる。
+\nmitem{SpectralAnalysisType}は、\verb|Uniform_Sampling|または\verb|L2_Projection|に設定できる。
+
+
+元の出力のメッシュの情報は、
+\namelist{PARAM_SPECTRAL_ANALYSIS_MESH}で指定する。
+
+\editboxtwo{
+\verb|&PARAM_SPECTRAL_ANALYSIS_MESH | & \\
+\verb|dom_xmin = -1.6D3, dom_xmax = 1.6D3,| & ; $x$-方向の領域の範囲 \\
+\verb|dom_ymin = -1.6D3, dom_ymax = 1.6D3,| & ; $y$-方向の領域の範囲 \\
+\verb|dom_zmin = 0.D0,   dom_zmax = 1.6D3,| & ; $z$-方向の領域の範囲 \\
+\verb|NprcX = 8,|                            & ; 元の計算における$x$-方向の MPI プロセス数 \\
+\verb|NeX   = 2,|                            & ; 各 MPI プロセスにおける$x$-方向の要素数 \\
+\verb|NprcY = 4,|                            & ; 元の計算における$y$-方向の MPI プロセス数 \\
+\verb|NeY   = 4,|                            & ; 各 MPI プロセスにおける$y$-方向の要素数 \\
+\verb|NeZ   = 8,|                            & ; $z$-方向の要素数 \\
+\verb|PolyOrder_h = 7,|                      & ; 水平方向の多項式次数 \\
+\verb|PolyOrder_v = 7,|                      & ; 鉛直方向の多項式次数 \\
+\verb|/ | & \\
+}
+
+
+\verb|spectral_analysis|は、次のように実行する。
+%%
+\begin{verbatim}
+$ mpirun -n 4 ./spectral_analysis spectral_analysis.conf
+\end{verbatim}
+%%
+この例では、4 つの MPI プロセスで\verb|spectral_analysis|を実行する。
+最後の引数は、設定ファイルを指定する。
+なお、使用できる MPI プロセス数には、現在の実装による制約がある。
+\begin{itemize}
+    \item \verb|spectral_analysis|で用いる MPI プロセス数は、\nmitem{target_proc_num_tot}の約数でなければならず、\nmitem{target_proc_num_tot}を超えてはならない。
+    \item \nmitem{SpectralAnalysisType}を\verb|Uniform_Sampling|に設定した場合、\verb|spectral_analysis|で用いる MPI プロセス数は、\nmitem{NprcY}と同じにする必要がある。
+\end{itemize}
+
+
+出力ファイルは、\verb|[out_filebase].nc|として生成される。
+出力には、波数座標と、指定した変数のスペクトルが含まれる。
+\nmitem{KinEnergyAnalysisFlag}を\verb|.true.|に設定した場合は、
+水平および鉛直の運動エネルギースペクトルも出力される。

@@ -71,11 +71,7 @@ module mod_atmos_phy_mp
     integer :: atm_var_container_typeid     !< Type ID of variable container for cloud microphysics
 
     logical, private :: do_precipitation    !< Apply sedimentation (precipitation)?
-    logical, private :: do_negative_fixer   !< Apply negative fixer?
-    ! real(RP), private :: limit_negative     !< Abort if abs(fixed negative value) > abs(MP_limit_negative)
     integer, private :: ntmax_sedimentation !< Number of time step for sedimentation
-    real(RP), private :: max_term_vel       !< Terminal velocity for calculate dt of sedimentation
-    real(RP), private :: cldfrac_threshold  !< Threshold for cloud fraction
 
     real(DP), private :: dtsec                !< Timestep with cloud microphysics component
     integer, private :: nstep_sedimentation   !< Number of substep for sedimentation
@@ -98,16 +94,12 @@ module mod_atmos_phy_mp
 
     logical :: PostFilterOnlyApplyRHOH   !< Flag whether the post filter is applied only to RHOH or not
 
-    logical :: CP_flag
-    class(MeshFieldBase), pointer :: ptr_CP_RHOT_t
-
   contains
     procedure, public :: setup => AtmosPhyMp_setup 
     procedure, public :: calc_tendency => AtmosPhyMp_calc_tendency
     procedure, public :: update => AtmosPhyMp_update
     procedure, public :: finalize => AtmosPhyMp_finalize
     procedure, public :: Set_primary_atmvars_container => AtmosPhyMp_set_primary_atmvars_container
-    procedure, public :: Set_CP_tends_manager => AtmosPhyMp_set_CP_tends_manager
     procedure, private :: calc_tendency_core => AtmosPhyMp_calc_tendency_core
 !-
     procedure, private :: create_PostFilter => AtmosPhyMp_create_PostFilter
@@ -127,22 +119,17 @@ module mod_atmos_phy_mp
   integer, parameter :: MP_TYPEID_KESSLER  = 1 !< Type ID of a 3-class 1 moment bulk scheme (Kessler, 1969)
   integer, parameter :: MP_TYPEID_TOMITA08 = 2 !< Type ID of a 6-class 1 moment bulk scheme (Tomita, 2008)
   integer, parameter :: MP_TYPEID_SN14     = 3 !< Type ID of a 6-class 2 moment bulk scheme (Seiki and Nakajima, 2014)
-  integer, parameter :: MP_TYPEID_LSCOND   = 4 !< Type ID of a large-scale condensation scheme
     
   logical :: Flag_LT = .false. ! Tentative
 
 contains
 
-!> Setup a component of cloud microphysics
-!!
-!! @param model_mesh Object to manage computational mesh of atmospheric model 
-!! @param tm_parent_comp Object to mange a temporal scheme in a parent component
-!!
+  !> Setup a component of cloud microphysics
+  !!
+  !! @param model_mesh Object to manage computational mesh of atmospheric model 
+  !! @param tm_parent_comp Object to mange a temporal scheme in a parent component
+  !!
   subroutine AtmosPhyMp_setup( this, model_mesh, tm_parent_comp )
-    use scale_const, only: &
-      EPS => CONST_EPS
-    use scale_tracer, only: &
-      TRACER_regist
     use scale_atmos_hydrometeor, only: &
       ATMOS_HYDROMETEOR_regist
     use scale_atmos_phy_mp_kessler, only: &
@@ -169,14 +156,6 @@ contains
       ATMOS_PHY_MP_sn14_tracer_names,        &
       ATMOS_PHY_MP_sn14_tracer_descriptions, &
       ATMOS_PHY_MP_sn14_tracer_units      
-    use scale_atm_phy_mp_lscond, only: &
-      ATMOS_PHY_MP_lscond_setup,               &
-      ATMOS_PHY_MP_lscond_ntracers,            &
-      ATMOS_PHY_MP_lscond_nwaters,             &
-      ATMOS_PHY_MP_lscond_nices,               &
-      ATMOS_PHY_MP_lscond_tracer_names,        &
-      ATMOS_PHY_MP_lscond_tracer_descriptions, &
-      ATMOS_PHY_MP_lscond_tracer_units      
     !------------------------------
     use scale_time_manager, only: TIME_manager_component    
     use mod_atmos_mesh, only: AtmosMesh
@@ -194,11 +173,10 @@ contains
     character(len=H_MID) :: MP_TYPE = 'KESSLER'              !< Type of a cloud microphysics scheme
 
     logical :: do_precipitation     !< Flag whether sedimentation (precipitation) is applied
-    logical :: do_negative_fixer    !< Flag whether negative fixer is applied
-    ! real(RP) :: limit_negative
+    logical :: do_negative_fixer    !< Not used (see TRACERADV_DISABLE_LIMITER in PARAM_ATMOS_DYN)
     integer :: ntmax_sedimentation  !< Number of time step for sedimentation
-    real(RP) :: max_term_vel        !< Maximum terminal velocity of sedimentation
-    real(RP) :: cldfrac_threshold
+    real(RP) :: max_term_vel        !< Not used
+    real(RP) :: cldfrac_threshold   !< Not used
 
     integer :: atm_var_container_typeid                  !< ID of variable container for cloud microphysics
     character(len=H_SHORT) :: PostGLFilter_Type = 'None'
@@ -218,7 +196,6 @@ contains
       MP_TYPE,             &
       do_precipitation,    &
       do_negative_fixer,   &
-      ! limit_negative,    &
       ntmax_sedimentation, &
       max_term_vel,        &
       cldfrac_threshold,   &
@@ -253,13 +230,11 @@ contains
     LOG_NEWLINE
     LOG_INFO("ATMOS_PHY_MP_setup",*) 'Setup'
 
-    cldfrac_threshold = EPS
-
     do_precipitation    = .true.
     do_negative_fixer   = .true.
-!    limit_negative      = 0.1_RP
     ntmax_sedimentation = 1
-    max_term_vel        = 10.0_RP
+    max_term_vel        = UNDEF8
+    cldfrac_threshold   = UNDEF8
     
     atm_var_container_typeid = ATM_VARS_CONTAINER_PRIMARY_ID
 
@@ -274,18 +249,22 @@ contains
     endif
     LOG_NML(PARAM_ATMOS_PHY_MP)
 
-    this%cldfrac_threshold = cldfrac_threshold
+    if ( .not. do_negative_fixer ) then
+      LOG_WARN("ATMOS_PHY_MP_setup",*) 'do_negative_fixer has no effect. See TRACERADV_DISABLE_LIMITER in PARAM_ATMOS_DYN.'
+    end if
+    if ( max_term_vel /= UNDEF8 ) then
+      LOG_WARN("ATMOS_PHY_MP_setup",*) 'max_term_vel has no effect. Specify ntmax_sedimentation.'
+    end if
+    if ( cldfrac_threshold /= UNDEF8 ) then
+      LOG_WARN("ATMOS_PHY_MP_setup",*) 'cldfrac_threshold has no effect.'
+    end if
+
     this%do_precipitation  = do_precipitation
-    this%do_negative_fixer = do_negative_fixer
     this%ntmax_sedimentation = ntmax_sedimentation
-    this%max_term_vel        = max_term_vel
-    ! this%limit_negative      = limit_negative
 
     this%atm_var_container_typeid = atm_var_container_typeid
 
     LOG_NEWLINE
-    LOG_INFO("ATMOS_PHY_MP_setup",*) 'Enable negative fixer?                    : ', this%do_negative_fixer
-    ! LOG_INFO("ATMOS_PHY_MP_setup",*) 'Value limit of negative fixer (abs)       : ', abs(this%limit_negative)
     LOG_INFO("ATMOS_PHY_MP_setup",*) 'Enable sedimentation (precipitation)?     : ', this%do_precipitation
 
     !- Get atmospheric mesh --------------------------------------------------
@@ -302,7 +281,7 @@ contains
       this%tm_process_id )                                                       ! (out) 
 
     this%dtsec = tm_parent_comp%process_list(this%tm_process_id)%dtsec
-    nstep_max = 0 ! ceiling( this%dtsec * this%max_term_vel / maxval( CDZ) )
+    nstep_max = 0 ! ceiling( this%dtsec * max_term_vel / maxval( CDZ) )
     this%ntmax_sedimentation = max( ntmax_sedimentation, nstep_max )
 
     this%nstep_sedimentation = ntmax_sedimentation
@@ -310,8 +289,6 @@ contains
     this%dtsec_sedimentation  = this%dtsec * this%rnstep_sedimentation
   
     LOG_NEWLINE
-    LOG_INFO("ATMOS_PHY_MP_setup",*) 'Enable negative fixer?                    : ', this%do_negative_fixer
-    !LOG_INFO("ATMOS_PHY_MP_setup",*) 'Value limit of negative fixer (abs)       : ', abs(MP_limit_negative)
     LOG_INFO("ATMOS_PHY_MP_setup",*) 'Enable sedimentation (precipitation)?     : ', this%do_precipitation
     LOG_INFO("ATMOS_PHY_MP_setup",*) 'Timestep of sedimentation is divided into : ', this%ntmax_sedimentation, 'step'
     LOG_INFO("ATMOS_PHY_MP_setup",*) 'DT of sedimentation                       : ', this%dtsec_sedimentation, '[s]'
@@ -356,15 +333,9 @@ contains
     !         ATMOS_PHY_MP_SN14_tracer_units(7:11)         ) ! (in)
     !   QA_MP = ATMOS_PHY_MP_SN14_ntracers
     case ( 'LSCOND' )
-      this%MP_TYPEID = MP_TYPEID_LSCOND
-      call ATMOS_HYDROMETEOR_regist( &
-            ATMOS_PHY_MP_lscond_nwaters,                & ! (in)
-            ATMOS_PHY_MP_lscond_nices,                  & ! (in)
-            ATMOS_PHY_MP_lscond_tracer_names(:),        & ! (in)
-            ATMOS_PHY_MP_lscond_tracer_descriptions(:), & ! (in)
-            ATMOS_PHY_MP_lscond_tracer_units(:),        & ! (in)
-            QS_MP                                       ) ! (out)
-      QA_MP = ATMOS_PHY_MP_lscond_ntracers
+      LOG_ERROR("ATMOS_PHY_MP_setup",*) 'The large-scale condensation is a scheme of the cloud macrophysics. Check!'
+      LOG_ERROR_CONT(*) 'Set ATMOS_PHY_MAC_DO = .true. in PARAM_ATMOS and MAC_TYPE = "LSCOND" in PARAM_ATMOS_PHY_MAC.'
+      call PRC_abort
     case default
       LOG_ERROR("ATMOS_PHY_MP_setup",*) 'Not appropriate names of MP_TYPE in namelist PARAM_ATMOS_PHY_MP. Check!'
       call PRC_abort
@@ -388,8 +359,6 @@ contains
         elem3D%Nnode_v*lcmesh3D%NeZ, 1, elem3D%Nnode_v*lcmesh3D%NeZ, elem3D%Nnode_h1D**2, 1, elem3D%Nnode_h1D**2, lcmesh3D%Ne2D, 1, lcmesh3D%Ne2D, &
         Flag_LT )    
     case( MP_TYPEID_SN14 )
-    case( MP_TYPEID_LSCOND )
-      call ATMOS_PHY_MP_lscond_setup
     end select
 
     !- Initialize objects for precipitation processes
@@ -437,10 +406,6 @@ contains
       this%modalFilter_flag = .false.
     end if
 
-    !
-    this%CP_flag = .false.
-    this%ptr_CP_RHOT_t => null()
-
     return
   end subroutine AtmosPhyMp_setup
 
@@ -456,19 +421,6 @@ contains
     return
   end subroutine AtmosPhyMp_set_primary_atmvars_container
 
-  subroutine AtmosPhyMp_set_CP_tends_manager( this, CP_tends_manager )
-    use mod_atmos_phy_cp_vars, only: &
-      CP_RHOT_t_ID => ATMOS_PHY_CP_RHOT_t_ID    
-    implicit none
-    class(AtmosPhyMp), intent(inout) :: this
-    class(ModelVarManager), intent(inout) :: CP_tends_manager
-    !--------------------------------------------------
-
-    this%CP_flag = .true.
-    call CP_tends_manager%Get( CP_RHOT_t_ID, this%ptr_CP_RHOT_t )
-    return
-  end subroutine AtmosPhyMp_set_CP_tends_manager
-
 !> Calculate tendencies associated with cloud microphysics
 !!
 !!
@@ -476,7 +428,7 @@ contains
 !! @param prgvars_list Object to manage prognostic variables with atmospheric dynamical core
 !! @param trcvars_list Object to manage auxiliary variables 
 !! @param forcing_list Object to manage forcing terms
-!! @param is_update Flag to speicfy whether the tendencies are updated in this call
+!! @param is_update Flag to specify whether the tendencies are updated in this call
 !!
 !OCL SERIAL
   subroutine AtmosPhyMp_calc_tendency( &
@@ -524,9 +476,6 @@ contains
     type(LocalMeshFieldBaseList) :: mp_RHOQ_t(this%vars%QS:this%vars%QE)
     class(LocalMeshFieldBase), pointer :: SFLX_rain, SFLX_snow, SFLX_engi
 
-    class(LocalMeshFieldBase), pointer :: CP_RHOT_t
-    logical, allocatable :: CP_mask(:,:)
-    
     integer :: n
     integer :: ke
     integer :: iq
@@ -591,16 +540,6 @@ contains
           mesh, this%vars%auxvars2D_manager,              &
           SFLX_rain, SFLX_snow, SFLX_engi                 )     
 
-        !-
-        allocate( CP_mask(lcmesh%refElem3D%Np,lcmesh%Ne) )
-        if ( this%CP_flag ) then
-          call this%ptr_CP_RHOT_t%GetLocalMeshField( n, CP_RHOT_t )
-          where ( abs(CP_RHOT_t%val(:,lcmesh%NeS:lcmesh%NeE)) > 1.0E-12_RP )
-            CP_mask(:,:) = .true.
-          elsewhere
-            CP_mask(:,:) = .false.
-          end where
-        end if
         call PROF_rapend('ATM_PHY_MP_get_localmesh_ptr', 2)   
 
         !- Calculate tendencies associated with cloud microphysics
@@ -612,12 +551,9 @@ contains
             DDENS%val, DDENS_pri%val, MOMX_pri%val, MOMY_pri%val, MOMZ_pri%val, PT%val, QTRC,  QTRC_pri, & ! (in)
             PRES%val, PRES_pri%val, PRES_hyd%val, DENS_hyd%val,                                          & ! (in)
             Rtot%val, Rtot_pri%val, CVtot%val, CVtot_pri%val, CPtot%val, CPtot_pri%val,                  & ! (in)
-            CP_mask,                                                                               & ! (in)
             model_mesh%DOptrMat(3), model_mesh%LiftOptrMat,                                              & ! (in)
             lcmesh, lcmesh%refElem3D, lcmesh%lcmesh2D, lcmesh%lcmesh2D%refElem2D, this%elem_v1D          ) ! (in)
         call PROF_rapend('ATM_PHY_MP_cal_tend', 2)
-
-        deallocate( CP_mask )
       end do
 
       if ( this%gFilter_flag ) then
@@ -756,7 +692,6 @@ contains
     case( MP_TYPEID_KESSLER )
     case( MP_TYPEID_TOMITA08 )
     case( MP_TYPEID_SN14 )
-    case( MP_TYPEID_LSCOND )
     end select
 
     call this%vars%Final()
@@ -779,7 +714,6 @@ contains
     DDENS, DDENS_pri, RHOU, RHOV, MOMZ, PT, QTRC, QTRC_pri, & ! (in)
     PRES, PRES_pri, PRES_hyd, DENS_hyd,                     & ! (in)
     Rtot, Rtot_pri, CVtot, CVtot_pri, CPtot, CPtot_pri,     & ! (in)
-    CP_mask,                                                & ! (in)
     Dz, Lift,                                               & ! (in)
     lcmesh, elem3D, lcmesh2D, elem2D, elem_v1D              ) ! (in)
 
@@ -800,13 +734,9 @@ contains
 
     use scale_sparsemat, only: SparseMat
 
-    use scale_atm_phy_mp_dgm_common, only:  &
-      atm_phy_mp_dgm_common_gen_intweight,         &
-      atm_phy_mp_dgm_common_precipitation,         &
-      atm_phy_mp_dgm_common_precipitation_momentum
-    use scale_atm_phy_mp_lscond, only: &
-      ATMOS_PHY_MP_lscond_precipitation, &
-      ATMOS_PHY_MP_lscond_precipitation_momentum
+    use scale_atm_phy_cloud_dgm_common, only: &
+      atm_phy_cloud_dgm_common_sedimentation,          &
+      atm_phy_cloud_dgm_common_sedimentation_momentum
     implicit none
 
     class(AtmosPhyMp), intent(inout) :: this
@@ -843,7 +773,6 @@ contains
     real(RP), intent(in) :: CVtot_pri(elem3D%Np,lcmesh%NeA)
     real(RP), intent(in) :: CPtot(elem3D%Np,lcmesh%NeA)
     real(RP), intent(in) :: CPtot_pri(elem3D%Np,lcmesh%NeA)
-    logical, intent(in) :: CP_mask(elem3D%Np,lcmesh%Ne)
     class(SparseMat), intent(in) :: Dz
     class(SparseMat), intent(in) :: Lift
 
@@ -894,19 +823,15 @@ contains
 
     integer :: vmapM(elem3D%NfpTot,lcmesh%NeZ)
     integer :: vmapP(elem3D%NfpTot,lcmesh%NeZ)
-    real(RP) :: IntWeight(elem3D%Nfaces,elem3D%NfpTot)
+    real(RP) :: FaceIntWeight(elem3D%Nfaces,elem3D%NfpTot)
     real(RP) :: nz(elem3D%NfpTot,lcmesh%NeZ,lcmesh%Ne2D)
-
-    logical :: lscond_flag
     !----------------------------------------------
 
     rdt_MP = 1.0_RP / this%dtsec
     domid  = lcmesh%lcdomID
 
-    call lcmesh%GetVmapZ1D( vmapM, vmapP ) ! (out)
-    
-    call atm_phy_mp_dgm_common_gen_intweight( IntWeight, & ! (out)
-      lcmesh                                             ) ! (in)
+    call lcmesh%GetVmapZ1D( vmapM, vmapP )              ! (out)    
+    call elem3D%Generate_FaceIntweight( FaceIntWeight ) ! (out)
     
     !$omp parallel do private(ke)
     do ke = lcmesh%NeS, lcmesh%NeE
@@ -914,8 +839,6 @@ contains
       DENS_pri(:,ke) = DENS_hyd(:,ke) + DDENS_pri(:,ke)
     end do
 
-
-    lscond_flag = .false.
 
     !- Calculate tendencies of cloud microphysics processes ----------------------
 
@@ -938,15 +861,6 @@ contains
         RHOQ_t_MP, CPtot_t, CVtot_t, RHOE_t, EVAPORATE,  & ! (out)
         DENS, QTRC, PRES, DENS_hyd, Rtot, CVtot, CPtot,  & ! (in)
         rdt_MP, lcmesh, elem3D )                           ! (in)
-
-    case( MP_TYPEID_LSCOND )
-      call calc_tendency_lscond( this, &
-        RHOQ_t_MP, CPtot_t, CVtot_t, RHOE_t, EVAPORATE,  & ! (out)
-        DENS, QTRC, PRES, DENS_hyd, Rtot, CVtot, CPtot,  & ! (in)
-        CP_mask,                                         & ! (in)
-        rdt_MP, lcmesh, elem3D )                           ! (in)
-
-      lscond_flag = .true.
     end select
 
     !$omp parallel do
@@ -1073,23 +987,14 @@ contains
 
       do step = 1, this%nstep_sedimentation
 
-        if ( lscond_flag ) then
-          call ATMOS_PHY_MP_lscond_precipitation( &
-            DENS2_pri, RHOQ2_pri, CPtot2_pri, CVtot2_pri, RHOE2_pri, & ! (inout)
-            SFLX_rain, SFLX_snow, SFLX_ENGI,                         & ! (inout)
-            TEMP2_pri, this%dtsec_sedimentation,                     & ! (in)
-            this%vars%QE - this%vars%QS, QLA, QIA,                   & ! (in)
-            lcmesh, elem3D, elem_v1D )                                 ! (in)
-        else
-          call atm_phy_mp_dgm_common_precipitation( &
-            DENS2_pri, RHOQ2_pri, CPtot2_pri, CVtot2_pri, RHOE2_pri, & ! (inout)
-            FLX_hydro, SFLX_rain, SFLX_snow, SFLX_ENGI,              & ! (inout)
-            TEMP2_pri, vterm,                                        & ! (in)
-            this%dtsec_sedimentation, this%rnstep_sedimentation,     & ! (in)
-            this%Dz, this%Lift, nz, vmapM, vmapP, IntWeight,         & ! (in)
-            this%vars%QE - this%vars%QS, QLA, QIA,                   & ! (in)
-            lcmesh, elem3D )                                           ! (in)
-        end if
+        call atm_phy_cloud_dgm_common_sedimentation( &
+          DENS2_pri, RHOQ2_pri, CPtot2_pri, CVtot2_pri, RHOE2_pri, & ! (inout)
+          FLX_hydro, SFLX_rain, SFLX_snow, SFLX_ENGI,              & ! (inout)
+          TEMP2_pri, vterm,                                        & ! (in)
+          this%dtsec_sedimentation, this%rnstep_sedimentation,     & ! (in)
+          this%Dz, this%Lift, nz, vmapM, vmapP, FaceIntWeight,     & ! (in)
+          this%vars%QE - this%vars%QS, QLA, QIA,                   & ! (in)
+          lcmesh, elem3D )                                           ! (in)
 
         !$omp parallel do private(ke2D, ke_z, ke) collapse(2)
         do ke2D = 1, lcmesh%Ne2D
@@ -1097,8 +1002,8 @@ contains
           ke = ke2D + (ke_z-1)*lcmesh%Ne2D
           TEMP2_pri(:,ke_z,ke2D) = RHOE2_pri(:,ke_z,ke2D) / ( DENS2_pri(:,ke_z,ke2D) * CVtot2_pri(:,ke_z,ke2D) )
         end do
-        end do 
-        
+        end do
+
       end do ! end loop for step
 
       !$omp parallel private(ke2D, ke_z, iq, ke, CP_t, CV_t)
@@ -1136,18 +1041,12 @@ contains
 
       !- Sedimentation of momentum
 
-      if ( lscond_flag ) then
-        call ATMOS_PHY_MP_lscond_precipitation_momentum( &
-          RHOU_t_MP, RHOV_t_MP, MOMZ_t_MP,                       & ! (out)
-          DENS0_pri, RHOU2_pri, RHOV2_pri, MOMZ2_pri, DENS2_pri, & ! (in)
-          rdt_MP, lcmesh, elem3D                                 ) ! (in)
-      else
-        call atm_phy_mp_dgm_common_precipitation_momentum( &
-          RHOU_t_MP, RHOV_t_MP, MOMZ_t_MP,                       & ! (out)
-          DENS0_pri, RHOU2_pri, RHOV2_pri, MOMZ2_pri, FLX_hydro, & ! (in)
-          this%Dz, this%Lift, nz, vmapM, vmapP,                  & ! (in)
-          lcmesh, elem3D                                         ) ! (in)
-      end if
+      call atm_phy_cloud_dgm_common_sedimentation_momentum( &
+        RHOU_t_MP, RHOV_t_MP, MOMZ_t_MP,                       & ! (out)
+        DENS0_pri, RHOU2_pri, RHOV2_pri, MOMZ2_pri, FLX_hydro, & ! (in)
+        this%Dz, this%Lift, nz, vmapM, vmapP,                  & ! (in)
+        lcmesh, elem3D                                         ) ! (in)
+
     end if ! end if do_precipitation
 
     return
@@ -1227,7 +1126,7 @@ contains
       RHOE_t, EVAPORATE                                                      ) ! (out)
   
     !$omp parallel private(ke, iq, RHOQ_t, RHOQ_t_cor, RHOQ_pri)
-    !$omp do collapse(2)
+    !$omp do
     do ke = lcmesh%NeS, lcmesh%NeE
     do iq = this%vars%QS+1, this%vars%QE      
       RHOQ_t(:) = ( QTRC1(:,ke,iq) - QTRC(iq)%ptr%val(:,ke) ) * DENS(:,ke) * rdt_MP
@@ -1465,102 +1364,6 @@ contains
 
     return
   end subroutine calc_tendency_SN14 
-  
-  !> Calculate tendencies of large-scale condensation processes
-  !!
-!OCL SERIAL
-  subroutine calc_tendency_lscond( this, &
-    RHOQ_t_MP, CPtot_t, CVtot_t, RHOE_t, EVAPORATE,  & ! (out)
-    DENS, QTRC, PRES, DENS_hyd, Rtot, CVtot, CPtot,  & ! (in)
-    CP_mask,                                         & ! (in)
-    rdt_MP, lcmesh, elem3D )                           ! (in)
-
-    use scale_atm_phy_mp_lscond, only:    &
-      ATMOS_PHY_MP_lscond_adjustment
-    implicit none
-
-    class(AtmosPhyMp), intent(in) :: this
-    class(LocalMesh3D), intent(in) :: lcmesh
-    class(ElementBase3D), intent(in) :: elem3D
-    type(LocalMeshFieldBaseList), intent(inout) :: RHOQ_t_MP(this%vars%QS:this%vars%QE)
-    real(RP), intent(out) :: CPtot_t(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(out) :: CVtot_t(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(out) :: RHOE_t(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(out) :: EVAPORATE(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: DENS(elem3D%Np,lcmesh%NeA)
-    type(LocalMeshFieldBaseList), intent(in) :: QTRC(this%vars%QS:this%vars%QE)
-    real(RP), intent(in) :: PRES(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: DENS_hyd(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: Rtot (elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: CVtot(elem3D%Np,lcmesh%NeA)
-    real(RP), intent(in) :: CPtot(elem3D%Np,lcmesh%NeA)
-    logical, intent(in) :: CP_mask(elem3D%Np,lcmesh%Ne)
-    real(RP), intent(in) :: rdt_MP
-
-    real(RP) :: TEMP1(elem3D%Np,lcmesh%NeA)
-    real(RP) :: CPtot1(elem3D%Np,lcmesh%NeA)
-    real(RP) :: CVtot1(elem3D%Np,lcmesh%NeA)
-    real(RP) :: dqc_CP(elem3D%Np,lcmesh%NeA)
-    real(RP) :: QTRC1(elem3D%Np,lcmesh%NeA,this%vars%QS:this%vars%QE)
-
-    integer :: ke
-    integer :: iq
-
-    real(RP) :: sw(elem3D%Np,lcmesh%Ne)
-    !------------------------------------------------------------
-
-    !$omp parallel private(ke, iq)
-    !$omp do
-    do ke = lcmesh%NeS, lcmesh%NeE
-      TEMP1(:,ke) = PRES(:,ke) / ( DENS(:,ke) * Rtot(:,ke) )
-      CPtot1(:,ke) = CPtot(:,ke)
-      CVtot1(:,ke) = CVtot(:,ke)
-
-      sw(:,ke) = 1.0_RP
-    end do
-    if ( this%CP_flag ) then
-      !$omp do
-      do ke = lcmesh%NeS, lcmesh%NeE
-        where (CP_mask(:,ke))
-          sw(:,ke) = 0.0_RP
-        end where
-      end do
-    end if
-    !$omp do collapse(2)
-    do iq = this%vars%QS, this%vars%QE
-    do ke = lcmesh%NeS, lcmesh%NeE
-      QTRC1(:,ke,iq) = QTRC(iq)%ptr%val(:,ke)
-    end do
-    end do
-    !$omp end do
-    !$omp end parallel
-
-    call ATMOS_PHY_MP_lscond_adjustment( &
-      elem3D%Np, 1, elem3D%Np, lcmesh%NeA, lcmesh%NeS, lcmesh%NeE, 1, 1, 1,  & ! (in)
-      DENS, PRES, this%dtsec,                                                & ! (in)
-      TEMP1, QTRC1, CPtot1, CVtot1,                                          & ! (inout)
-      RHOE_t, EVAPORATE                                                      ) ! (out)
-  
-    !$omp parallel private(ke, iq)
-    !$omp do collapse(2)
-    do iq = this%vars%QS, this%vars%QE
-    do ke = lcmesh%NeS, lcmesh%NeE
-      RHOQ_t_MP(iq)%ptr%val(:,ke) = sw(:,ke) * ( QTRC1(:,ke,iq) - QTRC(iq)%ptr%val(:,ke) ) * DENS(:,ke) * rdt_MP
-    end do  
-    end do
-    !$omp end do
-    !$omp do
-    do ke = lcmesh%NeS, lcmesh%NeE
-      CPtot_t(:,ke) = sw(:,ke) * ( CPtot1(:,ke) - CPtot(:,ke) ) * rdt_MP
-      CVtot_t(:,ke) = sw(:,ke) *  ( CVtot1(:,ke) - CVtot(:,ke) ) * rdt_MP
-      
-      RHOE_t(:,ke) = sw(:,ke) * RHOE_t(:,ke)
-    end do
-    !$omp end do
-    !$omp end parallel
-
-    return
-  end subroutine calc_tendency_lscond
   
 !OCL SERIAL
   subroutine AtmosPhyMp_create_PostFilter( this, FilterMat, &

@@ -3,6 +3,9 @@ program test_linalgebra
   use scale_precision
   use scale_prc
   use scale_io
+  use scale_unittest_util, only: UNITTEST_init, UNITTEST_final
+  use scale_unittest_assert, only: &
+    UNITTEST_assert_equal, UNITTEST_assert_less
   implicit none
 
   real(RP), allocatable :: A(:,:)
@@ -22,8 +25,8 @@ program test_linalgebra
 
   call test_SolveLinEq()
   call test_SolveLinEq_bndmat()
+  call test_SolveLinEq_GMRES()
 
-  write(*,*) "Test of LinAlgebra module has been succeeded!"
   call final()
 
 contains
@@ -31,24 +34,10 @@ contains
     implicit none
     !-----------------------------------------
 
-    integer :: comm, myrank, nprocs
-    logical :: ismaster  
-
     integer :: i, j
     !-----------------------------------
 
-    call PRC_MPIstart( comm )
-    
-    call PRC_SINGLECOM_setup( comm,    & ! [IN]
-      nprocs, myrank, ismaster )         ! [OUT]
-    
-    call PRC_ERRHANDLER_setup( .false., ismaster ) ! [IN]
-
-    ! setup scale_io                                                                                                                                                                                 
-    call IO_setup( "test_linalgebra", "test.conf", allow_noconf = .true. )
-  
-    ! setup log
-    call IO_LOG_setup( myrank, ismaster )   
+    call UNITTEST_init( "test_linalgebra", conf_fname="test.conf" )
     !----
 
     KL = 1; KU = 2
@@ -138,6 +127,66 @@ contains
     return
   end subroutine test_SolveLinEq_bndmat
 
+  !> GMRES with the ILU(0) preconditioner
+  subroutine test_SolveLinEq_GMRES
+    use scale_linalgebra, only: linalgebra_SolveLinEq_GMRES
+    use scale_sparsemat, only: SparseMat, sparsemat_matmul
+    implicit none
+
+    integer, parameter :: NX = 12
+    integer, parameter :: NN = NX**2
+    real(RP), parameter :: CRIT = 1.0E-10_RP
+    real(RP) :: mat(NN,NN)
+    real(RP) :: rhs(NN), x(NN), x_ref(NN)
+    type(SparseMat) :: A_sm
+    integer :: i, j, l
+    !-------------------------------
+
+    do l=1, NN
+      x_ref(l) = sin( 0.7_RP * real(l, kind=RP) )
+    end do
+
+    !-- Tridiagonal matrix: ILU(0) is the exact LU factorization, and one iteration is enough
+    mat(:,:) = 0.0_RP
+    do l=1, NN
+      mat(l,l) = 2.1_RP
+      if (l >  1) mat(l,l-1) = -1.2_RP
+      if (l < NN) mat(l,l+1) = -0.8_RP
+    end do
+    call A_sm%Init( mat )
+    rhs(:) = matmul( mat, x_ref )
+    x(:) = 0.0_RP
+    call linalgebra_SolveLinEq_GMRES( A_sm, rhs, x, 1, 1, CRIT )
+    call UNITTEST_assert_less( maxval(abs(x(:) - x_ref(:))), 1.0E-9_RP, 'GMRES (tridiagonal matrix, 1 iteration)' )
+
+    !-- The initial value is the solution
+    x(:) = x_ref(:)
+    call linalgebra_SolveLinEq_GMRES( A_sm, rhs, x, 5, 2, CRIT )
+    call UNITTEST_assert_less( maxval(abs(x(:) - x_ref(:))), 1.0E-9_RP, 'GMRES (started from the solution)' )
+    call A_sm%Final()
+
+    !-- 2D advection-diffusion: ILU(0) neglects the fill-in
+    mat(:,:) = 0.0_RP
+    do j=1, NX
+    do i=1, NX
+      l = i + (j-1)*NX
+      mat(l,l) = 4.0_RP
+      if (i >  1) mat(l,l-1 ) = -1.3_RP
+      if (i < NX) mat(l,l+1 ) = -0.7_RP
+      if (j >  1) mat(l,l-NX) = -1.1_RP
+      if (j < NX) mat(l,l+NX) = -0.9_RP
+    end do
+    end do
+    call A_sm%Init( mat )
+    rhs(:) = matmul( mat, x_ref )
+    x(:) = 0.0_RP
+    call linalgebra_SolveLinEq_GMRES( A_sm, rhs, x, 22, 1, CRIT )
+    call UNITTEST_assert_less( maxval(abs(x(:) - x_ref(:))), 1.0E-8_RP, 'GMRES (2D advection-diffusion, 22 iterations)' )
+    call A_sm%Final()
+
+    return
+  end subroutine test_SolveLinEq_GMRES
+
   subroutine check_ans( x, lbl, x_ans_ )
     implicit none
     real(RP), intent(in) :: x(N)
@@ -153,15 +202,7 @@ contains
     else
       l2error = sqrt( sum( (x(:) - X_ans)**2 ) ) / real(N, kind=RP)
     end if
-    write(*,*) "* ", lbl, ": x=", x(:)
-    write(*,*) "l2error=", l2error
-
-    if ( l2error < EPS ) then
-        write(*,*) "=> OK!"
-    else
-        write(*,*) "=> The error is too large. Check!"
-        call PRC_abort
-    end if
+    call UNITTEST_assert_less( l2error, EPS, lbl )
 
     return
   end subroutine check_ans
@@ -171,16 +212,9 @@ contains
     integer, intent(in) :: ipiv(N)
     character(len=*), intent(in) :: lbl
 
-    real(RP) :: l2error
     !----------------------------------------------
 
-    write(*,*) "* ", lbl, ": IPIV=", ipiv(:)
-    if ( sum( ipiv(:) - ipiv_ans(:) ) == 0 ) then
-        write(*,*) "=> OK!"
-    else
-        write(*,*) "=> IPIV is wrong. Check!"
-        call PRC_abort
-    end if
+    call UNITTEST_assert_equal( ipiv(:), ipiv_ans(:), lbl )
     return
   end subroutine check_ipiv
 
@@ -188,7 +222,7 @@ contains
     implicit none
     !------------------------------
 
-    call PRC_MPIfinish()
+    call UNITTEST_final()
 
     return
   end subroutine final

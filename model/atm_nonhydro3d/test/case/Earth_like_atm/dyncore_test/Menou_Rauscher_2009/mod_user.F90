@@ -168,34 +168,14 @@ subroutine USER_mkinit ( this, atm )
     class(LocalMeshFieldBase), pointer :: DENS_hyd, PRES_hyd
     class(LocalMeshFieldBase), pointer :: PRES, PT
     class(LocalMeshFieldBase), pointer :: Rtot, CVtot, CPtot
-    type(ElementBase3D), pointer :: elem3D
 
     integer :: n
-    integer :: ke, ke1, ke2
-    integer :: ke2D, ke_z
-    integer :: p2D, p_z
-
-    real(RP), allocatable :: DENS(:), T(:), Teq(:), sig(:), PRES_sfc(:)
-    real(RP), allocatable :: rtauV(:)
-    real(RP), allocatable :: lat(:), z(:)
-    real(RP), allocatable :: Tvert(:), Beta_trop(:)
-    real(RP), allocatable :: sig_strat(:)
-
-    integer :: ke_z2, p_z2
-    real(RP) :: w1_zstrat
-    integer :: ke1_zstrat, p1_zstrat 
-    integer :: ke2_zstrat, p2_zstrat
-    real(RP), allocatable :: sig_strat2D(:,:)
-    real(RP), allocatable :: zlev_col(:,:)
-
     real(DP) :: dt
-    real(RP) :: Gamm
-    real(RP) :: SFCTEMP0
     !----------------------------------------------------------
 
+    if ( .not. this%USER_do ) return
+
     dt = atm%time_manager%dtsec
-    gamm = CpDry / CvDry 
-    SFCTEMP0 = TEMP_strato + Zstrato * LAPSE_RATE_trop - DTEMP_strato
 
     do n=1, atm%mesh%ptr_mesh%LOCAL_MESH_NUM
       call AtmosVars_GetLocalMeshPrgVars( n, atm%mesh%ptr_mesh,  &
@@ -206,123 +186,157 @@ subroutine USER_mkinit ( this, atm )
       call AtmosVars_GetLocalMeshPhyAuxVars( n, atm%mesh%ptr_mesh, &
         atm%vars%AUXVARS_manager, PRES, PT                         )
       
-      elem3D => lcmesh%refElem3D
+      call apply_forcing( MOMX%val, MOMY%val, DRHOT%val,         & ! (inout)
+        DDENS%val, DENS_hyd%val, PRES%val, PT%val, lcmesh%lat2D, & ! (in)
+        dt, lcmesh, lcmesh%refElem3D                             ) ! (in)
+    end do
 
-      allocate( DENS(elem3D%Np), T(elem3D%Np), Teq(elem3D%Np), sig(elem3D%Np) )
-      allocate( PRES_sfc(elem3D%Nnode_h1D**2) )
-      allocate( rtauV(elem3D%Np) )
-      allocate( lat(elem3D%Np), z(elem3D%Np) )
-      allocate( Tvert(elem3D%Np), Beta_trop(elem3D%Np) )
-      allocate( sig_strat(elem3D%Np) )
-      allocate( sig_strat2D(elem3D%Nnode_h1D**2,lcmesh%Ne2D) )
-      allocate( zlev_col(elem3D%Nnode_v,lcmesh%NeZ) )
-      
-      !--
+    return
+  end subroutine USER_update
 
-      do ke2D=1, 1
-      do p2D=1, 1
-        do ke_z=1, lcmesh%NeZ
-          ke = ke2D + (ke_z-1)*lcmesh%Ne2D
-          zlev_col(:,ke_z) = lcmesh%zlev(elem3D%Colmask(:,p2D),ke)
+  !> Update the momentum with the Rayleigh damping and DRHOT with the Newtonian cooling implicitly
+!OCL SERIAL
+  subroutine apply_forcing( MOMX, MOMY, DRHOT, & ! (inout)
+    DDENS, DENS_hyd, PRES, PT, lat2D,          & ! (in)
+    dt, lcmesh, elem                           ) ! (in)
+    implicit none
+    type(LocalMesh3D), intent(in) :: lcmesh
+    class(ElementBase3D), intent(in) :: elem
+    real(RP), intent(inout) :: MOMX(elem%Np,lcmesh%NeA)
+    real(RP), intent(inout) :: MOMY(elem%Np,lcmesh%NeA)
+    real(RP), intent(inout) :: DRHOT(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: DDENS(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: DENS_hyd(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: PRES(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: PT(elem%Np,lcmesh%NeA)
+    real(RP), intent(in) :: lat2D(elem%Nnode_h1D**2,lcmesh%Ne2D)
+    real(DP), intent(in) :: dt
+
+    integer :: ke, ke1, ke2, ke2D, ke_z
+    integer :: p, ph, p2D, p_z
+    real(RP) :: DENS, T, Teq, sig, lat, z
+    real(RP) :: rtauV
+    real(RP) :: Tvert, Beta_trop, sig_strat
+
+    integer :: ke_z2, p_z2
+    real(RP) :: w1_zstrat
+    integer :: ke1_zstrat, p1_zstrat
+    integer :: ke2_zstrat, p2_zstrat
+    real(RP) :: sig_strat2D(elem%Nnode_h1D**2,lcmesh%Ne2D)
+    real(RP) :: zlev_col(elem%Nnode_v,lcmesh%NeZ)
+
+    real(RP) :: gamm
+    real(RP) :: SFCTEMP0
+    !----------------------------------------------------------
+
+    gamm = CpDry / CvDry
+    SFCTEMP0 = TEMP_strato + Zstrato * LAPSE_RATE_trop - DTEMP_strato
+
+    !- Search the nodes which sandwich the height of Zstrato (on the host)
+
+    do ke2D=1, 1
+    do p2D=1, 1
+      do ke_z=1, lcmesh%NeZ
+        ke = ke2D + (ke_z-1)*lcmesh%Ne2D
+        zlev_col(:,ke_z) = lcmesh%zlev(elem%Colmask(:,p2D),ke)
+      end do
+      zloop: do ke_z=1, lcmesh%NeZ
+        p_z2 = 2; ke_z2 = ke_z
+        do p_z=1, elem%Nnode_v
+          if ( ( zlev_col(p_z,ke_z) - Zstrato ) * ( zlev_col(p_z2,ke_z2) - Zstrato ) <= 0.0_RP )  then
+            ke1_zstrat = ke_z; ke2_zstrat = ke_z2
+            p1_zstrat = p_z; p2_zstrat = p_z2
+            w1_zstrat = ( zlev_col(p_z2,ke_z2) - Zstrato ) / ( zlev_col(p_z2,ke_z2) - zlev_col(p_z,ke_z) )
+            exit zloop
+          end if
         end do
-        zloop: do ke_z=1, lcmesh%NeZ
-          p_z2 = 2; ke_z2 = ke_z
-          do p_z=1, elem3D%Nnode_v
-            if ( ( zlev_col(p_z,ke_z) - Zstrato ) * ( zlev_col(p_z2,ke_z2) - Zstrato ) <= 0.0_RP )  then
-              ke1_zstrat = ke_z; ke2_zstrat = ke_z2
-              p1_zstrat = p_z; p2_zstrat = p_z2
-              w1_zstrat = ( zlev_col(p_z2,ke_z2) - Zstrato ) / ( zlev_col(p_z2,ke_z2) - zlev_col(p_z,ke_z) )
-              exit zloop
-            end if
-          end do
 
-          p_z2 = p_z2 + 1
-          if ( p_z2 == elem3D%Nnode_v ) then
-            p_z2 = 2; ke_z2 = ke_z + 1
-          end if
-          if ( ke_z2 > lcmesh%NeZ ) then
-            LOG_ERROR("USER_update",*) 'Altitidue of Zstrato is outside the vertical computational domain. Check!'
-            call PRC_abort
-          end if
-        end do zloop
+        p_z2 = p_z2 + 1
+        if ( p_z2 == elem%Nnode_v ) then
+          p_z2 = 2; ke_z2 = ke_z + 1
+        end if
+        if ( ke_z2 > lcmesh%NeZ ) then
+          LOG_ERROR("USER_update",*) 'Altitidue of Zstrato is outside the vertical computational domain. Check!'
+          call PRC_abort
+        end if
+      end do zloop
+    end do
+    end do
+
+    !$acc data create(sig_strat2D)
+
+    !$omp parallel do private(ke2D, ke1, ke2, ph)
+    !$acc parallel loop gang present(sig_strat2D, PRES, elem)
+    do ke2D=1, lcmesh%Ne2D
+      ke1 = ke2D +(ke1_zstrat - 1)*lcmesh%Ne2D
+      ke2 = ke2D +(ke2_zstrat - 1)*lcmesh%Ne2D
+      !$acc loop vector
+      do ph=1, elem%Nnode_h1D**2
+        sig_strat2D(ph,ke2D) = &
+          (              w1_zstrat   * PRES(elem%Hslice(ph,p1_zstrat),ke1)   &
+            + ( 1.0_RP - w1_zstrat ) * PRES(elem%Hslice(ph,p2_zstrat),ke2) ) &
+          / PRES(elem%Hslice(ph,1),ke2D)
       end do
-      end do
+    end do
 
-      !$omp parallel do private(ke2D, ke1, ke2)
-      do ke2D=1, lcmesh%Ne2D
-        ke1 = ke2D +(ke1_zstrat - 1)*lcmesh%Ne2D
-        ke2 = ke2D +(ke2_zstrat - 1)*lcmesh%Ne2D
-        sig_strat2D(:,ke2D) = &
-        (              w1_zstrat   * PRES%val(elem3D%Hslice(:,p1_zstrat),ke1)   &
-          + ( 1.0_RP - w1_zstrat ) * PRES%val(elem3D%Hslice(:,p2_zstrat),ke2) ) &
-        / PRES%val(elem3D%Hslice(:,1),ke2D)
-      end do
-
-      !$omp parallel do private( &
-      !$omp DENS, T, Teq, PRES_sfc, sig, lat, z, rtauV, ke2D, &
-      !$omp Tvert, Beta_trop, sig_strat )
-      do ke=lcmesh%NeS, lcmesh%NeE
-        ke2D = lcmesh%EMap3Dto2D(ke)
-
-        PRES_sfc(:) = PRES%val(elem3D%Hslice(:,1),ke2D)
-        sig(:) = PRES%val(:,ke) / PRES_sfc(elem3D%IndexH2Dto3D)
-        lat(:) = lcmesh%lat2D(elem3D%IndexH2Dto3D,ke2D)
-        z(:) = lcmesh%zlev(:,ke)
+    !$omp parallel do private(ke2D, ph, DENS, T, Teq, sig, lat, z, rtauV, Tvert, Beta_trop, sig_strat)
+    !$acc parallel loop gang present(MOMX, MOMY, DRHOT, DDENS, DENS_hyd, PRES, PT, sig_strat2D, lcmesh, elem) copyin(lat2D)
+    do ke=lcmesh%NeS, lcmesh%NeE
+      ke2D = lcmesh%EMap3Dto2D(ke)
+      !$acc loop vector
+      do p=1, elem%Np
+        ph = elem%IndexH2Dto3D(p)
+        sig = PRES(p,ke) / PRES(elem%Hslice(ph,1),ke2D)
+        lat = lat2D(ph,ke2D)
+        z = lcmesh%zlev(p,ke)
 
         ! Calculate radiative equilirbium temperature
 
-        where ( z(:) <= Zstrato )
-          Tvert(:) = &
-                SFCTEMP0 - LAPSE_RATE_trop * ( Zstrato + 0.5_RP * (z(:) - Zstrato) )       &
-              + sqrt( ( 0.5_RP * LAPSE_RATE_trop * (z(:) - Zstrato) )**2 + DTEMP_strato**2 )
-        elsewhere
-          Tvert(:) = TEMP_strato 
-        end where
+        if ( z <= Zstrato ) then
+          Tvert = &
+                SFCTEMP0 - LAPSE_RATE_trop * ( Zstrato + 0.5_RP * (z - Zstrato) )       &
+              + sqrt( ( 0.5_RP * LAPSE_RATE_trop * (z - Zstrato) )**2 + DTEMP_strato**2 )
+        else
+          Tvert = TEMP_strato
+        end if
 
-        sig_strat(:) = sig_strat2D(elem3D%IndexH2Dto3D(:),ke2D)
-        Beta_trop(:) = max( 0.0_RP, sin( 0.5_RP * PI * (sig(:) - sig_strat(:))/(1.0_RP - sig_strat(:)) ) )
+        sig_strat = sig_strat2D(ph,ke2D)
+        Beta_trop = max( 0.0_RP, sin( 0.5_RP * PI * (sig - sig_strat)/(1.0_RP - sig_strat) ) )
 
-        Teq(:) = Tvert(:) + Beta_trop(:) * DelT_y * ( 1.0_RP / 3.0_RP - sin(lat(:))**2 )
-
+        Teq = Tvert + Beta_trop * DelT_y * ( 1.0_RP / 3.0_RP - sin(lat)**2 )
 
         ! Adjust momentum and temperature
 
-        DENS(:) = DENS_hyd%val(:,ke) + DDENS%val(:,ke)
-        T(:) =  PRES%val(:,ke) / ( Rdry * DENS(:) )
+        DENS = DENS_hyd(p,ke) + DDENS(p,ke)
+        T = PRES(p,ke) / ( Rdry * DENS )
 
-        rtauV(:) = kf * max( 0.0_RP, (sig(:) - sigb)/(1.0_RP - sigb) )
-        MOMX%val(:,ke) = MOMX%val(:,ke) / ( 1.0_RP + dt * rtauV )
-        MOMY%val(:,ke) = MOMY%val(:,ke) / ( 1.0_RP + dt * rtauV )
+        rtauV = kf * max( 0.0_RP, (sig - sigb)/(1.0_RP - sigb) )
+        MOMX(p,ke) = MOMX(p,ke) / ( 1.0_RP + dt * rtauV )
+        MOMY(p,ke) = MOMY(p,ke) / ( 1.0_RP + dt * rtauV )
 
         !-- For the case where diabatic heating is calculated by Q = dens * CVtot * ( Teq - T ) / tauT  <- ( Ullrich and Jablonowski (2012, JCP) )
         !  D(DRHOT)/Dt = 1/(CPtot * EXNER) * Q
         !           = dens / (GamTot * EXNER ) * ( Teq - T ) / tauT
         !           = dens PT / GamTot * ( Teq/T - 1 ) / tauT
         ! Then,
-        ! DRHOT%val(:,ke) = DRHOT%val(:,ke) &
-        !                 - dt * krad / gamm * ( 1.0_RP - Teq(:) / T(:) ) * DENS(:) * PT%val(:,ke)     &
-        !                 / ( 1.0_RP + dt * krad / gamm * ( 1.0_RP + (gamm - 1.0_RP) * Teq(:) / T(:) ) )
+        ! DRHOT(p,ke) = DRHOT(p,ke) &
+        !                 - dt * krad / gamm * ( 1.0_RP - Teq / T ) * DENS * PT(p,ke)     &
+        !                 / ( 1.0_RP + dt * krad / gamm * ( 1.0_RP + (gamm - 1.0_RP) * Teq / T ) )
 
         !- For the case where diabatic heating is calculated by Q = dens * CPtot * ( Teq - T ) / tauT
         !  It is based on the forcing form in Held-Suarez test in which the temperature evolution equation is assumed to be dT/dt = R/Cp * T/p * dp/dt + (Teq - T) / tauT
         !  D(DRHOT)/Dt = 1/(CPtot * EXNER) * Q
         !           = dens / EXNER * ( Teq - T ) / tauT
         !           = dens PT * ( Teq/T - 1 ) / tauT
-        DRHOT%val(:,ke) = DRHOT%val(:,ke) &
-                        - dt * krad * ( 1.0_RP - Teq(:) / T(:) ) * DENS(:) * PT%val(:,ke)     &
-                        / ( 1.0_RP + dt * krad * ( 1.0_RP + (gamm - 1.0_RP) * Teq(:) / T(:) ) )  
+        DRHOT(p,ke) = DRHOT(p,ke) &
+                    - dt * krad * ( 1.0_RP - Teq / T ) * DENS * PT(p,ke)     &
+                    / ( 1.0_RP + dt * krad * ( 1.0_RP + (gamm - 1.0_RP) * Teq / T ) )
       end do
-
-      deallocate( DENS, T, Teq, sig, PRES_sfc )
-      deallocate( rtauV )
-      deallocate( lat, z )
-      deallocate( Tvert, Beta_trop )
-      deallocate( sig_strat, sig_strat2D )
-      deallocate( zlev_col )
     end do
-    
+
+    !$acc end data
     return
-  end subroutine USER_update
+  end subroutine apply_forcing
 
   !------
 

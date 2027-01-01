@@ -388,31 +388,30 @@ contains
     
     !- Initialize variables
 
-    !-
-    if ( QA > 0 ) then
-      call this%auxtrcvars_manager%Init()
-      allocate( this%auxtrcvars(ATMOS_PHY_TB_AUXTRC_NUM) )
+    !- Variables for tracers (always prepared because tracers can be registered after this subroutine is called)
 
-      reg_file_hist = .true.    
-      do iv = 1, ATMOS_PHY_TB_AUXTRC_NUM
-        call this%auxtrcvars_manager%Regist( &
-          ATMOS_PHY_TB_AUXTRC_VINFO(iv), mesh3D,  & ! (in) 
-          this%auxtrcvars(iv),                    & ! (inout)
-          reg_file_hist, fill_zero=.true.         ) ! (in)
-      end do
+    call this%auxtrcvars_manager%Init()
+    allocate( this%auxtrcvars(ATMOS_PHY_TB_AUXTRC_NUM) )
 
-      !- Setup communication
+    reg_file_hist = .true.    
+    do iv = 1, ATMOS_PHY_TB_AUXTRC_NUM
+      call this%auxtrcvars_manager%Regist( &
+        ATMOS_PHY_TB_AUXTRC_VINFO(iv), mesh3D,  & ! (in) 
+        this%auxtrcvars(iv),                    & ! (inout)
+        reg_file_hist, fill_zero=.true.         ) ! (in)
+    end do
 
-      call model_mesh3D%Create_communicator( &
-        ATMOS_PHY_TB_AUXTRC_SCALAR_NUM, ATMOS_PHY_TB_AUXTRC_HVEC_NUM, 0, & ! (in) 
-        this%auxtrcvars_manager,         & ! (inout)
-        this%auxtrcvars(:),              & ! (in)
-        this%auxtrcvars_commid           ) ! (out)
+    !- Setup communication
 
-      do idim=1, 3
-        call this%GRAD_DENS(idim)%Init( "Grad_DENS", "kg/m4", mesh3D )      
-      end do
-    end if
+    call model_mesh3D%Create_communicator( &
+      ATMOS_PHY_TB_AUXTRC_SCALAR_NUM, ATMOS_PHY_TB_AUXTRC_HVEC_NUM, 0, & ! (in) 
+      this%auxtrcvars_manager,         & ! (inout)
+      this%auxtrcvars(:),              & ! (in)
+      this%auxtrcvars_commid           ) ! (out)
+
+    do idim=1, 3
+      call this%GRAD_DENS(idim)%Init( "Grad_DENS", "kg/m4", mesh3D )      
+    end do
 
     return
   end subroutine AtmPhyTbDGMDriver_Init
@@ -668,13 +667,11 @@ contains
 
     call this%tbsolver_final()
 
-    if ( QA > 0 ) then
-      do idim=1, 3
-        call this%GRAD_DENS(idim)%Final()
-      end do
-  
-      call this%auxtrcvars_manager%Final()
-    end if
+    do idim=1, 3
+      call this%GRAD_DENS(idim)%Final()
+    end do
+
+    call this%auxtrcvars_manager%Final()
 
     return
   end subroutine AtmPhyTbDGMDriver_Final

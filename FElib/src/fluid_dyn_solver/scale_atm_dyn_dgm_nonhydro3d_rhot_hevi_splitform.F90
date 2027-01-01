@@ -38,6 +38,8 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_splitform
   use scale_localmeshfield_base, only: LocalMeshField3D
   use scale_meshfield_base, only: MeshField3D
 
+  use scale_atm_dyn_dgm_hevi_vi_store, only: AtmDynDGM_HEVI_vi_store
+
   use scale_atm_dyn_dgm_nonhydro3d_common, only: &
     atm_dyn_dgm_nonhydro3d_common_Init,                       &
     atm_dyn_dgm_nonhydro3d_common_Final,                      &
@@ -136,12 +138,15 @@ contains
     DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_,         & ! (in)
     DENS_hyd, PRES_hyd, PRES_hyd_ref, THERM_hyd,         & ! (in)
     CORIOLIS, Rtot, CVtot, CPtot, DPhydDx, DPhydDy,      & ! (in)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
     element3D_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,   & ! (in)
     lmesh, elem, lmesh2D, elem2D )                         ! (in)
 
     use scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux, only: &
       get_ebnd_flux => atm_dyn_dgm_nonhydro3d_rhot_hevi_numflux_get_generalvc_asis
 
+    use scale_atm_dyn_dgm_nonhydro3d_common, only: &
+      add_phytend => atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -171,6 +176,12 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
 
     real(RP) :: Fx(elem%Np), Fy(elem%Np), Fz(elem%Np), LiftDelFlx(elem%Np)
     real(RP) :: Fx_sp(elem%Np), Fy_sp(elem%Np), Fz_sp(elem%Np)  
@@ -323,6 +334,12 @@ contains
     end do
     call PROF_rapend( 'cal_dyn_tend_interior', 3)
 
+    !- Add the tendencies due to physical processes
+    call add_phytend( &
+      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (inout)
+      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
+      DPRES_, PRES_hyd, Rtot, CPtot, lmesh, elem           ) ! (in)
+
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_splitform_cal_tend
 
@@ -330,10 +347,11 @@ contains
 
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_splitform_cal_vi( &
     DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,             & ! (out)
-    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DENS_hyd, PRES_hyd, & ! (in)
+    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DENS_hyd, PRES_hyd, THERM_hyd, & ! (in)
     DDENS0_, MOMX0_, MOMY0_, MOMZ0_, DRHOT0_,                & ! (in)
     Rtot, CVtot, CPtot,                                      & ! (in)
     element3D_operation, Dz, Lift,                           & ! (in)
+    vi_store,                                                & ! (inout)
     impl_fac, dt,                                            & ! (in)
     lmesh, elem, lmesh2D, elem2D                             ) ! (in)
     
@@ -363,6 +381,7 @@ contains
     real(RP), intent(in)  :: DRHOT_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DDENS0_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMX0_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMY0_(elem%Np,lmesh%NeA)
@@ -373,12 +392,13 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     class(ElementOperationBase3D), intent(in) :: element3D_operation
     class(SparseMat), intent(in) :: Dz, Lift
+    class(AtmDynDGM_HEVI_vi_store), intent(inout), target :: vi_store
     real(RP), intent(in) :: impl_fac
     real(RP), intent(in) :: dt
 
     real(RP) :: PROG_VARS (elem%Np,lmesh%NeZ,PRGVAR_NUM,lmesh%NeX*lmesh%NeY)
     real(RP) :: PROG_VARS0(elem%Np,lmesh%NeZ,PRGVAR_NUM,lmesh%NeX*lmesh%NeY)
-    real(RP) :: b1D(elem%Nnode_v,3,lmesh%NeZ,elem%Nnode_h1D**2,lmesh%NeX*lmesh%NeY)
+    real(RP) :: b1D(3,elem%Nnode_v,lmesh%NeZ,elem%Nnode_h1D**2,lmesh%NeX*lmesh%NeY)
     integer :: ipiv(elem%Nnode_v*3*lmesh%NeZ,elem%Nnode_h1D**2)
     real(RP) :: b1D_uv(elem%Nnode_v,lmesh%NeZ,2,elem%Nnode_h1D**2,lmesh%NeX*lmesh%NeY)
     integer :: ipiv_uv(elem%Nnode_v*1*lmesh%NeZ,elem%Nnode_h1D**2)
@@ -447,7 +467,7 @@ contains
       GsqrtV_z(:,ke_z,ke_xy) = lmesh%Gsqrt(:,ke) / lmesh%GsqrtH(elem%IndexH2Dto3D,ke2D)
 
       GnnM_z(:,ke_z,ke_xy) = ( 1.0_RP / GsqrtV_z(:,ke_z,ke_xy)**2          &
-                           + G13_z(:,ke_z,ke_xy)**2 + G23_z(:,ke_z,ke_xy)  )
+                           + G13_z(:,ke_z,ke_xy)**2 + G23_z(:,ke_z,ke_xy)**2 )
     end do
     end do
     !$omp end do

@@ -26,8 +26,7 @@ module scale_meshfieldcomm_cubedspheredom2d
     MeshFieldCommBase_extract_bounddata2,            &
     MeshFieldCommBase_extract_bounddata_2,           &
     MeshFieldCommBase_extract_bounddata_3,           &
-    MeshFieldCommBase_set_bounddata,                 &
-    MeshFieldCommBase_set_bounddata_3,               &
+    MeshFieldCommBase_check_call_order,              &
     MeshFieldContainer
   use scale_localmesh_2d, only: LocalMesh2D
    
@@ -99,6 +98,8 @@ contains
     type(ElementBase2D), pointer :: elem
     integer :: n
     integer :: Nnode_LCMeshFace(COMM_FACE_NUM,mesh2d%LOCAL_MESH_NUM)
+    integer :: bufsize_per_field
+    logical :: use_vmap_wide_flag
     !-----------------------------------------------------------------------------
     
     this%mesh2d => mesh2d
@@ -112,31 +113,33 @@ contains
       this%haloSize_1D = 1
     end if
 
-    !-
-    allocate( this%VMapB_size(this%mesh2d%LOCAL_MESH_NUM) )
+    if ( this%haloSize_1D > 1 ) then
+      use_vmap_wide_flag = .true.
+    else
+      use_vmap_wide_flag = .false.
+    end if
 
-    this%bufsize_per_field = 2*(lcmesh%NeX + lcmesh%NeY) * elem%Nfp*this%haloSize_1D
+    !-
+    bufsize_per_field = 2*(lcmesh%NeX + lcmesh%NeY) * elem%Nfp*this%haloSize_1D
 
     do n=1, this%mesh2d%LOCAL_MESH_NUM
       lcmesh => this%mesh2d%lcmesh_list(n)
       Nnode_LCMeshFace(:,n) = (/ lcmesh%NeX, lcmesh%NeY, lcmesh%NeX, lcmesh%NeY /) * lcmesh%refElem2D%Nfp*this%haloSize_1D
     end do
 
-    call MeshFieldCommBase_Init( this, sfield_num, hvfield_num, htensorfield_num, this%bufsize_per_field, COMM_FACE_NUM, Nnode_LCMeshFace, mesh2d)  
+    call MeshFieldCommBase_Init( this, &
+    sfield_num, hvfield_num, htensorfield_num,          &
+    bufsize_per_field, COMM_FACE_NUM, Nnode_LCMeshFace, &
+    mesh2d, use_vmap_wide_flag, use_send_buf=.true. )
 
     !-
-    if ( this%haloSize_1D > 1 ) then
-      this%use_vmap_wide_flag = .true.
-      allocate( this%VMapB2(this%bufsize_per_field) )
-
+    if ( use_vmap_wide_flag ) then
       lcmesh => this%mesh2d%lcmesh_list(1)      
       call MeshUtilCubedSphere2D_genPatchBoundaryMap_wide( this%VMapB2, &
         lcmesh%VMapB, this%haloSize_1D,                      &
         lcmesh%NeX, lcmesh%NeY,                              &
         elem%Nfp )
-      !$acc enter data copyin(this%VMapB2)
-    else
-      this%use_vmap_wide_flag = .false.
+      !$acc update device(this%VMapB2)
     end if
 
     do n=1, this%mesh2d%LOCAL_MESH_NUM
@@ -147,7 +150,7 @@ contains
         this%VMapB_size(n) = size(lcmesh%VMapB)
       end if
     end do
-    !$acc enter data copyin(this%VMapB_size)
+    !$acc update device(this%VMapB_size)
 
     !-
     if (hvfield_num > 0) then
@@ -188,12 +191,16 @@ contains
   end subroutine MeshFieldCommCubedSphereDom2D_set_covariantvec
 
 !> Put field data into temporary buffers
+!!
+!! Put, Exchange, and Get must be called in this order.
   subroutine MeshFieldCommCubedSphereDom2D_put(this, field_list, varid_s)
     implicit none
     class(MeshFieldCommCubedSphereDom2D), intent(inout) :: this
     type(MeshFieldContainer), intent(in) :: field_list(:)
     integer, intent(in) :: varid_s
     !-----------------------------------------------------------------------------
+
+    call MeshFieldCommBase_check_call_order( this, .false., "MeshFieldCommCubedSphereDom2D_put" )
 
 !    call PROF_rapstart( 'comm_put', 2)
 
@@ -209,10 +216,15 @@ contains
     return
   end subroutine MeshFieldCommCubedSphereDom2D_put
 
-!> Extract field data from temporary buffers
+!> Get field data from the receiving buffers
+!!
+!! The completion of the data communication started in Exchange is waited here. After the horizontal vector and
+!! tensor components received from the other panels are converted, halo data are copied from the receiving buffer
+!! of each LocalMeshCommData object into the fields.
   subroutine MeshFieldCommCubedSphereDom2D_get(this, field_list, varid_s)
     use scale_meshfieldcomm_base, only: &
-      MeshFieldCommBase_wait_core
+      MeshFieldCommBase_wait_core, &
+      MeshFieldCommBase_set_halo
     implicit none
     
     class(MeshFieldCommCubedSphereDom2D), intent(inout) :: this
@@ -220,7 +232,7 @@ contains
     integer, intent(in) :: varid_s
 
     integer :: i
-    integer :: n
+    integer :: n, f
     type(LocalMesh2D), pointer :: lcmesh
 
     integer :: varnum
@@ -233,27 +245,12 @@ contains
     varnum = size(field_list) 
 
     !--
-    if ( this%call_wait_flag_sub_get ) then
-      ! This workflow should be reconsidered in near future.
-      ! The coordinate convresions for horizontal vector/tensor fields in post_exchange_core are applied for the received data (this%recv_buf).
-      ! However, MeshFieldCommBase_wait_core does not store the communication data into this%recv_buf, but directly into the field_list.
-      call MeshFieldCommBase_wait_core( this, this%commdata_list )
-      call post_exchange_core( this )
-    else
-      do i=1, varnum
-      do n=1, this%mesh2d%LOCAL_MESH_NUM
-        lcmesh => this%mesh2d%lcmesh_list(n)
-        if ( this%use_vmap_wide_flag ) then
-          call MeshFieldCommBase_set_bounddata_3( this%recv_buf(:,varid_s+i-1,n), lcmesh%refElem, lcmesh, & ! (in)
-            this%VMapB2, this%VMapB_size(1),                                                              & ! (in)
-            field_list(i)%field2d%local(n)%val )                                                            ! (inout)
-        else        
-          call MeshFieldCommBase_set_bounddata( this%recv_buf(:,varid_s+i-1,n), lcmesh%refElem, lcmesh, & !(in)
-            field_list(i)%field2d%local(n)%val )                                                         !(out)
-        end if
-      end do
-      end do
-    end if
+    call MeshFieldCommBase_check_call_order( this, .true., "MeshFieldCommCubedSphereDom2D_get" )
+
+    call MeshFieldCommBase_wait_core( this, this%commdata_list )
+    call post_exchange_core( this )
+    call MeshFieldCommBase_set_halo( this, this%commdata_list, &
+      field_list, 2, varid_s, this%mesh2d%lcmesh_list )
 
     varid_e = varid_s + varnum - 1
     if ( varid_e > this%sfield_num ) then
@@ -276,11 +273,17 @@ contains
               VMapB(:) = lcmesh%VMapB(:)
             end if
             !$acc enter data copyin(VMapB) async(1)
-            call set_boundary_data2D_u1u2( &
-              this%recv_buf(:,varid_vec_s,n), this%recv_buf(:,varid_vec_s+1,n),     & ! (in)
-              this%bufsize_per_field, lcmesh%refElem2D, lcmesh, lcmesh%G_ij, VMapB, & ! (in)
-              this%vec_covariant_comp_ptrlist(i)%u1%local(n)%val,                   & ! (out)
-              this%vec_covariant_comp_ptrlist(i)%u2%local(n)%val                    ) ! (out)
+            do f=1, this%nfaces_comm
+              if ( this%commdata_list(f,n)%Nnode_LCMeshFace < 1 ) cycle
+              call set_boundary_data2D_u1u2( &
+                this%commdata_list(f,n)%recv_buf(:,varid_vec_s  ),                    & ! (in)
+                this%commdata_list(f,n)%recv_buf(:,varid_vec_s+1),                    & ! (in)
+                this%commdata_list(f,n)%Nnode_LCMeshFace,                             & ! (in)
+                this%is_f(f,n), this%bufsize_per_field,                               & ! (in)
+                lcmesh%refElem2D, lcmesh, lcmesh%G_ij, VMapB,                         & ! (in)
+                this%vec_covariant_comp_ptrlist(i)%u1%local(n)%val,                   & ! (inout)
+                this%vec_covariant_comp_ptrlist(i)%u2%local(n)%val                    ) ! (inout)
+            end do
             !$acc exit data delete(VMapB) async(1)
             deallocate( VMapB )
           end do
@@ -295,16 +298,17 @@ contains
 
   !> Exchange field data between neighboring MPI processes
   !!
-  !! @param do_wait Flag whether MPI_waitall is called and move tmp data of LocalMeshCommData object to a recv buffer
+  !! The data communication is only started here. Its completion is waited in Get, which must be called after Exchange.
+  !!
+  !! @param do_wait Not used (kept for the common interface). The completion of the data communication is always waited in Get.
 !OCL SERIAL
   subroutine MeshFieldCommCubedSphereDom2D_exchange( this, do_wait )    
     use scale_meshfieldcomm_base, only: &
-      MeshFieldCommBase_exchange_core,  &
+      MeshFieldCommBase_exchange_start, &
       LocalMeshCommData
     use scale_cubedsphere_coord_cnv, only: &
       CubedSphereCoordCnv_CS2LonLatVec, &
       CubedSphereCoordCnv_LonLat2CSVec
-    use scale_prc, only: PRC_abort
     implicit none
   
     class(MeshFieldCommCubedSphereDom2D), intent(inout), target :: this
@@ -318,6 +322,8 @@ contains
     real(RP), allocatable :: lcfpos2D(:,:)
     real(RP), allocatable :: unity_fac(:)
     real(RP), allocatable :: tmp_svec2D(:,:)
+    real(RP), allocatable :: tmp1_htensor2D(:,:,:)
+    real(RP), allocatable :: tmp2_htensor2D(:,:,:)
     
     class(ElementBase2D), pointer :: elem
     type(LocalMesh2D), pointer :: lcmesh
@@ -327,13 +333,6 @@ contains
     !-----------------------------------------------------------------------------
 
     ! call PROF_rapstart( 'comm_exchange', 2)
-
-    if ( present(do_wait) ) then
-      if ( .not. do_wait ) then
-        LOG_INFO("MeshFieldCommCubedSphereDom2D_exchange",*) "do_wait=False is not currently supported. Check!"
-        call PRC_abort
-      end if
-    end if
 
     do n=1, this%mesh%LOCAL_MESH_NUM
       lcmesh => this%mesh2d%lcmesh_list(n)
@@ -346,7 +345,8 @@ contains
       else
         VmapB => lcmesh%VMapB
       end if
-      !$acc data create(fpos2D) copyin(VMapB)
+      ! Unstructured data in the async queue 1 (deleted after the kernels in the queue complete without blocking the host)
+      !$acc enter data create(fpos2D) copyin(VMapB) async(1)
 
       call MeshFieldCommBase_extract_bounddata2( lcmesh%pos_en(:,:,1), VmapB, size(VmapB), elem%Np*lcmesh%Ne, fpos2D(:,1) )
       call MeshFieldCommBase_extract_bounddata2( lcmesh%pos_en(:,:,2), VmapB, size(VmapB), elem%Np*lcmesh%Ne, fpos2D(:,2) )
@@ -377,7 +377,7 @@ contains
             allocate( tmp_svec2D(commdata%Nnode_LCMeshFace,2) )
             !$acc enter data create(tmp_svec2D) async(1)
 
-            do varid=this%sfield_num+1, this%field_num_tot-1,2
+            do varid=this%sfield_num+1, this%sfield_num+2*this%hvfield_num-1, 2
               !$acc parallel loop present(tmp_svec2D, commdata%send_buf) async(1)
               do i=1, size(tmp_svec2D,1)
                 tmp_svec2D(i,1) = commdata%send_buf(i,varid  )
@@ -394,6 +394,49 @@ contains
             !$acc exit data delete(tmp_svec2D) async(1)
             deallocate( tmp_svec2D )
           end if
+
+          if ( this%htensorfield_num > 0 ) then
+            allocate( tmp1_htensor2D(commdata%Nnode_LCMeshFace,2,2) )
+            allocate( tmp2_htensor2D(commdata%Nnode_LCMeshFace,2,2) )
+            !$acc enter data create(tmp1_htensor2D, tmp2_htensor2D) async(1)
+
+            do varid=this%sfield_num+2*this%hvfield_num+1, this%field_num_tot-3, 4
+              !$acc parallel loop present(tmp1_htensor2D, commdata%send_buf) async(1)
+              do i=1, size(tmp1_htensor2D,1)
+                tmp1_htensor2D(i,1,1) = commdata%send_buf(i,varid  )
+                tmp1_htensor2D(i,2,1) = commdata%send_buf(i,varid+1)
+                tmp1_htensor2D(i,1,2) = commdata%send_buf(i,varid+2)
+                tmp1_htensor2D(i,2,2) = commdata%send_buf(i,varid+3)
+              end do
+
+              call CubedSphereCoordCnv_CS2LonLatVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac(:),        & ! (in)
+                commdata%Nnode_LCMeshFace,                                         & ! (in)
+                tmp1_htensor2D(:,1,1), tmp1_htensor2D(:,2,1),                      & ! (in)
+                tmp2_htensor2D(:,1,1), tmp2_htensor2D(:,2,1),                      & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_CS2LonLatVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac(:),        & ! (in)
+                commdata%Nnode_LCMeshFace,                                         & ! (in)
+                tmp1_htensor2D(:,1,2), tmp1_htensor2D(:,2,2),                      & ! (in)
+                tmp2_htensor2D(:,1,2), tmp2_htensor2D(:,2,2),                      & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_CS2LonLatVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac(:),        & ! (in)
+                commdata%Nnode_LCMeshFace,                                         & ! (in)
+                tmp2_htensor2D(:,1,1), tmp2_htensor2D(:,1,2),                      & ! (in)
+                commdata%send_buf(:,varid), commdata%send_buf(:,varid+2),          & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_CS2LonLatVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac(:),        & ! (in)
+                commdata%Nnode_LCMeshFace,                                         & ! (in)
+                tmp2_htensor2D(:,2,1), tmp2_htensor2D(:,2,2),                      & ! (in)
+                commdata%send_buf(:,varid+1), commdata%send_buf(:,varid+3),        & ! (out)
+                gpu_async_id=1 ) ! (in)
+            end do
+            !$acc exit data delete(tmp1_htensor2D, tmp2_htensor2D) async(1)
+            deallocate( tmp1_htensor2D, tmp2_htensor2D )
+          end if
         end if
         
 
@@ -402,16 +445,14 @@ contains
           deallocate( lcfpos2D, unity_fac )
         end if        
       end do
-      !$acc end data
+      !$acc exit data delete(fpos2D, VMapB) async(1)
       deallocate( fpos2D )
     end do
     !$acc wait(1)
 
     !-----------------------
 
-    call MeshFieldCommBase_exchange_core(this, this%commdata_list, do_wait )
-    if ( .not. this%call_wait_flag_sub_get ) &
-      call post_exchange_core( this )
+    call MeshFieldCommBase_exchange_start( this )
 
     ! call PROF_rapend( 'comm_exchange', 2)
 
@@ -420,6 +461,8 @@ contains
 
 !- Private ---------------------------
 
+  !> Convert the horizontal vector and tensor components in the receiving buffers of the faces on the other panels
+  !! from the longitude-latitude coordinate to the local panel coordinate
   subroutine post_exchange_core( this )
     use scale_meshfieldcomm_base, only: LocalMeshCommData
     use scale_cubedsphere_coord_cnv, only: &
@@ -430,18 +473,22 @@ contains
 
     integer :: n, f
     integer :: varid
+    integer :: i
 
     real(RP), allocatable :: fpos2D(:,:)
     real(RP), allocatable :: lcfpos2D(:,:)
     real(RP), allocatable :: unity_fac(:)
+    real(RP), allocatable :: tmp_svec2D(:,:)
+    real(RP), allocatable :: tmp1_htensor2D(:,:,:)
     
     class(ElementBase2D), pointer :: elem
     type(LocalMesh2D), pointer :: lcmesh
     type(LocalMeshCommData), pointer :: commdata
 
-    integer :: irs, ire    
     integer, pointer :: VmapB(:)
     !-----------------------------------------------------------------------------
+
+    if ( this%hvfield_num == 0 .and. this%htensorfield_num == 0 ) return
 
     do n=1, this%mesh%LOCAL_MESH_NUM
       lcmesh => this%mesh2d%lcmesh_list(n)
@@ -453,15 +500,14 @@ contains
       else
         VmapB => lcmesh%VMapB
       end if
-      !$acc data create(fpos2D) copyin(VMapB)
+      ! Unstructured data in the async queue 1 (deleted after the kernels in the queue complete without blocking the host)
+      !$acc enter data create(fpos2D) copyin(VMapB) async(1)
 
       call MeshFieldCommBase_extract_bounddata2( lcmesh%pos_en(:,:,1), VMapB, size(VMapB), elem%Np*lcmesh%Ne, fpos2D(:,1) )
       call MeshFieldCommBase_extract_bounddata2( lcmesh%pos_en(:,:,2), VMapB, size(VMapB), elem%Np*lcmesh%Ne, fpos2D(:,2) )
 
-      irs = 1
       do f=1, this%nfaces_comm
         commdata => this%commdata_list(f,n)
-        ire = irs + commdata%Nnode_LCMeshFace - 1
 
         if ( commdata%s_panelID /= lcmesh%panelID &
             .and. ( this%hvfield_num > 0 .or. this%htensorfield_num > 0 ) ) then
@@ -479,27 +525,71 @@ contains
 
         if ( commdata%s_panelID /= lcmesh%panelID ) then
           if ( this%hvfield_num > 0 ) then
-            do varid=this%sfield_num+1, this%field_num_tot-1, 2
+            allocate( tmp_svec2D(commdata%Nnode_LCMeshFace,2) )
+            !$acc enter data create(tmp_svec2D) async(1)
+
+            do varid=this%sfield_num+1, this%sfield_num+2*this%hvfield_num-1, 2
+              !$acc parallel loop present(tmp_svec2D, commdata%recv_buf) async(1)
+              do i=1, size(tmp_svec2D,1)
+                tmp_svec2D(i,1) = commdata%recv_buf(i,varid  )
+                tmp_svec2D(i,2) = commdata%recv_buf(i,varid+1)
+              end do
+
               call CubedSphereCoordCnv_LonLat2CSVec( &
-                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac(:),          &
-                commdata%Nnode_LCMeshFace,                                           &
-                commdata%recv_buf(:,varid), commdata%recv_buf(:,varid+1),            &
-                this%recv_buf(irs:ire,varid,n), this%recv_buf(irs:ire,varid+1,n)     )
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac(:),  & ! (in)
+                commdata%Nnode_LCMeshFace,                                   & ! (in)
+                tmp_svec2D(:,1), tmp_svec2D(:,2),                            & ! (in)
+                commdata%recv_buf(:,varid), commdata%recv_buf(:,varid+1),    & ! (out)
+                gpu_async_id=1 ) ! (in)
             end do
+            !$acc exit data delete(tmp_svec2D) async(1)
+            deallocate( tmp_svec2D )
+          end if
+
+          if ( this%htensorfield_num > 0 ) then
+            allocate( tmp1_htensor2D(commdata%Nnode_LCMeshFace,2,2) )
+            !$acc enter data create(tmp1_htensor2D) async(1)
+
+            do varid=this%sfield_num+2*this%hvfield_num+1, this%field_num_tot-3, 4
+              call CubedSphereCoordCnv_LonLat2CSVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac,            & ! (in)
+                commdata%Nnode_LCMeshFace,                                          & ! (in)
+                commdata%recv_buf(:,varid), commdata%recv_buf(:,varid+1),           & ! (in)
+                tmp1_htensor2D(:,1,1), tmp1_htensor2D(:,2,1),                       & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_LonLat2CSVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac,            & ! (in)
+                commdata%Nnode_LCMeshFace,                                          & ! (in)
+                commdata%recv_buf(:,varid+2), commdata%recv_buf(:,varid+3),         & ! (in)
+                tmp1_htensor2D(:,1,2), tmp1_htensor2D(:,2,2),                       & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_LonLat2CSVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac,            & ! (in)
+                commdata%Nnode_LCMeshFace,                                          & ! (in)
+                tmp1_htensor2D(:,1,1), tmp1_htensor2D(:,1,2),                       & ! (in)
+                commdata%recv_buf(:,varid), commdata%recv_buf(:,varid+2),           & ! (out)
+                gpu_async_id=1 ) ! (in)
+              call CubedSphereCoordCnv_LonLat2CSVec( &
+                lcmesh%panelID, lcfpos2D(:,1), lcfpos2D(:,2), unity_fac,            & ! (in)
+                commdata%Nnode_LCMeshFace,                                          & ! (in)
+                tmp1_htensor2D(:,2,1), tmp1_htensor2D(:,2,2),                       & ! (in)
+                commdata%recv_buf(:,varid+1), commdata%recv_buf(:,varid+3),         & ! (out)
+                gpu_async_id=1 ) ! (in)
+            end do
+            !$acc exit data delete(tmp1_htensor2D) async(1)
+            deallocate( tmp1_htensor2D )
           end if
         end if
 
-        irs = ire + 1
         if ( allocated(lcfpos2D) ) then
           !$acc exit data delete(lcfpos2D, unity_fac) async(1)
           deallocate( lcfpos2D, unity_fac )
         end if
       end do
 
-      !$acc end data
+      !$acc exit data delete(fpos2D, VMapB) async(1)
       deallocate( fpos2D )
     end do
-    !$acc wait(1)
 
     return    
   end subroutine post_exchange_core
@@ -581,38 +671,36 @@ contains
   end subroutine push_localsendbuf
 
   subroutine set_boundary_data2D_u1u2( buf_U, buf_V, &
-    bufsize_per_field, elem, mesh, G_ij, VMapB,      &
+    Nnode, is, bufsize_per_field,                    &
+    elem, mesh, G_ij, VMapB,                         &
     u1, u2)
   
     implicit none
-    integer, intent(in) :: bufsize_per_field  
+    integer, intent(in) :: Nnode                       !< Number of nodes at the face
+    integer, intent(in) :: is                          !< Start index of the face in VMapB
+    integer, intent(in) :: bufsize_per_field
     type(ElementBase2D), intent(in) :: elem
     type(LocalMesh2D), intent(in) :: mesh
-    real(DP), intent(in) :: buf_U(bufsize_per_field)
-    real(DP), intent(in) :: buf_V(bufsize_per_field)
-    real(DP), intent(in) :: G_ij(elem%Np * mesh%Ne,2,2)
+    real(RP), intent(in) :: buf_U(Nnode)
+    real(RP), intent(in) :: buf_V(Nnode)
+    real(RP), intent(in) :: G_ij(elem%Np * mesh%Ne,2,2)
     integer, intent(in) :: VMapB(bufsize_per_field)
-    real(DP), intent(inout) :: u1(elem%Np * mesh%NeA)
-    real(DP), intent(inout) :: u2(elem%Np * mesh%NeA)
+    real(RP), intent(inout) :: u1(elem%Np * mesh%NeA)
+    real(RP), intent(inout) :: u2(elem%Np * mesh%NeA)
 
     integer :: ii, iis
     integer :: vmap_b
     !------------------------------------------------------------
 
-#ifdef _OPENACC
-    iis = elem%Np*mesh%NeE
-    !$acc parallel loop present(buf_U, buf_V, G_ij, u1, u2, VMapB)
-    do ii=1, bufsize_per_field
-      vmap_b = VMapB(ii)
+    iis = elem%Np*mesh%NeE + is - 1
+    ! Executed in the async queue 1, since VMapB (and G_ij) are transferred (computed) asynchronously in the queue by the caller
+    !$omp parallel do private(vmap_b)
+    !$acc parallel loop present(buf_U, buf_V, G_ij, u1, u2, VMapB) async(1)
+    do ii=1, Nnode
+      vmap_b = VMapB(is+ii-1)
       u1(iis+ii) = G_ij(vmap_b,1,1) * buf_U(ii) + G_ij(vmap_b,1,2) * buf_V(ii)
       u2(iis+ii) = G_ij(vmap_b,2,1) * buf_U(ii) + G_ij(vmap_b,2,2) * buf_V(ii)
     end do
-#else    
-    u1(elem%Np*mesh%NeE+1:elem%Np*mesh%NeE+bufsize_per_field) &
-      = G_ij(VmapB,1,1) * buf_U(:) + G_ij(VmapB,1,2) * buf_V(:)
-    u2(elem%Np*mesh%NeE+1:elem%Np*mesh%NeE+bufsize_per_field) &
-      = G_ij(VmapB,2,1) * buf_U(:) + G_ij(VmapB,2,2) * buf_V(:)
-#endif
     return
   end subroutine set_boundary_data2D_u1u2
 

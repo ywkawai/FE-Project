@@ -13,6 +13,7 @@ program test_model_framework
   use scale_meshfield_base, only: MeshField1D
   use mod_atmos_component, only: &
     AtmosComponent
+  use scale_unittest_util, only: UNITTEST_init, UNITTEST_final
 
   implicit none
 
@@ -24,42 +25,50 @@ program test_model_framework
 
 contains
   subroutine init()
-    use scale_calendar, only: CALENDAR_setup
-    use scale_time_manager, only: TIME_manager_Init
-
-    integer :: comm, myrank, nprocs
-    logical :: ismaster
-    integer :: n, k, p
-
+    implicit none
     !---------
-    call PRC_MPIstart( comm )
-    
-    call PRC_SINGLECOM_setup( comm,    & ! [IN]
-      nprocs, myrank, ismaster )         ! [OUT]
-    
-    call PRC_ERRHANDLER_setup( .false., ismaster ) ! [IN]
-    
-    ! setup scale_io
-    call IO_setup( "test_model_framework", "test.conf", allow_noconf = .false. )
-    
-    ! setup log
-    call IO_LOG_setup( myrank, ismaster )   
-    
+
+    call UNITTEST_init( "test_model_framework", conf_fname="test.conf", allow_noconf=.false., &
+      use_time=.true. )
+
     !------
-    call TIME_manager_Init()
     call atmos%setup()
+    call check_fill_zero( atmos%vars%V, "V" )
+    call check_fill_zero( atmos%vars%T, "T" )
 
     return
   end subroutine init
 
+  !> The whole array of a registered field, including the halo, is zero (fill_zero is .true. by default in 1D).
+  !! The halo of an array which is not initialized can be zero by chance: use MALLOC_PERTURB_ of glibc to detect it.
+  subroutine check_fill_zero( field, name )
+    implicit none
+    type(MeshField1D), intent(in) :: field
+    character(*), intent(in) :: name
+
+    integer :: domID
+    !---------
+
+    do domID=1, field%mesh%LOCAL_MESH_NUM
+      if ( size(field%local(domID)%val,2) <= field%mesh%lcmesh_list(domID)%Ne ) then
+        LOG_ERROR('check_fill_zero',*) 'No halo in ', name
+        call PRC_abort
+      end if
+      if ( .not. all( field%local(domID)%val(:,:) == 0.0_RP ) ) then
+        LOG_ERROR('check_fill_zero',*) 'Not filled with zero: ', name, domID
+        call PRC_abort
+      end if
+    end do
+
+    return
+  end subroutine check_fill_zero
+
   subroutine final()
-    use scale_time_manager, only: TIME_manager_Final
     implicit none
     !------------------
 
     call atmos%finalize()
-    call TIME_manager_Final()
-    call PRC_MPIfinish()
+    call UNITTEST_final()
 
     return
   end subroutine final

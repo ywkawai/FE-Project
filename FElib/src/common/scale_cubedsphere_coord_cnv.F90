@@ -171,7 +171,8 @@ contains
     real(RP) :: s
 
     real(RP) :: radius
-    real(RP) :: cos_Lat(Np)
+    real(RP) :: cos_Lat
+    real(RP) :: rho, ex, ey
 
     integer :: gpu_async_id_
     !-----------------------------------------------------------------------------
@@ -184,38 +185,41 @@ contains
     end if
 #endif
 
-    !$acc data create(cos_Lat) present(alpha, beta, gam, VecLon, VecLat, VecAlpha, VecBeta)
-
-    if (present(lat)) then
-      !$omp parallel do
-      !$acc parallel loop
-      do p=1, Np
-        cos_Lat(p) = cos(lat(p))
-      end do
-    end if
+    ! Note: cos_Lat is computed at each node within the kernels (not stored in a temporary array),
+    !       so that no device data are created and deleted here when the kernels are executed asynchronously.
+    !$acc data present(alpha, beta, gam, VecLon, VecLat, VecAlpha, VecBeta)
 
     select case( panelID )
     case( 1, 2, 3, 4 )
-      if (.not. present(lat)) then
-        !$omp parallel do
-        !$acc parallel loop async(gpu_async_id_)
+      if ( present(lat) ) then
+        !$omp parallel do private( X, Y, del2, radius, cos_Lat )
+        !$acc parallel loop private( X, Y, del2, radius, cos_Lat ) present(lat) async(gpu_async_id_)
         do p=1, Np
-          cos_Lat(p) = cos( atan( tan( beta(p) ) * cos( alpha(p) ) ) )
+          cos_Lat = cos( lat(p) )
+          X = tan( alpha(p) )
+          Y = tan( beta (p) )
+          del2 = 1.0_RP + X**2 + Y**2
+          radius = RPlanet * gam(p)
+
+          VecLon(p) = VecAlpha(p) * cos_Lat * radius
+          VecLat(p) = ( - X * Y * VecAlpha(p) + ( 1.0_RP + Y**2 ) * VecBeta(p) ) &
+                    * radius * sqrt( 1.0_RP + X**2 ) / del2 
+        end do
+      else
+        !$omp parallel do private( X, Y, del2, radius, cos_Lat )
+        !$acc parallel loop private( X, Y, del2, radius, cos_Lat ) async(gpu_async_id_)
+        do p=1, Np
+          cos_Lat = cos( atan( tan( beta(p) ) * cos( alpha(p) ) ) )
+          X = tan( alpha(p) )
+          Y = tan( beta (p) )
+          del2 = 1.0_RP + X**2 + Y**2
+          radius = RPlanet * gam(p)
+
+          VecLon(p) = VecAlpha(p) * cos_Lat * radius
+          VecLat(p) = ( - X * Y * VecAlpha(p) + ( 1.0_RP + Y**2 ) * VecBeta(p) ) &
+                    * radius * sqrt( 1.0_RP + X**2 ) / del2 
         end do
       end if
-
-      !$omp parallel do private( X, Y, del2, radius )
-      !$acc parallel loop async(gpu_async_id_)
-      do p=1, Np
-        X = tan( alpha(p) )
-        Y = tan( beta (p) )
-        del2 = 1.0_RP + X**2 + Y**2
-        radius = RPlanet * gam(p)
-
-        VecLon(p) = VecAlpha(p) * cos_Lat(p) * radius
-        VecLat(p) = ( - X * Y * VecAlpha(p) + ( 1.0_RP + Y**2 ) * VecBeta(p) ) &
-                  * radius * sqrt( 1.0_RP + X**2 ) / del2 
-      end do
     case ( 5 )
       s = 1.0_RP
     case ( 6 )
@@ -227,23 +231,61 @@ contains
 
     select case( panelID )
     case( 5, 6 )
-      !$omp parallel do private( X, Y, del2, radius )
-      !$acc parallel loop async(gpu_async_id_)
-      do p=1, Np
-        X = tan( alpha(p) )
-        Y = tan( beta (p) )
-        del2 = 1.0_RP + X**2 + Y**2
-        radius = s * RPlanet * gam(p)
+      if ( present(lat) ) then
+        !$omp parallel do private( X, Y, del2, radius, cos_Lat, rho, ex, ey )
+        !$acc parallel loop private( X, Y, del2, radius, cos_Lat, rho, ex, ey ) present(lat) async(gpu_async_id_)
+        do p=1, Np
+          X = tan( alpha(p) )
+          Y = tan( beta (p) )
+          del2 = 1.0_RP + X**2 + Y**2
+          radius = s * RPlanet * gam(p)
 
-        if (.not. present(lat)) then
-          cos_Lat(p) =  cos( atan( sign(1.0_RP, s) / max( sqrt( X**2 + Y**2 ), EPS ) ) )
-        end if
+          rho = sqrt( X**2 + Y**2 )
+          if ( rho**2 < EPS ) then
+            ! (ex,ey) is the direction from the pole to the node; at the pole, that of longitude 0
+            if ( rho > 0.0_RP ) then
+              ex = X / rho; ey = Y / rho
+            else
+              ex = 0.0_RP; ey = - s
+            end if
+            VecLon(p) = ( - ey * VecAlpha(p) + ex * VecBeta(p) ) * radius
+            VecLat(p) = ( - ex * VecAlpha(p) - ey * VecBeta(p) ) * radius
+          else
+            cos_Lat = cos( lat(p) )
+            VecLon(p) = (- Y * ( 1.0_RP + X**2 ) * VecAlpha(p) + X * ( 1.0_RP + Y**2 ) * VecBeta(p) ) &
+                      * radius / ( X**2 + Y**2 ) * cos_Lat
+            VecLat(p) = (- X * ( 1.0_RP + X**2 ) * VecAlpha(p) - Y * ( 1.0_RP + Y**2 ) * VecBeta(p) ) &
+                      * radius / ( del2 * rho )
+          end if
+        end do
+      else
+        !$omp parallel do private( X, Y, del2, radius, cos_Lat, rho, ex, ey )
+        !$acc parallel loop private( X, Y, del2, radius, cos_Lat, rho, ex, ey ) async(gpu_async_id_)
+        do p=1, Np
+          X = tan( alpha(p) )
+          Y = tan( beta (p) )
+          del2 = 1.0_RP + X**2 + Y**2
+          radius = s * RPlanet * gam(p)
 
-        VecLon(p) = (- Y * ( 1.0_RP + X**2 ) * VecAlpha(p) + X * ( 1.0_RP + Y**2 ) * VecBeta(p) ) &
-                  * radius / max( X**2 + Y**2, EPS ) * cos_Lat(p)
-        VecLat(p) = (- X * ( 1.0_RP + X**2 ) * VecAlpha(p) - Y * ( 1.0_RP + Y**2 ) * VecBeta(p) ) &
-                  * radius / ( del2 * ( max( sqrt( X**2 + Y**2 ), EPS ) ) )
-      end do
+          rho = sqrt( X**2 + Y**2 )
+          if ( rho**2 < EPS ) then
+            ! (ex,ey) is the direction from the pole to the node; at the pole, that of longitude 0
+            if ( rho > 0.0_RP ) then
+              ex = X / rho; ey = Y / rho
+            else
+              ex = 0.0_RP; ey = - s
+            end if
+            VecLon(p) = ( - ey * VecAlpha(p) + ex * VecBeta(p) ) * radius
+            VecLat(p) = ( - ex * VecAlpha(p) - ey * VecBeta(p) ) * radius
+          else
+            cos_Lat = cos( atan( s / rho ) )
+            VecLon(p) = (- Y * ( 1.0_RP + X**2 ) * VecAlpha(p) + X * ( 1.0_RP + Y**2 ) * VecBeta(p) ) &
+                      * radius / ( X**2 + Y**2 ) * cos_Lat
+            VecLat(p) = (- X * ( 1.0_RP + X**2 ) * VecAlpha(p) - Y * ( 1.0_RP + Y**2 ) * VecBeta(p) ) &
+                      * radius / ( del2 * rho )
+          end if
+        end do
+      end if
     end select
 
     !$acc end data
@@ -280,7 +322,8 @@ contains
         !$omp do
         !$acc parallel loop
         do p=1, Np
-          if ( lon(p) >= 2.0_RP * PI - 0.25_RP * PI ) then
+          ! PI, not 7PI/4: lon on the western boundary can be below 7PI/4 by a rounding error
+          if ( lon(p) >= PI ) then
             lon_(p) = lon(p) - 2.0_RP * PI
           else
             lon_(p) = lon(p)
@@ -335,6 +378,8 @@ contains
 
   !> Convert the components of a vector in longitude and latitude coordinates to those in local coordinates with an equiangular gnomonic cubed-sphere projection
   !!
+  !! At a pole, the components must be those for longitude 0, which CubedSphereCoordCnv_CS2LonLatPos gives there.
+  !!
 !OCL SERIAL
   subroutine CubedSphereCoordCnv_LonLat2CSVec( &
     panelID, alpha, beta, gam, Np,         & ! (in)
@@ -361,8 +406,9 @@ contains
     real(RP) :: s
 
     real(RP) :: radius
-    real(RP) :: cos_Lat(Np)
+    real(RP) :: cos_Lat
     real(RP) :: VecLon_ov_cosLat
+    real(RP) :: rho, ex, ey
 
     integer :: gpu_async_id_
     !-----------------------------------------------------------------------------
@@ -375,39 +421,43 @@ contains
     end if
 #endif
 
-    !$acc data create(cos_Lat) present(alpha, beta, gam, VecLon, VecLat, VecAlpha, VecBeta)
-
-    if (present(lat)) then
-      !$omp parallel do
-      !$acc parallel loop async(gpu_async_id_)
-      do p=1, Np
-        cos_Lat(p) = cos(lat(p))
-      end do
-    end if
+    ! Note: cos_Lat is computed at each node within the kernels (not stored in a temporary array),
+    !       so that no device data are created and deleted here when the kernels are executed asynchronously.
+    !$acc data present(alpha, beta, gam, VecLon, VecLat, VecAlpha, VecBeta)
 
     select case( panelID )
     case( 1, 2, 3, 4 )
-      if (.not. present(lat)) then
-        !$omp parallel do
-        !$acc parallel loop async(gpu_async_id_)
+      if ( present(lat) ) then
+        !$omp parallel do private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat )
+        !$acc parallel loop private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat ) present(lat) async(gpu_async_id_)
         do p=1, Np
-          cos_Lat(p) = cos( atan( tan( beta(p) ) * cos( alpha(p) ) ) )
+          cos_Lat = cos( lat(p) )
+          X = tan( alpha(p) )
+          Y = tan( beta (p) )
+          del2 = 1.0_RP + X**2 + Y**2
+          radius = RPlanet * gam(p)
+          VecLon_ov_cosLat = VecLon(p) / cos_Lat
+
+          VecAlpha(p) = VecLon_ov_cosLat / radius
+          VecBeta (p)  = ( X * Y * VecLon_ov_cosLat + del2 / sqrt( 1.0_RP + X**2 ) * VecLat(p) ) &
+                       / ( radius * (1.0_RP + Y**2) )
+        end do
+      else
+        !$omp parallel do private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat )
+        !$acc parallel loop private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat ) async(gpu_async_id_)
+        do p=1, Np
+          cos_Lat = cos( atan( tan( beta(p) ) * cos( alpha(p) ) ) )
+          X = tan( alpha(p) )
+          Y = tan( beta (p) )
+          del2 = 1.0_RP + X**2 + Y**2
+          radius = RPlanet * gam(p)
+          VecLon_ov_cosLat = VecLon(p) / cos_Lat
+
+          VecAlpha(p) = VecLon_ov_cosLat / radius
+          VecBeta (p)  = ( X * Y * VecLon_ov_cosLat + del2 / sqrt( 1.0_RP + X**2 ) * VecLat(p) ) &
+                       / ( radius * (1.0_RP + Y**2) )
         end do
       end if
-  
-      !$omp parallel do private( X, Y, del2, radius, VecLon_ov_cosLat )
-      !$acc parallel loop async(gpu_async_id_)
-      do p=1, Np
-        X = tan( alpha(p) )
-        Y = tan( beta (p) )
-        del2 = 1.0_RP + X**2 + Y**2
-        radius = RPlanet * gam(p)
-        VecLon_ov_cosLat = VecLon(p) / cos_Lat(p)
-
-        VecAlpha(p) = VecLon_ov_cosLat / radius
-        VecBeta (p)  = ( X * Y * VecLon_ov_cosLat + del2 / sqrt( 1.0_RP + X**2 ) * VecLat(p) ) &
-                     / ( radius * (1.0_RP + Y**2) )
-      end do
     case ( 5 )
       s = 1.0_RP
     case ( 6 )
@@ -419,24 +469,65 @@ contains
 
     select case( panelID )
     case( 5, 6 )
-      !$omp parallel do private( X, Y, del2, radius, VecLon_ov_cosLat )
-      !$acc parallel loop async(gpu_async_id_)
-      do p=1, Np
-        X = tan( alpha(p) )
-        Y = tan( beta (p) )
-        del2 = 1.0_RP + X**2 + Y**2
-        radius = s * RPlanet * gam(p)
+      if ( present(lat) ) then
+        !$omp parallel do private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat, rho, ex, ey )
+        !$acc parallel loop private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat ) present(lat) async(gpu_async_id_)
+        do p=1, Np
+          X = tan( alpha(p) )
+          Y = tan( beta (p) )
+          del2 = 1.0_RP + X**2 + Y**2
+          radius = s * RPlanet * gam(p)
 
-        if (.not. present(lat)) then
-          cos_Lat(p) =  cos( atan( s / sqrt(max(X**2 + Y**2, EPS)) ) )
-        end if
-        VecLon_ov_cosLat = VecLon(p) / cos_Lat(p)
+          rho = sqrt( X**2 + Y**2 )
+          if ( rho**2 < EPS ) then
+            ! (ex,ey) is the direction from the pole to the node; at the pole, that of longitude 0
+            if ( rho > 0.0_RP ) then
+              ex = X / rho; ey = Y / rho
+            else
+              ex = 0.0_RP; ey = - s
+            end if
+            VecAlpha(p) = ( - ey * VecLon(p) - ex * VecLat(p) ) / radius
+            VecBeta (p) = (   ex * VecLon(p) - ey * VecLat(p) ) / radius
+          else
+            cos_Lat = cos( lat(p) )
+            VecLon_ov_cosLat = VecLon(p) / cos_Lat
 
-        VecAlpha(p) = (- Y * VecLon_ov_cosLat - del2 * X / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
-                    / ( radius * ( 1.0_RP + X**2 ) )
-        VecBeta (p) = (  X * VecLon_ov_cosLat - del2 * Y / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
-                    / ( radius * ( 1.0_RP + Y**2 ) )
-      end do
+            VecAlpha(p) = (- Y * VecLon_ov_cosLat - del2 * X / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
+                        / ( radius * ( 1.0_RP + X**2 ) )
+            VecBeta (p) = (  X * VecLon_ov_cosLat - del2 * Y / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
+                        / ( radius * ( 1.0_RP + Y**2 ) )
+          end if
+        end do
+      else
+        !$omp parallel do private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat, rho, ex, ey )
+        !$acc parallel loop private( X, Y, del2, radius, cos_Lat, VecLon_ov_cosLat ) async(gpu_async_id_)
+        do p=1, Np
+          X = tan( alpha(p) )
+          Y = tan( beta (p) )
+          del2 = 1.0_RP + X**2 + Y**2
+          radius = s * RPlanet * gam(p)
+
+          rho = sqrt( X**2 + Y**2 )
+          if ( rho**2 < EPS ) then
+            ! (ex,ey) is the direction from the pole to the node; at the pole, that of longitude 0
+            if ( rho > 0.0_RP ) then
+              ex = X / rho; ey = Y / rho
+            else
+              ex = 0.0_RP; ey = - s
+            end if
+            VecAlpha(p) = ( - ey * VecLon(p) - ex * VecLat(p) ) / radius
+            VecBeta (p) = (   ex * VecLon(p) - ey * VecLat(p) ) / radius
+          else
+            cos_Lat =  cos( atan( s / sqrt(max(X**2 + Y**2, EPS)) ) )
+            VecLon_ov_cosLat = VecLon(p) / cos_Lat
+
+            VecAlpha(p) = (- Y * VecLon_ov_cosLat - del2 * X / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
+                        / ( radius * ( 1.0_RP + X**2 ) )
+            VecBeta (p) = (  X * VecLon_ov_cosLat - del2 * Y / sqrt( max(del2 - 1.0_RP,EPS)) * VecLat(p)) &
+                        / ( radius * ( 1.0_RP + Y**2 ) )
+          end if
+        end do
+      end if
     end select
 
     !$acc end data

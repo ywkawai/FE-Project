@@ -20,7 +20,9 @@ module scale_atm_dyn_dgm_modalfilter
   use scale_element_base, only: ElementBase
   use scale_localmesh_base, only: LocalMeshBase
   use scale_element_operation_base, only: ElementOperationBase3D
+#ifdef _OPENACC
   use scale_element_operation_gpu_driver, only: ElementOperationGPUDriver
+#endif
 
   !-----------------------------------------------------------------------------
   implicit none
@@ -103,7 +105,7 @@ contains
 
     else
 
-      !$omp parallel do private( tmp, work, kk )
+      !$omp parallel do private( tmp, tmp_out, work, kk )
       do ke=lmesh%NeS, lmesh%NeE
 
         do kk=1, elem%Np
@@ -117,11 +119,11 @@ contains
         call elem_operation%ModalFilter_var5( tmp, work, &
           tmp_out )
 
-        DDENS_(:,ke) = tmp(:,1)
-        MOMX_ (:,ke) = tmp(:,2)
-        MOMY_ (:,ke) = tmp(:,3)
-        MOMZ_ (:,ke) = tmp(:,4)
-        DRHOT_(:,ke) = tmp(:,5)
+        DDENS_(:,ke) = tmp_out(:,1)
+        MOMX_ (:,ke) = tmp_out(:,2)
+        MOMY_ (:,ke) = tmp_out(:,3)
+        MOMZ_ (:,ke) = tmp_out(:,4)
+        DRHOT_(:,ke) = tmp_out(:,5)
       end do
 
     end if
@@ -231,11 +233,24 @@ contains
 
 
 !> Apply a modal filtering to tracer variables 
+!!
+!! With the average of the mixing ratio in each element q_avg, RHOQ after the filtering is
+!!   RHOQ_new = RHO_new * q_avg + MF[ RHO * ( q - q_avg ) ],
+!! where RHO and RHO_new are the density before and after the filtering of the dynamical variables.
+!! A uniform tracer remains uniform and the tracer mass is conserved, even if the filter for the tracers
+!! is different from that for the density.
+!! When only the density is filtered, this should be called with apply_filter=.false. (MF is the identity).
+!!
+!! @param QTRC_ Mixing ratio. The output is RHOQ_new / RHO
+!! @param DDENS0_ Density perturbation before the filtering of the dynamical variables
+!! @param DDENS_ Density perturbation after the filtering of the dynamical variables
+!! @param apply_filter Flag whether the modal filter for the tracers is applied (default: .true.)
 !OCL SERIAL
   subroutine atm_dyn_dgm_tracer_modalfilter_apply(  &
     QTRC_,                                   & ! (inout)
     DENS_hyd_, DDENS0_, DDENS_,              & ! (in)
-    lmesh, elem, elem_operation              ) ! (in)
+    lmesh, elem, elem_operation,             & ! (in)
+    apply_filter                             ) ! (in)
 
     implicit none
 
@@ -246,6 +261,7 @@ contains
     real(RP), intent(in)  :: DDENS0_(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DDENS_ (elem%Np,lmesh%NeA)
     class(ElementOperationBase3D), intent(in) :: elem_operation
+    logical, intent(in), optional :: apply_filter
 
     integer :: ke
     real(RP) :: tmp(elem%Np)
@@ -256,34 +272,30 @@ contains
     real(RP) :: qtrc_avg
     real(RP) :: GsqrtRHOQ_ref(elem%Np)
     integer :: kk
+    logical :: apply_filter_
     !------------------------------------
+
+    apply_filter_ = .true.
+    if ( present(apply_filter) ) apply_filter_ = apply_filter
 
     !$omp parallel do private( tmp, tmp_out, work, kk, weight, qtrc_avg, GsqrtRHOQ_ref )
     do ke=lmesh%NeS, lmesh%NeE
 
-      !    ( dens_hyd + ddens0 ) * ( qtrc_av + dqtrc )
-      ! = ( dens_hyd + ddens ) * qtrc_avg + dens_ * dqtrc
-      ! 
-      !  dens_hyd * qtrc_avg + qtrc_avg [ MF * ddens ] 
-      ! + MF_q [ dqtrc ]
       qtrc_avg = 0.125_RP * sum(elem%IntWeight_lgl(:) * QTRC_(:,ke))
-      GsqrtRHOQ_ref(:) = lmesh%Gsqrt(:,ke) * qtrc_avg * ( &
-        DENS_hyd_(:,ke) + DDENS_(:,ke) - DDENS0_(:,ke) )
+      GsqrtRHOQ_ref(:) = lmesh%Gsqrt(:,ke) * ( DENS_hyd_(:,ke) + DDENS_(:,ke) ) * qtrc_avg
 
       do kk=1, elem%Np
         weight(kk) = lmesh%Gsqrt(kk,ke) &
                    * ( DENS_hyd_(kk,ke) + DDENS0_(kk,ke) ) 
-!        tmp(kk) = weight(kk) * QTRC_(kk,ke)
-        tmp(kk) = weight(kk) * QTRC_(kk,ke) &
-                - GsqrtRHOQ_ref(kk)
+        tmp(kk) = weight(kk) * ( QTRC_(kk,ke) - qtrc_avg )
       end do
 
-      ! del(RHO Q) = RHOQ - RHO_hyd Q_avg
-      !            = (RHO_hyd + dRHO) (Q_avg + dQ) - RHO_hyd Q_avg
-      !            = RHO_hyd dQ + dRHO Q_avg + dR
-      ! RHOQ = RHO_hyd Q_avg + del(RHO Q)
-      call elem_operation%ModalFilter_tracer( tmp, work, &
-        tmp_out )
+      if ( apply_filter_ ) then
+        call elem_operation%ModalFilter_tracer( tmp, work, &
+          tmp_out )
+      else
+        tmp_out(:) = tmp(:)
+      end if
 
       QTRC_(:,ke) = ( GsqrtRHOQ_ref(:) + tmp_out(:) ) / weight(:)
     end do    

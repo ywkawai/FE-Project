@@ -13,23 +13,23 @@ The current version of SCALE-DG provides a simple single-layer slab ocean model.
 The model represents only the thermodynamics of the upper ocean and predicts the evolution of the sea surface temperature (SST).
 The slab ocean is treated independently at each DG node, without horizontal ocean circulation or vertical mixing below the mixed layer. 
 This model is intended for idealized experiments and for studies in which ocean dynamics play only a secondary role.
-This model treats only the thermodynamics of a single-layer ocean and predicts the evolution of the sea surface temperature.
 
-The governing equation is described using the internal energy of ocean as
+The heat budget of the slab ocean per unit area is written as
 %%
 \begin{align}
-  \dfrac{\partial (C_o e_{{\rm in},o})}{\partial t} =&
+  \dfrac{\partial (C_o T_s)}{\partial t} =&
   R_{\rm SW,dn} - R_{\rm SW,up} + R_{\rm LW,dn} - R_{\rm LW,up} - F_{\rm SH} - F_{\rm LH} \nonumber \\
   +& e_{\rm in,precip} + Q_{\rm ext}, \label{eq:govern_eq_slab_ocean}
 \end{align}
 %%
-where $C_o$ is the heat capacity of the slab ocean and $e_{{\rm in},o}$ is its internal energy.
+where $C_o$ is the heat capacity of the slab ocean per unit area and $T_s$ is the sea surface temperature.
 For the surface radiation fluxes $R_{*,*}$, the subscripts SW, LW, dn, and up denote shortwave radiation,
 longwave radiation, downward, and upward fluxes, respectively.
 $F_{\rm SH}$ and $F_{\rm LH}$ are the sensible and latent heat fluxes exchanged between the ocean and the atmosphere.
-$e_{\rm in,precip}$ represents the internal energy supplied by precipitation.
+$e_{\rm in,precip}$ represents the flux of the internal energy supplied by precipitation.
 Finally, $Q_{\rm ext}$ denotes an externally prescribed heat source,
 such as an idealized ocean heat transport or a prescribed Q-flux.
+In the current implementation, $e_{\rm in,precip}$ and $Q_{\rm ext}$ are not considered.
 
 The heat capacity of the slab ocean is assumed to be constant and is calculated as
 %%
@@ -55,8 +55,7 @@ whereas the upward longwave radiation is diagnosed from the SST according to the
   R_{\rm LW,up} = \sigma_{\rm SB} T_s^4,
 \end{align}
 %%
-where $\sigma_{\rm SB}$ is the Stefan--Boltzmann constant and
-$T_s$ is the sea surface temperature diagnosed from the internal energy of the slab ocean.
+where $\sigma_{\rm SB}$ is the Stefan--Boltzmann constant.
 The sensible and latent heat fluxes are supplied by the surface-flux scheme.
 In the current implementation, the simple bulk-flux scheme described in Sec.\,\ref{ssec:simple_sfcflux_bulk} is used.
 

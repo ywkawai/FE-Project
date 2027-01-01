@@ -1,0 +1,100 @@
+%-------------------------------------------------------------------------------
+\section{ヒストリファイルと出力変数の設定} \label{sec:output}
+%-------------------------------------------------------------------------------
+
+\scaledg は、ヒストリファイルの出力に SCALE ライブラリを用いる。
+SCALE-RM と同様に、
+ヒストリファイルと出力変数は、
+\verb|run.conf|の\namelist{PARAM_FILE_HISTORY}と\namelist{HISTORY_ITEM}で設定する。
+ヒストリファイルのデフォルトの形式は、\namelist{PARAM_FILE_HISTORY}で設定する。
+
+\editboxtwo{
+\verb|&PARAM_FILE_HISTORY                                      | & \\
+\verb| FILE_HISTORY_TITLE                     = "",            | & ; データの簡単な説明 \\
+\verb| FILE_HISTORY_SOURCE                    = "",            | & ; データを作成したソフトウェアの名前 \\
+\verb| FILE_HISTORY_INSTITUTION               = "",            | & ; データの作成者 \\
+\verb| FILE_HISTORY_TIME_UNITS                = "seconds",     | & ; \netcdf の時間軸の単位 \\
+\verb| FILE_HISTORY_DEFAULT_BASENAME          = "history_d01", | & ; 出力ファイルのベース名 \\
+\verb| FILE_HISTORY_DEFAULT_POSTFIX_TIMELABEL = .false.,       | & ; ファイル名に時刻ラベルを追加するか? \\
+\verb| FILE_HISTORY_DEFAULT_TINTERVAL         = 3600.D0,       | & ; ヒストリ出力の時間間隔 \\
+\verb| FILE_HISTORY_DEFAULT_TUNIT             = "SEC",         | & ; \verb|DEFAULT_TINTERVAL|の単位 \\
+\verb| FILE_HISTORY_DEFAULT_TSTATS_OP         = "none",        | & ; 統計操作 \\
+\verb| FILE_HISTORY_DEFAULT_DATATYPE          = "REAL4",       | & ; 出力データの型: \verb|REAL4|または\verb|REAL8| \\
+\verb| FILE_HISTORY_OUTPUT_STEP0              = .true.,        | & ; 初期時刻 (t=0) のデータを出力するか? \\
+\verb| FILE_HISTORY_OUTPUT_WAIT               = 0.D0,          | & ; 出力を抑制する時間 \\
+\verb| FILE_HISTORY_OUTPUT_WAIT_TUNIT         = "SEC",         | & ; \verb|OUTPUT_WAIT|の単位 \\
+\verb| FILE_HISTORY_OUTPUT_SWITCH_TINTERVAL   = -1.D0,         | & ; ファイルを切り替える時間間隔 \\
+\verb| FILE_HISTORY_OUTPUT_SWITCH_TUNIT       = "SEC",         | & ; \verb|OUTPUT_SWITCH_TINTERVAL|の単位 \\
+\verb| FILE_HISTORY_ERROR_PUTMISS             = .true.,        | & ; データの準備の欠落を確認するか? \\
+\verb| FILE_HISTORY_AGGREGATE                 = .false.,       | & ; PnetCDF を用いて 1 つのファイルに集約するか? \\
+\verb|/                                                        | & \\
+}
+
+デフォルトでは、各プロセスがそれぞれのヒストリファイルを出力する。
+\nmitem{FILE_HISTORY_AGGREGATE}を\verb|.true.|に設定すると、\pnetcdf を用いて、全プロセスの出力が 1 つのファイル (例: \verb|history.nc|) に集約される。
+このオプションを使用する際は、以下の点に注意されたい。
+\begin{itemize}
+\item SCALE ライブラリと\scaledg の両方を、\verb|SCALE_ENABLE_PNETCDF=T|としてコンパイルする必要がある。
+\item 全球 (立方球面) メッシュでは、全パネルを 1 つのプロセスで扱う場合の出力ファイルと同じ順序で、6 つのパネルが積み重ねられる。3 次元変数では\verb|z|次元、2 次元変数では\verb|y|次元 (3 次元モデルのファイルでは\verb|y_stacked|) の方向に積み重ねられる。軸の値は、パネルごとにずらされる。
+\item 複数のプロセスを用いる 1 次元メッシュでは、このオプションは利用できず、モデルはエラーメッセージを出力して停止する。
+\item 1 つのファイルに含まれる変数は、すべて同じ出力間隔でなければならない。異なる間隔で変数を出力するには、\namelist{HISTORY_ITEM}の\nmitem{BASENAME}で、間隔ごとに異なるファイル名を指定する。
+\item ファイル形式 (64-bit offset) の制約により、各出力時刻における 1 つの変数のサイズは 4 GiB 未満でなければならない。
+\item \verb|regrid_tool|等の\scaledg の後処理ツールは、各プロセスが出力したファイルのみを読み込む。
+\item このオプションは、リスタートファイルには影響しない。リスタートファイルの集約については、第\ref{sec:adv_datainput}節を参照されたい。
+\end{itemize}
+
+\nmitem{FILE_HISTORY_DEFAULT_TINTERVAL}はヒストリ出力の時間間隔であり、その単位は\nmitem{FILE_HISTORY_DEFAULT_TUNIT}で設定する。
+単位は、以下から選択できる。\\
+\verb|"MSEC", "msec", "SEC", "sec", "s", "MIN", "min", "HOUR", "hour", "h", "DAY", "day"|\\
+%
+\nmitem{FILE_HISTORY_DEFAULT_TSTATS_OP}に\verb|"mean"|を設定して平均値の出力を選択した場合、
+\nmitem{FILE_HISTORY_DEFAULT_TINTERVAL}で与えた直前の期間にわたって平均したヒストリデータが出力される。
+同様に、\nmitem{FILE_HISTORY_DEFAULT_TSTATS_OP}に\verb|"min"|または\verb|"max"|を設定すると、それぞれ直前の期間における最小値または最大値が出力される。
+
+ヒストリ出力の時間間隔は、関連するスキームの時間間隔と等しいか、その倍数でなければならない。
+この整合性の確認を無効にしたい場合は、\\
+\nmitem{FILE_HISTORY_ERROR_PUTMISS}を\verb|.false.|に設定する。
+
+\nmitem{FILE_HISTORY_DEFAULT_POSTFIX_TIMELABEL}を\verb|.true.|に設定すると、出力ファイルの名前に時刻ラベルが追加される。
+時刻ラベルはシミュレーション中の現在時刻から生成され、その形式は\verb|YYYYMMDD-HHMMSS.msec|である。
+
+\nmitem{FILE_HISTORY_OUTPUT_STEP0}を\verb|.true.|に設定すると、時間積分を行う前の時刻の変数 (初期状態) がヒストリファイルに出力される。
+\nmitem{FILE_HISTORY_OUTPUT_WAIT}と\nmitem{FILE_HISTORY_OUTPUT_WAIT_TUNIT}で定義した、シミュレーション中の時間の間、ヒストリ出力を抑制できる。
+値が負の場合、抑制は行われない。
+\nmitem{FILE_HISTORY_OUTPUT_SWITCH_TINTERVAL}は出力ファイルを切り替える時間間隔であり、その単位は\nmitem{FILE_HISTORY_OUTPUT_SWITCH_TUNIT}で設定する。
+値が負の場合、ヒストリ出力には、プロセスごとに 1 つのファイルのみが用いられる。このオプションを有効にすると、ファイル名に時刻ラベルが追加される。
+
+出力変数は、\namelist{HISTORY_ITEM}を追加して設定する。
+出力できる変数の一覧は、\url{https://ywkawai.github.io/FE-Project_web/documents/}にあるリファレンスマニュアルの History Variables List を参照されたい。
+出力の形式は、\namelist{PARAM_FILE_HISTORY}で指定したデフォルトの設定に従う。
+「(OPTION)」の付いたネームリストを追加すると、特定の変数の形式をデフォルトの設定から変更できる。
+
+\editboxtwo{
+\verb|&HISTORY_ITEM                    | & \\
+\verb| NAME              = "RAIN",     | &  変数名  \\
+\verb| OUTNAME           = "",         | &  (OPTION) \verb|NAME|と同じ \\
+\verb| BASENAME          = "rain_d01", | &  (OPTION) \verb|FILE_HISTORY_DEFAULT_BASENAME|と同じ \\
+\verb| POSTFIX_TIMELABEL = .false.,    | &  (OPTION) \verb|FILE_HISTORY_DEFAULT_POSTFIX_TIMELABEL|と同じ \\
+% \verb| ZCOORD            = "model",    | &  (OPTION) \verb|FILE_HISTORY_DEFAULT_ZCOORD|と同じ \\
+\verb| TINTERVAL         = 600.D0,     | &  (OPTION) \verb|FILE_HISTORY_DEFAULT_TINTERVAL|と同じ \\
+\verb| TUNIT             = "SEC",      | &  (OPTION) \verb|FILE_HISTORY_DEFAULT_TUNIT|と同じ \\
+\verb| TSTATS_OP         = "mean",     | &  (OPTION) \verb|FILE_HISTORY_DEFAULT_TSTATS_OP|と同じ \\
+\verb| DATATYPE          = "REAL4",    | &  (OPTION) \verb|FILE_HISTORY_DEFAULT_DATATYPE|と同じ \\
+\verb|/                                | & \\
+}
+
+\namelist{HISTORY_ITEM}で要求した変数がシミュレーションの時間積分中に準備されない場合、実行は停止し、ログファイルにエラーログが書き込まれる。
+これは、\nmitem{NAME}の綴りを間違えた場合や、要求した変数が選択したスキームで使用されない場合に起こりうる。
+
+「(OPTION)」の付いたネームリストは、変数\nmitem{NAME}のみに適用される。
+その変数にデフォルトの設定を用いる場合は、「(OPTION)」の付いたネームリストを省略できる。
+例えば、上記の\namelist{PARAM_FILE_HISTORY}の設定をそのままにして、\namelist{HISTORY_ITEM}に以下の設定を追加するとする。
+このとき、\verb|U|と\verb|V|のスナップショットの値は、4 バイト実数として 3600 秒間隔でファイル\verb|history_d01.xxxxxx.nc|に格納される。一方、\verb|RAIN|は、直前の 600 秒間で平均した値が、600 秒ごとにファイルに格納される。
+\verb|T|の値は、\verb|U|と\verb|V|と同様に\verb|T|として出力される。
+
+\editbox{
+\verb|&HISTORY_ITEM  NAME="T" /|\\
+\verb|&HISTORY_ITEM  NAME="U" /|\\
+\verb|&HISTORY_ITEM  NAME="V" /|\\
+\verb|&HISTORY_ITEM  NAME="RAIN", TINTERVAL=600.D0, TSTATS_OP="mean" /|\\
+}

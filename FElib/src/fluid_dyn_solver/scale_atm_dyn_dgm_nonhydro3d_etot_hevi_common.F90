@@ -391,7 +391,7 @@ contains
     real(RP) :: GeoPot0(elem%Nnode_v,lmesh%NeZ,elem%Nnode_h1D**2)
 
     integer :: ke_z, ke_z2
-    integer :: v, ke, p, f1, f2, fp, fp2, FmV
+    integer :: v, ke, p, f1, f2, fp, fp2
     real(RP) :: gamm, rgamm
     real(RP) :: fac_dz_p(elem%Nnode_v)
     real(RP) :: PmatD(elem%Nnode_v,elem%Nnode_v,3,3)
@@ -401,7 +401,8 @@ contains
     integer :: Colmask(elem%Nnode_v)
     real(RP) :: Id(elem%Nnode_v,elem%Nnode_v)
     real(RP) :: Dd(elem%Nnode_v)
-    real(RP) :: tmp1
+    real(RP) :: tmp1(elem%Nnode_v)
+    real(RP) :: GsqrtV_M, GsqrtV_P  ! GsqrtV at the inner and outer nodes of the face
     real(RP) :: fac
     integer :: ij, v1, v2, pv1, pv2,  g_kj, g_kjp1, g_kjm1, pb1
     logical :: bc_flag
@@ -469,7 +470,7 @@ contains
     !$omp end parallel
 
     !$omp parallel private( ke_z, ke, ColMask, p, fp, fp2, v, f1, f2, ke_z2, fac_dz_p,    &
-    !$omp fac, tmp1, FmV,                                                                 &
+    !$omp fac, tmp1, GsqrtV_M, GsqrtV_P,                                                 &
     !$omp ij, v1, v2, pv1, pv2, pb1, g_kj, g_kjp1, g_kjm1, bc_flag,                       &
     !$omp Dd                                                                            ) &
     !$omp firstprivate( PmatD, PmatL, PmatU )
@@ -522,69 +523,72 @@ contains
           bc_flag = .false.    
         end if
 
-        FmV  = elem%Fmask_v(ij,f1)
         fp  = elem%Nfp_h * elem%Nfaces_h + (f1-1)*elem%Nfp_v + ij
         fp2 = elem%Nfp_h * elem%Nfaces_h + (f2-1)*elem%Nfp_v + ij
 
+        ! The penalty terms are proportional to the jump of GsqrtV * q
+        GsqrtV_M = GsqrtV(Colmask(pv1),ke_z)
+        GsqrtV_P = GsqrtV(Colmask(pv2),ke_z2)
+
         !--
-        tmp1 = fac * elem%Lift(FmV,fp) * lmesh%Fscale(fp,ke) &
+        tmp1(:) = fac * elem%Lift(Colmask(:),fp) * lmesh%Fscale(fp,ke) &
              * max( alph(fp,ke_z), alph(fp2,ke_z2) )
         if (bc_flag) then
-          PmatD(pv1,pv1,MOMZ_VID_LC,MOMZ_VID_LC) = PmatD(pv1,pv1,MOMZ_VID_LC,MOMZ_VID_LC) + 2.0_RP * tmp1
+          PmatD(:,pv1,MOMZ_VID_LC,MOMZ_VID_LC) = PmatD(:,pv1,MOMZ_VID_LC,MOMZ_VID_LC) + 2.0_RP * tmp1(:) * GsqrtV_M
         else         
           do v=1, 3
-            PmatD(pv1,pv1,v,v) = PmatD(pv1,pv1,v,v) + tmp1            
+            PmatD(:,pv1,v,v) = PmatD(:,pv1,v,v) + tmp1(:) * GsqrtV_M
             if (f1 == 1) then
-              PmatL(pv1,pv2,v,v) = - tmp1                                
+              PmatL(:,pv2,v,v) = - tmp1(:) * GsqrtV_P
             else
-              PmatU(pv1,pv2,v,v) = - tmp1
+              PmatU(:,pv2,v,v) = - tmp1(:) * GsqrtV_P
             end if
           end do
         end if 
 
         !--
-        tmp1 = fac * elem%Lift(FmV,fp) * lmesh%Fscale(fp,ke) * nz(fp,ke_z)
+        tmp1(:) = fac * elem%Lift(Colmask(:),fp) * lmesh%Fscale(fp,ke) * nz(fp,ke_z)
 
         if (bc_flag) then
-          PmatD(pv1,pv1,DENS_VID_LC,MOMZ_VID_LC  ) = PmatD(pv1,pv1,DENS_VID_LC,MOMZ_VID_LC  ) - 2.0_RP * tmp1
-          PmatD(pv1,pv1,EnTot_VID_LC,MOMZ_VID_LC ) = PmatD(pv1,pv1,EnTot_VID_LC,MOMZ_VID_LC ) - 2.0_RP * tmp1 * ( EnthalpyOvDens0(pv1,ke_z,ij) + DpresDMOMZ0(pv1,ke_z,ij) * WT0(pv1,ke_z,ij) )
-          PmatD(pv1,pv1,EnTot_VID_LC,DENS_VID_LC ) = PmatD(pv1,pv1,EnTot_VID_LC,DENS_VID_LC ) - 2.0_RP * tmp1 * ( DpresDDENS0(pv1,ke_z,ij) - EnthalpyOvDens0(pv1,ke_z,ij) ) * WT0(pv1,ke_z,ij)
-          PmatD(pv1,pv1,EnTot_VID_LC,EnTot_VID_LC) = PmatD(pv1,pv1,EnTot_VID_LC,EnTot_VID_LC) - 2.0_RP * tmp1 * ( 1.0_RP + DPresDEtot0(pv1,ke_z,ij) ) * WT0(pv1,ke_z,ij)
+          PmatD(:,pv1,DENS_VID_LC,MOMZ_VID_LC  ) = PmatD(:,pv1,DENS_VID_LC,MOMZ_VID_LC  ) - 2.0_RP * tmp1(:)
+          PmatD(:,pv1,EnTot_VID_LC,MOMZ_VID_LC ) = PmatD(:,pv1,EnTot_VID_LC,MOMZ_VID_LC ) - 2.0_RP * tmp1(:) * ( EnthalpyOvDens0(pv1,ke_z,ij) + DpresDMOMZ0(pv1,ke_z,ij) * WT0(pv1,ke_z,ij) )
+          PmatD(:,pv1,EnTot_VID_LC,DENS_VID_LC ) = PmatD(:,pv1,EnTot_VID_LC,DENS_VID_LC ) - 2.0_RP * tmp1(:) * ( DpresDDENS0(pv1,ke_z,ij) - EnthalpyOvDens0(pv1,ke_z,ij) ) * WT0(pv1,ke_z,ij)
+          PmatD(:,pv1,EnTot_VID_LC,EnTot_VID_LC) = PmatD(:,pv1,EnTot_VID_LC,EnTot_VID_LC) - 2.0_RP * tmp1(:) * ( 1.0_RP + DPresDEtot0(pv1,ke_z,ij) ) * WT0(pv1,ke_z,ij)
         else 
-          PmatD(pv1,pv1,DENS_VID_LC,MOMZ_VID_LC) = PmatD(pv1,pv1,DENS_VID_LC,MOMZ_VID_LC) - tmp1
+          PmatD(:,pv1,DENS_VID_LC,MOMZ_VID_LC) = PmatD(:,pv1,DENS_VID_LC,MOMZ_VID_LC) - tmp1(:)
 
-          PmatD(pv1,pv1,MOMZ_VID_LC,DENS_VID_LC ) = PmatD(pv1,pv1,MOMZ_VID_LC,DENS_VID_LC ) - tmp1 * DpresDDENS0(pv1,ke_z,ij)
-          PmatD(pv1,pv1,MOMZ_VID_LC,MOMZ_VID_LC ) = PmatD(pv1,pv1,MOMZ_VID_LC,MOMZ_VID_LC ) - tmp1 * DpresDMOMZ0(pv1,ke_z,ij)
-          PmatD(pv1,pv1,MOMZ_VID_LC,EnTot_VID_LC) = PmatD(pv1,pv1,MOMZ_VID_LC,EnTot_VID_LC) - tmp1 * DpresDEtot0(pv1,ke_z,ij)
+          PmatD(:,pv1,MOMZ_VID_LC,DENS_VID_LC ) = PmatD(:,pv1,MOMZ_VID_LC,DENS_VID_LC ) - tmp1(:) * DpresDDENS0(pv1,ke_z,ij)
+          PmatD(:,pv1,MOMZ_VID_LC,MOMZ_VID_LC ) = PmatD(:,pv1,MOMZ_VID_LC,MOMZ_VID_LC ) - tmp1(:) * DpresDMOMZ0(pv1,ke_z,ij)
+          PmatD(:,pv1,MOMZ_VID_LC,EnTot_VID_LC) = PmatD(:,pv1,MOMZ_VID_LC,EnTot_VID_LC) - tmp1(:) * DpresDEtot0(pv1,ke_z,ij)
 
-          PmatD(pv1,pv1,EnTot_VID_LC,MOMZ_VID_LC ) = PmatD(pv1,pv1,EnTot_VID_LC,MOMZ_VID_LC ) - tmp1 * ( EnthalpyOvDens0(pv1,ke_z,ij) + DpresDMOMZ0(pv1,ke_z,ij) * WT0(pv1,ke_z,ij) )
-          PmatD(pv1,pv1,EnTot_VID_LC,DENS_VID_LC ) = PmatD(pv1,pv1,EnTot_VID_LC,DENS_VID_LC ) - tmp1 * ( DpresDDENS0(pv1,ke_z,ij) - EnthalpyOvDens0(pv1,ke_z,ij) ) * WT0(pv1,ke_z,ij)
-          PmatD(pv1,pv1,EnTot_VID_LC,EnTot_VID_LC) = PmatD(pv1,pv1,EnTot_VID_LC,EnTot_VID_LC) - tmp1 * ( 1.0_RP + DPresDEtot0(pv1,ke_z,ij) ) * WT0(pv1,ke_z,ij)
+          PmatD(:,pv1,EnTot_VID_LC,MOMZ_VID_LC ) = PmatD(:,pv1,EnTot_VID_LC,MOMZ_VID_LC ) - tmp1(:) * ( EnthalpyOvDens0(pv1,ke_z,ij) + DpresDMOMZ0(pv1,ke_z,ij) * WT0(pv1,ke_z,ij) )
+          PmatD(:,pv1,EnTot_VID_LC,DENS_VID_LC ) = PmatD(:,pv1,EnTot_VID_LC,DENS_VID_LC ) - tmp1(:) * ( DpresDDENS0(pv1,ke_z,ij) - EnthalpyOvDens0(pv1,ke_z,ij) ) * WT0(pv1,ke_z,ij)
+          PmatD(:,pv1,EnTot_VID_LC,EnTot_VID_LC) = PmatD(:,pv1,EnTot_VID_LC,EnTot_VID_LC) - tmp1(:) * ( 1.0_RP + DPresDEtot0(pv1,ke_z,ij) ) * WT0(pv1,ke_z,ij)
 
           if (f1 == 1) then
-            PmatL(pv1,pv2,DENS_VID_LC,MOMZ_VID_LC) = + tmp1
+            PmatL(:,pv2,DENS_VID_LC,MOMZ_VID_LC) = + tmp1(:)
 
-            PmatL(pv1,pv2,MOMZ_VID_LC,DENS_VID_LC ) = + tmp1 * DpresDDENS0(pv2,ke_z2,ij) 
-            PmatL(pv1,pv2,MOMZ_VID_LC,MOMZ_VID_LC ) = PmatL(pv1,pv2,MOMZ_VID_LC,MOMZ_VID_LC ) &
-                                                    + tmp1 * DpresDMOMZ0(pv2,ke_z2,ij) 
-            PmatL(pv1,pv2,MOMZ_VID_LC,EnTot_VID_LC) = + tmp1 * DPresDEtot0(pv2,ke_z2,ij) 
+            PmatL(:,pv2,MOMZ_VID_LC,DENS_VID_LC ) = + tmp1(:) * DpresDDENS0(pv2,ke_z2,ij)
+            PmatL(:,pv2,MOMZ_VID_LC,MOMZ_VID_LC ) = PmatL(:,pv2,MOMZ_VID_LC,MOMZ_VID_LC ) &
+                                                    + tmp1(:) * DpresDMOMZ0(pv2,ke_z2,ij)
+            PmatL(:,pv2,MOMZ_VID_LC,EnTot_VID_LC) = + tmp1(:) * DPresDEtot0(pv2,ke_z2,ij)
 
-            PmatL(pv1,pv2,EnTot_VID_LC,MOMZ_VID_LC)  = tmp1 * ( EnthalpyOvDens0(pv2,ke_z2,ij) + DpresDMOMZ0(pv2,ke_z2,ij) * WT0(pv2,ke_z2,ij) )
-            PmatL(pv1,pv2,EnTot_VID_LC,DENS_VID_LC)  = tmp1 * ( DpresDDENS0(pv2,ke_z2,ij) - EnthalpyOvDens0(pv2,ke_z2,ij) ) * WT0(pv2,ke_z2,ij)
-            PmatL(pv1,pv2,EnTot_VID_LC,EnTot_VID_LC) = PmatL(pv1,pv2,EnTot_VID_LC,EnTot_VID_LC) &
-                                                     + tmp1 * ( 1.0_RP + DPresDEtot0(pv2,ke_z2,ij) ) * WT0(pv2,ke_z2,ij)
+            PmatL(:,pv2,EnTot_VID_LC,MOMZ_VID_LC)  = tmp1(:) * ( EnthalpyOvDens0(pv2,ke_z2,ij) + DpresDMOMZ0(pv2,ke_z2,ij) * WT0(pv2,ke_z2,ij) )
+            PmatL(:,pv2,EnTot_VID_LC,DENS_VID_LC)  = tmp1(:) * ( DpresDDENS0(pv2,ke_z2,ij) - EnthalpyOvDens0(pv2,ke_z2,ij) ) * WT0(pv2,ke_z2,ij)
+            PmatL(:,pv2,EnTot_VID_LC,EnTot_VID_LC) = PmatL(:,pv2,EnTot_VID_LC,EnTot_VID_LC) &
+                                                     + tmp1(:) * ( 1.0_RP + DPresDEtot0(pv2,ke_z2,ij) ) * WT0(pv2,ke_z2,ij)
           else
-            PmatU(pv1,pv2,DENS_VID_LC,MOMZ_VID_LC) = + tmp1
+            PmatU(:,pv2,DENS_VID_LC,MOMZ_VID_LC) = + tmp1(:)
 
-            PmatU(pv1,pv2,MOMZ_VID_LC,DENS_VID_LC ) = tmp1 * DpresDDENS0(pv2,ke_z2,ij) 
-            PmatU(pv1,pv2,MOMZ_VID_LC,MOMZ_VID_LC ) = PmatU(pv1,pv2,MOMZ_VID_LC,MOMZ_VID_LC ) &
-                                                    + tmp1 * DpresDMOMZ0(pv2,ke_z2,ij) 
-            PmatU(pv1,pv2,MOMZ_VID_LC,EnTot_VID_LC) = + tmp1 * DPresDEtot0(pv2,ke_z2,ij) 
+            PmatU(:,pv2,MOMZ_VID_LC,DENS_VID_LC ) = tmp1(:) * DpresDDENS0(pv2,ke_z2,ij)
+            PmatU(:,pv2,MOMZ_VID_LC,MOMZ_VID_LC ) = PmatU(:,pv2,MOMZ_VID_LC,MOMZ_VID_LC ) &
+                                                    + tmp1(:) * DpresDMOMZ0(pv2,ke_z2,ij)
+            PmatU(:,pv2,MOMZ_VID_LC,EnTot_VID_LC) = + tmp1(:) * DPresDEtot0(pv2,ke_z2,ij)
 
-            PmatU(pv1,pv2,EnTot_VID_LC,MOMZ_VID_LC ) = tmp1 * ( EnthalpyOvDens0(pv2,ke_z2,ij) + DpresDMOMZ0(pv2,ke_z2,ij) * WT0(pv2,ke_z2,ij) )
-            PmatU(pv1,pv2,EnTot_VID_LC,DENS_VID_LC ) = tmp1 * ( DpresDDENS0(pv2,ke_z2,ij) - EnthalpyOvDens0(pv2,ke_z2,ij) ) * WT0(pv2,ke_z2,ij)
-            PmatU(pv1,pv2,EnTot_VID_LC,EnTot_VID_LC) = PmatU(pv1,pv2,EnTot_VID_LC,EnTot_VID_LC) &
-                                                     + tmp1 * ( 1.0_RP + DPresDEtot0(pv2,ke_z2,ij) ) * WT0(pv2,ke_z2,ij)
+            PmatU(:,pv2,EnTot_VID_LC,MOMZ_VID_LC ) = tmp1(:) * ( EnthalpyOvDens0(pv2,ke_z2,ij) + DpresDMOMZ0(pv2,ke_z2,ij) * WT0(pv2,ke_z2,ij) )
+            PmatU(:,pv2,EnTot_VID_LC,DENS_VID_LC ) = tmp1(:) * ( DpresDDENS0(pv2,ke_z2,ij) - EnthalpyOvDens0(pv2,ke_z2,ij) ) * WT0(pv2,ke_z2,ij)
+            PmatU(:,pv2,EnTot_VID_LC,EnTot_VID_LC) = PmatU(:,pv2,EnTot_VID_LC,EnTot_VID_LC) &
+                                                     + tmp1(:) * ( 1.0_RP + DPresDEtot0(pv2,ke_z2,ij) ) * WT0(pv2,ke_z2,ij)
           end if
         end if
       end do
@@ -670,7 +674,7 @@ contains
     real(RP) :: GeoPot0(elem%Nnode_v,lmesh%NeZ,elem%Nnode_h1D**2)
 
     integer :: ke_z, ke_z2
-    integer :: v, ke, p, f1, f2, fp, fp2, FmV
+    integer :: v, ke, p, f1, f2, fp, fp2
 
     real(RP) :: PmatD_uv(elem%Nnode_v,elem%Nnode_v)
     real(RP) :: PmatL_uv(elem%Nnode_v,elem%Nnode_v)
@@ -679,7 +683,8 @@ contains
     integer :: Colmask(elem%Nnode_v)
     real(RP) :: Id(elem%Nnode_v,elem%Nnode_v)
     real(RP) :: Dd(elem%Nnode_v)
-    real(RP) :: tmp1
+    real(RP) :: tmp1(elem%Nnode_v)
+    real(RP) :: GsqrtV_M, GsqrtV_P  ! GsqrtV at the inner and outer nodes of the face
     real(RP) :: fac
     integer :: ij, v1, v2, pv1, pv2,  g_kj, g_kjp1, g_kjm1, pb1
     logical :: bc_flag
@@ -703,7 +708,7 @@ contains
     !$omp end parallel
 
     !$omp parallel private( ke_z, ke, ColMask, p, fp, fp2, v, f1, f2, ke_z2,    &
-    !$omp fac, tmp1, FmV,                                                       &
+    !$omp fac, tmp1, GsqrtV_M, GsqrtV_P,                                       &
     !$omp ij, v1, v2, pv1, pv2, pb1, g_kj, g_kjp1, g_kjm1, bc_flag,             &
     !$omp Dd                                                                  ) &
     !$omp firstprivate( PmatD_uv, PmatL_uv, PmatU_uv )
@@ -740,20 +745,23 @@ contains
           bc_flag = .false.    
         end if
 
-        FmV  = elem%Fmask_v(ij,f1)
         fp  = elem%Nfp_h * elem%Nfaces_h + (f1-1)*elem%Nfp_v + ij
         fp2 = elem%Nfp_h * elem%Nfaces_h + (f2-1)*elem%Nfp_v + ij
 
+        ! The penalty terms are proportional to the jump of GsqrtV * q
+        GsqrtV_M = GsqrtV(Colmask(pv1),ke_z)
+        GsqrtV_P = GsqrtV(Colmask(pv2),ke_z2)
+
         !--
-        tmp1 = fac * elem%Lift(FmV,fp) * lmesh%Fscale(fp,ke) &
+        tmp1(:) = fac * elem%Lift(Colmask(:),fp) * lmesh%Fscale(fp,ke) &
              * max( alph(fp,ke_z), alph(fp2,ke_z2) )
         if (bc_flag) then
         else         
-          PmatD_uv(pv1,pv1) = PmatD_uv(pv1,pv1) + tmp1
+          PmatD_uv(:,pv1) = PmatD_uv(:,pv1) + tmp1(:) * GsqrtV_M
           if (f1 == 1) then
-            PmatL_uv(pv1,pv2) = - tmp1                                
+            PmatL_uv(:,pv2) = - tmp1(:) * GsqrtV_P
           else
-            PmatU_uv(pv1,pv2) = - tmp1
+            PmatU_uv(:,pv2) = - tmp1(:) * GsqrtV_P
           end if
         end if 
       end do
@@ -865,16 +873,16 @@ contains
 
         del_flux(i,ij,DENS_VID) = 0.5_RP * ( &
                   + ( MOMW_P - MOMW_M ) * nz(i,ij)                                   &
-                  - alph(i,ij) * ( PVARS_(iP,DENS_VID,ij) - PVARS_(iM,DENS_VID,ij) ) )
+                  - alph(i,ij) * ( GsqrtV_(iP,ij) * PVARS_(iP,DENS_VID,ij) - GsqrtV_(iM,ij) * PVARS_(iM,DENS_VID,ij) ) )
                 
         del_flux(i,ij,MOMZ_VID) = 0.5_RP * ( &
   !                + ( MOMZ_P * MOMZ_P / densP - PVARS_(iM,MOMZ_VID,ij) * PVARS_(iM,MOMZ_VID,ij) / densM ) * nz(i,ij) & [<- MOMZ x MOMZ / DENS ]
                   + ( dpresP - dpresM ) * nz(i,ij)                                   &                    
-                  - alph(i,ij) * ( MOMZ_P                 - PVARS_(iM,MOMZ_VID,ij) ) )
+                  - alph(i,ij) * ( GsqrtV_(iP,ij) * MOMZ_P - GsqrtV_(iM,ij) * PVARS_(iM,MOMZ_VID,ij) ) )
         
         del_flux(i,ij,ETOT_VID) = 0.5_RP * ( &
                   + ( EnthalpyOvDENSP * MOMW_P - EnthalpyOvDENSM * MOMW_M ) * nz(i,ij) &
-                  - alph(i,ij) * ( PVARS_(iP,ETOT_VID,ij) - PVARS_(iM,ETOT_VID,ij) )   )
+                  - alph(i,ij) * ( GsqrtV_(iP,ij) * PVARS_(iP,ETOT_VID,ij) - GsqrtV_(iM,ij) * PVARS_(iM,ETOT_VID,ij) )   )
       end do
     end do
     end do
@@ -961,10 +969,10 @@ contains
 
         !----               
         del_flux(i,ij,MOMX_VID) = 0.5_RP * ( &
-                  - alph(i,ij) * ( PVARS_(iP,MOMX_VID,ij) - PVARS_(iM,MOMX_VID,ij) ) )
+                  - alph(i,ij) * ( GsqrtV_(iP,ij) * PVARS_(iP,MOMX_VID,ij) - GsqrtV_(iM,ij) * PVARS_(iM,MOMX_VID,ij) ) )
         
         del_flux(i,ij,MOMY_VID) = 0.5_RP * ( &  
-                  - alph(i,ij) * ( PVARS_(iP,MOMY_VID,ij) - PVARS_(iM,MOMY_VID,ij) ) )               
+                  - alph(i,ij) * ( GsqrtV_(iP,ij) * PVARS_(iP,MOMY_VID,ij) - GsqrtV_(iM,ij) * PVARS_(iM,MOMY_VID,ij) ) )               
         
       end do
     end do

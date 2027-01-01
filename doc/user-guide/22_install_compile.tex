@@ -11,7 +11,7 @@ The directory \texttt{FE-Project-{\version}/} can be seen when the tarball file 
  $ ls ./FE-Project-{\version}/
 \end{alltt}
 
-\subsubsection{Set Makedef file and environmental variables} \label{subsec:environment}
+\subsubsection{Set Makedef file and environment variables} \label{subsec:environment}
 %-----------------------------------------------------------------------------------
 
 \scaledg is compiled using a Makedef file
@@ -23,16 +23,16 @@ choose a Makedef file in Table \ref{tab:makedef} and set the environment variabl
  $ export SCALE_FE_SYS="Linux64-gnu-ompi" (for example)
 \end{verbatim}
 If there is no Makedef file for your environment, 
-create a Makedif file by modifying any existing one.
+create a Makedef file by modifying any existing one.
 Because FE-Project uses SCALE library, 
 you need to set a directory including SCALE library as 
 \begin{verbatim}
- $ export SCALE="~/workspace/scale-5.X.X/" (for example)
+ $ export SCALE=$HOME/workspace/scale-5.X.X (for example)
 \end{verbatim}
 
 \begin{table}[htb]
 \begin{center}
-\caption{Examples of environments and their corresponding Makedef files.}
+\caption{Examples of environments and their corresponding Makedef files. Odyssey and Aquarius are the subsystems of Wisteria/BDEC-01.}
 \begin{tabularx}{150mm}{|l|l|X|l|} \hline
  \rowcolor[gray]{0.9} OS/Computer & Compiler & MPI & Makedef file \\ \hline
                  & GNU            & Open MPI & Makedef.Linux64-gnu-ompi \\ \cline{2-4}
@@ -40,6 +40,9 @@ you need to set a directory including SCALE library as
                  & NVIDIA HPC SDK & CUDA-aware Open MPI & Makedef.Linux64-nvidia \\ \hline
  Mac OS          & GNU            & Open MPI  & Makedef.MacOSX-gnu-ompi \\ \hline
  Fugaku          & Fujitsu        & Fujitsu MPI & Makedef.FUGAKU \\ \hline
+ Odyssey         & Fujitsu        & Fujitsu MPI & Makedef.Odyssey \\ \hline
+ Aquarius        & NVIDIA HPC SDK & HPC-X MPI   & Makedef.Aquarius \\ \hline
+ Miyabi-G        & NVIDIA HPC SDK & HPC-X MPI   & Makedef.Miyabi-g \\ \hline
 \end{tabularx}
 \label{tab:makedef}
 \end{center}
@@ -60,17 +63,18 @@ set a variable as
  \rowcolor[gray]{0.9} Environment variable & Description \\ \hline
  SCALE                    & Path of SCALE library (required) \\ \hline
  SCALE\_FE\_SYS           & Selection of system (required) \\ \hline
+ SCALE\_DEVELOP           & Set to \verb|T| when a development version of SCALE library is used \\ \hline
  SCALE\_ENABLE\_OPENMP    & Enable to use OpenMP \\ \hline
  SCALE\_DEBUG             & Use compile option for debug \\ \hline
  SCALE\_QUICKDEBUG        & Use compile option for quick debug (detect floating point error while maintaining speed-up option) \\ \hline
  SCALE\_ENABLE\_OPENACC   & Enable to use OpenACC \\ 
  NVIDIA\_GPU\_COMPATIBILITY & Compute capability of the target NVIDIA GPU used by NVIDIA HPC SDK. \\ \hline
 %  SCALE\_USE\_SINGLEFP     & Use single precision floating-point number (for all sources) \\ \hline
-%  SCALE\_USE\_AGRESSIVEOPT & Conduct strong optimization (only for FX and intel, this can be a side effect) \\ \hline
+ SCALE\_USE\_AGGRESSIVEOPT & Add the aggressive optimization options defined in the Makedef file (this may have side effects) \\ \hline
 %  SCALE\_DISABLE\_INTELVEC & Suppress option for vectorization (only with Intel compiler) \\ \hline
  SCALE\_NETCDF\_INCLUDE   & Include path of NetCDF library \\ \hline
  SCALE\_NETCDF\_LIBS      & Directory path of NetCDF library and specifying libraries \\ \hline
-%  SCALE\_ENABLE\_PNETCDF   & Use Parallel NetCDF \\ \hline
+ SCALE\_ENABLE\_PNETCDF   & Use Parallel NetCDF (needed to aggregate the history or restart files into one file) \\ \hline
 %  SCALE\_COMPAT\_NETCDF3   & Limit to NetCDF3-compatible features \\ \hline
 %  SCALE\_ENABLE\_MATHLIB   & Use numerical calculation library \\ \hline
  SCALE\_MATHLIB\_LIBS     & Directory path of numerical library and specifying libraries \\ \hline
@@ -78,22 +82,29 @@ set a variable as
 %  SCALE\_PAPI\_INCLUDE     & Include path of PAPI library \\ \hline
 %  SCALE\_PAPI\_LIBS        & Directory path of PAPI library and specifying libraries \\ \hline
 %  SCALE\_DISABLE\_LOCALBIN & Disable making local binary files in directory for test cases \\ \hline
-%  SCALE\_IGNORE\_SRCDEP    & Ignore dependency check at the compile time \\ \hline
+ SCALE\_IGNORE\_SRCDEP    & Ignore dependency check at the compile time \\ \hline
 %  SCALE\_ENABLE\_SDM       & Use Super Droplet Method (SDM) model \\ \hline
 \end{tabularx}
 \label{tab:env_var_list}
 \end{center}
 \end{table}
 
+When \verb|SCALE_ENABLE_OPENACC=T| is set, only the dry dynamical core of \scaledg runs on GPUs in this version.
+Choose \nmitem{EQS_TYPE} with the suffix \verb|_GPU|, for example \verb|NONHYDRO3D_HEVE_GPU|.
+These options are experimental, and how to select them may change in future versions.
+In addition, specify \verb|Element_operation_type = 'TensorProd3D'| in \namelist{PARAM_ATMOS_MESH}, because the default (\verb|General|) is not supported on GPUs.
+The numerical diffusion, the tracers (including water vapor and hydrometeors), and the physical processes are not supported yet.
+If any of them is used in the temporal integration, the model stops at the start with an error message.
+
 
 For file I/O, \scaledg requires \netcdf.
-In the most cases, the pathes of \netcdf may be automatically found by using ``nc-config'' command.
+In most cases, the paths of \netcdf are automatically found by using the ``nc-config'' command.
 If the paths cannot be found automatically, 
-you should set the environmental variables for \netcdf as follows:
+you should set the environment variables for \netcdf as follows:
 \begin{verbatim}
  $ export SCALE_NETCDF_INCLUDE="-I/opt/netcdf/include"
- $ export SCALE_NETCDF_LIBS= \
-        "-L/opt/hdf5/lib64 -L/opt/netcdf/lib64 -lnetcdff -lnetcdf -lhdf5_hl -lhdf5 -lm -lz"
+ $ export SCALE_NETCDF_LIBS="-L/opt/hdf5/lib64 -L/opt/netcdf/lib64 \
+        -lnetcdff -lnetcdf -lhdf5_hl -lhdf5 -lm -lz"
 \end{verbatim}
 
 
@@ -105,29 +116,30 @@ you should set the environmental variables for \netcdf as follows:
 To build \scaledg and conduct a test case such as idealized mountain wave tests, 
 move to a directory of the test case and execute a command as 
 \begin{alltt}
- $ cd FE-Project-{\version}/model/atm_nonhydro3d/test/case/mountain_wave/linear_hydrostatic_case/
+ $ cd FE-Project-{\version}/model/atm_nonhydro3d/test/case/
+ $ cd mountain_wave/linear_hydrostatic_case/
  $ make -j 4
 \end{alltt}
-The number of \verb|-j| option shows a number of parallel compile processes 
-and specify this number according to your environment.
-When a compilation is successful, 
+The number given to the \verb|-j| option is the number of parallel compile processes.
+Specify it according to your environment.
+When the compilation is successful, 
 the following three executable files are generated in the current directory.
 \begin{verbatim}
  scale-dg  scale-dg_init  scale-dg_pp
 \end{verbatim}
 
-Note that we prepare various numerical experiments are prepared. 
-The configuration files can be found in the directory of 
+Note that various numerical experiments are prepared. 
+The configuration files can be found in the directory 
 FE-Project-{\version}/model/atm\_nonhydro3d/test/case/*. 
-It is useful for you to create a new experimental setting.
+They are useful for creating a new experimental setting.
 
 \subsubsection{Points to note}
 
-\noindent If you want to compile them again, remove the created binary files by the following command:
+\noindent If you want to compile the programs again, remove the created binary files with the following command:
 \begin{verbatim}
  $ make clean
 \end{verbatim}
-Note that, this command does not remove the library already compiled.
+Note that this command does not remove the library already compiled.
 When you recompile the files by changing the compilation environment and options, 
 use the following command to remove all files created by compilation:
 \begin{verbatim}

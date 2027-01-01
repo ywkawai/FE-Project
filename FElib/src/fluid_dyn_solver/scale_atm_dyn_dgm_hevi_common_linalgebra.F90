@@ -30,9 +30,15 @@ module scale_atm_dyn_dgm_hevi_common_linalgebra
   !
   !++ Public procedures
   !
+  public :: atm_dyn_dgm_hevi_common_linalgebra_is_supported
   public :: atm_dyn_dgm_hevi_common_linalgebra_get_param
-  public :: atm_dyn_dgm_hevi_common_linalgebra_solve_uv
+  public :: atm_dyn_dgm_hevi_common_linalgebra_fact_block_uv
+  public :: atm_dyn_dgm_hevi_common_linalgebra_subst_block_uv
   public :: atm_dyn_dgm_hevi_common_linalgebra_solve_var3
+  public :: atm_dyn_dgm_hevi_common_linalgebra_use_block_var3
+  public :: atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3
+  public :: atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3
+  public :: atm_dyn_dgm_hevi_common_linalgebra_subst_cols4_var3
 
   !-----------------------------------------------------------------------------
   !
@@ -44,7 +50,40 @@ module scale_atm_dyn_dgm_hevi_common_linalgebra
   !++ Private procedures & variables
   !
   !-------------------
+
+  !- Diagnostics of the var3 LU kernel (for performance analysis).
+  !  Disabled by default; enabled only through the following environment variables:
+  !    SCALEDG_HEVI_LU_STAT=1              : count row interchanges by partial pivoting
+  !    SCALEDG_HEVI_LU_REPORT_INTERVAL=<n> : report the statistics every n calls (default: 2880)
+  !    SCALEDG_HEVI_LU_DUMP_START=<n>      : dump the diagonal blocks D passed at the n-th call
+  !    SCALEDG_HEVI_LU_DUMP_COUNT=<n>      : number of consecutive calls to be dumped (default: 1)
+  !    SCALEDG_HEVI_LU_DUMP_RANK=<n>       : MPI rank which dumps the blocks (default: 0)
+  !    SCALEDG_HEVI_LU_DUMP_PREFIX=<str>   : prefix of dump files (default: hevi_lu_dump)
+  logical    :: diag_initialized     = .false.
+  logical    :: diag_stat            = .false.
+  integer    :: diag_report_interval = 2880
+  integer    :: diag_dump_start      = -1
+  integer    :: diag_dump_count      = 1
+  integer    :: diag_dump_rank       = 0
+  character(len=256) :: diag_dump_prefix = 'hevi_lu_dump'
+  integer(8) :: diag_ncall       = 0 ! number of calls of solve_var3
+  integer(8) :: diag_nkstep      = 0 ! number of elimination steps (summed over blocks)
+  integer(8) :: diag_nswap_lane  = 0 ! number of row interchanges (summed over lanes)
+  integer(8) :: diag_nuniform    = 0 ! number of steps in which all lanes choose the same pivot row
+  integer(8) :: diag_nnoswap     = 0 ! number of steps in which no lane interchanges rows
+  integer    :: diag_veclen      = 0
+
 contains
+  !> Whether the kernels of this module support the element with Nnode_h1D (see get_param)
+  function atm_dyn_dgm_hevi_common_linalgebra_is_supported( Nnode_h1D ) result(flag)
+    implicit none
+    integer, intent(in) :: Nnode_h1D
+    logical :: flag
+    !-----------------------------------------------------------
+    flag = ( Nnode_h1D >= 2 .and. Nnode_h1D <= 16 )
+    return
+  end function atm_dyn_dgm_hevi_common_linalgebra_is_supported
+
 !OCL SERIAL
   subroutine atm_dyn_dgm_hevi_common_linalgebra_get_param( im, jm, Nnode_h1D )
     implicit none
@@ -83,6 +122,9 @@ contains
       im = 15
     case( 16 )
       im = 16
+    case default
+      LOG_ERROR("atm_dyn_dgm_hevi_common_linalgebra_get_param",*) 'Unsupported Nnode_h1D: ', Nnode_h1D
+      call PRC_abort
     end select
     jm = Nnode_h1D**2/im
 
@@ -90,113 +132,85 @@ contains
   end subroutine atm_dyn_dgm_hevi_common_linalgebra_get_param
 
 !OCL SERIAL
-  subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_uv( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
+  !> Factorize ONE diagonal block of the uv system (called inside an OpenMP parallel region).
+  !!
+  !! The diagonal block is the identity matrix plus two dense columns, A = I + D(:,1) e_1^T + D(:,2) e_Nv^T
+  !! (the penalty terms at the bottom and top faces of the element), so that the i-th row of A x = r is
+  !!   x_i + D(i,1) x_1 + D(i,2) x_Nv = r_i.
+  !! The rows i = 1 and Nv are closed for x_1 and x_Nv, and the other unknowns are obtained explicitly.
+  !! This structure is common to all Nnode_v, and neither the dense LU factorization nor the pivoting is needed.
+  !!
+  !! On return, the rows 1 and Nv of D hold the inverse of the 2x2 matrix for (x_1, x_Nv), and G is A^-1 G.
+  subroutine atm_dyn_dgm_hevi_common_linalgebra_fact_block_uv( D, G, Nnode_v, im )
     implicit none
     integer, intent(in) :: Nnode_v
-    integer, intent(in) :: im, jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(im,Nnode_v,Nnode_v,jm,Ne2D)
-    real(RP), intent(inout) :: b(im,Nnode_v,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(im,Nnode_v,jm,Ne2D)
-    logical, intent(in) :: is_top
+    integer, intent(in) :: im
+    real(RP), intent(inout) :: D(im,Nnode_v,2)
+    real(RP), intent(inout) :: G(im,Nnode_v)
+
+    integer :: i, v
+    real(RP) :: a11, a12, a21, a22, rdet
+    real(RP) :: g1(im), gN(im)
     !------------------------------------------
-    select case(Nnode_v)
-    case( 2 )
-      if ( im == 4 ) then
-        call solve_Nnode2_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 3 )
-      if ( im == 9 ) then
-        call solve_Nnode3_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 4 )
-      if ( im == 16 ) then
-        call solve_Nnode4_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 5 )
-      if ( im == 5 ) then
-        call solve_Nnode5_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 6 )
-      if ( im == 6 ) then
-        call solve_Nnode6_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 7 )
-      if ( im == 7 ) then
-        call solve_Nnode7_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 8 )
-      if ( im == 8 ) then
-        call solve_Nnode8_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 9 )
-      if ( im == 9 ) then
-        call solve_Nnode9_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 10 )
-      if ( im == 10 ) then
-        call solve_Nnode10_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 11 )
-      if ( im == 22 ) then
-        call solve_Nnode11_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 12 )
-      if ( im == 24 ) then
-        call solve_Nnode12_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 13 )
-      if ( im == 26 ) then
-        call solve_Nnode13_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 14 )
-      if ( im == 28 ) then
-        call solve_Nnode14_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 15 )
-      if ( im == 15 ) then
-        call solve_Nnode15_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case( 16 )
-      if ( im == 16 ) then
-        call solve_Nnode16_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
-      else
-        call solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
-      end if
-    case default
-      LOG_INFO('atm_dyn_dgm_hevi_common_linalgebra_solve_uv',*) "im > 16 is not supported. Check!"
-      call PRC_abort
-    end select
+    do v=1, im
+      a11 = 1.0_RP + D(v,1,1)
+      a12 = D(v,1,2)
+      a21 = D(v,Nnode_v,1)
+      a22 = 1.0_RP + D(v,Nnode_v,2)
+      rdet = 1.0_RP / ( a11 * a22 - a12 * a21 )
+
+      D(v,1      ,1) =   a22 * rdet
+      D(v,1      ,2) = - a12 * rdet
+      D(v,Nnode_v,1) = - a21 * rdet
+      D(v,Nnode_v,2) =   a11 * rdet
+      g1(v) = D(v,1      ,1) * G(v,1) + D(v,1      ,2) * G(v,Nnode_v)
+      gN(v) = D(v,Nnode_v,1) * G(v,1) + D(v,Nnode_v,2) * G(v,Nnode_v)
+    end do
+    do i=2, Nnode_v-1
+      do v=1, im
+        G(v,i) = G(v,i) - D(v,i,1) * g1(v) - D(v,i,2) * gN(v)
+      end do
+    end do
+    do v=1, im
+      G(v,1      ) = g1(v)
+      G(v,Nnode_v) = gN(v)
+    end do
     return
-  end subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_uv
+  end subroutine atm_dyn_dgm_hevi_common_linalgebra_fact_block_uv
+
+!OCL SERIAL
+  !> Solve ONE diagonal block of the uv system for the two right-hand sides b(:,:,1:2), with D returned by
+  !! atm_dyn_dgm_hevi_common_linalgebra_fact_block_uv (called inside an OpenMP parallel region).
+  subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_block_uv( D, b, Nnode_v, im )
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im
+    real(RP), intent(in) :: D(im,Nnode_v,2)
+    real(RP), intent(inout) :: b(im,Nnode_v,2)
+
+    integer :: i, v
+    real(RP) :: u1(im), uN(im), v1(im), vN(im)
+    !------------------------------------------
+    do v=1, im
+      u1(v) = D(v,1      ,1) * b(v,1,1) + D(v,1      ,2) * b(v,Nnode_v,1)
+      uN(v) = D(v,Nnode_v,1) * b(v,1,1) + D(v,Nnode_v,2) * b(v,Nnode_v,1)
+      v1(v) = D(v,1      ,1) * b(v,1,2) + D(v,1      ,2) * b(v,Nnode_v,2)
+      vN(v) = D(v,Nnode_v,1) * b(v,1,2) + D(v,Nnode_v,2) * b(v,Nnode_v,2)
+    end do
+    do i=2, Nnode_v-1
+      do v=1, im
+        b(v,i,1) = b(v,i,1) - D(v,i,1) * u1(v) - D(v,i,2) * uN(v)
+        b(v,i,2) = b(v,i,2) - D(v,i,1) * v1(v) - D(v,i,2) * vN(v)
+      end do
+    end do
+    do v=1, im
+      b(v,1      ,1) = u1(v)
+      b(v,Nnode_v,1) = uN(v)
+      b(v,1      ,2) = v1(v)
+      b(v,Nnode_v,2) = vN(v)
+    end do
+    return
+  end subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_block_uv
 
 !OCL SERIAL
   subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_var3( D, b, G, Nnode_v, im, jm, Ne2D, is_top)
@@ -209,6 +223,10 @@ contains
     real(RP), intent(inout) :: G(im,3*Nnode_v,3,jm,Ne2D)
     logical, intent(in) :: is_top
     !------------------------------------------
+    if ( .not. diag_initialized ) call diag_init()
+    diag_ncall = diag_ncall + 1
+    if ( diag_dump_start > 0 ) call diag_dump( D, Nnode_v, im, jm, Ne2D, is_top )
+
     select case(Nnode_v)
       case( 2 )
         if ( im == 4 ) then
@@ -304,164 +322,208 @@ contains
         LOG_INFO('atm_dyn_dgm_hevi_common_linalgebra_solve',*) "im > 16 is not supported. Check!"
         call PRC_abort
     end select
+
+    if ( diag_stat ) call diag_report()
     return
   end subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_var3
 
-!------
+  !> Whether the block-wise solver (atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3)
+  !! can be used: a specialized kernel exists for (Nnode_v, im), and the diagnostics of
+  !! the LU kernel (SCALEDG_HEVI_LU_*), which need the whole-array solver, are disabled.
 !OCL SERIAL
-  subroutine solve_Nnode2_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+  function atm_dyn_dgm_hevi_common_linalgebra_use_block_var3( Nnode_v, im ) result(flag)
     implicit none
     integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(4,2,2,jm,Ne2D)
-    real(RP), intent(inout) :: b(4,2,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(4,2,jm,Ne2D)
-    logical, intent(in) :: is_top
-
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
-    integer :: ip
-    integer :: ipiv(4,2)
-    real(RP) :: tmpv(4)
-    real(RP) :: tmpv2(4)
-    real(RP) :: A(4,2,2)
-    real(RP) :: bb(4,3,2)
-    real(RP) :: tmpb(4,3)
-    real(RP) :: tmp
-    !------------------------------
-
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 2
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 2
-          do v=1, 4
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
-            end if
-          end do
-        end do
-        do v=1, 4
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 2
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
-        !--
-        tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 2
-          A(:,i,k) = A(:,i,k) * tmpv(:)
-        end do
-        do j=k+1, 2      
-          do i=k+1, 2
-            do v=1, 4
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
-          end do
-        end do
-      end do
-      !---------------------------
-      if ( is_top ) then
-        do i=1, 2-1
-          do v=1, 4
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-            end if
-          end do
-        end do
-        do i=1, 2
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
-          end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
-        end do
-        do i=2, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 2
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
-          end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
-        end do
-      else
-        do i=1, 2-1
-          do v=1, 4
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
-            end if
-          end do
-        end do        
-        do i=1, 2
-          do v=1,4
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
-          end do
-        end do
-        do i=1, 2
-          tmpb(:,:) = bb(:,:,i)
-          do j=1, i-1
-            do r=1, 3
-              tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
-            end do
-          end do
-          bb(:,:,i) = tmpb(:,:)
-        end do
-        do i=2, 1, -1
-          tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 2
-            do r=1, 3
-              tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
-            end do
-          end do
-          do r=1, 3
-            bb(:,r,i) = tmpb(:,r) * A(:,i,i)
-          end do
-        end do
-        do i=1, 2
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
-        end do
-      end if
-    end do
-    end do
+    integer, intent(in) :: im
+    logical :: flag
+    !------------------------------------------
+    if ( .not. diag_initialized ) call diag_init()
+    flag = .false.
+    if ( diag_stat .or. diag_dump_start > 0 ) return
+    select case(Nnode_v)
+      case( 2 )
+        flag = ( im == 4 )
+      case( 3 )
+        flag = ( im == 9 )
+      case( 4 )
+        flag = ( im == 16 )
+      case( 5 )
+        flag = ( im == 5 )
+      case( 6 )
+        flag = ( im == 6 )
+      case( 7 )
+        flag = ( im == 7 )
+      case( 8 )
+        flag = ( im == 8 )
+      case( 9 )
+        flag = ( im == 9 )
+      case( 10 )
+        flag = ( im == 10 )
+      case( 11 )
+        flag = ( im == 22 )
+      case( 12 )
+        flag = ( im == 24 )
+      case( 13 )
+        flag = ( im == 26 )
+      case( 14 )
+        flag = ( im == 28 )
+      case( 15 )
+        flag = ( im == 15 )
+      case( 16 )
+        flag = ( im == 16 )
+    end select
     return
-  end subroutine solve_Nnode2_uv
+  end function atm_dyn_dgm_hevi_common_linalgebra_use_block_var3
+
+  !> Solve ONE diagonal block A x = [b, G] of the var3 system (called inside an OpenMP
+  !! parallel region). On return, A holds the LU factors (with the reciprocals of the
+  !! diagonal of U) and ipiv the pivot rows, which can be passed to
+  !! atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3 to solve with another right-hand
+  !! side. Use only when atm_dyn_dgm_hevi_common_linalgebra_use_block_var3 returns .true.
+!OCL SERIAL
+  subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3( A, b, G, ipiv, Nnode_v, im, is_top )
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im
+    real(RP), intent(inout) :: A(im,3*Nnode_v,3*Nnode_v)
+    real(RP), intent(inout) :: b(im,3*Nnode_v)
+    real(RP), intent(inout) :: G(im,3*Nnode_v,3)
+    integer, intent(out) :: ipiv(im,3*Nnode_v)
+    logical, intent(in) :: is_top
+    !------------------------------------------
+    select case(Nnode_v)
+      case( 2 )
+        call lu_block_Nnode2_var3( A, b, G, ipiv, is_top )
+      case( 3 )
+        call lu_block_Nnode3_var3( A, b, G, ipiv, is_top )
+      case( 4 )
+        call lu_block_Nnode4_var3( A, b, G, ipiv, is_top )
+      case( 5 )
+        call lu_block_Nnode5_var3( A, b, G, ipiv, is_top )
+      case( 6 )
+        call lu_block_Nnode6_var3( A, b, G, ipiv, is_top )
+      case( 7 )
+        call lu_block_Nnode7_var3( A, b, G, ipiv, is_top )
+      case( 8 )
+        call lu_block_Nnode8_var3( A, b, G, ipiv, is_top )
+      case( 9 )
+        call lu_block_Nnode9_var3( A, b, G, ipiv, is_top )
+      case( 10 )
+        call lu_block_Nnode10_var3( A, b, G, ipiv, is_top )
+      case( 11 )
+        call lu_block_Nnode11_var3( A, b, G, ipiv, is_top )
+      case( 12 )
+        call lu_block_Nnode12_var3( A, b, G, ipiv, is_top )
+      case( 13 )
+        call lu_block_Nnode13_var3( A, b, G, ipiv, is_top )
+      case( 14 )
+        call lu_block_Nnode14_var3( A, b, G, ipiv, is_top )
+      case( 15 )
+        call lu_block_Nnode15_var3( A, b, G, ipiv, is_top )
+      case( 16 )
+        call lu_block_Nnode16_var3( A, b, G, ipiv, is_top )
+    end select
+    return
+  end subroutine atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3
+
+  !> Solve ONE diagonal block of the var3 system for the right-hand side b only, with the
+  !! LU factors (A) and pivot rows (ipiv) returned by
+  !! atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3. The arithmetic for b is the same
+  !! as in atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3.
+!OCL SERIAL
+  subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3( A, ipiv, b, Nnode_v, im )
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im
+    real(RP), intent(in) :: A(im,3*Nnode_v,3*Nnode_v)
+    integer, intent(in) :: ipiv(im,3*Nnode_v)
+    real(RP), intent(inout) :: b(im,3*Nnode_v)
+    !------------------------------------------
+    select case(Nnode_v)
+      case( 2 )
+        call subst_block_Nnode2_var3( A, ipiv, b )
+      case( 3 )
+        call subst_block_Nnode3_var3( A, ipiv, b )
+      case( 4 )
+        call subst_block_Nnode4_var3( A, ipiv, b )
+      case( 5 )
+        call subst_block_Nnode5_var3( A, ipiv, b )
+      case( 6 )
+        call subst_block_Nnode6_var3( A, ipiv, b )
+      case( 7 )
+        call subst_block_Nnode7_var3( A, ipiv, b )
+      case( 8 )
+        call subst_block_Nnode8_var3( A, ipiv, b )
+      case( 9 )
+        call subst_block_Nnode9_var3( A, ipiv, b )
+      case( 10 )
+        call subst_block_Nnode10_var3( A, ipiv, b )
+      case( 11 )
+        call subst_block_Nnode11_var3( A, ipiv, b )
+      case( 12 )
+        call subst_block_Nnode12_var3( A, ipiv, b )
+      case( 13 )
+        call subst_block_Nnode13_var3( A, ipiv, b )
+      case( 14 )
+        call subst_block_Nnode14_var3( A, ipiv, b )
+      case( 15 )
+        call subst_block_Nnode15_var3( A, ipiv, b )
+      case( 16 )
+        call subst_block_Nnode16_var3( A, ipiv, b )
+    end select
+    return
+  end subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3
+
+  !> Same as atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3, but for the diagonal
+  !! blocks of 4 columns at once. The substitutions of the columns are interleaved, so
+  !! that their (independent) chains of multiply-adds hide the latency of each other.
+  !! The arithmetic of each column is the same as
+  !! atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3.
+!OCL SERIAL
+  subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_cols4_var3( A, ipiv, b, Nnode_v, im )
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im
+    real(RP), intent(in) :: A(im,3*Nnode_v,3*Nnode_v,4)
+    integer, intent(in) :: ipiv(im,3*Nnode_v,4)
+    real(RP), intent(inout) :: b(im,3*Nnode_v,4)
+    !------------------------------------------
+    select case(Nnode_v)
+      case( 2 )
+        call subst_cols4_Nnode2_var3( A, ipiv, b )
+      case( 3 )
+        call subst_cols4_Nnode3_var3( A, ipiv, b )
+      case( 4 )
+        call subst_cols4_Nnode4_var3( A, ipiv, b )
+      case( 5 )
+        call subst_cols4_Nnode5_var3( A, ipiv, b )
+      case( 6 )
+        call subst_cols4_Nnode6_var3( A, ipiv, b )
+      case( 7 )
+        call subst_cols4_Nnode7_var3( A, ipiv, b )
+      case( 8 )
+        call subst_cols4_Nnode8_var3( A, ipiv, b )
+      case( 9 )
+        call subst_cols4_Nnode9_var3( A, ipiv, b )
+      case( 10 )
+        call subst_cols4_Nnode10_var3( A, ipiv, b )
+      case( 11 )
+        call subst_cols4_Nnode11_var3( A, ipiv, b )
+      case( 12 )
+        call subst_cols4_Nnode12_var3( A, ipiv, b )
+      case( 13 )
+        call subst_cols4_Nnode13_var3( A, ipiv, b )
+      case( 14 )
+        call subst_cols4_Nnode14_var3( A, ipiv, b )
+      case( 15 )
+        call subst_cols4_Nnode15_var3( A, ipiv, b )
+      case( 16 )
+        call subst_cols4_Nnode16_var3( A, ipiv, b )
+    end select
+    return
+  end subroutine atm_dyn_dgm_hevi_common_linalgebra_subst_cols4_var3
+
+!------
 !OCL SERIAL
   subroutine solve_Nnode2_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -478,14 +540,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(4,6)
+    integer :: ipk(6) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(4)
     real(RP) :: A(4,6,6)
     real(RP) :: bb(4,4,6)
     real(RP) :: tmpb(4,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -501,16 +569,35 @@ contains
             end if
           end do
         end do
-        do v=1, 4
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 4
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 6
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 4
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 6
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -527,17 +614,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 6
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 6-1
-          do v=1, 4
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 4
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 6
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -555,24 +659,38 @@ contains
         end do
       else
         do i=1, 6-1
-          do v=1, 4
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 4
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 6
           do v=1,4
@@ -611,162 +729,443 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 4
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 6, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode2_var3  
+  end subroutine solve_Nnode2_var3
 !OCL SERIAL
-  subroutine solve_Nnode3_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode2_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode2_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(9,3,3,jm,Ne2D)
-    real(RP), intent(inout) :: b(9,3,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(9,3,jm,Ne2D)
+    real(RP), intent(inout) :: A(4,6,6)
+    real(RP), intent(inout) :: b(4,6)
+    real(RP), intent(inout) :: G(4,6,3)
+    integer, intent(out) :: ipiv(4,6)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 3     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(9,3)
-    real(RP) :: tmpv(9)
-    real(RP) :: tmpv2(9)
-    real(RP) :: A(9,3,3)
-    real(RP) :: bb(9,3,3)
-    real(RP) :: tmpb(9,3)
+    integer :: ipk(6) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(4)
+    real(RP) :: amax(4), aval(4)
+    integer(8) :: irow(4)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(4,4,6)
+    real(RP) :: tmpb(4,4)
     real(RP) :: tmp
+    real(RP) :: uu(4,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 3
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 3
-          do v=1, 9
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 6, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 6
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 4
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 6
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 4
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 6
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 9
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 3
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 3
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 6
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 3      
-          do i=k+1, 3
-            do v=1, 9
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 6
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 6
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 6 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 6
+          do v=1, 4
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 6
+        do i=k1+1, 6
+          do v=1, 4
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 3-1
-          do v=1, 9
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 6-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 4
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 3
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 6
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=3, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 3
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=6, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 6
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 3-1
-          do v=1, 9
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 6-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 4
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 3
-          do v=1,9
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 6
+          do v=1,4
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 3
+        do i=1, 6
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=3, 1, -1
+        do i=6, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 3
-            do r=1, 3
+          do j=i+1, 6
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 3
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 6
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode2_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode2_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode2_var3).
+  subroutine subst_block_Nnode2_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(4,6,6)
+    integer, intent(in) :: ipiv(4,6)
+    real(RP), intent(inout) :: b(4,6)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(4)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 6-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 4
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 4
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 6
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 4
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=6, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 6
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 4
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode3_uv
+  end subroutine subst_block_Nnode2_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode2_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode2_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode2_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(4,6,6,4)
+    integer, intent(in) :: ipiv(4,6,4)
+    real(RP), intent(inout) :: b(4,6,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(4)
+    real(RP) :: t1(4)
+    real(RP) :: t2(4)
+    real(RP) :: t3(4)
+    real(RP) :: t4(4)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 6-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 4
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 4
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 6
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 4
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=6, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 6
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 4
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode2_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode3_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -783,14 +1182,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(9,9)
+    integer :: ipk(9) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(9)
     real(RP) :: A(9,9,9)
     real(RP) :: bb(9,4,9)
     real(RP) :: tmpb(9,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -806,16 +1211,35 @@ contains
             end if
           end do
         end do
-        do v=1, 9
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 9
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 9
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 9
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 9
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -832,17 +1256,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 9
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 9-1
-          do v=1, 9
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 9
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 9
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -860,24 +1301,38 @@ contains
         end do
       else
         do i=1, 9-1
-          do v=1, 9
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 9
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 9
           do v=1,9
@@ -916,162 +1371,443 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 9
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 9, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode3_var3  
+  end subroutine solve_Nnode3_var3
 !OCL SERIAL
-  subroutine solve_Nnode4_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode3_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode3_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(16,4,4,jm,Ne2D)
-    real(RP), intent(inout) :: b(16,4,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(16,4,jm,Ne2D)
+    real(RP), intent(inout) :: A(9,9,9)
+    real(RP), intent(inout) :: b(9,9)
+    real(RP), intent(inout) :: G(9,9,3)
+    integer, intent(out) :: ipiv(9,9)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 3     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(16,4)
-    real(RP) :: tmpv(16)
-    real(RP) :: tmpv2(16)
-    real(RP) :: A(16,4,4)
-    real(RP) :: bb(16,3,4)
-    real(RP) :: tmpb(16,3)
+    integer :: ipk(9) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(9)
+    real(RP) :: amax(9), aval(9)
+    integer(8) :: irow(9)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(9,4,9)
+    real(RP) :: tmpb(9,4)
     real(RP) :: tmp
+    real(RP) :: uu(9,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 4
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 4
-          do v=1, 16
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 9, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 9
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 9
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 9
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 9
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 9
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 16
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 4
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 4
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 9
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 4      
-          do i=k+1, 4
-            do v=1, 16
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 9
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 9
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 9 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 9
+          do v=1, 9
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 9
+        do i=k1+1, 9
+          do v=1, 9
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 4-1
-          do v=1, 16
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 9-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 9
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 4
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 9
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=4, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 4
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=9, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 9
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 4-1
-          do v=1, 16
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 9-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 9
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 4
-          do v=1,16
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 9
+          do v=1,9
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 4
+        do i=1, 9
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=4, 1, -1
+        do i=9, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 4
-            do r=1, 3
+          do j=i+1, 9
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 4
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 9
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode3_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode3_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode3_var3).
+  subroutine subst_block_Nnode3_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(9,9,9)
+    integer, intent(in) :: ipiv(9,9)
+    real(RP), intent(inout) :: b(9,9)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(9)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 9-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 9
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 9
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 9
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 9
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=9, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 9
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 9
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode4_uv
+  end subroutine subst_block_Nnode3_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode3_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode3_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode3_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(9,9,9,4)
+    integer, intent(in) :: ipiv(9,9,4)
+    real(RP), intent(inout) :: b(9,9,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(9)
+    real(RP) :: t1(9)
+    real(RP) :: t2(9)
+    real(RP) :: t3(9)
+    real(RP) :: t4(9)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 9-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 9
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 9
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 9
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 9
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=9, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 9
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 9
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode3_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode4_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -1088,14 +1824,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(16,12)
+    integer :: ipk(12) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(16)
     real(RP) :: A(16,12,12)
     real(RP) :: bb(16,4,12)
     real(RP) :: tmpb(16,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -1111,16 +1853,35 @@ contains
             end if
           end do
         end do
-        do v=1, 16
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 16
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 12
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 16
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 12
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -1137,17 +1898,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 12
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 12-1
-          do v=1, 16
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 16
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 12
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -1165,24 +1943,38 @@ contains
         end do
       else
         do i=1, 12-1
-          do v=1, 16
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 16
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 12
           do v=1,16
@@ -1221,162 +2013,449 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 16
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 12, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode4_var3  
+  end subroutine solve_Nnode4_var3
 !OCL SERIAL
-  subroutine solve_Nnode5_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode4_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=4 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode4_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(5,5,5,jm,Ne2D)
-    real(RP), intent(inout) :: b(5,5,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(5,5,jm,Ne2D)
+    real(RP), intent(inout) :: A(16,12,12)
+    real(RP), intent(inout) :: b(16,12)
+    real(RP), intent(inout) :: G(16,12,3)
+    integer, intent(out) :: ipiv(16,12)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 4     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(5,5)
-    real(RP) :: tmpv(5)
-    real(RP) :: tmpv2(5)
-    real(RP) :: A(5,5,5)
-    real(RP) :: bb(5,3,5)
-    real(RP) :: tmpb(5,3)
+    integer :: ipk(12) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(16)
+    real(RP) :: amax(16), aval(16)
+    integer(8) :: irow(16)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(16,4,12)
+    real(RP) :: tmpb(16,4)
     real(RP) :: tmp
+    real(RP) :: uu(16,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 5
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 5
-          do v=1, 5
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 12, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 12
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 16
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 12
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 16
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 12
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 5
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 5
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 5
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 12
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 5      
-          do i=k+1, 5
-            do v=1, 5
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 12
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 12
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 12 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 12
+          do v=1, 16
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            l3 = A(v,i,k0+3)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1) &
+                            - l3 * uu(v,3,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2) &
+                            - l3 * uu(v,3,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3) &
+                            - l3 * uu(v,3,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4) &
+                            - l3 * uu(v,3,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 12
+        do i=k1+1, 12
+          do v=1, 16
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j) &
+                                - A(v,i,k0+3) * A(v,k0+3,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 5-1
-          do v=1, 5
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 12-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 16
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 5
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 12
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=5, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 5
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=12, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 12
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 5-1
-          do v=1, 5
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 12-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 16
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 5
-          do v=1,5
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 12
+          do v=1,16
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 5
+        do i=1, 12
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=5, 1, -1
+        do i=12, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 5
-            do r=1, 3
+          do j=i+1, 12
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 5
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 12
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode4_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode4_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode4_var3).
+  subroutine subst_block_Nnode4_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(16,12,12)
+    integer, intent(in) :: ipiv(16,12)
+    real(RP), intent(inout) :: b(16,12)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(16)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 12-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 16
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 16
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 12
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 16
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=12, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 12
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 16
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode5_uv
+  end subroutine subst_block_Nnode4_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode4_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode4_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode4_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(16,12,12,4)
+    integer, intent(in) :: ipiv(16,12,4)
+    real(RP), intent(inout) :: b(16,12,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(16)
+    real(RP) :: t1(16)
+    real(RP) :: t2(16)
+    real(RP) :: t3(16)
+    real(RP) :: t4(16)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 12-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 16
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 16
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 12
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 16
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=12, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 12
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 16
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode4_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode5_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -1393,14 +2472,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(5,15)
+    integer :: ipk(15) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(5)
     real(RP) :: A(5,15,15)
     real(RP) :: bb(5,4,15)
     real(RP) :: tmpb(5,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -1416,16 +2501,35 @@ contains
             end if
           end do
         end do
-        do v=1, 5
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 5
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 15
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 5
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 15
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -1442,17 +2546,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 15
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 15-1
-          do v=1, 5
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 5
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 15
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -1470,24 +2591,38 @@ contains
         end do
       else
         do i=1, 15-1
-          do v=1, 5
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 5
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 15
           do v=1,5
@@ -1526,162 +2661,443 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 5
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 15, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode5_var3  
+  end subroutine solve_Nnode5_var3
 !OCL SERIAL
-  subroutine solve_Nnode6_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode5_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode5_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(6,6,6,jm,Ne2D)
-    real(RP), intent(inout) :: b(6,6,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(6,6,jm,Ne2D)
+    real(RP), intent(inout) :: A(5,15,15)
+    real(RP), intent(inout) :: b(5,15)
+    real(RP), intent(inout) :: G(5,15,3)
+    integer, intent(out) :: ipiv(5,15)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 3     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(6,6)
-    real(RP) :: tmpv(6)
-    real(RP) :: tmpv2(6)
-    real(RP) :: A(6,6,6)
-    real(RP) :: bb(6,3,6)
-    real(RP) :: tmpb(6,3)
+    integer :: ipk(15) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(5)
+    real(RP) :: amax(5), aval(5)
+    integer(8) :: irow(5)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(5,4,15)
+    real(RP) :: tmpb(5,4)
     real(RP) :: tmp
+    real(RP) :: uu(5,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 6
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 6
-          do v=1, 6
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 15, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 15
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 5
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 15
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 5
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 15
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 6
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 6
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 6
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 15
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 6      
-          do i=k+1, 6
-            do v=1, 6
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 15
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 15
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 15 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 15
+          do v=1, 5
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 15
+        do i=k1+1, 15
+          do v=1, 5
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 6-1
-          do v=1, 6
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 15-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 5
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 6
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 15
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=6, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 6
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=15, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 15
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 6-1
-          do v=1, 6
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 15-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 5
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 6
-          do v=1,6
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 15
+          do v=1,5
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 6
+        do i=1, 15
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=6, 1, -1
+        do i=15, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 6
-            do r=1, 3
+          do j=i+1, 15
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 6
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 15
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode5_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode5_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode5_var3).
+  subroutine subst_block_Nnode5_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(5,15,15)
+    integer, intent(in) :: ipiv(5,15)
+    real(RP), intent(inout) :: b(5,15)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(5)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 15-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 5
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 5
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 15
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 5
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=15, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 15
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 5
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode6_uv
+  end subroutine subst_block_Nnode5_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode5_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode5_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode5_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(5,15,15,4)
+    integer, intent(in) :: ipiv(5,15,4)
+    real(RP), intent(inout) :: b(5,15,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(5)
+    real(RP) :: t1(5)
+    real(RP) :: t2(5)
+    real(RP) :: t3(5)
+    real(RP) :: t4(5)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 15-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 5
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 5
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 15
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 5
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=15, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 15
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 5
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode5_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode6_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -1698,14 +3114,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(6,18)
+    integer :: ipk(18) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(6)
     real(RP) :: A(6,18,18)
     real(RP) :: bb(6,4,18)
     real(RP) :: tmpb(6,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -1721,16 +3143,35 @@ contains
             end if
           end do
         end do
-        do v=1, 6
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 6
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 18
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 6
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 18
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -1747,17 +3188,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 18
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 18-1
-          do v=1, 6
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 6
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 18
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -1775,24 +3233,38 @@ contains
         end do
       else
         do i=1, 18-1
-          do v=1, 6
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 6
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 18
           do v=1,6
@@ -1831,162 +3303,443 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 6
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 18, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode6_var3  
+  end subroutine solve_Nnode6_var3
 !OCL SERIAL
-  subroutine solve_Nnode7_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode6_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode6_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(7,7,7,jm,Ne2D)
-    real(RP), intent(inout) :: b(7,7,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(7,7,jm,Ne2D)
+    real(RP), intent(inout) :: A(6,18,18)
+    real(RP), intent(inout) :: b(6,18)
+    real(RP), intent(inout) :: G(6,18,3)
+    integer, intent(out) :: ipiv(6,18)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 3     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(7,7)
-    real(RP) :: tmpv(7)
-    real(RP) :: tmpv2(7)
-    real(RP) :: A(7,7,7)
-    real(RP) :: bb(7,3,7)
-    real(RP) :: tmpb(7,3)
+    integer :: ipk(18) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(6)
+    real(RP) :: amax(6), aval(6)
+    integer(8) :: irow(6)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(6,4,18)
+    real(RP) :: tmpb(6,4)
     real(RP) :: tmp
+    real(RP) :: uu(6,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 7
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 7
-          do v=1, 7
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 18, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 18
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 6
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 18
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 6
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 18
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 7
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 7
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 7
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 18
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 7      
-          do i=k+1, 7
-            do v=1, 7
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 18
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 18
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 18 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 18
+          do v=1, 6
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 18
+        do i=k1+1, 18
+          do v=1, 6
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 7-1
-          do v=1, 7
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 18-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 6
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 7
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 18
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=7, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 7
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=18, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 18
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 7-1
-          do v=1, 7
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 18-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 6
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 7
-          do v=1,7
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 18
+          do v=1,6
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 7
+        do i=1, 18
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=7, 1, -1
+        do i=18, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 7
-            do r=1, 3
+          do j=i+1, 18
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 7
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 18
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode6_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode6_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode6_var3).
+  subroutine subst_block_Nnode6_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(6,18,18)
+    integer, intent(in) :: ipiv(6,18)
+    real(RP), intent(inout) :: b(6,18)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(6)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 18-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 6
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 6
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 18
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 6
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=18, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 18
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 6
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode7_uv
+  end subroutine subst_block_Nnode6_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode6_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode6_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode6_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(6,18,18,4)
+    integer, intent(in) :: ipiv(6,18,4)
+    real(RP), intent(inout) :: b(6,18,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(6)
+    real(RP) :: t1(6)
+    real(RP) :: t2(6)
+    real(RP) :: t3(6)
+    real(RP) :: t4(6)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 18-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 6
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 6
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 18
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 6
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=18, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 18
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 6
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode6_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode7_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -2003,14 +3756,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(7,21)
+    integer :: ipk(21) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(7)
     real(RP) :: A(7,21,21)
     real(RP) :: bb(7,4,21)
     real(RP) :: tmpb(7,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -2026,16 +3785,35 @@ contains
             end if
           end do
         end do
-        do v=1, 7
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 7
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 21
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 7
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 21
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -2052,17 +3830,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 21
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 21-1
-          do v=1, 7
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 7
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 21
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -2080,24 +3875,38 @@ contains
         end do
       else
         do i=1, 21-1
-          do v=1, 7
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 7
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 21
           do v=1,7
@@ -2136,162 +3945,443 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 7
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 21, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode7_var3  
+  end subroutine solve_Nnode7_var3
 !OCL SERIAL
-  subroutine solve_Nnode8_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode7_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode7_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(8,8,8,jm,Ne2D)
-    real(RP), intent(inout) :: b(8,8,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(8,8,jm,Ne2D)
+    real(RP), intent(inout) :: A(7,21,21)
+    real(RP), intent(inout) :: b(7,21)
+    real(RP), intent(inout) :: G(7,21,3)
+    integer, intent(out) :: ipiv(7,21)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 3     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(8,8)
-    real(RP) :: tmpv(8)
-    real(RP) :: tmpv2(8)
-    real(RP) :: A(8,8,8)
-    real(RP) :: bb(8,3,8)
-    real(RP) :: tmpb(8,3)
+    integer :: ipk(21) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(7)
+    real(RP) :: amax(7), aval(7)
+    integer(8) :: irow(7)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(7,4,21)
+    real(RP) :: tmpb(7,4)
     real(RP) :: tmp
+    real(RP) :: uu(7,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 8
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 8
-          do v=1, 8
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 21, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 21
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 7
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 21
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 7
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 21
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 8
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 8
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 8
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 21
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 8      
-          do i=k+1, 8
-            do v=1, 8
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 21
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 21
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 21 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 21
+          do v=1, 7
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 21
+        do i=k1+1, 21
+          do v=1, 7
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 8-1
-          do v=1, 8
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 21-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 7
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 8
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 21
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=8, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 8
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=21, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 21
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 8-1
-          do v=1, 8
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 21-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 7
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 8
-          do v=1,8
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 21
+          do v=1,7
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 8
+        do i=1, 21
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=8, 1, -1
+        do i=21, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 8
-            do r=1, 3
+          do j=i+1, 21
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 8
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 21
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode7_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode7_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode7_var3).
+  subroutine subst_block_Nnode7_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(7,21,21)
+    integer, intent(in) :: ipiv(7,21)
+    real(RP), intent(inout) :: b(7,21)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(7)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 21-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 7
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 7
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 21
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 7
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=21, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 21
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 7
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode8_uv
+  end subroutine subst_block_Nnode7_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode7_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode7_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode7_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(7,21,21,4)
+    integer, intent(in) :: ipiv(7,21,4)
+    real(RP), intent(inout) :: b(7,21,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(7)
+    real(RP) :: t1(7)
+    real(RP) :: t2(7)
+    real(RP) :: t3(7)
+    real(RP) :: t4(7)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 21-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 7
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 7
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 21
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 7
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=21, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 21
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 7
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode7_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode8_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -2308,14 +4398,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(8,24)
+    integer :: ipk(24) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(8)
     real(RP) :: A(8,24,24)
     real(RP) :: bb(8,4,24)
     real(RP) :: tmpb(8,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -2331,16 +4427,35 @@ contains
             end if
           end do
         end do
-        do v=1, 8
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 8
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 24
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 8
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 24
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -2357,17 +4472,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 24
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 24-1
-          do v=1, 8
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 8
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 24
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -2385,24 +4517,38 @@ contains
         end do
       else
         do i=1, 24-1
-          do v=1, 8
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 8
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 24
           do v=1,8
@@ -2441,162 +4587,449 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 8
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 24, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode8_var3  
+  end subroutine solve_Nnode8_var3
 !OCL SERIAL
-  subroutine solve_Nnode9_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode8_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=4 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode8_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(9,9,9,jm,Ne2D)
-    real(RP), intent(inout) :: b(9,9,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(9,9,jm,Ne2D)
+    real(RP), intent(inout) :: A(8,24,24)
+    real(RP), intent(inout) :: b(8,24)
+    real(RP), intent(inout) :: G(8,24,3)
+    integer, intent(out) :: ipiv(8,24)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 4     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(9,9)
-    real(RP) :: tmpv(9)
-    real(RP) :: tmpv2(9)
-    real(RP) :: A(9,9,9)
-    real(RP) :: bb(9,3,9)
-    real(RP) :: tmpb(9,3)
+    integer :: ipk(24) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(8)
+    real(RP) :: amax(8), aval(8)
+    integer(8) :: irow(8)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(8,4,24)
+    real(RP) :: tmpb(8,4)
     real(RP) :: tmp
+    real(RP) :: uu(8,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 9
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 9
-          do v=1, 9
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 24, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 24
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 8
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 24
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 8
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 24
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 9
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 9
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 9
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 24
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 9      
-          do i=k+1, 9
-            do v=1, 9
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 24
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 24
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 24 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 24
+          do v=1, 8
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            l3 = A(v,i,k0+3)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1) &
+                            - l3 * uu(v,3,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2) &
+                            - l3 * uu(v,3,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3) &
+                            - l3 * uu(v,3,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4) &
+                            - l3 * uu(v,3,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 24
+        do i=k1+1, 24
+          do v=1, 8
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j) &
+                                - A(v,i,k0+3) * A(v,k0+3,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 9-1
-          do v=1, 9
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 24-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 8
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 9
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 24
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=9, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 9
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=24, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 24
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 9-1
-          do v=1, 9
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 24-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 8
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 9
-          do v=1,9
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 24
+          do v=1,8
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 9
+        do i=1, 24
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=9, 1, -1
+        do i=24, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 9
-            do r=1, 3
+          do j=i+1, 24
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 9
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 24
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode8_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode8_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode8_var3).
+  subroutine subst_block_Nnode8_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(8,24,24)
+    integer, intent(in) :: ipiv(8,24)
+    real(RP), intent(inout) :: b(8,24)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(8)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 24-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 8
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 8
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 24
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 8
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=24, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 24
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 8
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode9_uv
+  end subroutine subst_block_Nnode8_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode8_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode8_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode8_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(8,24,24,4)
+    integer, intent(in) :: ipiv(8,24,4)
+    real(RP), intent(inout) :: b(8,24,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(8)
+    real(RP) :: t1(8)
+    real(RP) :: t2(8)
+    real(RP) :: t3(8)
+    real(RP) :: t4(8)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 24-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 8
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 8
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 24
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 8
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=24, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 24
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 8
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode8_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode9_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -2613,14 +5046,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(9,27)
+    integer :: ipk(27) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(9)
     real(RP) :: A(9,27,27)
     real(RP) :: bb(9,4,27)
     real(RP) :: tmpb(9,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -2636,16 +5075,35 @@ contains
             end if
           end do
         end do
-        do v=1, 9
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 9
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 27
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 9
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 27
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -2662,17 +5120,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 27
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 27-1
-          do v=1, 9
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 9
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 27
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -2690,24 +5165,38 @@ contains
         end do
       else
         do i=1, 27-1
-          do v=1, 9
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 9
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 27
           do v=1,9
@@ -2746,162 +5235,443 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 9
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 27, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode9_var3  
+  end subroutine solve_Nnode9_var3
 !OCL SERIAL
-  subroutine solve_Nnode10_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode9_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode9_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(10,10,10,jm,Ne2D)
-    real(RP), intent(inout) :: b(10,10,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(10,10,jm,Ne2D)
+    real(RP), intent(inout) :: A(9,27,27)
+    real(RP), intent(inout) :: b(9,27)
+    real(RP), intent(inout) :: G(9,27,3)
+    integer, intent(out) :: ipiv(9,27)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 3     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(10,10)
-    real(RP) :: tmpv(10)
-    real(RP) :: tmpv2(10)
-    real(RP) :: A(10,10,10)
-    real(RP) :: bb(10,3,10)
-    real(RP) :: tmpb(10,3)
+    integer :: ipk(27) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(9)
+    real(RP) :: amax(9), aval(9)
+    integer(8) :: irow(9)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(9,4,27)
+    real(RP) :: tmpb(9,4)
     real(RP) :: tmp
+    real(RP) :: uu(9,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 10
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 10
-          do v=1, 10
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 27, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 27
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 9
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 27
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 9
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 27
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 10
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 10
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 10
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 27
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 10      
-          do i=k+1, 10
-            do v=1, 10
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 27
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 27
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 27 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 27
+          do v=1, 9
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 27
+        do i=k1+1, 27
+          do v=1, 9
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 10-1
-          do v=1, 10
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 27-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 9
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 10
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 27
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=10, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 10
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=27, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 27
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 10-1
-          do v=1, 10
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 27-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 9
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 10
-          do v=1,10
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 27
+          do v=1,9
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 10
+        do i=1, 27
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=10, 1, -1
+        do i=27, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 10
-            do r=1, 3
+          do j=i+1, 27
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 10
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 27
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode9_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode9_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode9_var3).
+  subroutine subst_block_Nnode9_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(9,27,27)
+    integer, intent(in) :: ipiv(9,27)
+    real(RP), intent(inout) :: b(9,27)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(9)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 27-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 9
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 9
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 27
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 9
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=27, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 27
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 9
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode10_uv
+  end subroutine subst_block_Nnode9_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode9_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode9_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode9_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(9,27,27,4)
+    integer, intent(in) :: ipiv(9,27,4)
+    real(RP), intent(inout) :: b(9,27,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(9)
+    real(RP) :: t1(9)
+    real(RP) :: t2(9)
+    real(RP) :: t3(9)
+    real(RP) :: t4(9)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 27-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 9
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 9
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 27
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 9
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=27, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 27
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 9
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode9_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode10_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -2918,14 +5688,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(10,30)
+    integer :: ipk(30) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(10)
     real(RP) :: A(10,30,30)
     real(RP) :: bb(10,4,30)
     real(RP) :: tmpb(10,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -2941,16 +5717,35 @@ contains
             end if
           end do
         end do
-        do v=1, 10
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 10
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 30
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 10
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 30
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -2967,17 +5762,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 30
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 30-1
-          do v=1, 10
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 10
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 30
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -2995,24 +5807,38 @@ contains
         end do
       else
         do i=1, 30-1
-          do v=1, 10
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 10
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 30
           do v=1,10
@@ -3051,162 +5877,443 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 10
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 30, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode10_var3  
+  end subroutine solve_Nnode10_var3
 !OCL SERIAL
-  subroutine solve_Nnode11_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode10_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode10_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(22,11,11,jm,Ne2D)
-    real(RP), intent(inout) :: b(22,11,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(22,11,jm,Ne2D)
+    real(RP), intent(inout) :: A(10,30,30)
+    real(RP), intent(inout) :: b(10,30)
+    real(RP), intent(inout) :: G(10,30,3)
+    integer, intent(out) :: ipiv(10,30)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 3     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(22,11)
-    real(RP) :: tmpv(22)
-    real(RP) :: tmpv2(22)
-    real(RP) :: A(22,11,11)
-    real(RP) :: bb(22,3,11)
-    real(RP) :: tmpb(22,3)
+    integer :: ipk(30) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(10)
+    real(RP) :: amax(10), aval(10)
+    integer(8) :: irow(10)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(10,4,30)
+    real(RP) :: tmpb(10,4)
     real(RP) :: tmp
+    real(RP) :: uu(10,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 11
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 11
-          do v=1, 22
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 30, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 30
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 10
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 30
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 10
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 30
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 22
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 11
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 11
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 30
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 11      
-          do i=k+1, 11
-            do v=1, 22
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 30
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 30
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 30 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 30
+          do v=1, 10
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 30
+        do i=k1+1, 30
+          do v=1, 10
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 11-1
-          do v=1, 22
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 30-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 10
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 11
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 30
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=11, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 11
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=30, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 30
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 11-1
-          do v=1, 22
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 30-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 10
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 11
-          do v=1,22
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 30
+          do v=1,10
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 11
+        do i=1, 30
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=11, 1, -1
+        do i=30, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 11
-            do r=1, 3
+          do j=i+1, 30
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 11
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 30
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode10_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode10_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode10_var3).
+  subroutine subst_block_Nnode10_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(10,30,30)
+    integer, intent(in) :: ipiv(10,30)
+    real(RP), intent(inout) :: b(10,30)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(10)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 30-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 10
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 10
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 30
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 10
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=30, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 30
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 10
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode11_uv
+  end subroutine subst_block_Nnode10_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode10_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode10_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode10_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(10,30,30,4)
+    integer, intent(in) :: ipiv(10,30,4)
+    real(RP), intent(inout) :: b(10,30,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(10)
+    real(RP) :: t1(10)
+    real(RP) :: t2(10)
+    real(RP) :: t3(10)
+    real(RP) :: t4(10)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 30-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 10
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 10
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 30
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 10
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=30, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 30
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 10
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode10_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode11_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -3223,14 +6330,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(22,33)
+    integer :: ipk(33) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(22)
     real(RP) :: A(22,33,33)
     real(RP) :: bb(22,4,33)
     real(RP) :: tmpb(22,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -3246,16 +6359,35 @@ contains
             end if
           end do
         end do
-        do v=1, 22
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 22
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 33
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 22
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 33
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -3272,17 +6404,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 33
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 33-1
-          do v=1, 22
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 22
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 33
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -3300,24 +6449,38 @@ contains
         end do
       else
         do i=1, 33-1
-          do v=1, 22
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 22
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 33
           do v=1,22
@@ -3356,162 +6519,443 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 22
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 33, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode11_var3  
+  end subroutine solve_Nnode11_var3
 !OCL SERIAL
-  subroutine solve_Nnode12_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode11_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode11_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(24,12,12,jm,Ne2D)
-    real(RP), intent(inout) :: b(24,12,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(24,12,jm,Ne2D)
+    real(RP), intent(inout) :: A(22,33,33)
+    real(RP), intent(inout) :: b(22,33)
+    real(RP), intent(inout) :: G(22,33,3)
+    integer, intent(out) :: ipiv(22,33)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 3     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(24,12)
-    real(RP) :: tmpv(24)
-    real(RP) :: tmpv2(24)
-    real(RP) :: A(24,12,12)
-    real(RP) :: bb(24,3,12)
-    real(RP) :: tmpb(24,3)
+    integer :: ipk(33) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(22)
+    real(RP) :: amax(22), aval(22)
+    integer(8) :: irow(22)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(22,4,33)
+    real(RP) :: tmpb(22,4)
     real(RP) :: tmp
+    real(RP) :: uu(22,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 12
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 12
-          do v=1, 24
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 33, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 33
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 22
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 33
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 22
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 33
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 24
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 12
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 12
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 33
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 12      
-          do i=k+1, 12
-            do v=1, 24
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 33
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 33
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 33 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 33
+          do v=1, 22
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 33
+        do i=k1+1, 33
+          do v=1, 22
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 12-1
-          do v=1, 24
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 33-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 22
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 12
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 33
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=12, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 12
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=33, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 33
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 12-1
-          do v=1, 24
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 33-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 22
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 12
-          do v=1,24
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 33
+          do v=1,22
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 12
+        do i=1, 33
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=12, 1, -1
+        do i=33, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 12
-            do r=1, 3
+          do j=i+1, 33
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 12
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 33
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode11_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode11_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode11_var3).
+  subroutine subst_block_Nnode11_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(22,33,33)
+    integer, intent(in) :: ipiv(22,33)
+    real(RP), intent(inout) :: b(22,33)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(22)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 33-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 22
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 22
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 33
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 22
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=33, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 33
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 22
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode12_uv
+  end subroutine subst_block_Nnode11_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode11_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode11_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode11_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(22,33,33,4)
+    integer, intent(in) :: ipiv(22,33,4)
+    real(RP), intent(inout) :: b(22,33,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(22)
+    real(RP) :: t1(22)
+    real(RP) :: t2(22)
+    real(RP) :: t3(22)
+    real(RP) :: t4(22)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 33-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 22
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 22
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 33
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 22
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=33, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 33
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 22
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode11_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode12_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -3528,14 +6972,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(24,36)
+    integer :: ipk(36) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(24)
     real(RP) :: A(24,36,36)
     real(RP) :: bb(24,4,36)
     real(RP) :: tmpb(24,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -3551,16 +7001,35 @@ contains
             end if
           end do
         end do
-        do v=1, 24
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 24
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 36
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 24
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 36
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -3577,17 +7046,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 36
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 36-1
-          do v=1, 24
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 24
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 36
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -3605,24 +7091,38 @@ contains
         end do
       else
         do i=1, 36-1
-          do v=1, 24
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 24
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 36
           do v=1,24
@@ -3661,162 +7161,449 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 24
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 36, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode12_var3  
+  end subroutine solve_Nnode12_var3
 !OCL SERIAL
-  subroutine solve_Nnode13_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode12_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=4 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode12_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(26,13,13,jm,Ne2D)
-    real(RP), intent(inout) :: b(26,13,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(26,13,jm,Ne2D)
+    real(RP), intent(inout) :: A(24,36,36)
+    real(RP), intent(inout) :: b(24,36)
+    real(RP), intent(inout) :: G(24,36,3)
+    integer, intent(out) :: ipiv(24,36)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 4     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(26,13)
-    real(RP) :: tmpv(26)
-    real(RP) :: tmpv2(26)
-    real(RP) :: A(26,13,13)
-    real(RP) :: bb(26,3,13)
-    real(RP) :: tmpb(26,3)
+    integer :: ipk(36) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(24)
+    real(RP) :: amax(24), aval(24)
+    integer(8) :: irow(24)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(24,4,36)
+    real(RP) :: tmpb(24,4)
     real(RP) :: tmp
+    real(RP) :: uu(24,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 13
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 13
-          do v=1, 26
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 36, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 36
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 24
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 36
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 24
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 36
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 26
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 13
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 13
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 36
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 13      
-          do i=k+1, 13
-            do v=1, 26
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 36
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 36
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 36 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 36
+          do v=1, 24
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            l3 = A(v,i,k0+3)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1) &
+                            - l3 * uu(v,3,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2) &
+                            - l3 * uu(v,3,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3) &
+                            - l3 * uu(v,3,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4) &
+                            - l3 * uu(v,3,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 36
+        do i=k1+1, 36
+          do v=1, 24
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j) &
+                                - A(v,i,k0+3) * A(v,k0+3,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 13-1
-          do v=1, 26
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 36-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 24
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 13
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 36
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=13, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 13
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=36, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 36
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 13-1
-          do v=1, 26
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 36-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 24
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 13
-          do v=1,26
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 36
+          do v=1,24
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 13
+        do i=1, 36
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=13, 1, -1
+        do i=36, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 13
-            do r=1, 3
+          do j=i+1, 36
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 13
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 36
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode12_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode12_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode12_var3).
+  subroutine subst_block_Nnode12_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(24,36,36)
+    integer, intent(in) :: ipiv(24,36)
+    real(RP), intent(inout) :: b(24,36)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(24)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 36-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 24
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 24
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 36
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 24
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=36, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 36
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 24
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode13_uv
+  end subroutine subst_block_Nnode12_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode12_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode12_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode12_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(24,36,36,4)
+    integer, intent(in) :: ipiv(24,36,4)
+    real(RP), intent(inout) :: b(24,36,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(24)
+    real(RP) :: t1(24)
+    real(RP) :: t2(24)
+    real(RP) :: t3(24)
+    real(RP) :: t4(24)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 36-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 24
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 24
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 36
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 24
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=36, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 36
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 24
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode12_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode13_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -3833,14 +7620,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(26,39)
+    integer :: ipk(39) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(26)
     real(RP) :: A(26,39,39)
     real(RP) :: bb(26,4,39)
     real(RP) :: tmpb(26,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -3856,16 +7649,35 @@ contains
             end if
           end do
         end do
-        do v=1, 26
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 26
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 39
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 26
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 39
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -3882,17 +7694,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 39
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 39-1
-          do v=1, 26
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 26
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 39
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -3910,24 +7739,38 @@ contains
         end do
       else
         do i=1, 39-1
-          do v=1, 26
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 26
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 39
           do v=1,26
@@ -3966,162 +7809,443 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 26
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 39, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode13_var3  
+  end subroutine solve_Nnode13_var3
 !OCL SERIAL
-  subroutine solve_Nnode14_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode13_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode13_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(28,14,14,jm,Ne2D)
-    real(RP), intent(inout) :: b(28,14,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(28,14,jm,Ne2D)
+    real(RP), intent(inout) :: A(26,39,39)
+    real(RP), intent(inout) :: b(26,39)
+    real(RP), intent(inout) :: G(26,39,3)
+    integer, intent(out) :: ipiv(26,39)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 3     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(28,14)
-    real(RP) :: tmpv(28)
-    real(RP) :: tmpv2(28)
-    real(RP) :: A(28,14,14)
-    real(RP) :: bb(28,3,14)
-    real(RP) :: tmpb(28,3)
+    integer :: ipk(39) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(26)
+    real(RP) :: amax(26), aval(26)
+    integer(8) :: irow(26)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(26,4,39)
+    real(RP) :: tmpb(26,4)
     real(RP) :: tmp
+    real(RP) :: uu(26,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 14
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 14
-          do v=1, 28
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 39, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 39
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 26
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 39
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 26
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 39
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 28
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 14
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 14
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 39
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 14      
-          do i=k+1, 14
-            do v=1, 28
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 39
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 39
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 39 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 39
+          do v=1, 26
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 39
+        do i=k1+1, 39
+          do v=1, 26
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 14-1
-          do v=1, 28
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 39-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 26
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 14
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 39
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=14, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 14
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=39, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 39
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 14-1
-          do v=1, 28
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 39-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 26
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 14
-          do v=1,28
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 39
+          do v=1,26
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 14
+        do i=1, 39
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=14, 1, -1
+        do i=39, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 14
-            do r=1, 3
+          do j=i+1, 39
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 14
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 39
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode13_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode13_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode13_var3).
+  subroutine subst_block_Nnode13_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(26,39,39)
+    integer, intent(in) :: ipiv(26,39)
+    real(RP), intent(inout) :: b(26,39)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(26)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 39-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 26
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 26
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 39
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 26
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=39, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 39
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 26
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode14_uv
+  end subroutine subst_block_Nnode13_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode13_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode13_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode13_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(26,39,39,4)
+    integer, intent(in) :: ipiv(26,39,4)
+    real(RP), intent(inout) :: b(26,39,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(26)
+    real(RP) :: t1(26)
+    real(RP) :: t2(26)
+    real(RP) :: t3(26)
+    real(RP) :: t4(26)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 39-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 26
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 26
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 39
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 26
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=39, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 39
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 26
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode13_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode14_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -4138,14 +8262,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(28,42)
+    integer :: ipk(42) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(28)
     real(RP) :: A(28,42,42)
     real(RP) :: bb(28,4,42)
     real(RP) :: tmpb(28,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -4161,16 +8291,35 @@ contains
             end if
           end do
         end do
-        do v=1, 28
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 28
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 42
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 28
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 42
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -4187,17 +8336,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 42
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 42-1
-          do v=1, 28
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 28
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 42
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -4215,24 +8381,38 @@ contains
         end do
       else
         do i=1, 42-1
-          do v=1, 28
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 28
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 42
           do v=1,28
@@ -4271,162 +8451,443 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 28
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 42, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode14_var3  
+  end subroutine solve_Nnode14_var3
 !OCL SERIAL
-  subroutine solve_Nnode15_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode14_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode14_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(15,15,15,jm,Ne2D)
-    real(RP), intent(inout) :: b(15,15,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(15,15,jm,Ne2D)
+    real(RP), intent(inout) :: A(28,42,42)
+    real(RP), intent(inout) :: b(28,42)
+    real(RP), intent(inout) :: G(28,42,3)
+    integer, intent(out) :: ipiv(28,42)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 3     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(15,15)
-    real(RP) :: tmpv(15)
-    real(RP) :: tmpv2(15)
-    real(RP) :: A(15,15,15)
-    real(RP) :: bb(15,3,15)
-    real(RP) :: tmpb(15,3)
+    integer :: ipk(42) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(28)
+    real(RP) :: amax(28), aval(28)
+    integer(8) :: irow(28)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(28,4,42)
+    real(RP) :: tmpb(28,4)
     real(RP) :: tmp
+    real(RP) :: uu(28,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 15
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 15
-          do v=1, 15
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 42, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 42
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 28
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 42
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 28
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 42
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 15
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 15
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 15
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 42
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 15      
-          do i=k+1, 15
-            do v=1, 15
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 42
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 42
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 42 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 42
+          do v=1, 28
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 42
+        do i=k1+1, 42
+          do v=1, 28
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 15-1
-          do v=1, 15
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 42-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 28
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 15
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 42
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=15, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 15
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=42, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 42
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 15-1
-          do v=1, 15
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 42-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 28
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 15
-          do v=1,15
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 42
+          do v=1,28
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 15
+        do i=1, 42
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=15, 1, -1
+        do i=42, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 15
-            do r=1, 3
+          do j=i+1, 42
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 15
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 42
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode14_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode14_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode14_var3).
+  subroutine subst_block_Nnode14_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(28,42,42)
+    integer, intent(in) :: ipiv(28,42)
+    real(RP), intent(inout) :: b(28,42)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(28)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 42-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 28
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 28
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 42
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 28
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=42, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 42
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 28
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode15_uv
+  end subroutine subst_block_Nnode14_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode14_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode14_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode14_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(28,42,42,4)
+    integer, intent(in) :: ipiv(28,42,4)
+    real(RP), intent(inout) :: b(28,42,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(28)
+    real(RP) :: t1(28)
+    real(RP) :: t2(28)
+    real(RP) :: t3(28)
+    real(RP) :: t4(28)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 42-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 28
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 28
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 42
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 28
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=42, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 42
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 28
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode14_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode15_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -4443,14 +8904,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(15,45)
+    integer :: ipk(45) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(15)
     real(RP) :: A(15,45,45)
     real(RP) :: bb(15,4,45)
     real(RP) :: tmpb(15,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -4466,16 +8933,35 @@ contains
             end if
           end do
         end do
-        do v=1, 15
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 15
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 45
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 15
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 45
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -4492,17 +8978,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 45
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 45-1
-          do v=1, 15
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 15
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 45
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -4520,24 +9023,38 @@ contains
         end do
       else
         do i=1, 45-1
-          do v=1, 15
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 15
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 45
           do v=1,15
@@ -4576,162 +9093,443 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 15
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 45, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode15_var3  
+  end subroutine solve_Nnode15_var3
 !OCL SERIAL
-  subroutine solve_Nnode16_uv( D, b, G, Nnode_v, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode15_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=3 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode15_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(16,16,16,jm,Ne2D)
-    real(RP), intent(inout) :: b(16,16,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(16,16,jm,Ne2D)
+    real(RP), intent(inout) :: A(15,45,45)
+    real(RP), intent(inout) :: b(15,45)
+    real(RP), intent(inout) :: G(15,45,3)
+    integer, intent(out) :: ipiv(15,45)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 3     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(16,16)
-    real(RP) :: tmpv(16)
-    real(RP) :: tmpv2(16)
-    real(RP) :: A(16,16,16)
-    real(RP) :: bb(16,3,16)
-    real(RP) :: tmpb(16,3)
+    integer :: ipk(45) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(15)
+    real(RP) :: amax(15), aval(15)
+    integer(8) :: irow(15)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(15,4,45)
+    real(RP) :: tmpb(15,4)
     real(RP) :: tmp
+    real(RP) :: uu(15,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, 16
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, 16
-          do v=1, 16
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 45, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 45
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 15
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 45
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 15
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 45
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, 16
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, 16
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, 16
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 45
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, 16      
-          do i=k+1, 16
-            do v=1, 16
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 45
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 45
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 45 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 45
+          do v=1, 15
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 45
+        do i=k1+1, 45
+          do v=1, 15
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, 16-1
-          do v=1, 16
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 45-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 15
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, 16
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 45
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=16, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, 16
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=45, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 45
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, 16-1
-          do v=1, 16
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 45-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 15
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, 16
-          do v=1,16
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 45
+          do v=1,15
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, 16
+        do i=1, 45
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=16, 1, -1
+        do i=45, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, 16
-            do r=1, 3
+          do j=i+1, 45
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, 16
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 45
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode15_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode15_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode15_var3).
+  subroutine subst_block_Nnode15_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(15,45,45)
+    integer, intent(in) :: ipiv(15,45)
+    real(RP), intent(inout) :: b(15,45)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(15)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 45-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 15
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 15
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 45
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 15
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=45, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 45
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 15
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_Nnode16_uv
+  end subroutine subst_block_Nnode15_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode15_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode15_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode15_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(15,45,45,4)
+    integer, intent(in) :: ipiv(15,45,4)
+    real(RP), intent(inout) :: b(15,45,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(15)
+    real(RP) :: t1(15)
+    real(RP) :: t2(15)
+    real(RP) :: t3(15)
+    real(RP) :: t4(15)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 45-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 15
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 15
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 45
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 15
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=45, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 45
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 15
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode15_var3
+
+
 !OCL SERIAL
   subroutine solve_Nnode16_var3( D, b, G, Nnode_v, jm, Ne2D, is_top )
     implicit none
@@ -4748,14 +9546,20 @@ contains
     integer :: k, i, j, v, r
     integer :: ip
     integer :: ipiv(16,48)
+    integer :: ipk(48) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
     real(RP) :: tmpv(16)
     real(RP) :: A(16,48,48)
     real(RP) :: bb(16,4,48)
     real(RP) :: tmpb(16,4)
     real(RP) :: tmp
+    integer(8) :: c_swap, c_unif, c_noswap
+    integer :: nsw
     !------------------------------
 
-    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpb,tmp,bb,A)
+    c_swap = 0; c_unif = 0; c_noswap = 0
+    !$omp parallel do collapse(2) private(ke_xy,v2,k,i,j,v,r,ip,ipiv,ipk,uni,tmpv,tmpb,tmp,bb,A,nsw) &
+    !$omp reduction(+:c_swap,c_unif,c_noswap)
     do ke_xy=1, Ne2D
     do v2=1, jm
       A(:,:,:) = D(:,:,:,v2,ke_xy)
@@ -4771,16 +9575,35 @@ contains
             end if
           end do
         end do
-        do v=1, 16
-          ip = ipiv(v,k) 
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 16
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
           if ( ip /= k ) then
             do j=1, 48
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
           end if
-        end do
+        else
+          ipk(k) = 0
+          do v=1, 16
+            ip = ipiv(v,k) 
+            if ( ip /= k ) then
+              do j=1, 48
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
+            end if
+          end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
         A(:,k,k) = tmpv(:)      
@@ -4797,17 +9620,34 @@ contains
           end do
         end do
       end do
+      if ( diag_stat ) then
+        do k=1, 48
+          nsw = count( ipiv(:,k) /= k )
+          c_swap = c_swap + nsw
+          if ( nsw == 0 ) c_noswap = c_noswap + 1
+          if ( all( ipiv(:,k) == ipiv(1,k) ) ) c_unif = c_unif + 1
+        end do
+      end if
       !---------------------------
       if ( is_top ) then
         do i=1, 48-1
-          do v=1, 16
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 16
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do
         do i=1, 48
           tmpv(:) = b(:,i,v2,ke_xy)
@@ -4825,24 +9665,38 @@ contains
         end do
       else
         do i=1, 48-1
-          do v=1, 16
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,v2,ke_xy)
-              b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
-              b(v,ip,v2,ke_xy) = tmp
-
-              tmp = G(v,i,1,v2,ke_xy)
-              G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
-              G(v,ip,1,v2,ke_xy) = tmp
-              tmp = G(v,i,2,v2,ke_xy)
-              G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
-              G(v,ip,2,v2,ke_xy) = tmp
-              tmp = G(v,i,3,v2,ke_xy)
-              G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
-              G(v,ip,3,v2,ke_xy) = tmp
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i,v2,ke_xy)
+              b(:,i,v2,ke_xy) = b(:,ip,v2,ke_xy)
+              b(:,ip,v2,ke_xy) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r,v2,ke_xy)
+                G(:,i,r,v2,ke_xy) = G(:,ip,r,v2,ke_xy)
+                G(:,ip,r,v2,ke_xy) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 16
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i,v2,ke_xy)
+                b(v,i,v2,ke_xy) = b(v,ip,v2,ke_xy)
+                b(v,ip,v2,ke_xy) = tmp
+
+                tmp = G(v,i,1,v2,ke_xy)
+                G(v,i,1,v2,ke_xy) = G(v,ip,1,v2,ke_xy)
+                G(v,ip,1,v2,ke_xy) = tmp
+                tmp = G(v,i,2,v2,ke_xy)
+                G(v,i,2,v2,ke_xy) = G(v,ip,2,v2,ke_xy)
+                G(v,ip,2,v2,ke_xy) = tmp
+                tmp = G(v,i,3,v2,ke_xy)
+                G(v,i,3,v2,ke_xy) = G(v,ip,3,v2,ke_xy)
+                G(v,ip,3,v2,ke_xy) = tmp
+              end if
+            end do
+          end if
         end do        
         do i=1, 48
           do v=1,16
@@ -4881,162 +9735,448 @@ contains
       end if
     end do
     end do
+
+    if ( diag_stat ) then
+      diag_veclen     = 16
+      diag_nkstep     = diag_nkstep + int( Ne2D * jm * 48, kind=8 )
+      diag_nswap_lane = diag_nswap_lane + c_swap
+      diag_nuniform   = diag_nuniform   + c_unif
+      diag_nnoswap    = diag_nnoswap    + c_noswap
+    end if
     return
-  end subroutine solve_Nnode16_var3  
+  end subroutine solve_Nnode16_var3
 !OCL SERIAL
-  subroutine solve_uv_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
+!OCL NOEVAL
+  !> LU factorization (partial pivoting with the fast path for lane-uniform pivots)
+  !! and forward/backward substitution for ONE diagonal block of the var3 system
+  !! (A is overwritten). Optimized version of the loop body of solve_Nnode16_var3:
+  !!  - pivot search with the running maximum and its row kept in registers;
+  !!  - k-blocking of the factorization: the rank-1 updates of KB=4 elimination
+  !!    steps are applied to the trailing submatrix together. Every element still
+  !!    receives the updates in ascending k (the same arithmetic as the unblocked
+  !!    algorithm; NOEVAL keeps the order);
+  !!  - the trailing submatrix is updated 4 columns at a time with the rows of U kept in uu.
+  subroutine lu_block_Nnode16_var3( A, b, G, ipiv, is_top )
     implicit none
-    integer, intent(in) :: Nnode_v
-    integer, intent(in) :: im, jm
-    integer, intent(in) :: Ne2D
-    real(RP), intent(in) :: D(im,Nnode_v,Nnode_v,jm,Ne2D)
-    real(RP), intent(inout) :: b(im,Nnode_v,2,jm,Ne2D)
-    real(RP), intent(inout) :: G(im,Nnode_v,jm,Ne2D)
+    real(RP), intent(inout) :: A(16,48,48)
+    real(RP), intent(inout) :: b(16,48)
+    real(RP), intent(inout) :: G(16,48,3)
+    integer, intent(out) :: ipiv(16,48)
     logical, intent(in) :: is_top
 
-    integer :: ke_xy
-    integer :: v2
-    integer :: k, i, j, v, r
+    integer, parameter :: KB = 4     ! number of elimination steps blocked together
+    integer :: k, i, j, v, r, s
+    integer :: k0, k1
     integer :: ip
-    integer :: ipiv(im,Nnode_v)
-    real(RP) :: tmpv(im)
-    real(RP) :: tmpv2(im)
-    real(RP) :: A(im,Nnode_v,Nnode_v)
-    real(RP) :: bb(im,3,Nnode_v)
-    real(RP) :: tmpb(im,3)
+    integer :: ipk(48) ! pivot row common to all lanes at step k (0: lanes choose different rows)
+    logical :: uni
+    real(RP) :: tmpv(16)
+    real(RP) :: amax(16), aval(16)
+    integer(8) :: irow(16)          ! 8-byte integers: the same width as the real lanes
+    integer(8) :: row
+    real(RP) :: bb(16,4,48)
+    real(RP) :: tmpb(16,4)
     real(RP) :: tmp
+    real(RP) :: uu(16,0:KB-1,4)   ! rows k0:k1 of U for the 4 columns updated together
+    real(RP) :: l0, l1, l2, l3
+    real(RP) :: a1, a2, a3, a4
+    integer :: c, jend
     !------------------------------
 
-    !$omp parallel do private(ke_xy,v2,k,i,j,v,r,ip,ipiv,tmpv,tmpv2,tmpb,tmp,bb,A) collapse(2)
-    do ke_xy=1, Ne2D
-    do v2=1, jm
-      A(:,:,:) = D(:,:,:,v2,ke_xy)
-      do k=1, Nnode_v
-        tmpv(:) = abs(A(:,k,k))
-        ipiv(:,k) = k
-        do i=k+1, Nnode_v
-          do v=1, im
-            tmp = abs(A(v,i,k)) 
-            if (  tmp > tmpv(v) ) then
-              ipiv(v,k) = i
-              tmpv(v) = tmp
+    do k0=1, 48, KB
+      k1 = k0 + KB - 1
+      do k=k0, k1
+        ! Pivot search: for each lane, the row (>= k) where |A(:,row,k)| is largest.
+        ! amax / irow hold the running maximum and its row. They are updated with
+        ! merge/max (no masked assignment such as if/where), so that they stay in
+        ! registers; with a masked assignment they are kept in memory and the loop
+        ! becomes several times slower.
+        amax(:) = abs(A(:,k,k))
+        irow(:) = k
+        do row=k+1, 48
+          aval(:) = abs(A(:,row,k))
+          irow(:) = merge( row, irow(:), aval(:) > amax(:) )
+          amax(:) = max( amax(:), aval(:) )
+        end do
+        ipiv(:,k) = int( irow(:) )
+
+        ! Row interchange. In practice all lanes (neighboring columns) almost always
+        ! choose the same pivot row; then rows are interchanged with vector operations.
+        ! Whole rows are interchanged, so the updates of this block that are still
+        ! pending (see below) remain consistent.
+        ip = ipiv(1,k)
+        uni = .true.
+        do v=2, 16
+          uni = uni .and. ( ipiv(v,k) == ip )
+        end do
+        if ( uni ) then
+          ipk(k) = ip
+          if ( ip /= k ) then
+            do j=1, 48
+              tmpv(:) = A(:,k,j)
+              A(:,k,j) = A(:,ip,j)
+              A(:,ip,j) = tmpv(:)
+            end do
+          end if
+        else
+          ipk(k) = 0
+          do v=1, 16
+            ip = ipiv(v,k)
+            if ( ip /= k ) then
+              do j=1, 48
+                tmp = A(v,k,j)
+                A(v,k,j) = A(v,ip,j)
+                A(v,ip,j) = tmp
+              end do
             end if
           end do
-        end do
-        do v=1, im
-          ip = ipiv(v,k) 
-          if ( ip /= k ) then
-            do j=1, Nnode_v
-              tmp = A(v,k,j)
-              A(v,k,j) = A(v,ip,j)
-              A(v,ip,j) = tmp
-          end do
-          end if
-        end do
+        end if
         !--
         tmpv(:) = 1.0_RP / A(:,k,k)
-        A(:,k,k) = tmpv(:)      
-        do i=k+1, Nnode_v
+        A(:,k,k) = tmpv(:)
+        do i=k+1, 48
           A(:,i,k) = A(:,i,k) * tmpv(:)
         end do
-        do j=k+1, Nnode_v     
-          do i=k+1, Nnode_v
-            do v=1, im
-              A(v,i,j) = A(v,i,j) - A(v,i,k) * A(v,k,j)
-            end do
+
+        ! (a) step-k update of the remaining columns of this block (k+1:k1), all rows below k
+        do j=k+1, k1
+          do i=k+1, 48
+            A(:,i,j) = A(:,i,j) - A(:,i,k) * A(:,k,j)
+          end do
+        end do
+        ! (b) row k right of this block (columns k1+1:): apply the pending updates of
+        !     the steps k0:k-1 in ascending order (this row of U is then final)
+        do s=k0, k-1
+          do j=k1+1, 48
+            A(:,k,j) = A(:,k,j) - A(:,k,s) * A(:,s,j)
           end do
         end do
       end do
+
+      ! (c) trailing submatrix (rows and columns k1+1:): the KB rank-1 updates of this
+      !     block together, in ascending order (one statement, evaluated left to right).
+      !     The lane loop is written innermost and the KB updates are written out
+      !     explicitly: with array syntax and/or an inner loop over the KB updates, some
+      !     compilers vectorize the short loop over the updates instead of the lanes
+      !     (several times slower; e.g. FJ frtpx, Intel ifx).
+      !     NC=4 columns are updated together, with their rows k0:k1 of U copied to uu
+      !     before the loop over the rows (the same blocking as the GPU version), so that
+      !     they are reused for all the rows and the 4 columns give independent chains.
+      jend = k1 + 4 * ( ( 48 - k1 ) / 4 )
+      do j=k1+1, jend, 4
+        do c=1, 4
+          do s=0, KB-1
+            uu(:,s,c) = A(:,k0+s,j+c-1)
+          end do
+        end do
+        do i=k1+1, 48
+          do v=1, 16
+            l0 = A(v,i,k0+0)
+            l1 = A(v,i,k0+1)
+            l2 = A(v,i,k0+2)
+            l3 = A(v,i,k0+3)
+            a1 = A(v,i,j+0) - l0 * uu(v,0,1) &
+                            - l1 * uu(v,1,1) &
+                            - l2 * uu(v,2,1) &
+                            - l3 * uu(v,3,1)
+            a2 = A(v,i,j+1) - l0 * uu(v,0,2) &
+                            - l1 * uu(v,1,2) &
+                            - l2 * uu(v,2,2) &
+                            - l3 * uu(v,3,2)
+            a3 = A(v,i,j+2) - l0 * uu(v,0,3) &
+                            - l1 * uu(v,1,3) &
+                            - l2 * uu(v,2,3) &
+                            - l3 * uu(v,3,3)
+            a4 = A(v,i,j+3) - l0 * uu(v,0,4) &
+                            - l1 * uu(v,1,4) &
+                            - l2 * uu(v,2,4) &
+                            - l3 * uu(v,3,4)
+            A(v,i,j+0) = a1
+            A(v,i,j+1) = a2
+            A(v,i,j+2) = a3
+            A(v,i,j+3) = a4
+          end do
+        end do
+      end do
+      ! the remaining columns (only if KB=3)
+      do j=jend+1, 48
+        do i=k1+1, 48
+          do v=1, 16
+            A(v,i,j) = A(v,i,j) - A(v,i,k0  ) * A(v,k0  ,j) &
+                                - A(v,i,k0+1) * A(v,k0+1,j) &
+                                - A(v,i,k0+2) * A(v,k0+2,j) &
+                                - A(v,i,k0+3) * A(v,k0+3,j)
+          end do
+        end do
+      end do
+    end do
       !---------------------------
       if ( is_top ) then
-        do i=1, Nnode_v-1
-          do v=1, im
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
+        do i=1, 48-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
             end if
-          end do
+          else
+            do v=1, 16
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+              end if
+            end do
+          end if
         end do
-        do i=1, Nnode_v
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
+        do i=1, 48
+          tmpv(:) = b(:,i)
           do j=1, i-1
-            tmpv (:) = tmpv (:) - b(:,j,1,v2,ke_xy) * A(:,i,j)
-            tmpv2(:) = tmpv2(:) - b(:,j,2,v2,ke_xy) * A(:,i,j)
+            tmpv(:) = tmpv(:) - b(:,j) * A(:,i,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:)
-          b(:,i,2,v2,ke_xy) = tmpv2(:)
+          b(:,i) = tmpv(:)
         end do
-        do i=Nnode_v, 1, -1
-          tmpv (:) = b(:,i,1,v2,ke_xy)
-          tmpv2(:) = b(:,i,2,v2,ke_xy)
-          do j=i+1, Nnode_v
-            tmpv (:) = tmpv (:) - A(:,i,j) * b(:,j,1,v2,ke_xy)
-            tmpv2(:) = tmpv2(:) - A(:,i,j) * b(:,j,2,v2,ke_xy)
+        do i=48, 1, -1
+          tmpv(:) = b(:,i)
+          do j=i+1, 48
+            tmpv(:) = tmpv(:) - A(:,i,j) * b(:,j)
           end do
-          b(:,i,1,v2,ke_xy) = tmpv (:) * A(:,i,i)
-          b(:,i,2,v2,ke_xy) = tmpv2(:) * A(:,i,i)
+          b(:,i) = tmpv(:) * A(:,i,i)
         end do
       else
-        do i=1, Nnode_v-1
-          do v=1, im
-            ip = ipiv(v,i)
-            if (ip /= i) then
-              tmp = b(v,i,1,v2,ke_xy)
-              b(v,i,1,v2,ke_xy) = b(v,ip,1,v2,ke_xy)
-              b(v,ip,1,v2,ke_xy) = tmp
-              tmp = b(v,i,2,v2,ke_xy)
-              b(v,i,2,v2,ke_xy) = b(v,ip,2,v2,ke_xy)
-              b(v,ip,2,v2,ke_xy) = tmp
-
-              tmp = G(v,i,v2,ke_xy)
-              G(v,i,v2,ke_xy) = G(v,ip,v2,ke_xy)
-              G(v,ip,v2,ke_xy) = tmp
+        do i=1, 48-1
+          if ( ipk(i) > 0 ) then
+            ip = ipk(i)
+            if ( ip /= i ) then
+              tmpv(:) = b(:,i)
+              b(:,i) = b(:,ip)
+              b(:,ip) = tmpv(:)
+              do r=1, 3
+                tmpv(:) = G(:,i,r)
+                G(:,i,r) = G(:,ip,r)
+                G(:,ip,r) = tmpv(:)
+              end do
             end if
-          end do
+          else
+            do v=1, 16
+              ip = ipiv(v,i)
+              if (ip /= i) then
+                tmp = b(v,i)
+                b(v,i) = b(v,ip)
+                b(v,ip) = tmp
+
+                tmp = G(v,i,1)
+                G(v,i,1) = G(v,ip,1)
+                G(v,ip,1) = tmp
+                tmp = G(v,i,2)
+                G(v,i,2) = G(v,ip,2)
+                G(v,ip,2) = tmp
+                tmp = G(v,i,3)
+                G(v,i,3) = G(v,ip,3)
+                G(v,ip,3) = tmp
+              end if
+            end do
+          end if
         end do        
-        do i=1, Nnode_v
-          do v=1,im
-            bb(v,1,i) = b(v,i,1,v2,ke_xy)
-            bb(v,2,i) = b(v,i,2,v2,ke_xy)
-            bb(v,3,i) = G(v,i,v2,ke_xy)
+        do i=1, 48
+          do v=1,16
+            bb(v,1,i) = b(v,i)
+            bb(v,2,i) = G(v,i,1)
+            bb(v,3,i) = G(v,i,2)
+            bb(v,4,i) = G(v,i,3)
           end do
         end do
-        do i=1, Nnode_v
+        do i=1, 48
           tmpb(:,:) = bb(:,:,i)
           do j=1, i-1
-            do r=1, 3
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - bb(:,r,j) * A(:,i,j)
             end do
           end do
           bb(:,:,i) = tmpb(:,:)
         end do
-        do i=Nnode_v, 1, -1
+        do i=48, 1, -1
           tmpb(:,:) = bb(:,:,i)
-          do j=i+1, Nnode_v
-            do r=1, 3
+          do j=i+1, 48
+            do r=1, 4
               tmpb(:,r) = tmpb(:,r) - A(:,i,j) * bb(:,r,j)
             end do
           end do
-          do r=1, 3
+          do r=1, 4
             bb(:,r,i) = tmpb(:,r) * A(:,i,i)
           end do
         end do
-        do i=1, Nnode_v
-          b(:,i,1,v2,ke_xy) = bb(:,1,i)
-          b(:,i,2,v2,ke_xy) = bb(:,2,i)
-          G(:,i,v2,ke_xy) = bb(:,3,i)
+        do i=1, 48
+          b(:,i) = bb(:,1,i)
+          G(:,i,1) = bb(:,2,i)
+          G(:,i,2) = bb(:,3,i)
+          G(:,i,3) = bb(:,4,i)
+        end do
+      end if
+    return
+  end subroutine lu_block_Nnode16_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for ONE diagonal block of the var3 system, with the
+  !! LU factors and pivot rows from lu_block_Nnode16_var3 (right-hand side b only;
+  !! the same arithmetic as the substitution in lu_block_Nnode16_var3).
+  subroutine subst_block_Nnode16_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(16,48,48)
+    integer, intent(in) :: ipiv(16,48)
+    real(RP), intent(inout) :: b(16,48)
+
+    integer :: i, j, v
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(16)
+    real(RP) :: tmp
+    !------------------------------
+
+    do i=1, 48-1
+      ip = ipiv(1,i)
+      uni = .true.
+      do v=2, 16
+        uni = uni .and. ( ipiv(v,i) == ip )
+      end do
+      if ( uni ) then
+        if ( ip /= i ) then
+          tmpv(:) = b(:,i)
+          b(:,i) = b(:,ip)
+          b(:,ip) = tmpv(:)
+        end if
+      else
+        do v=1, 16
+          ip = ipiv(v,i)
+          if (ip /= i) then
+            tmp = b(v,i)
+            b(v,i) = b(v,ip)
+            b(v,ip) = tmp
+          end if
         end do
       end if
     end do
+    ! The lane loop v is written explicitly with NOFULLUNROLL_PRE_SIMD: otherwise it is
+    ! fully unrolled and the loop over j is (unsuccessfully) considered for SIMD, so that
+    ! the lanes are computed as scalars (about 2 times slower).
+    do i=1, 48
+      tmpv(:) = b(:,i)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 16
+          tmpv(v) = tmpv(v) - b(v,j) * A(v,i,j)
+        end do
+      end do
+      b(:,i) = tmpv(:)
+    end do
+    do i=48, 1, -1
+      tmpv(:) = b(:,i)
+      do j=i+1, 48
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 16
+          tmpv(v) = tmpv(v) - A(v,i,j) * b(v,j)
+        end do
+      end do
+      b(:,i) = tmpv(:) * A(:,i,i)
     end do
     return
-  end subroutine solve_uv_im
+  end subroutine subst_block_Nnode16_var3
+
+!OCL SERIAL
+!OCL NOEVAL
+  !> Forward/backward substitution for the diagonal blocks of 4 columns at once
+  !! (see subst_block_Nnode16_var3; the same arithmetic for each column).
+  !! The 4 columns are written out as separate statements, so that 4 independent
+  !! chains of multiply-adds are in flight (each vectorized over the lanes; see the note
+  !! on NOFULLUNROLL_PRE_SIMD in subst_block_Nnode16_var3).
+  !! (On A64FX, 8 columns, transposed factors, or the forward substitution in the column
+  !! (axpy) form were not faster.)
+  subroutine subst_cols4_Nnode16_var3( A, ipiv, b )
+    implicit none
+    real(RP), intent(in) :: A(16,48,48,4)
+    integer, intent(in) :: ipiv(16,48,4)
+    real(RP), intent(inout) :: b(16,48,4)
+
+    integer :: i, j, v, c
+    integer :: ip
+    logical :: uni
+    real(RP) :: tmpv(16)
+    real(RP) :: t1(16)
+    real(RP) :: t2(16)
+    real(RP) :: t3(16)
+    real(RP) :: t4(16)
+    real(RP) :: tmp
+    !------------------------------
+
+    do c=1, 4
+      do i=1, 48-1
+        ip = ipiv(1,i,c)
+        uni = .true.
+        do v=2, 16
+          uni = uni .and. ( ipiv(v,i,c) == ip )
+        end do
+        if ( uni ) then
+          if ( ip /= i ) then
+            tmpv(:) = b(:,i,c)
+            b(:,i,c) = b(:,ip,c)
+            b(:,ip,c) = tmpv(:)
+          end if
+        else
+          do v=1, 16
+            ip = ipiv(v,i,c)
+            if (ip /= i) then
+              tmp = b(v,i,c)
+              b(v,i,c) = b(v,ip,c)
+              b(v,ip,c) = tmp
+            end if
+          end do
+        end if
+      end do
+    end do
+    do i=1, 48
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=1, i-1
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 16
+          t1(v) = t1(v) - b(v,j,1) * A(v,i,j,1)
+          t2(v) = t2(v) - b(v,j,2) * A(v,i,j,2)
+          t3(v) = t3(v) - b(v,j,3) * A(v,i,j,3)
+          t4(v) = t4(v) - b(v,j,4) * A(v,i,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:)
+      b(:,i,2) = t2(:)
+      b(:,i,3) = t3(:)
+      b(:,i,4) = t4(:)
+    end do
+    do i=48, 1, -1
+      t1(:) = b(:,i,1)
+      t2(:) = b(:,i,2)
+      t3(:) = b(:,i,3)
+      t4(:) = b(:,i,4)
+      do j=i+1, 48
+!OCL NOFULLUNROLL_PRE_SIMD
+        do v=1, 16
+          t1(v) = t1(v) - A(v,i,j,1) * b(v,j,1)
+          t2(v) = t2(v) - A(v,i,j,2) * b(v,j,2)
+          t3(v) = t3(v) - A(v,i,j,3) * b(v,j,3)
+          t4(v) = t4(v) - A(v,i,j,4) * b(v,j,4)
+        end do
+      end do
+      b(:,i,1) = t1(:) * A(:,i,i,1)
+      b(:,i,2) = t2(:) * A(:,i,i,2)
+      b(:,i,3) = t3(:) * A(:,i,i,3)
+      b(:,i,4) = t4(:) * A(:,i,i,4)
+    end do
+    return
+  end subroutine subst_cols4_Nnode16_var3
+
 
 !OCL SERIAL
   subroutine solve_var3_im( D, b, G, Nnode_v, im, jm, Ne2D, is_top )
@@ -5189,6 +10329,88 @@ contains
     end do
     end do
     return
-  end subroutine solve_var3_im  
+  end subroutine solve_var3_im
+
+!- Diagnostics -----------------------------------------------------------------
+
+!OCL SERIAL
+  subroutine diag_init()
+    implicit none
+    character(len=256) :: str
+    integer :: stat, ierr
+    !------------------------------------------
+    diag_initialized = .true.
+
+    call get_environment_variable( 'SCALEDG_HEVI_LU_STAT', str, status=stat )
+    if ( stat == 0 ) diag_stat = ( trim(str) == '1' )
+    call get_environment_variable( 'SCALEDG_HEVI_LU_REPORT_INTERVAL', str, status=stat )
+    if ( stat == 0 ) read(str,*,iostat=ierr) diag_report_interval
+    call get_environment_variable( 'SCALEDG_HEVI_LU_DUMP_START', str, status=stat )
+    if ( stat == 0 ) read(str,*,iostat=ierr) diag_dump_start
+    call get_environment_variable( 'SCALEDG_HEVI_LU_DUMP_COUNT', str, status=stat )
+    if ( stat == 0 ) read(str,*,iostat=ierr) diag_dump_count
+    call get_environment_variable( 'SCALEDG_HEVI_LU_DUMP_RANK', str, status=stat )
+    if ( stat == 0 ) read(str,*,iostat=ierr) diag_dump_rank
+    call get_environment_variable( 'SCALEDG_HEVI_LU_DUMP_PREFIX', str, status=stat )
+    if ( stat == 0 ) diag_dump_prefix = trim(str)
+    diag_report_interval = max( diag_report_interval, 1 )
+
+    if ( diag_stat .or. diag_dump_start > 0 ) then
+      LOG_INFO('hevi_lu_diag',*) 'stat=', diag_stat, ', report_interval=', diag_report_interval, &
+        ', dump_start=', diag_dump_start, ', dump_count=', diag_dump_count,                   &
+        ', dump_rank=', diag_dump_rank, ', dump_prefix=', trim(diag_dump_prefix)
+    end if
+    return
+  end subroutine diag_init
+
+!OCL SERIAL
+  subroutine diag_dump( D, Nnode_v, im, jm, Ne2D, is_top )
+    implicit none
+    integer, intent(in) :: Nnode_v
+    integer, intent(in) :: im, jm
+    integer, intent(in) :: Ne2D
+    real(RP), intent(in) :: D(im,3*Nnode_v,3*Nnode_v,jm,Ne2D)
+    logical, intent(in) :: is_top
+
+    character(len=512) :: fname
+    integer :: fid
+    integer :: itop
+    !------------------------------------------
+    if ( PRC_myrank /= diag_dump_rank ) return
+    if ( diag_ncall < diag_dump_start .or. diag_ncall >= diag_dump_start + diag_dump_count ) return
+
+    itop = 0
+    if ( is_top ) itop = 1
+    write(fname,'(A,A,I6.6,A,I8.8,A)') trim(diag_dump_prefix), '.pe', PRC_myrank, '.call', diag_ncall, '.bin'
+    ! header: (3*Nnode_v, im, jm, Ne2D, call index, is_top, bytes of real) as int32, followed by D (Fortran order)
+    open( newunit=fid, file=trim(fname), access='stream', form='unformatted', status='replace' )
+    write(fid) int(3*Nnode_v,4), int(im,4), int(jm,4), int(Ne2D,4), int(diag_ncall,4), int(itop,4), int(RP,4)
+    write(fid) D
+    close(fid)
+    LOG_INFO('hevi_lu_diag',*) 'dumped diagonal blocks to ', trim(fname)
+    return
+  end subroutine diag_dump
+
+!OCL SERIAL
+  subroutine diag_report()
+    use mpi
+    implicit none
+    integer(8) :: buf(4), gbuf(4)
+    integer :: ierr
+    real(8) :: nlane
+    !------------------------------------------
+    if ( mod( diag_ncall, int(diag_report_interval,kind=8) ) /= 0 ) return
+
+    buf(:) = (/ diag_nkstep, diag_nswap_lane, diag_nuniform, diag_nnoswap /)
+    call MPI_Allreduce( buf, gbuf, 4, MPI_INTEGER8, MPI_SUM, PRC_LOCAL_COMM_WORLD, ierr )
+
+    nlane = real(gbuf(1),8) * real(max(diag_veclen,1),8)
+    LOG_INFO('hevi_lu_diag',*) 'ncall=', diag_ncall,                              &
+      ': steps(all ranks)=', gbuf(1),                                          &
+      ', swap ratio per lane=', real(gbuf(2),8) / max(nlane, 1.0_8),           &
+      ', all-lanes-same-pivot ratio=', real(gbuf(3),8) / max(real(gbuf(1),8), 1.0_8), &
+      ', no-swap-in-all-lanes ratio=', real(gbuf(4),8) / max(real(gbuf(1),8), 1.0_8)
+    return
+  end subroutine diag_report
 
 end module scale_atm_dyn_dgm_hevi_common_linalgebra

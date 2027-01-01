@@ -54,13 +54,24 @@ end
 parse(deps, pros, srcdir)
 
 p deps
+
+# Modules compiled only with OpenACC. The dependencies of the other modules on them are enabled only if SCALE_ENABLE_OPENACC = T.
+def gpu_module?(name)
+  /_gpu(_driver)?\z/ =~ name
+end
+
 File.open( File.join(srcdir, "depend"), "w" ) do |file|
+  deps_gpu = Hash.new
   deps.sort.each do |name, dep|
     file.print "$(BUILD_DIR)/#{name}.o: #{dep[:dir]}/#{name}.F90 $(DEPENDLIB)"
 
     dep[:depends].sort.each do |mod|
       if pro = pros[mod]
-        file.print " $(BUILD_DIR)/#{pro[:file]}.o"
+        if gpu_module?(pro[:file]) && !gpu_module?(name)
+          (deps_gpu[name] ||= Array.new).push(pro[:file])
+        else
+          file.print " $(BUILD_DIR)/#{pro[:file]}.o"
+        end
       else
         $stderr.print "Module '#{mod}' is used in '#{name}', but it is not found.\n"
         raise "ERROR"
@@ -69,6 +80,13 @@ File.open( File.join(srcdir, "depend"), "w" ) do |file|
     file.print "\n"
   end
   file.print "\n"
+  unless deps_gpu.empty?
+    file.print "ifeq ($(SCALE_ENABLE_OPENACC),T)\n"
+    deps_gpu.each do |name, files|
+      file.print "$(BUILD_DIR)/#{name}.o:", files.map{|f| " $(BUILD_DIR)/#{f}.o"}.join, "\n"
+    end
+    file.print "endif\n"
+  end
   mods = Array.new
 
   # pros.keys.sort.map{|mod|

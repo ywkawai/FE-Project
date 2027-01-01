@@ -158,6 +158,11 @@ contains
   
       deallocate( this%lcmesh_list )
     end if
+
+    if ( allocated( this%FX ) ) then
+      !$acc exit data delete(this%FX)
+      deallocate( this%FX )
+    end if
     
     call MeshBase_Final(this)
 
@@ -278,7 +283,7 @@ contains
 !OCL SERIAL
   subroutine MeshBase1D_setupLocalDom( lcmesh,  &
     tileID, panelID,                            &
-    i, Nprc,                                    &
+    i, Ntile,                                   &
     dom_xmin, dom_xmax,                         &
     Ne, FX )
 
@@ -295,10 +300,10 @@ contains
     integer, intent(in) :: tileID
     integer, intent(in) :: panelID
     integer, intent(in) :: i
-    integer, intent(in) :: Nprc
+    integer, intent(in) :: Ntile !< Total number of tiles
     real(RP) :: dom_xmin, dom_xmax
     integer, intent(in) ::Ne
-    real(RP), intent(in) :: FX(Ne*Nprc+1)
+    real(RP), intent(in) :: FX(Ne*Ntile+1)
     
     class(ElementBase1D), pointer :: elem
     real(RP) :: delx
@@ -319,7 +324,7 @@ contains
     lcmesh%NeA = lcmesh%Ne + 2
     !$acc update device(lcmesh%Ne, lcmesh%Nv, lcmesh%NeS, lcmesh%NeE, lcmesh%NeA)
 
-    !delx = (dom_xmax - dom_xmin)/dble(Nprc)
+    !delx = (dom_xmax - dom_xmin)/dble(Ntile)
     FX_lc(:) = Fx((i-1)*Ne+1:i*Ne+1)
     lcmesh%xmin = FX_lc(1)
     lcmesh%xmax = FX_lc(Ne+1)

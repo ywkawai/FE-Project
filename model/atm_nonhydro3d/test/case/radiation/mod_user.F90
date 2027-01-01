@@ -238,6 +238,9 @@ contains
       call TRACER_inq_id( "QV", iq_QV )
       call ATMOS_SATURATION_psat_all( TEMP0, psat0 )
 
+      ! The following calculation is performed on the host.
+      !$acc update host( DENS_hyd, PRES_hyd )
+
       do itr=1, NITER_RH
         LOG_INFO("RADIATION_setup",*) 'RH iteration: ', itr
 
@@ -288,6 +291,8 @@ contains
       end do
       end do
       end do
+
+      !$acc update device( DDENS, DRHOT, tracer_field_list(iq_QV)%ptr%val )
 
     end if
 

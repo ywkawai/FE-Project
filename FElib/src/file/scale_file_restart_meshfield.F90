@@ -70,9 +70,11 @@ module scale_file_restart_meshfield
 
     logical :: flag_output                 !< Flag whether output restart file
     character(len=H_LONG) :: in_basename   !< Basename of the input file
+    logical :: in_aggregate                !< Flag whether the data of all processes are in one input file
     logical :: in_postfix_timelabel        !< Flag whether timelabel is added to the basename of input file
 
     character(len=H_LONG) :: out_basename  !< Basename of the output file
+    logical :: out_aggregate               !< Flag whether the data of all processes are aggregated to one output file
     logical :: out_postfix_timelabel       !< Flag whether timelabel is added to the basename of output file
     character(len=H_MID) :: out_title      !< Title of the output file
     character(len=H_SHORT) :: out_dtype    !< Output data type (DEFAULT, REAL4 or REAL8)
@@ -138,8 +140,10 @@ contains
 
     logical :: OUTPUT_FLAG                         = .false.   !< Flag whether output restart file
     character(len=H_LONG) :: IN_BASENAME           = ''        !< Basename of the input  file
+    logical :: IN_AGGREGATE                        = .false.   !< Flag whether the data of all processes are in one input file (PnetCDF)
     logical :: IN_POSTFIX_TIMELABEL                = .false.   !< Flag whether timelabel is added to the basename of input  file
     character(len=H_LONG) :: OUT_BASENAME          = ''        !< Basename of the output file
+    logical :: OUT_AGGREGATE                       = .false.   !< Flag whether the data of all processes are aggregated to one output file (PnetCDF)
     logical :: OUT_POSTFIX_TIMELABEL               = .true.    !< Flag whether timelabel is added to the basename of output file
     character(len=H_MID) :: OUT_TITLE              = ''        !< Title of the output file
     character(len=H_SHORT) :: OUT_DTYPE            = 'DEFAULT' !< Output data type (DEFAULT, REAL4 or REAL8)
@@ -147,8 +151,10 @@ contains
     namelist / PARAM_RESTART / &
       OUTPUT_FLAG,           &
       IN_BASENAME,           &
+      IN_AGGREGATE,          &
       IN_POSTFIX_TIMELABEL,  &
       OUT_BASENAME,          &
+      OUT_AGGREGATE,         &
       OUT_POSTFIX_TIMELABEL, &
       OUT_TITLE,             &
       OUT_DTYPE
@@ -172,7 +178,8 @@ contains
     ! Setup the information of the main restart file
 
     call restart_file%Set_information( IN_BASENAME, IN_POSTFIX_TIMELABEL, &
-      OUT_BASENAME, OUT_POSTFIX_TIMELABEL, OUT_DTYPE, OUT_TITLE           )
+      OUT_BASENAME, OUT_POSTFIX_TIMELABEL, OUT_DTYPE, OUT_TITLE,          &
+      IN_AGGREGATE, OUT_AGGREGATE                                         )
 
     restart_file%flag_output = OUTPUT_FLAG
 
@@ -251,7 +258,8 @@ contains
     call this%Set_information( &
       restart_file%in_basename, restart_file%in_postfix_timelabel,   &
       restart_file%out_basename, restart_file%out_postfix_timelabel, &
-      restart_file%out_dtype, restart_file%out_title                 )
+      restart_file%out_dtype, restart_file%out_title,                &
+      restart_file%in_aggregate, restart_file%out_aggregate          )
 
     return
   end subroutine FILE_restart_meshfield_component_Init1
@@ -268,7 +276,8 @@ contains
       var_num, dim_name_postfix,                            &
       mesh1D,                                               &
       mesh2D, meshCubedSphere2D,                            &
-      mesh3D, meshCubedSphere3D                             )
+      mesh3D, meshCubedSphere3D,                            &
+      in_aggregate, out_aggregate                           )
 
     implicit none
 
@@ -287,10 +296,13 @@ contains
     class(MeshCubedSphereDom2D), target, optional, intent(in) :: meshCubedSphere2D
     class(MeshCubeDom3D), target, optional, intent(in) :: mesh3D
     class(MeshCubedSphereDom3D), target, optional, intent(in) :: meshCubedSphere3D
+    logical, optional, intent(in) :: in_aggregate  !< Flag whether the data of all processes are in one input file (default: .false.)
+    logical, optional, intent(in) :: out_aggregate !< Flag whether the data of all processes are aggregated to one output file (default: .false.)
     !--------------------------------------------------
 
     call this%Set_information( in_basename, in_postfix_timelabel, &
-      out_basename, out_postfix_timelabel, out_dtype, out_title  )
+      out_basename, out_postfix_timelabel, out_dtype, out_title, &
+      in_aggregate, out_aggregate                                )
     
     if ( .not. associated(this%file_ptr) ) then
       ! In this case, restart data for this component is individually outputted to a separate file, not to the main restart file. 
@@ -351,7 +363,7 @@ contains
 
     LOG_NEWLINE
     LOG_INFO("FILE_restart_meshfield_component_open",*) 'Open restart file'
-    call this%file_ptr%open( basename, myrank=PRC_myrank )
+    call this%file_ptr%open( basename, myrank=PRC_myrank, aggregate=this%in_aggregate )
 
     return
   end subroutine FILE_restart_meshfield_component_open
@@ -403,7 +415,8 @@ contains
     
     call this%file_ptr%Create( basename, this%out_title, this%out_dtype,       & ! (in)
                            fileexisted,                                        & ! (out)
-                           myrank=PRC_myrank, tunits=tunits, calendar=calendar ) ! (in)
+                           myrank=PRC_myrank, tunits=tunits, calendar=calendar, & ! (in)
+                           aggregate=this%out_aggregate                        ) ! (in)
     
     if ( .not. fileexisted ) then
       call this%file_ptr%Put_GlobalAttribute_time( NOWDATE, NOWSUBSEC )
@@ -585,7 +598,8 @@ contains
   subroutine FILE_restart_meshfield_component_set_information( this,  &
       in_basename, in_postfix_timelabel,                    &
       out_basename, out_postfix_timelabel,                  &
-      out_dtype, out_title                                  )
+      out_dtype, out_title,                                 &
+      in_aggregate, out_aggregate                           )
     implicit none
 
     class(FILE_restart_meshfield), intent(inout) :: this
@@ -595,6 +609,8 @@ contains
     logical, intent(in) :: out_postfix_timelabel
     character(*), intent(in) :: out_title
     character(*), intent(in) :: out_dtype
+    logical, intent(in), optional :: in_aggregate
+    logical, intent(in), optional :: out_aggregate
     !--------------------------------------------------
 
     this%in_basename = in_basename
@@ -604,6 +620,11 @@ contains
     this%out_postfix_timelabel = out_postfix_timelabel
     this%out_title = out_title
     this%out_dtype = out_dtype
+
+    this%in_aggregate = .false.
+    if ( present(in_aggregate) ) this%in_aggregate = in_aggregate
+    this%out_aggregate = .false.
+    if ( present(out_aggregate) ) this%out_aggregate = out_aggregate
     return
   end subroutine FILE_restart_meshfield_component_set_information
 

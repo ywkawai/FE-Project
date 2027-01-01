@@ -157,8 +157,8 @@ contains
     call this%UserBase%Setup( atm, USER_do )
 
     !-
-    BTM_BC_MOM_TYPEID = get_bctype_heat_id(BTM_BC_TYPE_HEAT)
-    TOP_BC_MOM_TYPEID = get_bctype_heat_id(TOP_BC_TYPE_HEAT)
+    BTM_BC_MOM_TYPEID = get_bctype_mom_id(BTM_BC_TYPE_MOM)
+    TOP_BC_MOM_TYPEID = get_bctype_mom_id(TOP_BC_TYPE_MOM)
 
     BTM_BC_HEAT_TYPEID = get_bctype_heat_id(BTM_BC_TYPE_HEAT)
     TOP_BC_HEAT_TYPEID = get_bctype_heat_id(TOP_BC_TYPE_HEAT)
@@ -613,6 +613,9 @@ contains
     else
       call hydrostatic_calc_basicstate_constBVFreq( DENS_hyd, PRES_hyd, & ! (out)
         BruntVaisalaFreq, THETA0, PRES00, x, y, z, lcmesh, elem         ) ! (in)
+
+      ! The following calculation is performed on the host.
+      !$acc update host( DENS_hyd, PRES_hyd )
     end if
     
     !--- Generate perturbation
@@ -676,6 +679,8 @@ contains
       end do
       end do
     end select
+
+    !$acc update device( DENS_hyd, PRES_hyd, DDENS, DRHOT )
 
     call elem_intrp%Final()
 

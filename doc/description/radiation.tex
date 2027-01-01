@@ -18,14 +18,14 @@ In general, the specific intensity depends on the position, propagation directio
 For a given wavelength and propagation direction, the radiative transfer equation is written as
 %%
 \begin{equation}
-  \frac{dI_\lambda(\bm{\sigma})}{ds} =
-  -\chi_\lambda I_\lambda(\bm{\sigma})
+  \frac{dI_\lambda(\bm{\Omega})}{ds} =
+  -\chi_\lambda I_\lambda(\bm{\Omega})
   +\kappa_\lambda B_\lambda
-  +\sigma_{s,\lambda}\mathcal{S}_\lambda(\bm{\sigma}),
+  +\sigma_{s,\lambda}\mathcal{S}_\lambda(\bm{\Omega}),
 \label{eq:radiation_transfer_equation_general_form}
 \end{equation}
 %%
-where $I_\lambda(\bm{\sigma})$ is the specific intensity at wavelength $\lambda$ in the propagation direction $\bm{\sigma}$,
+where $I_\lambda(\bm{\Omega})$ is the specific intensity at wavelength $\lambda$ in the propagation direction $\bm{\Omega}$,
 $s$ is the distance along the radiation path,
 $\kappa_\lambda$ and $\sigma_{s,\lambda}$ are the absorption and scattering coefficients, respectively,
 $\chi_\lambda=\kappa_\lambda+\sigma_{s,\lambda}$ is the extinction coefficient,
@@ -51,8 +51,8 @@ Eq.\,\eqref{eq:radiation_transfer_equation_general_form} becomes
 Here, $S_\lambda$ is the source function defined as
 %%
 \begin{align}
-  S_\lambda &= \frac{\kappa_\lambda B_\lambda + \sigma_{s,\lambda} J_\lambda}{\chi_\lambda} \\
-            &= (1-\omega_\lambda) B_\lambda + \omega_\lambda J_\lambda,
+  S_\lambda &= \frac{\kappa_\lambda B_\lambda + \sigma_{s,\lambda} \mathcal{S}_\lambda}{\chi_\lambda} \\
+            &= (1-\omega_\lambda) B_\lambda + \omega_\lambda \mathcal{S}_\lambda,
 \end{align}
 %%
 where $\omega_\lambda = \sigma_{s,\lambda}/\chi_\lambda$ is the single scattering albedo.
@@ -73,7 +73,7 @@ Thus, we can rewrite Eq.\,\eqref{eq:radiation_transfer_equation_general_form_tau
   \mu \frac{dI_\lambda}{d\tau_{\lambda,z}} = I_\lambda - S_\lambda. 
 \label{eq:radiation_transfer_equation_general_form_plane_parallel}
 \end{equation}
-The equation for the radiative fluxes is obtained by integrating Eq.\,\eqref{eq:radiation_transfer_equation_general_form_plane_parallel} over the semi-sphere as
+The equation for the radiative fluxes is obtained by integrating Eq.\,\eqref{eq:radiation_transfer_equation_general_form_plane_parallel} over each hemisphere as
 %%
 \begin{align}
  \dfrac{dF_\lambda^\uparrow}{d\tau_{\lambda,z}} =&  
@@ -107,7 +107,7 @@ The hemispherically integrated equations are not closed because they still conta
 In the two-stream approximation~\citep{Toon1989}, the angular dependence within each hemisphere is represented by a single effective propagation direction. 
 The resulting angular integration is approximated using a diffusivity factor $D_\lambda$,
 which accounts for the increased optical path length of obliquely propagating radiation. 
-Then, the two-stream equations can therefore be written schematically as
+The two-stream equations can therefore be written schematically as
 \begin{align}
 \frac{dF_\lambda^\uparrow}{d\tau_{\lambda,z}}
 &= D_\lambda^\uparrow \left( F_\lambda^\uparrow -\pi S_\lambda^\uparrow \right), \\
@@ -128,7 +128,7 @@ the spectral dependence is treated separately in each radiation scheme by dividi
 Furthermore, the scattering is neglected in all radiation schemes.
 Consequently, 
 $\sigma_{s,\lambda} = 0$ and $\chi_\lambda = \kappa_\lambda$, and the source function is simplified as $S_\lambda = B_\lambda$.
-The radiation transfer equation in Eq.\,\eqref{eq:rte_twostream_approx} using the two-stream approximation therefore becomes
+The radiative transfer equation in Eq.\,\eqref{eq:rte_twostream_approx} using the two-stream approximation therefore becomes
 %%
 \begin{align}
   \frac{dF_\lambda^\uparrow}{d\tau_{\lambda,z}} = D^\uparrow_\lambda \left( F_\lambda^\uparrow - \pi B_\lambda \right), \\
@@ -165,7 +165,7 @@ $\mu$ is a prescribed scaling factor,
 and $a_{\mathrm{LW}}$, $b_{\mathrm{LW}}$, and $c_{\mathrm{LW}}$ are empirical coefficients.
 
 \cite{Byrne2013} used $(a_{\mathrm{LW}}, b_{\mathrm{LW}}, c_{\mathrm{LW}})= (0.8678,\,1997.9,\,0)$
-with the coefficients obtained by fitting this parameterization to the longwave optical depths employed by ~\cite{Frierson2006}.
+with the coefficients obtained by fitting this parameterization to the longwave optical depths employed by \cite{Frierson2006}.
 Their idealized experiments used a planetary albedo of approximately $0.38$.
 For experiments employing an albedo closer to that of Earth, approximately $0.30$, 
 \cite{Vallis2018} suggested $(a_{\mathrm{LW}}, b_{\mathrm{LW}}, c_{\mathrm{LW}})= (0.1627,\,1997.9,\,0.17)$.
@@ -183,7 +183,7 @@ This scheme has two infrared bands and one shortwave band, as described in \cite
 which provides an intermediate complexity between gray radiation and more sophisticated radiation schemes.
 All bands were originally parameterized by fitting to data from SBDART for a range of atmospheric profiles. 
  \cite{Vallis2018} includes the CO$_2$ absorption in each band and changes the functional form of the non-window optical depth.
- The upward flux of shortwave radiation is assumed to be transparent.
+ The atmosphere is assumed to be transparent to the upward shortwave radiation.
 
 Following Eq.\,(6) in \cite{Vallis2018},
 the optical thickness in the shortwave band ($< 4~\mu\mathrm{m}$) is parameterized as
@@ -205,7 +205,7 @@ where the humidity coefficient depends on the accumulated optical thickness as,
 %%
 This dependence approximately represents the saturation of water-vapor absorption in the shortwave spectrum.
 
-The longwave optical thickness is divided into a non-window band in 8-14$~\mu\mathrm{m}$ and an atmospheric window band in other long-wave wavelengths ($> 4~\mu\mathrm{m}$).
+The longwave optical thickness is divided into an atmospheric window band (8--14$~\mu\mathrm{m}$) and a non-window band, which covers the other longwave wavelengths ($> 4~\mu\mathrm{m}$).
 Following Eq.\,(7) in \cite{Vallis2018}, 
 the non-window component is parameterized as
 %%
@@ -229,7 +229,7 @@ while the atmospheric window band is expressed as
 The total longwave flux is obtained as the weighted sum of the two bands. 
 Fixed weighting factors $R_{\mathrm{nw}}$ and $R_{\mathrm{win}}$ are prescribed for the non-window and window components, respectively.
 
-The default parameter values adopted in the Isca implementation of Vallis et al.~\cite{Vallis2018} are 
+The default parameter values adopted follow the Isca implementation of \cite{Vallis2018}: 
 %%
 \begin{align}
 (a_{\mathrm{SW}}, c_{\mathrm{SW}}) &= (0.0596,\,0.0029), \\

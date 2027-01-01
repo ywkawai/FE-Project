@@ -100,6 +100,7 @@ contains
     DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_,         & ! (in)
     DENS_hyd, PRES_hyd, PRES_hyd_ref, THERM_hyd,         & ! (in)
     CORIOLIS, Rtot, CVtot, CPtot, DPhydDx, DPhydDy,      & ! (in)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
     element3D_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,   & ! (in)
     lmesh, elem, lmesh2D, elem2D )                         ! (in)
 
@@ -107,6 +108,8 @@ contains
       get_ebnd_flux => atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalhvc_asis
     use scale_const, only: &
       OHM => CONST_OHM
+    use scale_atm_dyn_dgm_nonhydro3d_common, only: &
+      add_phytend => atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -136,6 +139,12 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
 
     real(RP) :: Fx(elem%Np), Fy(elem%Np), Fz(elem%Np), LiftDelFlx(elem%Np)
     real(RP) :: DPRES_hyd(elem%Np), GradPhyd_x(elem%Np), GradPhyd_y(elem%Np)
@@ -331,6 +340,12 @@ contains
     !$omp end parallel
     call PROF_rapend('cal_dyn_tend_interior', 3)
 
+    !- Add the tendencies due to physical processes
+    call add_phytend( &
+      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (inout)
+      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
+      DPRES_, PRES_hyd, Rtot, CPtot, lmesh, elem           ) ! (in)
+
     return
   end subroutine atm_dyn_dgm_globalnh3d_rhot_heve_cal_tend_shallow_atm_asis
 
@@ -340,6 +355,7 @@ contains
     DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_,         & ! (in)
     DENS_hyd, PRES_hyd, PRES_hyd_ref, THERM_hyd,         & ! (in)
     CORIOLIS, Rtot, CVtot, CPtot, DPhydDx, DPhydDy,      & ! (in)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
     element3D_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,   & ! (in)
     lmesh, elem, lmesh2D, elem2D )                         ! (in)
 
@@ -376,12 +392,19 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
 
     real(RP) :: Flux(elem%Np,3,5), DFlux(elem%Np,4,5)
     real(RP) :: del_flux(elem%NfpTot,PRGVAR_NUM,lmesh%Ne)
     real(RP) :: u_, v_, w_, pt_
     real(RP) :: drho(elem%Np)
     real(RP) :: RDENS_(elem%Np), GsqrtV(elem%Np), RGsqrtV(elem%Np), RGsqrt(elem%Np)
+    real(RP) :: RHOT_tp_(elem%Np)
     real(RP) :: Gsqrt_, GsqrtDPRES_, E11, E22, E33
 
     real(RP) :: G11(elem%Np), G12(elem%Np), G22(elem%Np)
@@ -432,6 +455,7 @@ contains
     !$omp u_, v_, w_, pt_,                                      &
     !$omp drho, CORI,                                           &
     !$omp RDENS_, RGsqrt, GsqrtV, RGsqrtV, Gsqrt_, GsqrtDPRES_, &
+    !$omp RHOT_tp_,                                             &
     !$omp G11, G12, G22, X, Y, twoOVdel2,                       &
     !$omp E11, E22, E33, DFlux, Flux    )
 
@@ -456,6 +480,15 @@ contains
         RGsqrtV(p) = 1.0_RP / GsqrtV(p)
         RGsqrt(p) = 1.0_RP / lmesh%Gsqrt(p,ke)
         RDENS_(p) = 1.0_RP / ( DDENS_(p,ke) + DENS_hyd(p,ke) )
+      end do
+
+      ! Tendency of RHOT due to physical processes: RHOT_tp + RHOH_p / (CPtot * EXNER),
+      ! where EXNER = PRES / (Rtot * RHOT) (because CPtot - CVtot = Rtot).
+      ! It is computed in a separate loop so that the loops are software-pipelined.
+      do p=1, elem%Np
+        RHOT_tp_(p) = RHOT_tp(p,ke) &
+          + RHOH_p(p,ke) * Rtot(p,ke) * ( THERM_hyd(p,ke) + DRHOT_(p,ke) ) &
+            / ( CPtot(p,ke) * ( PRES_hyd(p,ke) + DPRES_(p,ke) ) )
       end do
 
       !--
@@ -510,13 +543,15 @@ contains
               E11 * DFlux(p,1,DENS_VID)    &
             + E22 * DFlux(p,2,DENS_VID)    &
             + E33 * DFlux(p,3,DENS_VID)    &
-            + DFlux(p,4,DENS_VID) ) * RGsqrt(p)
+            + DFlux(p,4,DENS_VID) ) * RGsqrt(p) &
+            + DENS_tp(p,ke)
           
         RHOT_dt(p,ke) = - ( &
               E11 * DFlux(p,1,RHOT_VID)    &
             + E22 * DFlux(p,2,RHOT_VID)    &
             + E33 * DFlux(p,3,RHOT_VID)    &
-            + DFlux(p,4,RHOT_VID) ) * RGsqrt(p)
+            + DFlux(p,4,RHOT_VID) ) * RGsqrt(p) &
+            + RHOT_tp_(p)
       end do
 
       call element3D_operation%VFilterPM1( DDENS_(:,ke), & ! (in)
@@ -532,7 +567,8 @@ contains
             + E22 * DFlux(p,2,MOMZ_VID)     &
             + E33 * DFlux(p,3,MOMZ_VID)     &
             + DFlux(p,4,MOMZ_VID) ) * RGsqrt(p) &
-            - Grav * drho(p)            
+            - Grav * drho(p)            &
+            + MOMZ_tp(p,ke)
       end do
 
       !--
@@ -577,13 +613,15 @@ contains
               E11 * DFlux(p,1,MOMX_VID)    &
             + E22 * DFlux(p,2,MOMX_VID)    &
             + E33 * DFlux(p,3,MOMX_VID)    &
-            + DFlux(p,4,MOMX_VID) ) * RGsqrt(p)
+            + DFlux(p,4,MOMX_VID) ) * RGsqrt(p) &
+            + MOMX_tp(p,ke)
         
         MOMY_dt(p,ke) = MOMY_dt(p,ke) - ( &
               E11 * DFlux(p,1,MOMY_VID)    &
             + E22 * DFlux(p,2,MOMY_VID)    &
             + E33 * DFlux(p,3,MOMY_VID)    &
-            + DFlux(p,4,MOMY_VID) ) * RGsqrt(p)
+            + DFlux(p,4,MOMY_VID) ) * RGsqrt(p) &
+            + MOMY_tp(p,ke)
       end do
     end do
     !$omp end do
@@ -599,6 +637,7 @@ contains
     DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES_,         & ! (in)
     DENS_hyd, PRES_hyd, PRES_hyd_ref, THERM_hyd,         & ! (in)
     CORIOLIS, Rtot, CVtot, CPtot, DPhydDx, DPhydDy,      & ! (in)
+    DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
     element3D_operation, Dx, Dy, Dz, Sx, Sy, Sz, Lift,   & ! (in)
     lmesh, elem, lmesh2D, elem2D )                         ! (in)
 
@@ -606,6 +645,8 @@ contains
       get_ebnd_flux => atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalhvc_asis
     use scale_const, only: &
       OHM => CONST_OHM
+    use scale_atm_dyn_dgm_nonhydro3d_common, only: &
+      add_phytend => atm_dyn_dgm_nonhydro3d_common_add_phytend_rhot
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
@@ -635,6 +676,12 @@ contains
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDx(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: DPhydDy(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: DENS_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMX_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMY_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: MOMZ_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOT_tp(elem%Np,lmesh%NeA)
+    real(RP), intent(in) :: RHOH_p (elem%Np,lmesh%NeA)
 
     real(RP) :: Fx(elem%Np), Fy(elem%Np), Fz(elem%Np), LiftDelFlx(elem%Np)
     real(RP) :: DPRES_hyd(elem%Np), GradPhyd_x(elem%Np), GradPhyd_y(elem%Np)
@@ -644,7 +691,7 @@ contains
     real(RP) :: rdens_(elem%Np), u_(elem%Np), v_(elem%Np), w_(elem%Np), wt_(elem%np), drho(elem%Np)
 
     real(RP) :: G11(elem%Np), G12(elem%Np), G22(elem%Np)
-    real(RP) :: GsqrtV(elem%Np), RGsqrtV(elem%Np), Rgam2(elem%Np)
+    real(RP) :: GsqrtH(elem%Np), GsqrtV(elem%Np), RGsqrtV(elem%Np), Rgam2(elem%Np)
     real(RP) :: X2D(elem2D%Np,lmesh2D%Ne), Y2D(elem2D%Np,lmesh2D%Ne)
     real(RP) :: X(elem%Np), Y(elem%Np), twoOVdel2(elem%Np)
     real(RP) :: OM1(elem%Np), OM2(elem%Np), OM3(elem%Np), DEL(elem%Np), R(elem%Np)
@@ -690,7 +737,8 @@ contains
     !$omp RHOT_, rdens_, u_, v_, w_, wt_,             &
     !$omp Fx, Fy, Fz, LiftDelFlx,                     &
     !$omp drho, DPRES_hyd, GradPhyd_x, GradPhyd_y,    &
-    !$omp G11, G12, G22, Rgam2, GsqrtV, RGsqrtV,      &
+    !$omp G11, G12, G22, Rgam2,                       &
+    !$omp GsqrtH, GsqrtV, RGsqrtV,                    &
     !$omp X, Y, twoOVdel2,                            &
     !$omp OM1, OM2, OM3, DEL, R, ke, ke2D             )
 
@@ -708,7 +756,8 @@ contains
       G11(:) = lmesh%GIJ(elem%IndexH2Dto3D,ke2d,1,1) * Rgam2(:)
       G12(:) = lmesh%GIJ(elem%IndexH2Dto3D,ke2d,1,2) * Rgam2(:)
       G22(:) = lmesh%GIJ(elem%IndexH2Dto3D,ke2d,2,2) * Rgam2(:)
-      GsqrtV(:)  = lmesh%Gsqrt(:,ke) * Rgam2(:) / lmesh%GsqrtH(elem%IndexH2Dto3D,ke2d)
+      GsqrtH(:)  = lmesh%GsqrtH(elem%IndexH2Dto3D,ke2d) * lmesh%gam(:,ke)**2
+      GsqrtV(:)  = lmesh%Gsqrt(:,ke) / GsqrtH(:)
       RGsqrtV(:) = 1.0_RP / GsqrtV(:)
 
       !--
@@ -789,8 +838,8 @@ contains
             ( X(:) * Y(:) * u_(:) - ( 1.0_RP + Y(:)**2 ) * v_(:) ) * MOMX_(:,ke)            & !
           - 2.0_RP * u_(:) * MOMZ_(:,ke) / R(:)                                             & !<-
           - ( G11(:) * GradPhyd_x(:) + G12(:) * GradPhyd_y(:) ) * RGsqrtV(:)                & !-> gradient hydrostatic pressure
-          - lmesh%Gsqrt(:,ke) * (  G11(:) * ( OM2(:) * MOMZ_(:,ke) - OM3(:) * MOMY_(:,ke) ) & !-> Coriolis term
-                                 - G12(:) * ( OM1(:) * MOMZ_(:,ke) - OM3(:) * MOMX_(:,ke) ) )
+          - GsqrtH(:) * (  G11(:) * ( OM2(:) * MOMZ_(:,ke) - OM3(:) * MOMY_(:,ke) )         & !-> Coriolis term
+                         - G12(:) * ( OM1(:) * MOMZ_(:,ke) - OM3(:) * MOMX_(:,ke) ) )
 
       !-- MOMY
       call sparsemat_matmul(Dx, lmesh%Gsqrt(:,ke) * ( u_ (:) * MOMY_(:,ke) + G12(:) * DPRES_(:,ke) ), Fx)
@@ -808,8 +857,8 @@ contains
               ( - (1.0_RP + X(:)**2) * u_(:) + X(:) * Y(:) * v_(:) ) * MOMY_(:,ke)            & !
             - 2.0_RP * v_(:) * MOMZ_(:,ke) / R(:)                                             & !<-
             - ( G12(:) * GradPhyd_x(:) + G22(:) * GradPhyd_y(:) ) * RGsqrtV(:)                & !-> gradient hydrostatic pressure
-            - lmesh%Gsqrt(:,ke) * (  G12(:) * ( OM2(:) * MOMZ_(:,ke) - OM3(:) * MOMY_(:,ke) ) & !-> Coriolis term
-                                   - G22(:) * ( OM1(:) * MOMZ_(:,ke) - OM3(:) * MOMX_(:,ke) ) )
+            - GsqrtH(:) * (  G12(:) * ( OM2(:) * MOMZ_(:,ke) - OM3(:) * MOMY_(:,ke) )         & !-> Coriolis term
+                           - G22(:) * ( OM1(:) * MOMZ_(:,ke) - OM3(:) * MOMX_(:,ke) ) )
 
       !-- MOMZ
       call sparsemat_matmul(Dx, lmesh%Gsqrt(:,ke) *   u_ (:) * MOMZ_(:,ke), Fx)
@@ -822,12 +871,12 @@ contains
             + lmesh%Escale(:,ke,2,2) * Fy(:)                                                                    &
             + lmesh%Escale(:,ke,3,3) * Fz(:)                                                                    &
             + LiftDelFlx(:) ) / lmesh%Gsqrt(:,ke)                                                               &
-          - 0.25_RP * R(:) * twoOVdel2(:)**2 * ( 1.0_RP * X(:)**2 ) * ( 1.0_RP * Y(:)**2 )                      & !-> metric terms
+          - 0.25_RP * R(:) * twoOVdel2(:)**2 * ( 1.0_RP + X(:)**2 ) * ( 1.0_RP + Y(:)**2 )                      & !-> metric terms
             * ( - ( 1.0_RP + X(:)**2 ) * MOMX_(:,ke) * u_(:)                                                    & !
                 + 2.0_RP * X(:) * Y(:) * MOMX_(:,ke) * v_(:)                                                    & !
                 - ( 1.0_RP + Y(:)**2 ) * MOMY_(:,ke) * v_(:)  )                                                 & !<-
           + 2.0_RP * DPRES_(:,ke) / R(:)                                                                        & !-> metric term with gradient of pressure deviaition
-          - lmesh%Gsqrt(:,ke) * ( OM1(:) * MOMY_(:,ke) - OM2(:) * MOMX_(:,ke) )                                 & !-> Coriolis term
+          - GsqrtH(:) * ( OM1(:) * MOMY_(:,ke) - OM2(:) * MOMX_(:,ke) )                                         & !-> Coriolis term
           - Grav * Rgam2(:) * drho(:)                                                                             !-> buoyancy term
 
       !-- RHOT
@@ -845,6 +894,12 @@ contains
     !$omp end do
     !$omp end parallel
     call PROF_rapend('cal_dyn_tend_interior', 3)
+
+    !- Add the tendencies due to physical processes
+    call add_phytend( &
+      DENS_dt, MOMX_dt, MOMY_dt, MOMZ_dt, RHOT_dt,         & ! (inout)
+      DENS_tp, MOMX_tp, MOMY_tp, MOMZ_tp, RHOT_tp, RHOH_p, & ! (in)
+      DPRES_, PRES_hyd, Rtot, CPtot, lmesh, elem           ) ! (in)
 
     return
   end subroutine atm_dyn_dgm_globalnonhydro3d_rhot_heve_cal_tend_deep_atm

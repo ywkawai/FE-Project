@@ -48,6 +48,8 @@
 
 \input{local_macro}
 
+\setlength{\emergencystretch}{3em} % avoid overfull lines with long names
+
 \begin{document}
 \CenterWallPaper{1.0}{../figure/title_wallpaper.png}
 \maketitle
@@ -125,6 +127,8 @@
 \input{57_setting_dynamics}
  \chapter{Setting the physical process} \label{sec:basic_usel_physics}
  \input{58_setting_physics_mp}
+
+ \input{58_setting_physics_mac}
  \newpage
  \input{58_setting_physics_cp}
  \newpage
@@ -137,28 +141,31 @@
  \input{58_setting_physics_sf}
  \newpage
  \input{58_setting_physics_ocn}
+ \newpage
+ \input{58_setting_physics_filter}
 %  \input{58_setting_physics_Lnd}
 %  \input{58_setting_physics_Urb}
 
- \chapter{Common settings}
+%  \chapter{Common settings}
 %  \input{515_setting_log}
 %  \input{56_setting_monitor}
 %  \clearpage
 %  \input{516_setting_common}
 
+ \clearpage
  \chapter{Post-processing} \label{sec:basic_usel_post}
  \input{59_setting_regrid_tool}
  \clearpage
  \input{59_setting_spectral_analysis_tool}
 
-\part{Detailed explanation for advanced use} \label{part:advance_use}
+% \part{Detailed explanation for advanced use} \label{part:advance_use}
 %  \chapter{File IO of \scalelib}
 %  \input{61_detail_netcdf}
  %\input{file_convention_scale}
  %\input section{Binary data format for input data}
  %\input section{Data format for topography/landuse data}
 
- \chapter{How to use user defined program}
+%  \chapter{How to use user defined program}
 %  \input{62_moduser}
 %  \chapter{How to use scale library}
 %  \input{62_uselibrary}
@@ -170,12 +177,12 @@
 \bibliographystyle{plainnat}
 \bibliography{../reference}
 
-\begin{appendix}
-\part{Appendix}
+% \begin{appendix}
+% \part{Appendix}
 % \chapter{Frequently asked questions} \label{achap:practice}
 % \input{A3_practice1_Q}
 % \input{A3_practice2_A}
-\end{appendix}
+% \end{appendix}
 
 
 %backmatter

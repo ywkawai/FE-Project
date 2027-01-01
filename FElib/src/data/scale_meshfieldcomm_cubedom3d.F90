@@ -22,11 +22,6 @@ module scale_meshfieldcomm_cubedom3d
   use scale_meshfieldcomm_base, only: &
     MeshFieldCommBase,                               &
     MeshFieldCommBase_Init, MeshFieldCommBase_Final, &
-    MeshFieldCommBase_extract_bounddata,             &
-    MeshFieldCommBase_extract_bounddata_2,           &
-    MeshFieldCommBase_extract_bounddata_3,           &
-    MeshFieldCommBase_set_bounddata,                 &
-    MeshFieldCommBase_set_bounddata_3,               &
     MeshFieldContainer
   use scale_localmesh_3d, only: Localmesh3d
   use scale_prof
@@ -62,7 +57,6 @@ module scale_meshfieldcomm_cubedom3d
   !
   !++ Private procedure
   !
-  private :: push_localsendbuf
 
   !-----------------------------------------------------------------------------
   !
@@ -91,12 +85,13 @@ contains
     type(ElementBase3D), pointer :: elem
     integer :: n
     integer :: Nnode_LCMeshFace(COMM_FACE_NUM,mesh3d%LOCAL_MESH_NUM)
+    integer :: bufsize_per_field
+    logical :: use_vmap_wide_flag
     !-----------------------------------------------------------------------------
     
     this%mesh3d => mesh3d
     lcmesh => mesh3d%lcmesh_list(1)
     elem => lcmesh%refElem3D
-
 
     !-
     if ( present(haloSize_h1D) ) then
@@ -110,11 +105,15 @@ contains
       this%haloSize_v = 1
     end if
 
-    !-
-    allocate( this%VMapB_size(this%mesh3d%LOCAL_MESH_NUM) )
+    if ( this%haloSize_h1D > 1 .or. this%haloSize_v > 1 ) then
+      use_vmap_wide_flag = .true.
+    else
+      use_vmap_wide_flag = .false.
+    end if
 
-    this%bufsize_per_field =  2 * (lcmesh%NeX + lcmesh%NeY) * lcmesh%NeZ*elem%Nfp_h*this%haloSize_h1D &
-                            + 2 * lcmesh%NeX*lcmesh%NeY * elem%Nfp_v*this%haloSize_v
+    !-
+    bufsize_per_field =  2 * (lcmesh%NeX + lcmesh%NeY) * lcmesh%NeZ*elem%Nfp_h*this%haloSize_h1D &
+                      +  2 * lcmesh%NeX*lcmesh%NeY * elem%Nfp_v*this%haloSize_v
     
 
     do n=1, this%mesh3d%LOCAL_MESH_NUM
@@ -124,21 +123,19 @@ contains
         + (/ 0, 0, 0, 0, 1, 1 /) * lcmesh%NeX*lcmesh%NeY * lcmesh%refElem3D%Nfp_v*this%haloSize_v
     end do
 
-    call MeshFieldCommBase_Init( this, sfield_num, hvfield_num, htensorfield_num, this%bufsize_per_field, COMM_FACE_NUM, Nnode_LCMeshFace, mesh3d )  
+    call MeshFieldCommBase_Init( this, &
+      sfield_num, hvfield_num, htensorfield_num,          &
+      bufsize_per_field, COMM_FACE_NUM, Nnode_LCMeshFace, &
+      mesh3d, use_vmap_wide_flag )  
   
     !-
-    if ( this%haloSize_h1D > 1 .or. this%haloSize_v > 1) then
-      this%use_vmap_wide_flag = .true.
-      allocate( this%VMapB2(this%bufsize_per_field) )
-
+    if ( use_vmap_wide_flag ) then
       lcmesh => this%mesh3d%lcmesh_list(1)      
       call MeshUtil3D_genPatchBoundaryMap_wide( this%VMapB2, &
         lcmesh%VMapB, this%haloSize_h1D, this%haloSize_v,    &
         lcmesh%NeX, lcmesh%NeY, lcmesh%NeZ,                  &
         elem%Nfp_h, elem%Nfp_v, elem%Nnode_h1D, elem%Nnode_v )
-      !$acc enter data copyin(this%VMapB2)
-    else
-      this%use_vmap_wide_flag = .false.
+      !$acc update device(this%VMapB2)
     end if
 
     do n=1, this%mesh3d%LOCAL_MESH_NUM
@@ -149,7 +146,7 @@ contains
         this%VMapB_size(n) = size(lcmesh%VMapB)
       end if
     end do
-    !$acc enter data copyin(this%VMapB_size)
+    !$acc update device(this%VMapB_size)
 
     return
   end subroutine MeshFieldCommCubeDom3D_Init
@@ -163,157 +160,50 @@ contains
     return
   end subroutine MeshFieldCommCubeDom3D_Final
 
-!> Put field data into temporary buffers
+!> Put field data into the sending buffers
+!!
+!! Halo data are gathered directly into the sending buffer of each LocalMeshCommData object.
+!! Put, Exchange, and Get must be called in this order.
   subroutine MeshFieldCommCubeDom3D_put(this, field_list, varid_s)
+    use scale_meshfieldcomm_base, only: MeshFieldCommBase_put_facebuf
     implicit none
     class(MeshFieldCommCubeDom3D), intent(inout) :: this
     type(MeshFieldContainer), intent(in) :: field_list(:)  !< Array of objects with 3D mesh field
     integer, intent(in) :: varid_s                         !< Start index with variables when field_list(1) is written to buffers for data communication
-
-    integer :: i, n
-    type(Localmesh3d), pointer :: lcmesh
-    integer :: field_num
     !-----------------------------------------------------------------------------
-
-!    call PROF_rapstart( 'comm_put', 2)    
-!    call PROF_rapstart( 'meshfiled_comm_put', 3)
-    if ( this%use_vmap_wide_flag ) then
-      call MeshFieldCommBase_extract_bounddata_3( field_list, 3, varid_s, this%mesh3d%lcmesh_list, this%VMapB2, this%VMapB_size(1), & ! (in)
-        this%send_buf ) ! (out)
-    else    
-      call MeshFieldCommBase_extract_bounddata_2( &
-        field_list, 3, varid_s, this%mesh3d%lcmesh_list, size(this%mesh3d%lcmesh_list(1)%VMapB), & !(in)
-        this%send_buf ) ! (out)
-    end if
-!    call PROF_rapend( 'meshfiled_comm_put', 3)
-!    call PROF_rapend( 'comm_put', 2)
-
+    call MeshFieldCommBase_put_facebuf( this, field_list, 3, varid_s, this%mesh3d%lcmesh_list )
     return
   end subroutine MeshFieldCommCubeDom3D_put
 
-!> Extract field data from temporary buffers
+!> Get field data from the receiving buffers
+!!
+!! The completion of the data communication started in Exchange is waited here, and
+!! halo data are copied directly from the receiving buffer of each LocalMeshCommData object into the fields.
   subroutine MeshFieldCommCubeDom3D_get(this, field_list, varid_s)
-    use scale_meshfieldcomm_base, only: &
-      MeshFieldCommBase_wait_core
+    use scale_meshfieldcomm_base, only: MeshFieldCommBase_get_facebuf
     implicit none
-    
     class(MeshFieldCommCubeDom3D), intent(inout) :: this
     type(MeshFieldContainer), intent(inout) :: field_list(:)  !< Array of objects with 3D mesh field
     integer, intent(in) :: varid_s                            !< Start index with variables when field_list(1) is written to buffers for data communication
-
-    integer :: i
-    integer :: n
-    type(Localmesh3d), pointer :: lcmesh
     !-----------------------------------------------------------------------------
-!    call PROF_rapstart( 'comm_get', 2)
-
-    if ( this%call_wait_flag_sub_get ) then
-      ! call PROF_rapstart( 'meshfiled_comm_wait_get', 2)
-      call MeshFieldCommBase_wait_core( this, this%commdata_list, &
-        field_list, 3, varid_s, this%mesh3d%lcmesh_list )
-      ! call PROF_rapend( 'meshfiled_comm_wait_get', 2)
-    else
-      ! call PROF_rapstart( 'meshfiled_comm_get', 2)
-      do i=1, size(field_list) 
-      do n=1, this%mesh3d%LOCAL_MESH_NUM
-        lcmesh => this%mesh3d%lcmesh_list(n)
-        if ( this%use_vmap_wide_flag ) then
-          call MeshFieldCommBase_set_bounddata_3( this%recv_buf(:,varid_s+i-1,n), lcmesh%refElem, lcmesh, & ! (in)
-            this%VMapB2, this%VMapB_size(1),                                                              & ! (in)          
-            field_list(i)%field3d%local(n)%val )                                                            !(out)
-        else
-          call MeshFieldCommBase_set_bounddata( this%recv_buf(:,varid_s+i-1,n), lcmesh%refElem, lcmesh, & !(in)
-            field_list(i)%field3d%local(n)%val )                                                          !(out)
-        end if
-      end do
-      end do
-      !$acc wait(1)
-      ! call PROF_rapend( 'meshfiled_comm_get', 2)
-    end if
-!    call PROF_rapend( 'comm_get', 2)
-
+    call MeshFieldCommBase_get_facebuf( this, field_list, 3, varid_s, this%mesh3d%lcmesh_list )
     return
   end subroutine MeshFieldCommCubeDom3D_get
 
 !> Exchange field data between neighboring MPI processes
 !!
-!! @param do_wait Flag whether MPI_waitall is called and move tmp data of LocalMeshCommData object to a recv buffer
+!! The data communication is only started here. Its completion is waited in Get, which must be called after Exchange.
+!!
+!! @param do_wait Not used (kept for the common interface). The completion of the data communication is always waited in Get.
 !OCL SERIAL
   subroutine MeshFieldCommCubeDom3D_exchange( this, do_wait )
-    use scale_meshfieldcomm_base, only: &
-      MeshFieldCommBase_exchange_core,  &
-      LocalMeshCommData
-    use scale_prof
+    use scale_meshfieldcomm_base, only: MeshFieldCommBase_exchange_start
     implicit none
-  
     class(MeshFieldCommCubeDom3D), intent(inout), target :: this
     logical, intent(in), optional :: do_wait
-
-    integer :: n, f
-    type(LocalMesh3D), pointer :: lcmesh
-    type(LocalMeshCommData), pointer :: commdata
     !-----------------------------------------------------------------------------
-    
-!    call PROF_rapstart( 'comm_exchange_1', 2)
-
-!    call PROF_rapstart( 'meshfiled_comm_ex_push_buf', 3)
-    do n=1, this%mesh%LOCAL_MESH_NUM
-      lcmesh => this%mesh3d%lcmesh_list(n)
-      do f=1, this%nfaces_comm
-        commdata => this%commdata_list(f,n)
-        call push_localsendbuf( commdata%send_buf,                  &  ! (inout)
-          this%send_buf(:,:,n), commdata%s_faceID, this%is_f(f,n),  &  ! (in)
-          commdata%Nnode_LCMeshFace, this%bufsize_per_field,        &  ! (in)
-          this%field_num_tot, lcmesh, this%haloSize_h1D )              ! (in)
-      end do
-    end do
-    !$acc wait(1)
-!    call PROF_rapend( 'meshfiled_comm_ex_push_buf', 3)
-!    call PROF_rapend( 'comm_exchange_1', 2)
-
-    !-----------------------
-!    call PROF_rapstart( 'comm_exchange_2', 2)
-
-    call MeshFieldCommBase_exchange_core(this, this%commdata_list, do_wait )
-!    call PROF_rapend( 'comm_exchange_2', 2)
-
+    call MeshFieldCommBase_exchange_start( this )
     return
   end subroutine MeshFieldCommCubeDom3D_exchange
 
-!----------------------------
-
-!OCL SERIAL
-  subroutine push_localsendbuf( lc_send_buf, &
-    send_buf, s_faceID, is, Nnode_LCMeshFace, bufsize_per_field, var_num, &
-    lcmesh, haloSize_h1D )
-    use scale_prc, only: PRC_abort
-    implicit none
-    integer, intent(in) ::  Nnode_LCMeshFace
-    integer, intent(in) :: bufsize_per_field
-    integer, intent(in) :: var_num
-    real(RP), intent(out) :: lc_send_buf(Nnode_LCMeshFace,var_num)
-    real(RP), intent(in) :: send_buf(bufsize_per_field,var_num)  
-    integer, intent(in) :: s_faceID, is
-    type(LocalMesh3D), intent(in) :: lcmesh
-    integer, intent(in) :: haloSize_h1D
-  
-    integer :: ie
-    integer :: vid, i
-    class(ElementBase3D), pointer :: e3D
-    !-----------------------------------------------------------------------------
-
-    if ( s_faceID > 0 ) then
-      !$omp parallel do
-      !$acc parallel loop collapse(2) present(lc_send_buf, send_buf) async(1)
-      do vid=1, var_num
-      do i=1, Nnode_LCMeshFace
-        lc_send_buf(i,vid) = send_buf(is+i-1,vid)
-      end do
-      end do
-    else
-      LOG_INFO("MeshFieldCommCubeDom3D",'(a,i0)') "Encountered s_faceID <= 0 in push_localsendbuf. Check! s_faceID=", s_faceID
-      call PRC_abort
-    end if 
-    return
-  end subroutine push_localsendbuf
 end module scale_meshfieldcomm_cubedom3d

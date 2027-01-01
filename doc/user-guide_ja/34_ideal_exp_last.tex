@@ -1,0 +1,15 @@
+\section{応用に向けたガイドライン} \label{sec:ideal_exp_last}
+
+本章では、
+簡単な理想実験を用いて\scaledg の実行方法を説明した。
+次の段階として、モデルの解像度、
+計算領域、MPI プロセス数の変更方法を学ぶことを推奨する。
+このような変更の際には、\verb|model/atm_nonhydro3d/test/case/|以下にある様々なテストケースの設定ファイルが参考になる。
+これらには、領域と全球の計算領域、様々な解像度や地形、物理過程を含む実験がある。
+例えば、他の山岳波のケースは、\verb|mountain_wave/|以下の\verb|linear_nonhydrostatic_case|と\verb|Schaer_case|にある。
+利用できるテストケースは、第\ref{sec:available_test_cases}節に示す。
+初期値の作成とシミュレーションの実行の手順は、本章のチュートリアルと同じである。
+
+雲微物理、放射、乱流スキーム等の物理過程の設定方法を学ぶことも重要である。
+これらについては、第\ref{part:basic_usel}部で説明する。
+

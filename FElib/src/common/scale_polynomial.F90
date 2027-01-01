@@ -165,7 +165,6 @@ contains
   !!
   !! @param Nord    Polynomial order
   !! @param x_lgl   GLL interpolation nodes
-  !! @param Neval   Number of evaluation points
   !! @param x_eval  Evaluation points
 !OCL SERIAL
   function Polynomial_GenDLagrangePoly( Nord, x_lgl, x_eval ) result(lr)
@@ -279,7 +278,7 @@ contains
   !!
   !! @param Nord Order of Lagrange polynomial
   !! @param x Positions where the Legendre polynomials are evaluated
-  !! @param P Values of the Legendre polynomials at x
+  !! @return Values of the Legendre polynomials at x
 !OCL SERIAL
   function Polynomial_GenLegendrePoly(Nord, x) result(P)
     implicit none
@@ -329,7 +328,7 @@ contains
   !> A function to calculate the Legendre-Gauss-Lobatto (LGL) points.
   !!
   !! @param Nord Order of Lagrange polynomial
-  !! @param pts Position of the LGL points
+  !! @return Position of the LGL points
 !OCL SERIAL
   function Polynomial_GenGaussLobattoPt(Nord) result(pts)
     implicit none
@@ -350,7 +349,7 @@ contains
   !> A function to calculate the Gauss-Lobbato weights. 
   !!  
   !! @param Nord Order of Lagrange polynomial
-  !! @param int_weight_lgl Gauss-Lobbato weights
+  !! @return Gauss-Lobbato weights
 !OCL SERIAL
   function Polynomial_GenGaussLobattoPtIntWeight(Nord) result(int_weight_lgl)
     implicit none
@@ -373,7 +372,7 @@ contains
   !> A function to calculate the Gauss-Legendre (GL) points.
   !!
   !! @param Nord Order of the Legendre polynomial
-  !! @param pts Position of the GL points
+  !! @return Position of the GL points
 !OCL SERIAL
   function Polynomial_GenGaussLegendrePt(Nord) result(pts)
     implicit none
@@ -389,7 +388,7 @@ contains
   !> A function to calculate the Gauss-Legendre (GL) weights. 
   !! 
   !! @param Nord Order of the Legendre polynomial
-  !! @param int_weight_gl Gauss-Legendre weights
+  !! @return Gauss-Legendre weights
 !OCL SERIAL
   function Polynomial_GenGaussLegendrePtIntWeight(Nord) result(int_weight_gl)
     implicit none
@@ -441,7 +440,12 @@ contains
     end do
 
     do i=1, N+1
-      d(i) = - dble(alpha**2 - beta**2) / (h1(i) * (h1(i) + 2D0))
+      ! Avoid 0/0 when alpha + beta = 0 and i = 1 (d(1) = 0 in this case, see below)
+      if ( h1(i) /= 0D0 ) then
+        d(i) = - dble(alpha**2 - beta**2) / (h1(i) * (h1(i) + 2D0))
+      else
+        d(i) = 0D0
+      end if
     end do
     do i=1, N
       e(i) = 2D0 / (h1(i) + 2D0) &

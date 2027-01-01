@@ -1,0 +1,54 @@
+\section{積雲パラメタリゼーション}
+
+積雲パラメタリゼーションは、解像できない湿潤対流が、解像された大気の状態に及ぼす効果を表現する。
+積雲パラメタリゼーションのコンポーネントは、\namelist{PARAM_ATMOS}の\nmitem{ATMOS_PHY_CP_DO}で有効にする。
+積雲パラメタリゼーションのスキームとその呼び出しの時間間隔は、\namelist{PARAM_ATMOS_PHY_CP}で指定する。
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS | & \\
+ \verb|ATMOS_PHY_CP_DO = .true.,| & ; 積雲パラメタリゼーションを有効にする \\
+ \verb|/ | & \\
+}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_CP | & \\
+ \verb|CP_TYPE      = "MOIST_CONV_ADJUSTMENT",| & ; 表\ref{tab:cp_scheme_list}の積雲パラメタリゼーションのスキームより選択 \\
+ \verb|TIME_DT      = 60.D0,| & ; 積雲パラメタリゼーション過程の時間間隔 \\
+ \verb|TIME_DT_UNIT = "SEC",| & ; \verb|TIME_DT|の単位 \\
+ \verb|/ | & \\
+}
+
+\nmitem{CP_TYPE}の選択肢を、表\ref{tab:cp_scheme_list}に示す。
+\nmitem{TIME_DT}と\nmitem{TIME_DT_UNIT}は、積雲パラメタリゼーション過程の時間間隔を指定する。
+
+\begin{table}[htbp]
+\caption{SCALE-DG で利用できる積雲パラメタリゼーションのスキーム}
+\label{tab:cp_scheme_list}
+\begin{center}
+\begin{tabularx}{150mm}{lXX}
+\hline
+\rowcolor[gray]{0.9}
+\verb|CP_TYPE| & スキームの説明 & 参考文献 \\
+\hline
+\verb|MOIST_CONV_ADJUSTMENT| & 湿潤対流調節スキーム & \cite{manabe1965} \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+
+
+\subsection{湿潤対流調節スキーム}
+%%%
+湿潤対流調節 (MCA) スキームは、\cite{manabe1965}の考え方に基づく、簡単な積雲パラメタリゼーションである。
+このスキームは、飽和に近い大気カラムにおける飽和対流不安定を診断し、不安定層を湿潤中立な熱力学状態に向けて調節する。
+
+飽和対流不安定は、飽和湿潤静的エネルギー (MSE) の鉛直分布を用いて診断する。
+飽和に近い層で飽和 MSE が高度と共に減少する場合、連続した不安定領域が特定され、調節の対象となる。
+調節後の熱力学的な鉛直分布は、利用可能な水の量の制約と、カラム積算 MSE の保存を満たすように決定される。
+最初に診断した不安定領域内で整合的な調節後の状態が得られない場合は、調節する領域を鉛直に拡張し、計算を繰り返す。
+
+調節によって取り除かれた水蒸気は、降水として診断され、直ちに大気カラムから取り除かれる。MCA スキームは凝結物を保持しない。
+各調節の後に大気の状態を更新し、カラム全体にわたって飽和対流不安定を再び診断する。
+この診断と調節のサイクルは、飽和対流不安定がなくなるまで繰り返される。
+
+MCA スキームは、積雲パラメタリゼーション過程の\nmitem{TIME_DT}と\nmitem{TIME_DT_UNIT}で指定した間隔で適用される。
+一連の調節の間に生じた降水は、スキームの呼び出しごとに積算され、地表面降水フラックスに寄与する。

@@ -12,39 +12,67 @@ configuration files, initial conditions, physical processes, grid settings,
 and output settings according to their own purposes.
 
 The prepared test cases cover regional and global configurations, dynamical-core
-test problems, tracer advection tests, turbulence experiments, and idealized
+test problems, tracer advection tests, experiments with physical processes, and idealized
 planetary-atmosphere experiments.
-Examples are listed in Table \ref{tab:available_test_cases}.
+Table \ref{tab:available_test_cases} lists the cases for the dynamical core and tracer advection,
+and Table \ref{tab:available_test_cases_phys} lists those using physical processes.
 
 %%%%%%%%%%%
-\begin{table}[t]
-\caption{Examples of test cases prepared under \texttt{model/atm\_nonhydro3d/test/case/}.}
+\begin{table}[htbp]
+\caption{Test cases for the dynamical core and tracer advection.}
 \label{tab:available_test_cases}
 \begin{center}
-\begin{tabularx}{150mm}{lX}
+\begin{tabularx}{150mm}{l>{\raggedright\arraybackslash}X}
 \hline
 \rowcolor[gray]{0.9}
 Directory & Description \\
 \hline
-\verb|density_current| & Density current test for the regional dynamical core \\
-\verb|rising_thermal_bubble| & Rising thermal bubble test \\
-\verb|sound_wave| & Sound wave propagation test for the regional model \\
-\verb|inertia_gravity_wave| & Inertia-gravity wave test for the regional model \\
-\verb|mountain_wave| & Mountain wave test for the regional model \\
-\verb|baroclinic_wave| & Baroclinic wave test for the regional model \\
-\verb|tracer_advection| & Tracer advection test for the regional model \\
-\verb|isentropic_vortex| & Isentropic vortex test \\
-\verb|Kelvin_Helmholtz_wave| & Kelvin--Helmholtz instability test \\
-\verb|RB_convection| & Rayleigh--B\'enard convection test \\
-\verb|pbl_turbulence| & Planetary boundary layer turbulence experiment \\
-\verb|sound_wave_global| & Sound wave test for the global model \\
-\verb|inertia_gravity_wave_global| & Inertia-gravity wave test for the global model \\
-\verb|mountain_wave_global| & Mountain wave test for the global model \\
-\verb|baroclinic_wave_global| & Baroclinic wave test for the global model \\
-\verb|tracer_advection_global| & Tracer advection test for the global model \\
-\verb|equatorial_wave_global| & Equatorial wave test for the global model \\
-\verb|Earth_like_atm| & Idealized Earth-like atmosphere experiments \\
-\verb|tidally_locked_planet_atm| & Idealized tidally locked planetary atmosphere experiments \\
+\multicolumn{2}{l}{\textit{Regional model}} \\
+\verb|density_current| & Density current \\
+\verb|rising_thermal_bubble/dry| & Rising thermal bubble in a dry atmosphere \\
+\verb|sound_wave| & Sound wave propagation \\
+\verb|inertia_gravity_wave| & Inertia-gravity wave \\
+\verb|mountain_wave| & Mountain waves: linear hydrostatic, linear nonhydrostatic, and Sch\"ar cases \\
+\verb|baroclinic_wave| & Baroclinic wave in a channel \\
+\verb|tracer_advection| & Tracer advection \\
+\verb|isentropic_vortex| & Isentropic vortex \\
+\hline
+\multicolumn{2}{l}{\textit{Global model}} \\
+\verb|sound_wave_global| & Sound wave propagation \\
+\verb|inertia_gravity_wave_global| & Inertia-gravity wave \\
+\verb|mountain_wave_global| & Mountain wave \\
+\verb|baroclinic_wave_global| & Baroclinic wave \\
+\verb|tracer_advection_global| & Tracer advection \\
+\verb|equatorial_wave_global| & Equatorial wave \\
+\verb|Earth_like_atm/dyncore_test| & Idealized Earth-like atmosphere with simplified forcing: Held and Suarez (1994) and Menou and Rauscher (2009) \\
+\verb|tidally_locked_planet_atm/dyncore_test| & Idealized tidally locked planetary atmosphere with simplified forcing: Heng et al. (2011) \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+
+\begin{table}[htbp]
+\caption{Test cases using physical processes.}
+\label{tab:available_test_cases_phys}
+\begin{center}
+\begin{tabularx}{150mm}{l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\rowcolor[gray]{0.9}
+Directory & Description & Physical processes \\
+\hline
+\multicolumn{3}{l}{\textit{Regional model}} \\
+\verb|Kelvin_Helmholtz_wave| & Kelvin--Helmholtz instability & Smagorinsky-type SGS model \\
+\verb|RB_convection| & Rayleigh--B\'enard convection & Constant viscosity and diffusivity (DNS) \\
+\verb|pbl_turbulence| & Planetary boundary layer turbulence & Smagorinsky-type SGS model, constant surface fluxes \\
+\begin{tabular}[t]{@{}l@{}}\texttt{rising\_thermal\_bubble/} \\ \texttt{\ \ moist\_mp\_kessler}, \\ \texttt{\ \ moist\_mp\_tomita08}\end{tabular} & Rising thermal bubble in a moist atmosphere & Kessler or Tomita (2008) cloud microphysics, Smagorinsky-type SGS model \\
+\hline
+\multicolumn{3}{l}{\textit{Tests of physical processes without dynamics}} \\
+\verb|boundary_layer| & Vertical mixing by the boundary layer turbulence scheme & MYNN level 2.0 scheme \\
+\verb|radiation| & Radiation scheme & Simplified radiation scheme \\
+\verb|coupling/atm_ocn| & Atmosphere-ocean coupling & Simplified radiation scheme, slab ocean \\
+\hline
+\multicolumn{3}{l}{\textit{Global model}} \\
+\begin{tabular}[t]{@{}l@{}}\texttt{Earth\_like\_atm/dyncore\_test/} \\ \texttt{\ \ moist\_Held\_Suarez\_TJ2016}\end{tabular} & Moist Held--Suarez test \citep{thatcher2016} & Large-scale condensation, bulk surface fluxes \\
 \hline
 \end{tabularx}
 \end{center}

@@ -246,6 +246,9 @@ contains
       DENS_hyd, PRES_hyd,                               & ! (out)
       PTLAPS, SFC_POTT, SFC_PRES, x, y, z, lcmesh, elem ) ! (in)
 
+    ! The following calculation is performed on the host.
+    !$acc update host( DENS_hyd, PRES_hyd )
+
     !$omp parallel do collapse(3) private(ke_z,ke_x,ke_y,ke,ke2D)
     do ke_y=1, lcmesh%NeY
     do ke_x=1, lcmesh%NeX
@@ -342,6 +345,11 @@ contains
     end do
     end do
     end do
+
+    !$acc update device( DDENS, MOMX, MOMY, MOMZ, DRHOT )
+    if ( ENV_RH > 0.0_RP ) then
+      !$acc update device( tracer_field_list(iq_QV)%ptr%val )
+    end if
 
     return
   end subroutine exp_SetInitCond_boundary_layer

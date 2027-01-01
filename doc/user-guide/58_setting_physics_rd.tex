@@ -51,10 +51,11 @@ These settings are configured in \namelist{PARAM_ATMOS_SOLARINS_SIMPLE}.
 %%
 \editboxtwo{
 \verb|&PARAM_ATMOS_SOLARINS_SIMPLE | & \\
-\verb|SOLARINS_TYPE          = "ANNUAL_MEAN",| & ; Choose from solar-insolation types in Table \ref{tab:solarins_type} \\
+\verb|SOLARINS_TYPE          = "ANNUAL_MEAN",| & ; Choose from solar-insolation types in Table \ref{tab:solarins_type_list} \\
 \verb|ORBIT_REFERENCE_YEAR   = 2000,|           & ; Reference year for orbital parameters \\
 \verb|ANNUAL_MEAN_YEAR       = 2000,|           & ; Year used for the annual-mean calculation \\
 \verb|ANNUAL_SAMPLES_PER_DAY = 1,|              & ; Number of samples per day \\
+\verb|CACHE_ANNUAL_MEAN      = .true.,|         & ; Calculate the annual mean only once? \\
 \verb|/ | & \\
 }
 %%
@@ -93,6 +94,8 @@ The default is \verb|"ANNUAL_MEAN"|.
 \nmitem{ORBIT_REFERENCE_YEAR} specifies the reference year used to initialize the orbital parameters in the SCALE solar-insolation module.
 \nmitem{ANNUAL_SAMPLES_PER_DAY} specifies the number of equally spaced samples used within each day when forming the annual mean.
 The default value is one sample per day.
+If \nmitem{CACHE_ANNUAL_MEAN} is \verb|.true.| (default), the annual mean is calculated only at the first call of the radiation and reused.
+The results do not depend on this setting.
 
 
 When \verb|FRIERSON2006| is selected, 

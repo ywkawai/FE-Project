@@ -119,7 +119,7 @@ contains
 
     call lmesh%GetVmapZ3D( vmapM, vmapP ) ! (out)
     call atm_dyn_dgm_hevi_common_linalgebra_get_param( im, jm, & ! (out)
-      elem%Nnode_v )
+      elem%Nnode_h1D )
 
     allocate( b1D_ij(im*elem%Nnode_v,3+QA,jm,lmesh%Ne2D,lmesh%NeZ) )
     allocate( BndMatD(im*elem%Nnode_v,elem%Nnode_v,jm,lmesh%Ne2D,2) )
@@ -228,12 +228,12 @@ contains
     do ke_z=1, lmesh%NeZ
       call construct_matbnd_sip( &
         BndMatL(:,:,:,:,1), BndMatD(:,:,:,:,1), G(:,:,:,:,ke_z,1), & ! (out)
-        DENS, NU, GsqrtV, elem1D%Dx1, elem1D%M, elem1D%invM,       & ! (in)
+        DENS, NU, GsqrtV, elem1D%Dx1, elem1D%IntWeight_lgl, elem1D%invM, & ! (in)
         impl_fac, dtsec, C_IP, lmesh, elem, im, jm, ke_z           ) ! (in)
     
       call construct_matbnd_sip( &
         BndMatL(:,:,:,:,2), BndMatD(:,:,:,:,2), G(:,:,:,:,ke_z,2), & ! (out)
-        DENS, KH, GsqrtV, elem1D%Dx1, elem1D%M, elem1D%invM,       & ! (in)
+        DENS, KH, GsqrtV, elem1D%Dx1, elem1D%IntWeight_lgl, elem1D%invM, & ! (in)
         impl_fac, dtsec, C_IP, lmesh, elem, im, jm, ke_z           ) ! (in)
     
       if ( ke_z > 1 ) then
@@ -532,7 +532,7 @@ contains
   !> Construct the block tridiagonal matrix for the vertical diffusion equation
 !OCL SERIAL
   subroutine construct_matbnd_sip( BndMatL, BndMatD, BndMatU, & ! (out)
-    RHO, KDIFF, GsqrtV, Dx1D, M1D,invM1D,                     & ! (in)
+    RHO, KDIFF, GsqrtV, Dx1D, IntWeight1D, invM1D,            & ! (in)
     impl_fac, dt, penalty_fac, lmesh, elem, im, jm, ke_z      ) ! (in)
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
@@ -545,7 +545,7 @@ contains
     real(RP), intent(in) :: KDIFF(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: Dx1D(elem%Nnode_v,elem%Nnode_v)
-    real(RP), intent(in) :: M1D(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: IntWeight1D(elem%Nnode_v)
     real(RP), intent(in) :: invM1D(elem%Nnode_v,elem%Nnode_v)
     real(RP), intent(in) :: impl_fac
     real(RP), intent(in) :: dt
@@ -624,12 +624,14 @@ contains
 
         !- Volume contribution ---
 
-        ! Avol = Dz^T M diag(mu) Dz diag(1/rho)
+        ! Avol = Dz^T W diag(mu/GsqrtV) Dz diag(1/rho)
+        ! W: the weights of the LGL quadrature. The diagonal elements of the full mass matrix
+        ! must not be used here because they are smaller than the weights by 2p/(2p+1).
         do pv2=1, Nnode_v
         do pv1=1, Nnode_v
         do pv=1, Nnode_v
           Avol(pv1,pv2) = Avol(pv1,pv2) &
-                        + Dz(pv,pv1) * M1D(pv,pv) * mu_loc(pv) * rGsqrtV_loc(pv) * Dz(pv,pv2) * rinv_loc(pv2)
+                        + Dz(pv,pv1) * IntWeight1D(pv) * mu_loc(pv) * rGsqrtV_loc(pv) * Dz(pv,pv2) * rinv_loc(pv2)
         end do
         end do
         end do
@@ -642,12 +644,11 @@ contains
             MinvALoc(pv1,pv2) = MinvALoc(pv1,pv2) + invM1D(pv1,pv) * Avol(pv,pv2)
           end do
           end do
-          MinvALoc(pv1,pv2) = rGsqrtV_loc(pv1) * MinvALoc(pv1,pv2)
         end do
         
         do pv2=1, Nnode_v
         do pv1=1, Nnode_v
-          BndMatD(i,pv1,pv2,j,ke2D) = BndMatD(i,pv1,pv2,j,ke2D) + lambda * MinvALoc(pv1,pv2)
+          BndMatD(i,pv1,pv2,j,ke2D) = BndMatD(i,pv1,pv2,j,ke2D) + lambda * rGsqrtV_loc(pv1) * MinvALoc(pv1,pv2)
         end do
         end do
 
@@ -681,6 +682,9 @@ contains
           mu_face_P = mu_nb (pvP)
           sigma = penalty_fac * real(Nnode_v, kind=RP)**2 * max(mu_face_M, mu_face_P)
 
+          ! mu/GsqrtV for the fluxes with the vertical gradients
+          mu_face_M = mu_face_M * rGsqrtV_loc(pvM)
+          mu_face_P = mu_face_P / GsqrtV(i + (j-1)*im + (pvP-1)*im*jm, ke_nb)
 
           !--
 

@@ -39,6 +39,7 @@ module scale_element_operation_base
     procedure(ElementOperationBase_Dy), deferred, public :: Dy
     procedure(ElementOperationBase_Dz), deferred, public :: Dz
     procedure(ElementOperationBase_Lift), deferred, public :: Lift
+    procedure, public :: LiftV => ElementOperationBase_LiftV
     procedure(ElementOperationBase_DxDyDzLift), deferred, public :: DxDyDzLift
     procedure(ElementOperationBase_Div), deferred, public :: Div
     procedure(ElementOperationBase_Div_var5), deferred, public :: Div_var5
@@ -200,4 +201,25 @@ module scale_element_operation_base
   integer, public :: ELEMENT_OPERATOR_TYPE_GENERAL      = 1 !< Type ID of general operator
   integer, public :: ELEMENT_OPERATOR_TYPE_TENSORPROD3D = 2 !< Type ID of tensor-product operator for 3D elements
 contains
+
+!> Calculate the lifting term only with the vertical faces (the last 2*Nfp_v entries of vec_in).
+!! The entries of the horizontal faces in vec_in are ignored (treated as zero).
+!! This default implementation uses Lift; a derived type can override it with a cheaper one.
+!OCL SERIAL
+  subroutine ElementOperationBase_LiftV( this, vec_in, vec_out )
+    implicit none
+    class(ElementOperationBase3D), intent(in) :: this
+    real(RP), intent(in) :: vec_in(this%elem3D%NfpTot)
+    real(RP), intent(out) :: vec_out(this%elem3D%Np)
+
+    real(RP) :: vec_tmp(this%elem3D%NfpTot)
+    integer :: fs
+    !----------------------------------------------------------
+    fs = this%elem3D%Nfp_h * this%elem3D%Nfaces_h
+    vec_tmp(1:fs) = 0.0_RP
+    vec_tmp(fs+1:) = vec_in(fs+1:)
+    call this%Lift( vec_tmp, vec_out )
+    return
+  end subroutine ElementOperationBase_LiftV
+
 end module scale_element_operation_base

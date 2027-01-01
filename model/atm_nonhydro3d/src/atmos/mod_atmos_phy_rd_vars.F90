@@ -85,7 +85,7 @@ module mod_atmos_phy_rd_vars
   type(VariableInfo), public :: ATMOS_PHY_RD_TEND_VINFO(ATMOS_PHY_RD_TENDS_NUM1)
   DATA ATMOS_PHY_RD_TEND_VINFO / &
     VariableInfo( ATMOS_PHY_RD_RHOH_ID, 'RD_RHOH', 'diabatic heating rate in RD process',              &
-                  'J/kg/s',   3, 'XYZ',  ''                                                         )  /
+                  'J/m3/s',   3, 'XYZ',  ''                                                         )  /
 
   !-- 2D Auxiliary variables for radiation
 
@@ -339,6 +339,9 @@ contains
 
     integer :: iv, rf_vid 
     !---------------------------------------
+
+    call this%restart_file%End_def()
+
     !- Write restart file
     do iv=ATMOS_PHY_RD_AUX2D_SFLX_LW_up_ID, ATMOS_PHY_RD_AUX2D_SFLX_SW_dn_ID
       rf_vid = iv

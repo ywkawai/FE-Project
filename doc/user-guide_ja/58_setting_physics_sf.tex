@@ -1,0 +1,93 @@
+%------------------------------------------------------
+\section{地表面フラックススキーム}
+\label{sec:basic_usel_surface_flux}
+%------------------------------------------------------
+
+地表面フラックスは、地表面と大気の間の運動量、熱、水蒸気の交換を表す。
+地表面フラックスの設定は、2 つのネームリストで行う。
+まず、\namelist{PARAM_ATMOS}の\nmitem{ATMOS_PHY_SF_DO}で地表面フラックスのコンポーネントを有効にする。
+次に、\namelist{PARAM_ATMOS_PHY_SFC}で地表面フラックススキームとその呼び出しの時間間隔を指定する。
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS | & \\
+ \verb|ATMOS_PHY_SF_DO = .true.,| & ; 地表面フラックス過程を有効にする \\
+ \verb|/ | & \\
+}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_SFC | & \\
+ \verb|SFCFLX_TYPE  = "CONST",| & ; 表\ref{tab:sfcflx_scheme_list}の地表面フラックススキームより選択 \\
+ \verb|TIME_DT      = 60.D0,|   & ; 地表面フラックス過程の時間間隔 \\
+ \verb|TIME_DT_UNIT = "SEC",|   & ; \verb|TIME_DT|の単位 \\
+ \verb|/ | & \\
+}
+
+\nmitem{SFCFLX_TYPE}の選択肢を、表\ref{tab:sfcflx_scheme_list}に示す。
+一定フラックススキームは、対応する SCALE ライブラリのコンポーネントを用いており、パラメータは SCALE-RM と同様に設定する。
+\nmitem{TIME_DT}と\nmitem{TIME_DT_UNIT}は、地表面フラックス過程の時間間隔を指定する。
+
+
+%%%%%%%%%%%
+\begin{table}[htbp]
+\caption{\scaledg で利用できる地表面フラックススキーム}
+\label{tab:sfcflx_scheme_list}
+\begin{center}
+\begin{tabularx}{150mm}{lX}
+\hline
+\rowcolor[gray]{0.9}
+\verb|SFCFLX_TYPE| & スキームの説明 \\
+\hline
+\verb|CONST|  & 一定フラックススキーム \\
+\verb|SIMPLE| & 一定のバルク係数を用いる簡易バルクスキーム \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+%%%%%%%%%%%
+
+地表面フラックスの計算で用いる地表面温度は、\nmitem{SFC_TEMP}に格納される。
+他のコンポーネントがこれを更新しない場合は、デフォルト値が用いられる。
+デフォルト値は、次のように\namelist{PARAM_ATMOS_PHY_SFC}の\nmitem{DEFAULT_SFC_TEMP}で指定できる。
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_SFC | & \\
+ \verb|DEFAULT_SFC_TEMP = 300.D0,| & ; 地表面温度のデフォルト値 [K] \\
+ \verb|/ | & \\
+}
+
+地表面フラックスの変数は、ヒストリ変数として出力できる。
+例えば、\verb|SFLX_MU|、\verb|SFLX_MV|、\verb|SFLX_MW|は運動量フラックス、
+\verb|SFLX_SH|と\verb|SFLX_LH|は顕熱フラックスと潜熱フラックス、
+\verb|SFLX_QV|は水蒸気フラックスである。
+地表面温度は、\verb|SFC_TEMP|として出力される。
+
+
+%------------------------------------------------------------------------
+\subsection{一定フラックススキーム}
+\label{subsec:physics_sf_const}
+%%
+このスキームは、水平一様な顕熱フラックスと潜熱フラックスを与える。
+地表面の運動量フラックスは、運動量のバルク係数や摩擦速度等の与えられたパラメータを用いて計算する。
+このオプションは、簡単な地表面強制で十分な理想実験に役立つ。
+このスキームは SCALE ライブラリを用いており、
+パラメータは SCALE-RM と同様に\namelist{PARAM_ATMOS_PHY_SF_CONST}で設定する。
+
+
+%------------------------------------------------------------------------
+\subsection{簡易バルクスキーム}
+\label{subsec:physics_sf_simple}
+%%
+このスキームは、一定のバルク係数を用いて、地表面の運動量、顕熱、潜熱フラックスを計算する。
+地表面の水蒸気量は、蒸発効率を用いて、地表面温度と地表面気圧から診断する。
+このオプションは、パラメタリゼーションを簡単に保ちつつ、
+地表面フラックスを地表面付近の大気の状態に依存させたい理想実験に役立つ。
+
+スキームに依存するパラメータは、\namelist{PARAM_ATMOS_PHY_SF_SIMPLE}で指定する。
+%%
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_SF_SIMPLE | & \\
+ \verb|ATMOS_PHY_SF_CONST_CM  = 1.1D-3,| & ; 運動量の一定のバルク係数 \\
+ \verb|ATMOS_PHY_SF_CONST_CH  = 4.4D-3,| & ; 熱の一定のバルク係数 \\
+ \verb|ATMOS_PHY_SF_CONST_CE  = 4.4D-3,| & ; 蒸発の一定のバルク係数 \\
+ \verb|ATMOS_PHY_SF_BULK_BETA = 1.0D0,|  & ; 蒸発効率 \\
+ \verb|ATMOS_PHY_SF_U_MINM    = 0.D0,|   & ; 地表面フラックスの計算に用いる風速の最小値 [m/s] \\
+ \verb|/ | & \\
+}

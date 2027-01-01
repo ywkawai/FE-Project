@@ -26,15 +26,15 @@ A three-dimensional metric tensor with the horizontal coordinate transformation 
 \end{align}
 %%
 The horizontal Jacobian is defined as $\sqrt{G_h}=|G_{h}^{ij}|^{-\frac{1}{2}}$. 
-The Christoffel symbol of the second kind  $\Gamma^i_{ml}$,
+The Christoffel symbol of the second kind  $\Gamma^i_{jk}$,
 which means the spatial variation of the basis vector, is represented as 
 %%
 \begin{align}
-  \Gamma^i_{ml} = \dfrac{1}{2} G^{im} \left( 
-    \dfrac{\partial G_{jm}}{\partial x^k} 
-  + \dfrac{\partial G_{km}}{\partial x^j} 
-  + \dfrac{\partial G_{jk}}{\partial x^m} 
-  \right)
+  \Gamma^i_{jk} = \dfrac{1}{2} G^{im} \left( 
+    \dfrac{\partial G_{jm}}{\partial \xi^k} 
+  + \dfrac{\partial G_{km}}{\partial \xi^j} 
+  - \dfrac{\partial G_{jk}}{\partial \xi^m} 
+  \right). 
 \end{align}
 
 
@@ -62,14 +62,14 @@ for repeated indices when representing the geometric relations.
 \subsection{Horizontal coordinates used in regional model}
 %%
 For horizontal coordinates in our regional model, 
-the horizontal Cartesian coordinates $(x, y)$ is simply adopted 
+the horizontal Cartesian coordinates $(x, y)$ are simply adopted 
 although we will introduce map projections in the near future. 
 Then, 
 %%
 \begin{equation}
     G_h^{ij} =  \begin{pmatrix}
         1 & 0 \\
-        0 & 0
+        0 & 1
       \end{pmatrix}, \;\;\;
     \sqrt{G_h}=1, 
 \label{eq:metric_tensor_Jacobian_regional_model}
@@ -85,19 +85,22 @@ where $m,l=1,2,3$.
 
 
 The components of angular velocity vector included in the Coriolis terms
-are given as
+are given with the $\beta$-plane approximation as
 %%
 \begin{align}
   \Omega^1 = 0, \;\;
-  \Omega^2 = 0, \nonumber \\
-  \Omega^3 = f_0 + \beta y.
+  \Omega^2 = 0, \;\;
+  \Omega^3 = \omega \left( \sin{\theta_0} + \dfrac{y-y_0}{a} \cos{\theta_0} \right) 
+           = \dfrac{1}{2} \left[ f_0 + \beta (y-y_0) \right], 
 %\label{eq:angular_vel_vec_cartesian}
 \end{align}
 %%
-Here, 
-$f_0=2 \Omega \sin{\theta_0}, \beta= 2\Omega \cos{\theta_0}$ 
 where 
-$\omega$ is the angular velocity of the planet and $\theta_0$ is the reference latitude. 
+$\omega$ is the angular velocity of the planet, $a$ is the planetary radius, 
+$\theta_0$ is the reference latitude, and $y_0$ is the $y$-coordinate at $\theta_0$. 
+The Coriolis parameter at $\theta_0$ and its meridional gradient are represented by 
+$f_0=2 \omega \sin{\theta_0}$ and $\beta= 2\omega \cos{\theta_0}/a$, respectively. 
+The horizontal component of the angular velocity vector is neglected. 
 
 
 
@@ -109,7 +112,7 @@ we adopt an equiangular gnomonic cubed-sphere projection \citep{sadourny1972FDMQ
 to map a cube onto a sphere.  
 Compared to a conformal projection \citep{RANCC1996}, 
 we prefer this projection to generate more uniform grids in high spatial resolutions, 
-although the non-orthogonal basis need to be treated.
+although the non-orthogonal basis needs to be treated.
 In each panel of the cube, 
 a local coordinate using the central angles 
 $(\alpha, \beta)$ ($\in [-\pi/4,\pi/4]$) was introduced and 
@@ -223,7 +226,7 @@ $\bm{q}$ is the solution vector defined as
 %%
 \begin{equation}
   \bm{q} 
-  = \left( \sqrt{G} \rho', \sqrt{G} \rho u^\xi, \sqrt{G} \rho u^\eta, \sqrt{G} \rho u^\zeta, \sqrt{G} (\rho \theta)', \rho q_{*} \right)^T,  
+  = \left( \sqrt{G} \rho', \sqrt{G} \rho u^\xi, \sqrt{G} \rho u^\eta, \sqrt{G} \rho u^\zeta, \sqrt{G} (\rho \theta)', \sqrt{G} \rho q_{*} \right)^T,  
 \label{eq:solution_vector}
 \end{equation}
 %%
@@ -231,7 +234,7 @@ where
 $\rho, \theta$ denote the density and potential temperature defined later, respectively. 
 $q_*$ represents the mass concentration of each material such as 
 water vapor ($q_v$), liquid water ($q_l$), and solid water ($q_s$). 
-The mass concentrations should be the relation as 
+The mass concentrations satisfy the relation 
 %%
 \begin{align}
    q_d + \sum_{*=v,l,s} q_* = 1, 
@@ -295,7 +298,7 @@ $\bm{S}(\bm{q})$ in Eq.\,\eqref{eq:GovernEq_NonhydrostaticDynCore} represents th
   \begin{pmatrix}
     \sqrt{G} S_{\rho,{\rm phy}} \\
     \sqrt{G} ( F_H^1 + F_M^1 + F_C^1 ) + \sqrt{G} S_{\rho u^\xi,{\rm phy}} \\
-    \sqrt{G} ( F_H^2 + F_M^2 + F_C^2 ) + \sqrt{G} S_{\rho u^\eta\,{\rm phy}} \\
+    \sqrt{G} ( F_H^2 + F_M^2 + F_C^2 ) + \sqrt{G} S_{\rho u^\eta,{\rm phy}} \\
     \sqrt{G} ( F_\textrm{buo} + F_C^3 ) + \sqrt{G} S_{\rho u^\zeta,{\rm phy}} \\
     \sqrt{G} S_{\rho \theta,{\rm phy}} \\
     \sqrt{G} S_{\rho q_*,{\rm phy}}
@@ -314,20 +317,20 @@ and can be expressed as
 \end{align}
 %%
 Here, note that $m'=1,2$. 
-$F_M^i$ is the source terms due to the horizontal curvilinear coordinate as 
+$F_M^i$ represents the source terms due to the horizontal curvilinear coordinate as 
 %%
 \begin{align}
   F_M^i=-\Gamma^i_{ml} (\rho u^m u^l + G^{ml} p'), 
 \end{align}
 %%
 where $m,l$ take values of $1,2,3$.
-$F_C^i$ is the the Coriolis terms as 
+$F_C^i$ represents the Coriolis terms as 
 %%
 \begin{align}
-  F_C^i=- G^{im} \epsilon_{jml} 2\Omega^m \rho u^l,
+  F_C^i=- G^{ij} \epsilon_{jml} 2\Omega^m \rho u^l,
 \end{align}
 %%
-where $\epsilon_{jkl}$ is the three rank Levi--Civita tensor 
+where $\epsilon_{jml}$ is the third-rank Levi--Civita tensor 
 and $\Omega^m$ are the components of angular velocity vector. 
 $F_\textrm{buo}$ is the buoyancy term as 
 %%
@@ -339,14 +342,14 @@ where $r$ is the radial coordinate,
 $a$ is the planetary radius, 
 and $g$ is the standard gravitational acceleration. 
 In Eq.~(\ref{eq:GovernEq_NonhydrostaticDynCore}), 
-the terms with subscript SGS are associated with a turbulent model;  
+the terms with subscript SGS are associated with a turbulence model;  
 $\bm{f}_\textrm{SGS}(\bm{q},\nabla\bm{q})$, $\bm{g}_\textrm{SGS}(\bm{q},\nabla\bm{q})$, 
 and $\bm{h}_\textrm{SGS}(\bm{q},\nabla\bm{q})$ are the parameterized eddy fluxes 
 while  
 $\bm{S}_\textrm{SGS}(\bm{q},\nabla\bm{q})$ are the source terms with the curvilinear coordinates. 
-The terms associated with the turbulent model are detailed in Sect.\,\ref{sec:turbulence}. 
+The terms associated with the turbulence model are detailed in Sect.\,\ref{sec:turbulence}. 
 On the other hand, 
-$\bm{S}_{*,\textrm{phys}}$ represents the terms with physical processes 
+$S_{*,{\rm phy}}$ represents the terms with physical processes 
 such as cloud, radiation, and surface processes. 
 
 
@@ -358,9 +361,9 @@ we introduce a potential temperature defined as
 \end{align}
 where 
 $T$ is the temperature, 
-$P_0$ is a constant pressure. 
+and $P_0$ is a constant reference pressure. 
 The gas constant $R^*$ and 
-the specific heat at constant volume $C_p^*$ are defined as 
+the specific heat at constant pressure $C_p^*$ are defined as 
 \begin{align}
   C_p^* = \sum_{*=d,v,l,s} q_{*} C_{p,*}, \;\;\;
   R^* = \sum_{*=d,v,l,s} q_{*} R_{*}. 
@@ -375,7 +378,7 @@ the pressure $p$ is calculated using
 where $C_v^* = C_p^* - R^*$.  
 %The actual values for these constants are provided in Table \ref{tb:symbols}. 
 In terms of $C_p^*$ and $R^*$, 
-a diabatic heating contribution $H_{\rho \theta}$ included in $\bm{S}_{\rho \theta,\textrm{phys}}$ can be written as
+a diabatic heating contribution $H_{\rho \theta}$ included in $S_{\rho \theta,{\rm phy}}$ can be written as
 %%
 \begin{align}
   H_{\rho \theta} &= \dfrac{1}{C_p^*} \left(\dfrac{P_0}{p}\right)^{\frac{R^*}{C_p^*}} 
@@ -388,5 +391,5 @@ The second term in the braces accounts for changes in $\rho\theta$ arising from 
 rather than from diabatic heating itself.
 
 
-When the traditional approximation is applied to the governing equations in global model, 
-$\delta_S$ should be set to zero.
+When the shallow-atmosphere approximation is applied to the governing equations in the global model, 
+$\delta_S$ is set to zero and $r$ is replaced by $a$. Otherwise, $\delta_S$ is one.

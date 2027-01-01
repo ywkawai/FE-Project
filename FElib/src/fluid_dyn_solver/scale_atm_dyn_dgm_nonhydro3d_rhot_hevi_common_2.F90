@@ -15,8 +15,6 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   !++ Used modules
   !
   use scale_precision
-  use scale_io
-  use scale_prc
   use scale_prof
   use scale_const, only: &
     GRAV => CONST_GRAV,  &
@@ -44,6 +42,9 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
     MOMZ_VID => PRGVAR_MOMZ_ID,                               &
     PRGVAR_NUM
   
+  use scale_atm_dyn_dgm_hevi_vi_store, only: &
+    vi_lu_var3, vi_lu_uv, vi_alph_store
+
   !-----------------------------------------------------------------------------
   implicit none
   private
@@ -51,77 +52,51 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_hevi_common_2
   !
   !++ Public procedures
   !
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
-  
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd
 
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv
   public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv
-  public :: atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv
 
-  !-----------------------------------------------------------------------------
-  !
-  !++ Public parameters & variables
-  !
-  logical, public :: VI_use_lapack_flag = .true.
-  
   !-----------------------------------------------------------------------------
   !
   !++ Private procedures & variables
   !
   !-------------------
 
+  private :: vi_solve_split
+  private :: vi_solve_fused
+  private :: vi_solve_reuse
+
+  private :: vi_solve_uv_fused
+
+  private :: vi_solve_fused_block
+  private :: construct_block
+  private :: construct_matbnd
+  private :: construct_block_uv
+  
   private :: vi_cal_del_flux_dyn
   private :: vi_cal_del_flux_dyn_uv
 
 contains
   !------------------------------------------------
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init
-    implicit none
-    namelist / PARAM_ATMOS_DYN_NONHYDRO3D_RHOT_HEVI_COMMON / &
-      VI_use_lapack_flag
 
-    integer :: ierr
-    !---------------------------------------------------------
-
-    !--- read namelist
-    rewind(IO_FID_CONF)
-    read(IO_FID_CONF,nml=PARAM_ATMOS_DYN_NONHYDRO3D_RHOT_HEVI_COMMON,iostat=ierr)
-    if( ierr < 0 ) then !--- missing
-      LOG_INFO("ATMOS_DYN_nonhydro3d_rhot_hevi_common_setup",*) 'Not found namelist. Default used.'
-    elseif( ierr > 0 ) then !--- fatal error
-      LOG_ERROR("ATMOS_DYN_nonhydro3d_rhot_hevi_common_setup",*) 'Not appropriate names in namelist PARAM_ATMOS_DYN_NONHYDRO3D_RHOT_HEVI_COMMON. Check!'
-      call PRC_abort
-    endif
-    LOG_NML(PARAM_ATMOS_DYN_NONHYDRO3D_RHOT_HEVI_COMMON)
-
-    return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Init
-
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
-    implicit none
-    !---------------------------------------------------------
-    return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_Final
-
+  !> Evaluate the action of the system matrix on the state vector for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL  
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax( &
     DENS_t, MOMZ_t, RHOT_t,                                  & ! (out)
-    alph,                                                    & ! (in)
-    PROG_VARS, PROG_VARS0,                                   & ! (in)
-    DDENS00, MOMX00, MOMY00, MOMZ00, DRHOT00,                & ! (in)
-    DENS_hyd, PRES_hyd,                                      & ! (in)
+    alph, PROG_VARS,                                         & ! (in)
+    DDENS00, MOMZ00, DRHOT00,                                & ! (in)
+    DENS_hyd, PRES_hyd, THERM_hyd,                           & ! (in)
     Rtot, CPtot, CVtot, GsqrtV,                              & ! (in)
-    impl_fac, dt,                                            & ! (in)
+    impl_fac,                                                & ! (in)
     lmesh, elem,                                             & ! (in)
     vmapM, vmapP,                                            & ! (in)
     element3D_operation,                                     & ! (in)
     im, jm,                                                  & ! (in)
     b,                                                       & ! (out)
-    DENS, W, WT, POT, DPDRHOT                                ) ! (out)
+    WT, POT, DPDRHOT,                                        & ! (out)
+    cal_mat                                                  ) ! (in)
 
     implicit none
 
@@ -133,61 +108,50 @@ contains
     real(RP), intent(out) :: RHOT_t(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: alph(elem%NfpTot,lmesh%NeX*lmesh%NeY,lmesh%NeZ)
     real(RP), intent(in)  :: PROG_VARS  (elem%Np,lmesh%NeX*lmesh%NeY*lmesh%NeZ,PRGVAR_NUM)
-    real(RP), intent(in)  :: PROG_VARS0 (elem%Np,lmesh%NeX*lmesh%NeY*lmesh%NeZ,PRGVAR_NUM)
     real(RP), intent(in)  :: DDENS00(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMX00 (elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMY00 (elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMZ00 (elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DRHOT00(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)  ! hydrostatic part of RHOT
     real(RP), intent(in)  :: Rtot(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: CVtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
     integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)    
     class(ElementOperationBase3D), intent(in) :: element3D_operation
     real(RP), intent(out), optional :: b(im,3,elem%Nnode_v,jm,lmesh%Ne)
-    real(RP), intent(out), optional :: DENS(im,elem%Nnode_v,jm,lmesh%Ne)
-    real(RP), intent(out), optional :: W(im,elem%Nnode_v,jm,lmesh%Ne)
     real(RP), intent(out), optional :: WT(im,elem%Nnode_v,jm,lmesh%Ne)
     real(RP), intent(out), optional :: POT(im,elem%Nnode_v,jm,lmesh%Ne)
     real(RP), intent(out), optional :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne)
+    logical, intent(in), optional :: cal_mat  !< Whether WT, POT and DPDRHOT are computed (default: .true.)
 
     real(RP) :: Flux(elem%Np,3), DFlux(elem%Np,2,3)
     real(RP) :: del_flux(elem%NfpTot,PRGVAR_NUM,lmesh%Ne)
-    real(RP) :: DPRES(elem%Np), RHOT(elem%Np)
+    real(RP) :: RHOT(elem%Np)
+    real(RP) :: DENS_(im,elem%Nnode_v,jm)
 
-    real(RP) :: rdens_, u_, v_, w_, pt_
-    real(RP) :: RGsqrtV(elem%Np), RGsqrt(elem%Np)
-    real(RP) :: Gsqrt_, GsqrtDPRES_, E33
+    real(RP) :: pt_
+    real(RP) :: RGsqrtV(elem%Np)
+    real(RP) :: E33
 
     integer :: ke_xy, ke_z
-    integer :: ke, ke2d
-    real(RP) :: rdt
+    integer :: ke
     real(RP) :: drho(elem%Np)
     
-    real(RP) :: gamm, rgamm    
     real(RP) :: rP0
-    real(RP) :: RovP0, P0ovR
 
-    integer :: i, j, p, pp, pv
+    integer :: i, j, p, pv
 
     real(RP) :: CPtot_ov_CVtot
 
     logical :: flag_cal_b
+    logical :: flag_cal_mat
     !--------------------------------------------------------
 
-    gamm  = CPDry / CvDry
-    rgamm = CvDry / CpDry
     rP0   = 1.0_RP / PRES00
-    RovP0 = Rdry * rP0
-    P0ovR = PRES00 / Rdry
-
-    rdt = 1.0_RP / dt
 
     if ( present(b) ) then
       flag_cal_b = .true.
@@ -195,22 +159,26 @@ contains
       flag_cal_b = .false.
     end if
 
-    call vi_cal_del_flux_dyn( del_flux, & ! (out)
-      alph, PROG_VARS, PROG_VARS0,                                              & ! (in)
-      DENS_hyd, PRES_hyd, Rtot, CPtot, CVtot,                                   & ! (in)
-      lmesh%Gsqrt, lmesh%GsqrtH, lmesh%gam, GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2), & ! (in)    
-      lmesh%normal_fn(:,:,3), vmapM, vmapP, elem%IndexH2Dto3D_bnd,              & ! (in)
-      lmesh, elem, lmesh%lcmesh2D, lmesh%lcmesh2D%refElem2D                     ) ! (in)
+    ! Set flag whether the inputs of the matrix construction are computed
+    flag_cal_mat = present(WT) .and. present(POT) .and. present(DPDRHOT)
+    if ( present(cal_mat) ) flag_cal_mat = flag_cal_mat .and. cal_mat
 
-    !$omp parallel private( ke_xy, ke_z, ke, ke2d, p, i,j,pv, &
-    !$omp DPRES, RHOT, drho, pt_, Flux, DFlux,                &
-    !$omp E33, RGsqrtV, CPtot_ov_CVtot                        )
+
+    call vi_cal_del_flux_dyn( del_flux, & ! (out)
+      alph, PROG_VARS,                                     & ! (in)
+      DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot,   & ! (in)
+      GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),          & ! (in)    
+      lmesh%normal_fn(:,:,3), vmapM, vmapP,                & ! (in)
+      lmesh, elem                                          ) ! (in)
+
+    !$omp parallel private( ke_xy, ke_z, ke, p, i,j,pv, &
+    !$omp RHOT, DENS_, drho, pt_, Flux, DFlux,          &
+    !$omp E33, RGsqrtV, CPtot_ov_CVtot                  )
 
     !$omp do collapse(2)
     do ke_z=1, lmesh%NeZ
     do ke_xy=1, lmesh%NeX*lmesh%NeY
       ke = ke_xy + (ke_z-1)*lmesh%NeX*lmesh%NeY
-      ke2d = lmesh%EMap3Dto2D(ke)
 
       do p=1, elem%Np
         RGsqrtV(p) = 1.0_RP / GsqrtV(p,ke)
@@ -223,8 +191,7 @@ contains
                          + GsqrtV(p,ke) * lmesh%GI3(p,ke,2) * PROG_VARS(p,ke,MOMY_VID)
       end do
 
-      RHOT(:) = P0ovR * (PRES_hyd(:,ke)/PRES00)**rgamm &
-              + PROG_VARS(:,ke,RHOT_VID)
+      RHOT(:) = THERM_hyd(:,ke) + PROG_VARS(:,ke,RHOT_VID)
       do p=1, elem%Np
         pt_ = RHOT(p) / ( PROG_VARS(p,ke,DENS_VID) + DENS_hyd(p,ke) )
         Flux(p,RHOT_VID) = pt_ * Flux(p,DENS_VID)
@@ -237,13 +204,13 @@ contains
 
       !-
       call element3D_operation%Dz( Flux(:,DENS_VID), DFlux(:,1,DENS_VID) )
-      call element3D_operation%Lift( del_flux(:,DENS_VID,ke), DFlux(:,2,DENS_VID)  )
+      call element3D_operation%LiftV( del_flux(:,DENS_VID,ke), DFlux(:,2,DENS_VID)  )
 
       call element3D_operation%Dz( Flux(:,RHOT_VID), DFlux(:,1,RHOT_VID) )
-      call element3D_operation%Lift( del_flux(:,RHOT_VID,ke), DFlux(:,2,RHOT_VID)  )
+      call element3D_operation%LiftV( del_flux(:,RHOT_VID,ke), DFlux(:,2,RHOT_VID)  )
 
       call element3D_operation%Dz( Flux(:,MOMZ_VID), DFlux(:,1,MOMZ_VID) )
-      call element3D_operation%Lift( del_flux(:,MOMZ_VID,ke), DFlux(:,2,MOMZ_VID)  )
+      call element3D_operation%LiftV( del_flux(:,MOMZ_VID,ke), DFlux(:,2,MOMZ_VID)  )
 
       !-
       do p=1, elem%Np
@@ -269,15 +236,15 @@ contains
             - Grav * drho(p) 
       end do
 
-      if ( flag_cal_b ) then
+      ! Construct inputs for the matrix construction
+      if ( flag_cal_mat ) then
         do j=1, jm
         do pv=1, elem%Nnode_v
         do i=1, im
           p = i + (j-1)*im + (pv-1)*im*jm
-          DENS(i,pv,j,ke) = DENS_hyd(p,ke) + PROG_VARS(p,ke,DENS_VID)
-          POT(i,pv,j,ke) = RHOT(p) / DENS(i,pv,j,ke)
-          W(i,pv,j,ke) = PROG_VARS(p,ke,MOMZ_VID) / DENS(i,pv,j,ke)
-          WT(i,pv,j,ke) = Flux(p,DENS_VID) / DENS(i,pv,j,ke)
+          DENS_(i,pv,j) = DENS_hyd(p,ke) + PROG_VARS(p,ke,DENS_VID)
+          POT(i,pv,j,ke) = RHOT(p) / DENS_(i,pv,j)
+          WT(i,pv,j,ke) = Flux(p,DENS_VID) / DENS_(i,pv,j)
         end do
         end do
         end do
@@ -298,6 +265,7 @@ contains
     end do
     !$omp end do
 
+    ! Construct the right-hand side vector for the linear system
     if ( flag_cal_b ) then
       !$omp do collapse(2)
       do ke=1, lmesh%Ne
@@ -325,24 +293,23 @@ contains
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax
 
+  !> Solve the linear system for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve( PROG_VARS, &
-    b, DENS, W, WT, POT, DPDRHOT, alph,                          &
+  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve( PROG_VARS, b, &
+    WT, POT, DPDRHOT, alph,                                      &
     GsqrtV, IntrpMat_VPOrdM1,                                    &
-    impl_fac, dt,                                                &
-    vmapM, vmapP, lmesh, elem, im, jm                            )
+    impl_fac, lu, lmesh, elem, im, jm                            )
     use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
-      linkernel_solve_var3 => atm_dyn_dgm_hevi_common_linalgebra_solve_var3
+      linkernel_use_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_use_block_var3
 
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
+    class(vi_lu_var3), intent(inout) :: lu   !< Stored LU factors of the var3 system for this local mesh (reused if lu%reuse_enabled)
     integer, intent(in) :: im
     integer, intent(in) :: jm
     real(RP), intent(inout) :: PROG_VARS (elem%Nnode_h1D**2,elem%Nnode_v,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
     real(RP), intent(inout) :: b(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: DENS(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: W(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: WT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: POT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
@@ -350,26 +317,17 @@ contains
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: IntrpMat_VPOrdM1(elem%Np,elem%Np)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
-    integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
-    integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
-
-    real(RP) :: tmp_v3(3)
-    real(RP) :: BndMatD(im,3*elem%Nnode_v,3*elem%Nnode_v,jm,lmesh%Ne2D)
-    real(RP) :: BndMatL(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D)
-    real(RP) :: G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ)
-    integer :: ipiv(im,3*elem%Nnode_v)
 
     integer :: Colmask(elem%Nnode_v)
+    real(RP), allocatable :: G(:,:,:,:,:,:)
     real(RP) :: IntrpMat_VPOrdM1_(elem%Nnode_v,elem%Nnode_v)
     real(RP) :: Dx3(elem%Nnode_v,elem%Nnode_v)
     real(RP) :: Id(elem%Nnode_v,elem%Nnode_v)
 
     integer :: ke_xy, ke_z
     integer :: i, j, ij, pv, pv2
-    integer :: v
     integer :: pp
-    integer :: p, p1, p2, p3
+    integer :: p, p1
     !-----------------------------------------------------------------
 
     ij = 1
@@ -387,75 +345,34 @@ contains
       Id(pv,pv) = 1.0_RP
     end do
 
-    do ke_z=1,lmesh%NeZ
-      call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd( &
-        BndMatL, BndMatD, G(:,:,:,:,:,ke_z),                         & ! (out)
-        DENS, W, WT, POT, DPDRHOT, alph,                             &
-        GsqrtV, lmesh%normal_fn(:,:,3), Id, Dx3, IntrpMat_VPOrdM1_,  &
-        impl_fac, dt, lmesh, elem, im, jm, ke_z )
-
-      call PROF_rapstart( 'hevi_cal_vi_lin', 3)        
-!      call PROF_rapstart( 'hevi_cal_vi_lin_pre', 3)          
-      if ( ke_z > 1 ) then        
-        !$omp parallel do private( ke_xy,j,pv,i,v, p1,p2,p3,tmp_v3 ) collapse(2)
-        do ke_xy=1, lmesh%NeX * lmesh%NeY
-        do j=1, jm
-          do pv=1, 3*elem%Nnode_v
-          do i=1, im
-            p1 = 1 + (elem%Nnode_v-1)*3
-            p2 = p1 + 1
-            p3 = p1 + 2
-
-            tmp_v3(:) = BndMatL(i,pv,:,j,ke_xy)
-            BndMatD(i,pv,1,j,ke_xy) = BndMatD(i,pv,1,j,ke_xy) &
-                              - tmp_v3(1) * G(i,p1,1,j,ke_xy,ke_z-1) &
-                              - tmp_v3(2) * G(i,p2,1,j,ke_xy,ke_z-1) &
-                              - tmp_v3(3) * G(i,p3,1,j,ke_xy,ke_z-1)
-            BndMatD(i,pv,2,j,ke_xy) = BndMatD(i,pv,2,j,ke_xy) &
-                              - tmp_v3(1) * G(i,p1,2,j,ke_xy,ke_z-1) &
-                              - tmp_v3(2) * G(i,p2,2,j,ke_xy,ke_z-1) &
-                              - tmp_v3(3) * G(i,p3,2,j,ke_xy,ke_z-1)
-            BndMatD(i,pv,3,j,ke_xy) = BndMatD(i,pv,3,j,ke_xy) &
-                              - tmp_v3(1) * G(i,p1,3,j,ke_xy,ke_z-1) &
-                              - tmp_v3(2) * G(i,p2,3,j,ke_xy,ke_z-1) &
-                              - tmp_v3(3) * G(i,p3,3,j,ke_xy,ke_z-1)
-            b(i,pv,j,ke_xy,ke_z) = b(i,pv,j,ke_xy,ke_z) &
-              - tmp_v3(1) * b(i,p1,j,ke_xy,ke_z-1) &
-              - tmp_v3(2) * b(i,p2,j,ke_xy,ke_z-1) &
-              - tmp_v3(3) * b(i,p3,j,ke_xy,ke_z-1)              
-          end do
-          end do
-        end do
-        end do
-      end if
-!      call PROF_rapend( 'hevi_cal_vi_lin_pre', 3)
-
-      call PROF_rapstart( 'hevi_cal_vi_lin_core', 3)
-      call linkernel_solve_var3( BndMatD, b(:,:,:,:,ke_z), G(:,:,:,:,:,ke_z), &
-        elem%Nnode_v, im, jm, lmesh%Ne2D, ke_z == lmesh%NeZ )
-
-      call PROF_rapend( 'hevi_cal_vi_lin_core', 3)
-      call PROF_rapend( 'hevi_cal_vi_lin', 3)
-    end do
+    ! Note: lu%reuse_enabled is set only if the fused solver (use_block_var3) is used
+    if ( lu%reusable( impl_fac ) ) then
+      ! Substitutions only, with the LU factors stored at the first solve of this step
+      call vi_solve_reuse( b,                                        & ! (inout)
+        lu%A, lu%ipiv, lu%L, lu%G, lmesh, elem, im, jm               ) ! (in)
+    else if ( lu%reuse_enabled ) then
+      ! Fused solve, keeping the LU factors for the later solves of this step
+      call lu%alloc( lmesh, elem, im, jm )
+      call vi_solve_fused( b, lu%G,                                  & ! (inout)
+        WT, POT, DPDRHOT, alph, GsqrtV, lmesh%normal_fn(:,:,3),      & ! (in)
+        Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm,   & ! (in)
+        Ast=lu%A, Lst=lu%L, ipivst=lu%ipiv                           ) ! (out)
+      call lu%set_valid( impl_fac )
+    else if ( linkernel_use_block_var3( elem%Nnode_v, im ) ) then
+      ! Construction, block elimination and LU solve of each column at once (fused)
+      allocate( G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ) )
+      call vi_solve_fused( b, G,                                     & ! (inout)
+        WT, POT, DPDRHOT, alph, GsqrtV, lmesh%normal_fn(:,:,3),      & ! (in)
+        Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm    ) ! (in)
+      deallocate( G )
+    else
+      ! Construction, block elimination and LU solve for all columns per element layer
+      call vi_solve_split( b,                                        & ! (inout)
+        WT, POT, DPDRHOT, alph, GsqrtV,                              & ! (in)
+        Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm    ) ! (in)
+    end if
 
     call PROF_rapstart( 'hevi_cal_vi_lin', 3)
-!    call PROF_rapstart( 'hevi_cal_vi_lin_post', 3)
-    do ke_z=lmesh%NeZ-1, 1, -1
-      !$omp parallel do private( ke_xy,j,pv,i, tmp_v3 ) collapse(2)          
-      do ke_xy=1, lmesh%NeX * lmesh%NeY
-      do j=1, jm
-        do pv=1, 3*elem%Nnode_v
-        do i=1, im
-          tmp_v3(:) = G(i,pv,:,j,ke_xy,ke_z)
-          b(i,pv,j,ke_xy,ke_z) = b(i,pv,j,ke_xy,ke_z) &
-            - tmp_v3(1) * b(i,1,j,ke_xy,ke_z+1) &
-            - tmp_v3(2) * b(i,2,j,ke_xy,ke_z+1) &
-            - tmp_v3(3) * b(i,3,j,ke_xy,ke_z+1)
-        end do
-        end do
-      end do
-      end do
-    end do
     !$omp parallel do collapse(3) private(pv,i,j,p1,pp)
     do ke_z=1, lmesh%NeZ
     do ke_xy=1, lmesh%NeX * lmesh%NeY
@@ -474,82 +391,89 @@ contains
     end do
 !    call PROF_rapend( 'hevi_cal_vi_lin_post', 3)
     call PROF_rapend( 'hevi_cal_vi_lin', 3)
-
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve
 
+  !> Evaluate the action of the system matrix on the state vector for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL  
   subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv( &
     MOMX_t, MOMY_t,                                          & ! (out)
-    alph,                                                    & ! (out)
     PROG_VARS, PROG_VARS0,                                   & ! (in)
-    DDENS00, MOMX00, MOMY00, MOMZ00, DRHOT00,                & ! (in)
-    DENS_hyd, PRES_hyd,                                      & ! (in)
+    MOMX00, MOMY00,                                          & ! (in)
+    DENS_hyd, THERM_hyd,                                     & ! (in)
     Rtot, CPtot, CVtot, GsqrtV,                              & ! (in)
-    impl_fac, dt,                                            & ! (in)
+    impl_fac,                                                & ! (in)
+    alph_st,                                                 & ! (inout)
     lmesh, elem,                                             & ! (in)
     vmapM, vmapP,                                            & ! (in)
     element3D_operation,                                     & ! (in)
     im, jm,                                                  & ! (in)
-    b1D_ij_uv                                                ) ! (out)
+    b1D_ij_uv,                                               & ! (out)
+    cal_alph                                                 ) ! (in)
 
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
+    class(vi_alph_store), intent(inout) :: alph_st   !< alpha for this local mesh: computed here (into alph_st%alph) unless reusable
     real(RP), intent(out) :: MOMX_t(elem%Np,lmesh%NeA)
     real(RP), intent(out) :: MOMY_t(elem%Np,lmesh%NeA)
-    real(RP), intent(out) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in)  :: PROG_VARS  (elem%Np,lmesh%Ne,PRGVAR_NUM)
     real(RP), intent(in)  :: PROG_VARS0 (elem%Np,lmesh%Ne,PRGVAR_NUM)
-    real(RP), intent(in)  :: DDENS00(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMX00 (elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: MOMY00 (elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: MOMZ00 (elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: DRHOT00(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: DENS_hyd(elem%Np,lmesh%NeA)
-    real(RP), intent(in)  :: PRES_hyd(elem%Np,lmesh%NeA)
+    real(RP), intent(in)  :: THERM_hyd(elem%Np,lmesh%NeA)  ! hydrostatic part of RHOT
     real(RP), intent(in)  :: Rtot(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: CPtot(elem%Np,lmesh%NeA)
     real(RP), intent(in)  :: CVtot(elem%Np,lmesh%NeA)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
     integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)   
     class(ElementOperationBase3D), intent(in) :: element3D_operation
     integer, intent(in) :: im, jm
     real(RP), intent(out), optional :: b1D_ij_uv(im*elem%Nnode_v,2,jm,lmesh%Ne)
+    logical, intent(in), optional :: cal_alph  !< If .false., alph_st%alph is used as it is (PROG_VARS0 is not referred to). Default: .true.
 
     real(RP) :: RGsqrtV
     real(RP) :: LiftDelFlx(elem%Np,2)
     real(RP) :: del_flux(elem%NfpTot,2,lmesh%Ne)
     integer :: ke_xy, ke_z
-    integer :: ke, ke2D
+    integer :: ke
     integer :: fp
 
     integer :: i, j, p, pp, pv
+
+    logical :: cal_alph_
     !--------------------------------------------------------
 
-    call vi_cal_del_flux_dyn_uv( del_flux, alph, & ! (out)
-      PROG_VARS, PROG_VARS0,                                                   & ! (in)
-      DENS_hyd, PRES_hyd, Rtot, CPtot, CVtot,                                  & ! (in)
-      lmesh%Gsqrt, lmesh%GIJ(:,:,1,1), lmesh%GIJ(:,:,1,2), lmesh%GIJ(:,:,2,2), & ! (in)
-      lmesh%GsqrtH, lmesh%gam, GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),     & ! (in)    
-      lmesh%normal_fn(:,:,3), vmapM, vmapP, elem%IndexH2Dto3D_bnd,             & ! (in)
-      lmesh, elem, lmesh%lcmesh2D, lmesh%lcmesh2D%refElem2D                    ) ! (in)
+    ! alpha depends only on q^n: if alph_st%reuse_enabled, it is computed at the first call in a step.
+    ! The stored value is used for the later calls of the step.
+    cal_alph_ = .not. alph_st%reusable()
+    if ( present( cal_alph ) ) cal_alph_ = cal_alph_ .and. cal_alph
 
-    !$omp parallel private( ke_xy, ke_z, ke, ke2D, fp, pv, i, j, p, pp, &
+    call vi_cal_del_flux_dyn_uv( del_flux, alph_st%alph,           & ! (out), (inout)
+      cal_alph_,                                                   & ! (in)
+      PROG_VARS, PROG_VARS0,                                       & ! (in)
+      DENS_hyd, THERM_hyd, Rtot, CPtot, CVtot,                     & ! (in)
+      lmesh%GIJ(:,:,1,1), lmesh%GIJ(:,:,1,2), lmesh%GIJ(:,:,2,2),  & ! (in)
+      lmesh%gam, GsqrtV, lmesh%GI3(:,:,1), lmesh%GI3(:,:,2),       & ! (in)    
+      lmesh%normal_fn(:,:,3), vmapM, vmapP, elem%IndexH2Dto3D_bnd, & ! (in)
+      lmesh, elem, lmesh%lcmesh2D, lmesh%lcmesh2D%refElem2D        ) ! (in)
+
+    if ( alph_st%reuse_enabled .and. cal_alph_ ) call alph_st%set_valid()
+
+    !$omp parallel private( ke_xy, ke_z, ke, fp, pv, i, j, p, pp, &
     !$omp LiftDelFlx, RGsqrtV                         )
 
     !$omp do collapse(2)
     do ke_z=1, lmesh%NeZ
     do ke_xy=1, lmesh%NeX*lmesh%NeY
       ke = Ke_xy + (ke_z-1)*lmesh%NeX*lmesh%NeY
-      ke2D = lmesh%EMap3Dto2D(ke)
 
-      call element3D_operation%Lift( del_flux(:,1,ke), LiftDelFlx(:,1)  )
-      call element3D_operation%Lift( del_flux(:,2,ke), LiftDelFlx(:,2)  )
+      call element3D_operation%LiftV( del_flux(:,1,ke), LiftDelFlx(:,1)  )
+      call element3D_operation%LiftV( del_flux(:,2,ke), LiftDelFlx(:,2)  )
 
       do fp=1, elem%Np
         RGsqrtV = 1.0_RP / GsqrtV(fp,ke)
@@ -585,17 +509,15 @@ contains
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_eval_Ax_uv
 
+  !> Solve the linear system for the nonhydrostatic 3D atmospheric dynamics solver with RHOT and HEVI scheme.
 !OCL SERIAL
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv( PROG_VARS, &
-    b_uv, alph,                                                  &
-    GsqrtV,                                                      &
-    impl_fac, dt,                                                &
-    vmapM, vmapP, lmesh, elem, im, jm                            )
-    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
-      linkernel_solve_uv => atm_dyn_dgm_hevi_common_linalgebra_solve_uv
+  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv( PROG_VARS, b_uv, &
+    alph, GsqrtV,                                                &
+    impl_fac, lu, lmesh, elem, im, jm                            )
     implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
+    class(vi_lu_uv), intent(inout) :: lu   !< Stored factors of the uv system for this local mesh (reused if lu%reuse_enabled)
     integer, intent(in) :: im
     integer, intent(in) :: jm
     real(RP), intent(inout) :: PROG_VARS(elem%Nnode_h1D**2,elem%Nnode_v,lmesh%NeX*lmesh%NeY,lmesh%NeZ,PRGVAR_NUM)
@@ -603,70 +525,23 @@ contains
     real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
-    integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
-    integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
 
-    real(RP) :: tmp
-    real(RP) :: BndMatD_uv(im*elem%Nnode_v,elem%Nnode_v,jm,lmesh%Ne2D)
-    real(RP) :: BndMatL_uv(im*elem%Nnode_v,jm,lmesh%Ne2D)
-    real(RP) :: G_uv(im*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    integer :: ipiv_uv(im*elem%Nnode_v)
-
+    logical :: factorize
     integer :: ke_xy, ke_z
     integer :: i, pv, j
-    integer :: v
     integer :: p, pp
-    integer :: p1, p2, p3
     !-----------------------------------------------------------------
 
-    do ke_z=1, lmesh%NeZ
-      call atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv( &
-        BndMatL_uv, BndMatD_uv,  G_uv(:,:,:,ke_z),                     & ! (out)
-        alph, GsqrtV, impl_fac, dt, lmesh, elem, im, jm, vmapM, vmapP, & ! (in)
-        ke_z ) ! (in)
+    ! If the factors stored at the first solve of this step are reusable, only the substitutions are done.
+    factorize = .not. lu%Reusable( impl_fac )
+    if ( factorize ) call lu%Alloc( lmesh, elem, im, jm )
 
-      call PROF_rapstart( 'hevi_cal_vi_lin_uv', 3)        
-      if ( ke_z > 1 ) then
-        !$omp parallel do private( ke_xy,j,pv,i, pp,p2,tmp ) collapse(2)
-        do ke_xy=1, lmesh%NeX * lmesh%NeY
-        do j=1, jm
-            do pv=1, elem%Nnode_v
-            do i=1, im
-              pp = i + (pv-1)*im
-              p2 = i + (elem%Nnode_v-1)*im
-              tmp = BndMatL_uv(pp,j,ke_xy)
-              BndMatD_uv(pp,1,j,ke_xy) = BndMatD_uv(pp,1,j,ke_xy) - tmp * G_uv(p2,j,ke_xy,ke_z-1)
-              b_uv(pp,1,j,ke_xy,ke_z) = b_uv(pp,1,j,ke_xy,ke_z) - tmp * b_uv(p2,1,j,ke_xy,ke_z-1)
-              b_uv(pp,2,j,ke_xy,ke_z) = b_uv(pp,2,j,ke_xy,ke_z) - tmp * b_uv(p2,2,j,ke_xy,ke_z-1)
-            end do
-            end do
-        end do
-        end do
-      end if
-      
-      call linkernel_solve_uv( BndMatD_uv, b_uv(:,:,:,:,ke_z), G_uv(:,:,:,ke_z), &
-        elem%Nnode_v, im, jm, lmesh%Ne2D, ke_z==lmesh%NeZ )
+    call vi_solve_uv_fused( b_uv, lu%D, lu%L, lu%G,         & ! (inout)
+      factorize, alph, GsqrtV, impl_fac, lmesh, elem, im, jm ) ! (in)
 
-      call PROF_rapend( 'hevi_cal_vi_lin_uv', 3) 
-    end do
+    if ( factorize .and. lu%reuse_enabled ) call lu%Set_valid( impl_fac )
+
     call PROF_rapstart( 'hevi_cal_vi_lin_uv', 3)
-    do ke_z=lmesh%NeZ-1, 1, -1
-      !$omp parallel do private( ke_xy,j,pv,i, pp,p2,tmp ) collapse(2)
-      do ke_xy=1, lmesh%NeX * lmesh%NeY
-      do j=1, jm
-        do pv=1, elem%Nnode_v
-        do i=1, im
-          pp = i + (pv-1)*im
-          p2 = i ! + (1-1)*im        
-          tmp = G_uv(pp,j,ke_xy,ke_z)
-          b_uv(pp,1,j,ke_xy,ke_z) = b_uv(pp,1,j,ke_xy,ke_z) - tmp * b_uv(p2,1,j,ke_xy,ke_z+1)
-          b_uv(pp,2,j,ke_xy,ke_z) = b_uv(pp,2,j,ke_xy,ke_z) - tmp * b_uv(p2,2,j,ke_xy,ke_z+1)
-        end do
-        end do
-      end do
-      end do
-    end do
     !$omp parallel do private(ke_z,ke_xy,j,pv,i,pp,p) collapse(2)
     do ke_z=1, lmesh%NeZ
     do ke_xy=1, lmesh%NeX * lmesh%NeY
@@ -682,20 +557,511 @@ contains
       end do
     end do
     end do
-
     call PROF_rapend( 'hevi_cal_vi_lin_uv', 3) 
 
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_solve_uv
 
+!-- Private subroutines -------------------------------------------------
+
+!OCL SERIAL
+  !> Vertical implicit solve (var3)
+  !!
+  !! For each element layer, construct the blocks of all columns, eliminate the lower blocks, 
+  !! and solve the diagonal blocks; then backward substitution.
+  subroutine vi_solve_split( b,                                   &
+    WT, POT, DPDRHOT, alph, GsqrtV,                               &
+    Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm     )
+    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
+      linkernel_solve_var3 => atm_dyn_dgm_hevi_common_linalgebra_solve_var3
+
+    implicit none
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    integer, intent(in) :: im
+    integer, intent(in) :: jm
+    real(RP), intent(inout) :: b(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: WT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: POT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
+    real(RP), intent(in) :: Id(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: Dx3(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: IntrpMat_VPOrdM1_(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: impl_fac
+
+    real(RP) :: tmp_v3(3)
+    real(RP) :: BndMatD(im,3*elem%Nnode_v,3*elem%Nnode_v,jm,lmesh%Ne2D)
+    real(RP) :: BndMatL(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D)
+    real(RP) :: G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ)
+
+    integer :: ke_xy, ke_z
+    integer :: i, j, pv
+    integer :: p1, p2, p3
+    !-----------------------------------------------------------------
+
+    do ke_z=1,lmesh%NeZ
+#ifdef FAPP
+      call fapp_start( 'hevi_matbnd', 1, 0 )
+#endif
+      ! Construct the matrix blocks for the current element layer
+      call construct_matbnd( &
+        BndMatL, BndMatD, G(:,:,:,:,:,ke_z),                         & ! (out)
+        WT, POT, DPDRHOT, alph,                                      &
+        GsqrtV, lmesh%normal_fn(:,:,3), Id, Dx3, IntrpMat_VPOrdM1_,  &
+        impl_fac, lmesh, elem, im, jm, ke_z )
+#ifdef FAPP
+      call fapp_stop( 'hevi_matbnd', 1, 0 )
+#endif
+
+      call PROF_rapstart( 'hevi_cal_vi_lin', 3)        
+!      call PROF_rapstart( 'hevi_cal_vi_lin_pre', 3)  
+      ! Eliminate the lower blocks for the current element layer
+      if ( ke_z > 1 ) then        
+        !$omp parallel do private( ke_xy,j,pv,i, p1,p2,p3,tmp_v3 ) collapse(2)
+        do ke_xy=1, lmesh%NeX * lmesh%NeY
+        do j=1, jm
+          do pv=1, 3*elem%Nnode_v
+          do i=1, im
+            p1 = 1 + (elem%Nnode_v-1)*3
+            p2 = p1 + 1
+            p3 = p1 + 2
+
+            tmp_v3(:) = BndMatL(i,pv,:,j,ke_xy)
+            BndMatD(i,pv,1,j,ke_xy) = BndMatD(i,pv,1,j,ke_xy) &
+                              - tmp_v3(1) * G(i,p1,1,j,ke_xy,ke_z-1) &
+                              - tmp_v3(2) * G(i,p2,1,j,ke_xy,ke_z-1) &
+                              - tmp_v3(3) * G(i,p3,1,j,ke_xy,ke_z-1)
+            BndMatD(i,pv,2,j,ke_xy) = BndMatD(i,pv,2,j,ke_xy) &
+                              - tmp_v3(1) * G(i,p1,2,j,ke_xy,ke_z-1) &
+                              - tmp_v3(2) * G(i,p2,2,j,ke_xy,ke_z-1) &
+                              - tmp_v3(3) * G(i,p3,2,j,ke_xy,ke_z-1)
+            BndMatD(i,pv,3,j,ke_xy) = BndMatD(i,pv,3,j,ke_xy) &
+                              - tmp_v3(1) * G(i,p1,3,j,ke_xy,ke_z-1) &
+                              - tmp_v3(2) * G(i,p2,3,j,ke_xy,ke_z-1) &
+                              - tmp_v3(3) * G(i,p3,3,j,ke_xy,ke_z-1)
+            b(i,pv,j,ke_xy,ke_z) = b(i,pv,j,ke_xy,ke_z) &
+              - tmp_v3(1) * b(i,p1,j,ke_xy,ke_z-1) &
+              - tmp_v3(2) * b(i,p2,j,ke_xy,ke_z-1) &
+              - tmp_v3(3) * b(i,p3,j,ke_xy,ke_z-1)              
+          end do
+          end do
+        end do
+        end do
+      end if
+!      call PROF_rapend( 'hevi_cal_vi_lin_pre', 3)
+
+      call PROF_rapstart( 'hevi_cal_vi_lin_core', 3)
+#ifdef FAPP
+      call fapp_start( 'hevi_lin_core', 2, 0 )
+#endif
+      ! Solve the diagonal blocks for the current element layer
+      call linkernel_solve_var3( BndMatD, b(:,:,:,:,ke_z), G(:,:,:,:,:,ke_z), &
+        elem%Nnode_v, im, jm, lmesh%Ne2D, ke_z == lmesh%NeZ )
+#ifdef FAPP
+      call fapp_stop( 'hevi_lin_core', 2, 0 )
+#endif
+
+      call PROF_rapend( 'hevi_cal_vi_lin_core', 3)
+      call PROF_rapend( 'hevi_cal_vi_lin', 3)
+    end do
+
+    call PROF_rapstart( 'hevi_cal_vi_lin', 3)
+!    call PROF_rapstart( 'hevi_cal_vi_lin_post', 3)
+    ! Backward substitution for the current element layer
+    do ke_z=lmesh%NeZ-1, 1, -1
+      !$omp parallel do private( ke_xy,j,pv,i, tmp_v3 ) collapse(2)          
+      do ke_xy=1, lmesh%NeX * lmesh%NeY
+      do j=1, jm
+        do pv=1, 3*elem%Nnode_v
+        do i=1, im
+          tmp_v3(:) = G(i,pv,:,j,ke_xy,ke_z)
+          b(i,pv,j,ke_xy,ke_z) = b(i,pv,j,ke_xy,ke_z) &
+            - tmp_v3(1) * b(i,1,j,ke_xy,ke_z+1) &
+            - tmp_v3(2) * b(i,2,j,ke_xy,ke_z+1) &
+            - tmp_v3(3) * b(i,3,j,ke_xy,ke_z+1)
+        end do
+        end do
+      end do
+      end do
+    end do
+    call PROF_rapend( 'hevi_cal_vi_lin', 3)
+
+    return
+  end subroutine vi_solve_split
+
+!OCL SERIAL
+  !> Vertical implicit solve (var3), fused version
+  !! <summary>
+  !! Each thread takes columns (ke2D, j) and, for each element layer, constructs the diagonal block directly into a private work array, 
+  !! eliminates the lower block, and solves the block; then the backward substitution of the column. The arithmetic is the same as vi_solve_split.
+  !!
+  !! If Ast, Lst and ipivst are present, the LU factors of the diagonal blocks, the lower blocks and the pivot rows are also stored (for vi_solve_reuse).
+  !! </summary>
+  subroutine vi_solve_fused( b, G,                                &
+    WT, POT, DPDRHOT, alph, GsqrtV, nz,                           &
+    Id, Dx3, IntrpMat_VPOrdM1_, impl_fac, lmesh, elem, im, jm,    &
+    Ast, Lst, ipivst                                              )
+    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
+      linkernel_solve_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3
+
+    implicit none
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    integer, intent(in) :: im
+    integer, intent(in) :: jm
+    real(RP), intent(inout) :: b(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)  !< Array of right-hand side vectors
+    real(RP), intent(out) :: G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ)  !< D'^-1 U 
+    real(RP), intent(in) :: WT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: POT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
+    real(RP), intent(in) :: nz(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: Id(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: Dx3(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: IntrpMat_VPOrdM1_(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: impl_fac
+    real(RP), intent(out), optional :: Ast(im,3*elem%Nnode_v,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ) !< A diagonal block
+    real(RP), intent(out), optional :: Lst(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ)              !< L lower block
+    integer,  intent(out), optional :: ipivst(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)             !< pivot rows
+
+    real(RP) :: tmp_v3(3)
+    real(RP) :: A(im,3*elem%Nnode_v,3*elem%Nnode_v)   ! diagonal block (thread private)
+    real(RP) :: Lblk(im,3*elem%Nnode_v,3)             ! lower block (thread private)
+    integer :: ipiv(im,3*elem%Nnode_v)                ! pivot rows (thread private)
+    logical :: store
+
+    integer :: ke_xy, ke_z
+    integer :: i, j, pv
+    !-----------------------------------------------------------------
+
+    store = present(Ast) .and. present(Lst) .and. present(ipivst)
+
+    call PROF_rapstart( 'hevi_cal_vi_fused', 3)
+#ifdef FAPP
+    call fapp_start( 'hevi_fused', 1, 0 )
+#endif
+
+    !$omp parallel do collapse(2) private( ke_xy, j, ke_z, pv, i, tmp_v3, A, Lblk, ipiv )
+    do ke_xy=1, lmesh%Ne2D
+    do j=1, jm
+      do ke_z=1, lmesh%NeZ
+        if ( store ) then
+          ! The block is constructed and factorized directly in the store (no copy).
+          call vi_solve_fused_block( &
+            Ast(:,:,:,j,ke_xy,ke_z), Lst(:,:,:,j,ke_xy,ke_z), ipivst(:,:,j,ke_xy,ke_z), b, G,  & ! (out,inout,out,inout,inout)
+            WT, POT, DPDRHOT, alph, GsqrtV, nz,                                 & ! (in)
+            Id, Dx3, IntrpMat_VPOrdM1_, impl_fac,                               & ! (in)
+            lmesh, elem, im, jm, ke_xy, j, ke_z                                 ) ! (in)
+        else
+          call vi_solve_fused_block( A, Lblk, ipiv, b, G,  & ! (out,inout,out,inout,inout)
+            WT, POT, DPDRHOT, alph, GsqrtV, nz,            & ! (in)
+            Id, Dx3, IntrpMat_VPOrdM1_, impl_fac,          & ! (in)
+            lmesh, elem, im, jm, ke_xy, j, ke_z            ) ! (in)
+        end if
+      end do
+
+      ! Backward substitution of this column
+      do ke_z=lmesh%NeZ-1, 1, -1
+        do pv=1, 3*elem%Nnode_v
+        do i=1, im
+          tmp_v3(:) = G(i,pv,:,j,ke_xy,ke_z)
+          b(i,pv,j,ke_xy,ke_z) = b(i,pv,j,ke_xy,ke_z) &
+            - tmp_v3(1) * b(i,1,j,ke_xy,ke_z+1) &
+            - tmp_v3(2) * b(i,2,j,ke_xy,ke_z+1) &
+            - tmp_v3(3) * b(i,3,j,ke_xy,ke_z+1)
+        end do
+        end do
+      end do
+    end do
+    end do
+
+#ifdef FAPP
+    call fapp_stop( 'hevi_fused', 1, 0 )
+#endif
+    call PROF_rapend( 'hevi_cal_vi_fused', 3)
+
+    return
+  end subroutine vi_solve_fused
+
+!OCL SERIAL
+  !> One block of vi_solve_fused
+  !! <summary>
+  !! Construction of the diagonal block A and the lower block Lblk, elimination of the lower block (A and b), 
+  !! and the LU solve of A x = [b, G]. On return, A holds the LU factors and ipiv the pivot rows.
+  !! </summary>
+  subroutine vi_solve_fused_block( A, Lblk, ipiv, b, G,    &
+    WT, POT, DPDRHOT, alph, GsqrtV, nz,                    &
+    Id, Dx3, IntrpMat_VPOrdM1_, impl_fac,                  &
+    lmesh, elem, im, jm, ke_xy, j, ke_z                    )
+    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
+      linkernel_solve_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_solve_block_var3
+
+    implicit none
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    integer, intent(in) :: im
+    integer, intent(in) :: jm
+    real(RP), intent(out) :: A(im,3*elem%Nnode_v,3*elem%Nnode_v)
+    real(RP), intent(inout) :: Lblk(im,3*elem%Nnode_v,3)
+    integer, intent(out) :: ipiv(im,3*elem%Nnode_v)
+    real(RP), intent(inout) :: b(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(inout) :: G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: WT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: POT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
+    real(RP), intent(in) :: nz(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: Id(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: Dx3(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: IntrpMat_VPOrdM1_(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: impl_fac
+    integer, intent(in) :: ke_xy, j, ke_z
+
+    real(RP) :: tmp_v3(3)
+    integer :: i, pv
+    integer :: p1, p2, p3
+    !-----------------------------------------------------------------
+
+    p1 = 1 + (elem%Nnode_v-1)*3
+    p2 = p1 + 1
+    p3 = p1 + 2
+
+    call construct_block( A, Lblk, G(:,:,:,j,ke_xy,ke_z),  & ! (out,inout,inout)
+      WT, POT, DPDRHOT, alph, GsqrtV, nz,                  & ! (in)
+      Id, Dx3, IntrpMat_VPOrdM1_, impl_fac,                & ! (in)
+      lmesh, elem, im, jm, ke_xy, j, ke_z                  ) ! (in)
+
+    if ( ke_z > 1 ) then
+      do pv=1, 3*elem%Nnode_v
+      do i=1, im
+        tmp_v3(:) = Lblk(i,pv,:)
+        A(i,pv,1) = A(i,pv,1) &
+                  - tmp_v3(1) * G(i,p1,1,j,ke_xy,ke_z-1) &
+                  - tmp_v3(2) * G(i,p2,1,j,ke_xy,ke_z-1) &
+                  - tmp_v3(3) * G(i,p3,1,j,ke_xy,ke_z-1)
+        A(i,pv,2) = A(i,pv,2) &
+                  - tmp_v3(1) * G(i,p1,2,j,ke_xy,ke_z-1) &
+                  - tmp_v3(2) * G(i,p2,2,j,ke_xy,ke_z-1) &
+                  - tmp_v3(3) * G(i,p3,2,j,ke_xy,ke_z-1)
+        A(i,pv,3) = A(i,pv,3) &
+                  - tmp_v3(1) * G(i,p1,3,j,ke_xy,ke_z-1) &
+                  - tmp_v3(2) * G(i,p2,3,j,ke_xy,ke_z-1) &
+                  - tmp_v3(3) * G(i,p3,3,j,ke_xy,ke_z-1)
+        b(i,pv,j,ke_xy,ke_z) = b(i,pv,j,ke_xy,ke_z) &
+          - tmp_v3(1) * b(i,p1,j,ke_xy,ke_z-1) &
+          - tmp_v3(2) * b(i,p2,j,ke_xy,ke_z-1) &
+          - tmp_v3(3) * b(i,p3,j,ke_xy,ke_z-1)
+      end do
+      end do
+    end if
+
+    call linkernel_solve_block_var3( A, b(:,:,j,ke_xy,ke_z), G(:,:,:,j,ke_xy,ke_z), &
+      ipiv, elem%Nnode_v, im, ke_z == lmesh%NeZ )
+
+    return
+  end subroutine vi_solve_fused_block
+
+!OCL SERIAL
+  !> Vertical implicit solve (var3) with the LU factors stored by vi_solve_fused in the same time step
+  !! <summary>
+  !! For each column, the forward elimination of b with the lower blocks and the substitutions with the diagonal blocks, then the backward substitution.
+  !! If jm is a multiple of 4, the substitutions of 4 columns (j) are done together (independent chains of multiply-adds overlap; 8 columns were slower on A64FX). 
+  !! The arithmetic for b is the same as vi_solve_fused.
+  !! </summary>
+  subroutine vi_solve_reuse( b,                                   &
+    Ast, ipivst, Lst, G, lmesh, elem, im, jm                      )
+    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
+      linkernel_subst_block_var3 => atm_dyn_dgm_hevi_common_linalgebra_subst_block_var3, &
+      linkernel_subst_cols4_var3 => atm_dyn_dgm_hevi_common_linalgebra_subst_cols4_var3
+
+    implicit none
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    integer, intent(in) :: im
+    integer, intent(in) :: jm
+    real(RP), intent(inout) :: b(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: Ast(im,3*elem%Nnode_v,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    integer,  intent(in) :: ipivst(im,3*elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: Lst(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: G(im,3*elem%Nnode_v,3,jm,lmesh%Ne2D,lmesh%NeZ)
+
+    real(RP) :: tmp_v3(3)
+    integer :: ke_xy, ke_z
+    integer :: i, j, pv
+    integer :: jb, j0, ncol
+    integer :: p1, p2, p3
+    !-----------------------------------------------------------------
+
+    call PROF_rapstart( 'hevi_cal_vi_reuse', 3)
+
+    p1 = 1 + (elem%Nnode_v-1)*3
+    p2 = p1 + 1
+    p3 = p1 + 2
+
+    ! number of columns solved together
+    if ( mod(jm,4) == 0 ) then
+      ncol = 4
+    else
+      ncol = 1
+    end if
+
+    !$omp parallel do collapse(2) private( ke_xy, jb, j0, j, ke_z, pv, i, tmp_v3 )
+    do ke_xy=1, lmesh%Ne2D
+    do jb=1, jm/ncol
+      j0 = (jb-1)*ncol
+      do ke_z=1, lmesh%NeZ
+        if ( ke_z > 1 ) then
+          do j=j0+1, j0+ncol
+          do pv=1, 3*elem%Nnode_v
+          do i=1, im
+            tmp_v3(:) = Lst(i,pv,:,j,ke_xy,ke_z)
+            b(i,pv,j,ke_xy,ke_z) = b(i,pv,j,ke_xy,ke_z) &
+              - tmp_v3(1) * b(i,p1,j,ke_xy,ke_z-1) &
+              - tmp_v3(2) * b(i,p2,j,ke_xy,ke_z-1) &
+              - tmp_v3(3) * b(i,p3,j,ke_xy,ke_z-1)
+          end do
+          end do
+          end do
+        end if
+
+        if ( ncol == 4 ) then
+          call linkernel_subst_cols4_var3( Ast(:,:,:,j0+1:j0+4,ke_xy,ke_z),  &
+            ipivst(:,:,j0+1:j0+4,ke_xy,ke_z), b(:,:,j0+1:j0+4,ke_xy,ke_z),   &
+            elem%Nnode_v, im )
+        else
+          call linkernel_subst_block_var3( Ast(:,:,:,j0+1,ke_xy,ke_z),       &
+            ipivst(:,:,j0+1,ke_xy,ke_z), b(:,:,j0+1,ke_xy,ke_z),             &
+            elem%Nnode_v, im )
+        end if
+      end do
+
+      ! backward substitution of these columns
+      do ke_z=lmesh%NeZ-1, 1, -1
+        do j=j0+1, j0+ncol
+        do pv=1, 3*elem%Nnode_v
+        do i=1, im
+          tmp_v3(:) = G(i,pv,:,j,ke_xy,ke_z)
+          b(i,pv,j,ke_xy,ke_z) = b(i,pv,j,ke_xy,ke_z) &
+            - tmp_v3(1) * b(i,1,j,ke_xy,ke_z+1) &
+            - tmp_v3(2) * b(i,2,j,ke_xy,ke_z+1) &
+            - tmp_v3(3) * b(i,3,j,ke_xy,ke_z+1)
+        end do
+        end do
+        end do
+      end do
+    end do
+    end do
+
+    call PROF_rapend( 'hevi_cal_vi_reuse', 3)
+
+    return
+  end subroutine vi_solve_reuse
+
+!OCL SERIAL
+  !> Vertical implicit solve (uv)
+  !! <summary>
+  !! Each thread takes columns (ke2D, j) and solves the block-tridiagonal system of the columns by the block Thomas algorithm.
+  !! If factorize is .true., the matrix is constructed and factorized, and the factors (D, L, G) are kept for the later solves.
+  !! Otherwise, only the substitutions are done with the given factors.
+  !!
+  !! The diagonal blocks are the identity matrix plus two dense columns (D). The elimination of the lower block changes
+  !! only the first of them, so that this structure holds for all element layers.
+  !! </summary>
+  subroutine vi_solve_uv_fused( b_uv, D, L, G,                  &
+    factorize, alph, GsqrtV, impl_fac, lmesh, elem, im, jm      )
+    use scale_atm_dyn_dgm_hevi_common_linalgebra, only: &
+      linkernel_fact_block_uv => atm_dyn_dgm_hevi_common_linalgebra_fact_block_uv,  &
+      linkernel_subst_block_uv => atm_dyn_dgm_hevi_common_linalgebra_subst_block_uv
+
+    implicit none
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    integer, intent(in) :: im
+    integer, intent(in) :: jm
+    real(RP), intent(inout) :: b_uv(im,elem%Nnode_v,2,jm,lmesh%Ne2D,lmesh%NeZ)  !< Right-hand side vectors (in), solution (out)
+    real(RP), intent(inout) :: D(im,elem%Nnode_v,2,jm,lmesh%Ne2D,lmesh%NeZ)     !< Factors of the diagonal blocks
+    real(RP), intent(inout) :: L(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)       !< Lower blocks (their last column)
+    real(RP), intent(inout) :: G(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)       !< D'^-1 U (its first column)
+    logical, intent(in) :: factorize
+    real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
+    real(RP), intent(in) :: impl_fac
+
+    integer :: ke_xy, ke_z
+    integer :: i, pv, j
+    integer :: Nv
+    !-----------------------------------------------------------------
+
+    if ( factorize ) then
+      call PROF_rapstart( 'hevi_cal_vi_lin_uv', 3)
+    else
+      call PROF_rapstart( 'hevi_cal_vi_reuse_uv', 3)
+    end if
+    Nv = elem%Nnode_v
+
+    !$omp parallel do private( ke_xy, j, ke_z, pv, i ) collapse(2)
+    do ke_xy=1, lmesh%Ne2D
+    do j=1, jm
+      do ke_z=1, lmesh%NeZ
+        if ( factorize ) then
+          call construct_block_uv( D(:,:,:,j,ke_xy,ke_z), L(:,:,j,ke_xy,ke_z), G(:,:,j,ke_xy,ke_z), & ! (out)
+            alph, GsqrtV, impl_fac, lmesh, elem, im, jm, ke_xy, j, ke_z                             ) ! (in)
+          if ( ke_z > 1 ) then
+            do pv=1, Nv
+            do i=1, im
+              D(i,pv,1,j,ke_xy,ke_z) = D(i,pv,1,j,ke_xy,ke_z) - L(i,pv,j,ke_xy,ke_z) * G(i,Nv,j,ke_xy,ke_z-1)
+            end do
+            end do
+          end if
+          call linkernel_fact_block_uv( D(:,:,:,j,ke_xy,ke_z), G(:,:,j,ke_xy,ke_z), & ! (inout)
+            Nv, im                                                                  ) ! (in)
+        end if
+
+        if ( ke_z > 1 ) then
+          do pv=1, Nv
+          do i=1, im
+            b_uv(i,pv,1,j,ke_xy,ke_z) = b_uv(i,pv,1,j,ke_xy,ke_z) - L(i,pv,j,ke_xy,ke_z) * b_uv(i,Nv,1,j,ke_xy,ke_z-1)
+            b_uv(i,pv,2,j,ke_xy,ke_z) = b_uv(i,pv,2,j,ke_xy,ke_z) - L(i,pv,j,ke_xy,ke_z) * b_uv(i,Nv,2,j,ke_xy,ke_z-1)
+          end do
+          end do
+        end if
+        call linkernel_subst_block_uv( D(:,:,:,j,ke_xy,ke_z), & ! (in)
+          b_uv(:,:,:,j,ke_xy,ke_z),                           & ! (inout)
+          Nv, im                                              ) ! (in)
+      end do
+
+      ! Backward substitution of this column
+      do ke_z=lmesh%NeZ-1, 1, -1
+        do pv=1, Nv
+        do i=1, im
+          b_uv(i,pv,1,j,ke_xy,ke_z) = b_uv(i,pv,1,j,ke_xy,ke_z) - G(i,pv,j,ke_xy,ke_z) * b_uv(i,1,1,j,ke_xy,ke_z+1)
+          b_uv(i,pv,2,j,ke_xy,ke_z) = b_uv(i,pv,2,j,ke_xy,ke_z) - G(i,pv,j,ke_xy,ke_z) * b_uv(i,1,2,j,ke_xy,ke_z+1)
+        end do
+        end do
+      end do
+    end do
+    end do
+
+    if ( factorize ) then
+      call PROF_rapend( 'hevi_cal_vi_lin_uv', 3)
+    else
+      call PROF_rapend( 'hevi_cal_vi_reuse_uv', 3)
+    end if
+    return
+  end subroutine vi_solve_uv_fused
+
 !--
 !OCL SERIAL  
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd( &
+  subroutine construct_matbnd( &
     BndMatL, BndMatD, BndMatU,              & ! (out)
-    DENS, W, WT, POT, DPDRHOT,              & ! (in)
+    WT, POT, DPDRHOT,                       & ! (in)
     alph, GsqrtV, nz,                       & ! (in)
     Id, fac_Dx3, fac_IntrpMat_VPOrdM1,      & ! (in)
-    impl_fac, dt,                           & ! (in)
+    impl_fac,                               & ! (in)
     lmesh, elem, im, jm,                    & ! (in)
     ke_z                                    ) ! (in)
 
@@ -705,8 +1071,6 @@ contains
     real(RP), intent(out) :: BndMatL(im,3,elem%Nnode_v,3,jm,lmesh%Ne2D)
     real(RP), intent(out) :: BndMatD(im,3,elem%Nnode_v,3,elem%Nnode_v,jm,lmesh%Ne2D)
     real(RP), intent(out) :: BndMatU(im,3,elem%Nnode_v,3,jm,lmesh%Ne2D)
-    real(RP), intent(in) :: DENS(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
-    real(RP), intent(in) :: W(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: WT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: POT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
     real(RP), intent(in) :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
@@ -717,20 +1081,69 @@ contains
     real(RP), intent(in) :: fac_Dx3(elem%Nnode_v,elem%Nnode_v)
     real(RP), intent(in) :: fac_IntrpMat_VPOrdM1(elem%Nnode_v,elem%Nnode_v)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
     integer, intent(in) :: ke_z
 
-    real(RP) :: fac_dz(im,elem%Nnode_v,elem%Nnode_v)
-    real(RP) :: tmp1(im,elem%Nnode_v)
+    integer :: ke2D, j
+    !---------------------------------------------------------------------------
+
+    call PROF_rapstart( 'hevi_cal_vi_matbnd', 3)
+
+    !$omp parallel do collapse(2)
+    do ke2D=1, lmesh%Ne2D
+    do j=1, jm
+      call construct_block( BndMatD(:,:,:,:,:,j,ke2D), BndMatL(:,:,:,:,j,ke2D), BndMatU(:,:,:,:,j,ke2D), & ! (out)
+        WT, POT, DPDRHOT, alph, GsqrtV, nz, Id, fac_Dx3, fac_IntrpMat_VPOrdM1, impl_fac,               & ! (in)
+        lmesh, elem, im, jm, ke2D, j, ke_z                                                               ) ! (in)
+    end do
+    end do
+
+    call PROF_rapend( 'hevi_cal_vi_matbnd', 3)
+
+    return
+  end subroutine construct_matbnd
+
+!OCL SERIAL
+  !> Construct ONE diagonal block (and the off-diagonal blocks L, U) of the vertical implicit system for the column (ke2D, j) and the element layer ke_z.
+  !! Called inside OpenMP parallel regions (A, Lblk, Ublk: private or disjoint). Lblk (Ublk) is not defined at the bottom (top) boundary.
+  subroutine construct_block( &
+    A, Lblk, Ublk,                          & ! (out)
+    WT, POT, DPDRHOT,                       & ! (in)
+    alph, GsqrtV, nz,                       & ! (in)
+    Id, fac_Dx3, fac_IntrpMat_VPOrdM1,      & ! (in)
+    impl_fac,                               & ! (in)
+    lmesh, elem, im, jm,                    & ! (in)
+    ke2D, j, ke_z                           ) ! (in)
+
+    class(LocalMesh3D), intent(in) :: lmesh
+    class(ElementBase3D), intent(in) :: elem
+    integer, intent(in) :: im, jm
+    real(RP), intent(out) :: A(im,3,elem%Nnode_v,3,elem%Nnode_v)
+    real(RP), intent(inout) :: Lblk(im,3,elem%Nnode_v,3)
+    real(RP), intent(inout) :: Ublk(im,3,elem%Nnode_v,3)
+    real(RP), intent(in) :: WT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: POT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: DPDRHOT(im,elem%Nnode_v,jm,lmesh%Ne2D,lmesh%NeZ)
+    real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
+    real(RP), intent(in) :: nz(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(in) :: Id(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: fac_Dx3(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: fac_IntrpMat_VPOrdM1(elem%Nnode_v,elem%Nnode_v)
+    real(RP), intent(in) :: impl_fac
+    integer, intent(in) :: ke2D, j, ke_z
+
+    real(RP) :: rdz(im,elem%Nnode_v)   ! Escale(:,:,3,3) / GsqrtV
+    real(RP) :: fac_dz
+    real(RP) :: tmp1(im,elem%Nnode_v)    ! penalty term, for q in this element
+    real(RP) :: tmp1_P(im,elem%Nnode_v)  ! penalty term, for q in the neighboring element
     real(RP) :: tmp2(im,elem%Nnode_v)
 
-    integer :: p, p2, pv, pv1, pv2
+    integer :: p, pv, pv1, pv2
     integer :: fp,fp2
-    integer :: ke, ke2D
+    integer :: ke
     integer :: ke_z2, ke_2
-    integer :: ij, i, j
+    integer :: ij, i
     integer :: f1, f2
-    integer :: v
 
     real(RP) :: fac
     logical :: bc_flag
@@ -738,285 +1151,241 @@ contains
     integer, parameter :: DENS_VID_LC = 1
     integer, parameter :: MOMZ_VID_LC = 2
     integer, parameter :: RHOT_VID_LC = 3
-
     !---------------------------------------------------------------------------
 
-    call PROF_rapstart( 'hevi_cal_vi_matbnd', 3)
+    ke = ke2D + (ke_z-1)*lmesh%Ne2D
 
-    !$omp parallel private(ke2D,j,ke, pv,pv1,pv2, p,p2, fp,fp2, ke_z2,ke_2, i,ij, f1,f2, v, fac, bc_flag, &
-    !$omp fac_dz, tmp1, tmp2 )
-    !$omp do collapse(2)
-    do ke2D=1, lmesh%Ne2D
-    do j=1, jm
-      ke = ke2D + (ke_z-1)*lmesh%Ne2D
+    ! The division is independent of pv2: evaluate it once per node
+    ! (Nnode_v divisions per column instead of Nnode_v**2).
+    do pv=1, elem%Nnode_v
+    do i=1, im
+      ij = i + (j-1)*im
+      p = ij + (pv-1)*im*jm
+      rdz(i,pv) = lmesh%Escale(p,ke,3,3) / GsqrtV(p,ke)
+    end do
+    end do
 
-      do pv2=1, elem%Nnode_v
+    do pv2=1, elem%Nnode_v
+    do pv=1, elem%Nnode_v
+    do i=1, im
+      fac_dz = rdz(i,pv) * fac_Dx3(pv,pv2)
+      ! DDENS
+      A(i,DENS_VID_LC,pv,DENS_VID_LC,pv2) = Id(pv,pv2)
+      A(i,DENS_VID_LC,pv,MOMZ_VID_LC,pv2) = fac_dz
+      A(i,DENS_VID_LC,pv,RHOT_VID_LC,pv2) = 0.0_RP
+
+      ! MOMZ
+      A(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,pv2) = Id(pv,pv2) ! &
+                                        !+ fac_dz_p(i,pv,pv2,j) * 2.0_RP * W0(i,pv2,j)  [ <- d_MOMZ ( MOMZ x MOMZ / DENS ) ]
+      A(i,MOMZ_VID_LC,pv,DENS_VID_LC,pv2) = fac_IntrpMat_VPOrdM1(pv,pv2) ! &
+                                        !- fac_dz_p(i,pv,pv2,j) * W0(i,pv2,j)**2        [ <- d_DENS ( MOMZ x MOMZ / DENS ) ]
+      A(i,MOMZ_VID_LC,pv,RHOT_VID_LC,pv2) = fac_dz * DPDRHOT(i,pv2,j,ke2D,ke_z)
+
+      ! DRHOT
+      A(i,RHOT_VID_LC,pv,DENS_VID_LC,pv2) = - fac_dz * POT(i,pv2,j,ke2D,ke_z) * WT(i,pv2,j,ke2D,ke_z)
+      A(i,RHOT_VID_LC,pv,MOMZ_VID_LC,pv2) =   fac_dz * POT(i,pv2,j,ke2D,ke_z)
+      A(i,RHOT_VID_LC,pv,RHOT_VID_LC,pv2) = Id(pv,pv2) + fac_dz * WT(i,pv2,j,ke2D,ke_z)
+    end do
+    end do
+    end do
+
+    do f1=1, 2
+      if (f1==1) then
+        ke_z2 = max(ke_z-1,1)
+        pv1 = 1; pv2 = elem%Nnode_v; f2 = 2
+      else
+        ke_z2 = min(ke_z+1,lmesh%NeZ)
+        pv1 = elem%Nnode_v; pv2 = 1; f2 = 1
+      end if
+      ke_2 = ke2D + (ke_z2-1)*lmesh%Ne2D
+
+      if ( (ke_z == 1 .and. f1==1) .or. (ke_z == lmesh%NeZ .and. f1==elem%Nfaces_v) ) then
+        bc_flag = .true.
+        pv2 = pv1; f2 = f1
+      else 
+        bc_flag = .false.    
+      end if
+
       do pv=1, elem%Nnode_v
       do i=1, im
         ij = i + (j-1)*im
+        fp  = elem%Nfp_h * elem%Nfaces_h + (f1-1)*elem%Nfp_v + ij
+        fp2 = elem%Nfp_h * elem%Nfaces_h + (f2-1)*elem%Nfp_v + ij
         p = ij + (pv-1)*im*jm
-        fac_dz(i,pv,pv2) = lmesh%Escale(p,ke,3,3) / GsqrtV(p,ke) * fac_Dx3(pv,pv2)
-      end do
-      end do
-      end do
-
-      do pv2=1, elem%Nnode_v
-      do pv=1, elem%Nnode_v
-      do i=1, im
-        ! DDENS
-        BndMatD(i,DENS_VID_LC,pv,DENS_VID_LC,pv2,j,ke2D) = Id(pv,pv2)
-        BndMatD(i,DENS_VID_LC,pv,MOMZ_VID_LC,pv2,j,ke2D) = fac_dz(i,pv,pv2)
-        BndMatD(i,DENS_VID_LC,pv,RHOT_VID_LC,pv2,j,ke2D) = 0.0_RP
-
-        ! MOMZ
-        BndMatD(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,pv2,j,ke2D) = Id(pv,pv2) ! &
-                                          !+ fac_dz_p(i,pv,pv2,j) * 2.0_RP * W0(i,pv2,j)  [ <- d_MOMZ ( MOMZ x MOMZ / DENS ) ]
-        BndMatD(i,MOMZ_VID_LC,pv,DENS_VID_LC,pv2,j,ke2D) = fac_IntrpMat_VPOrdM1(pv,pv2) ! &
-                                          !- fac_dz_p(i,pv,pv2,j) * W0(i,pv2,j)**2        [ <- d_DENS ( MOMZ x MOMZ / DENS ) ]
-        BndMatD(i,MOMZ_VID_LC,pv,RHOT_VID_LC,pv2,j,ke2D) = fac_dz(i,pv,pv2) * DPDRHOT(i,pv2,j,ke2D,ke_z)
-
-        ! DRHOT
-        BndMatD(i,RHOT_VID_LC,pv,DENS_VID_LC,pv2,j,ke2D) = - fac_dz(i,pv,pv2) * POT(i,pv2,j,ke2D,ke_z) * WT(i,pv2,j,ke2D,ke_z)
-        BndMatD(i,RHOT_VID_LC,pv,MOMZ_VID_LC,pv2,j,ke2D) =   fac_dz(i,pv,pv2) * POT(i,pv2,j,ke2D,ke_z)
-        BndMatD(i,RHOT_VID_LC,pv,RHOT_VID_LC,pv2,j,ke2D) = Id(pv,pv2) + fac_dz(i,pv,pv2) * WT(i,pv2,j,ke2D,ke_z)
-      end do
-      end do
-      end do
-
-      do f1=1, 2
-        if (f1==1) then
-          ke_z2 = max(ke_z-1,1)
-          pv1 = 1; pv2 = elem%Nnode_v; f2 = 2
-        else
-          ke_z2 = min(ke_z+1,lmesh%NeZ)
-          pv1 = elem%Nnode_v; pv2 = 1; f2 = 1
-        end if
-        ke_2 = ke2D + (ke_z2-1)*lmesh%Ne2D
-
-        if ( (ke_z == 1 .and. f1==1) .or. (ke_z == lmesh%NeZ .and. f1==elem%Nfaces_v) ) then
-          bc_flag = .true.
-          pv2 = pv1; f2 = f1
-        else 
-          bc_flag = .false.    
-        end if
-
-        do pv=1, elem%Nnode_v
-        do i=1, im
-          ij = i + (j-1)*im
-          fp  = elem%Nfp_h * elem%Nfaces_h + (f1-1)*elem%Nfp_v + ij
-          fp2 = elem%Nfp_h * elem%Nfaces_h + (f2-1)*elem%Nfp_v + ij
-          p = ij + (pv-1)*im*jm
-
-          !--
-          fac  = 0.5_RP * impl_fac / GsqrtV(p,ke) * elem%Lift(p,fp) * lmesh%Fscale(fp,ke)
-          tmp1(i,pv) = fac * max( alph(fp,ke), alph(fp2,ke_2) )
-          tmp2(i,pv) = fac * nz(fp,ke)
-        end do
-        end do
 
         !--
+        fac  = 0.5_RP * impl_fac / GsqrtV(p,ke) * elem%Lift(p,fp) * lmesh%Fscale(fp,ke)
+        tmp1(i,pv) = fac * max( alph(fp,ke), alph(fp2,ke_2) )
+        tmp1_P(i,pv) = tmp1(i,pv) * GsqrtV(ij+(pv2-1)*im*jm,ke_2)
+        tmp1(i,pv) = tmp1(i,pv) * GsqrtV(ij+(pv1-1)*im*jm,ke)
+        tmp2(i,pv) = fac * nz(fp,ke)
+      end do
+      end do
 
-        if ( bc_flag ) then
+      !--
+
+      if ( bc_flag ) then
+        do pv=1, elem%Nnode_v
+        do i=1, im
+         ! d ( Eqs. ) / d DENS
+          A(i,RHOT_VID_LC,pv,DENS_VID_LC,pv1) = A(i,RHOT_VID_LC,pv,DENS_VID_LC,pv1) + 2.0_RP * tmp2(i,pv) * POT(i,pv1,j,ke2D,ke_z) * WT(i,pv1,j,ke2D,ke_z)
+
+         ! d ( Eqs. ) / d MOMZ            
+          A(i,DENS_VID_LC,pv,MOMZ_VID_LC,pv1) = A(i,DENS_VID_LC,pv,MOMZ_VID_LC,pv1) - 2.0_RP * tmp2(i,pv)
+          A(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,pv1) = A(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,pv1) + 2.0_RP * tmp1(i,pv)
+          A(i,RHOT_VID_LC,pv,MOMZ_VID_LC,pv1) = A(i,RHOT_VID_LC,pv,MOMZ_VID_LC,pv1) - 2.0_RP * tmp2(i,pv) * POT(i,pv1,j,ke2D,ke_z)
+
+         ! d ( Eqs. ) / d RHOT
+          A(i,RHOT_VID_LC,pv,RHOT_VID_LC,pv1) = A(i,RHOT_VID_LC,pv,RHOT_VID_LC,pv1) - 2.0_RP * tmp2(i,pv) * WT(i,pv1,j,ke2D,ke_z)
+
+        end do
+        end do
+      else
+        do pv=1, elem%Nnode_v
+        do i=1, im
+          ! d ( Eqs. ) / d DENS
+          A(i,DENS_VID_LC,pv,DENS_VID_LC,pv1) = A(i,DENS_VID_LC,pv,DENS_VID_LC,pv1) + tmp1(i,pv)
+          A(i,RHOT_VID_LC,pv,DENS_VID_LC,pv1) = A(i,RHOT_VID_LC,pv,DENS_VID_LC,pv1) + tmp2(i,pv) * POT(i,pv1,j,ke2D,ke_z) * WT(i,pv1,j,ke2D,ke_z)
+
+          ! d ( Eqs. ) / d MOMZ
+          A(i,DENS_VID_LC,pv,MOMZ_VID_LC,pv1) = A(i,DENS_VID_LC,pv,MOMZ_VID_LC,pv1) - tmp2(i,pv)
+          A(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,pv1) = A(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,pv1) + tmp1(i,pv)
+          A(i,RHOT_VID_LC,pv,MOMZ_VID_LC,pv1) = A(i,RHOT_VID_LC,pv,MOMZ_VID_LC,pv1) - tmp2(i,pv) * POT(i,pv1,j,ke2D,ke_z)
+
+          ! d ( Eqs. ) / d RHOT
+          A(i,MOMZ_VID_LC,pv,RHOT_VID_LC,pv1) = A(i,MOMZ_VID_LC,pv,RHOT_VID_LC,pv1) - tmp2(i,pv) * DPDRHOT(i,pv1,j,ke2D,ke_z)
+          A(i,RHOT_VID_LC,pv,RHOT_VID_LC,pv1) = A(i,RHOT_VID_LC,pv,RHOT_VID_LC,pv1) + tmp1(i,pv) &
+                                                                                                              - tmp2(i,pv) * WT(i,pv1,j,ke2D,ke_z)
+        end do
+        end do
+        if ( f1 == 1 ) then
           do pv=1, elem%Nnode_v
           do i=1, im
-           ! d ( Eqs. ) / d DENS
-            BndMatD(i,RHOT_VID_LC,pv,DENS_VID_LC,pv1,j,ke2D) = BndMatD(i,RHOT_VID_LC,pv,DENS_VID_LC,pv1,j,ke2D) + 2.0_RP * tmp2(i,pv) * POT(i,pv1,j,ke2D,ke_z) * WT(i,pv1,j,ke2D,ke_z)
-
-           ! d ( Eqs. ) / d MOMZ            
-            BndMatD(i,DENS_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) = BndMatD(i,DENS_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) - 2.0_RP * tmp2(i,pv)
-            BndMatD(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) = BndMatD(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) + 2.0_RP * tmp1(i,pv)
-            BndMatD(i,RHOT_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) = BndMatD(i,RHOT_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) - 2.0_RP * tmp2(i,pv) * POT(i,pv1,j,ke2D,ke_z)
-
-           ! d ( Eqs. ) / d RHOT
-            BndMatD(i,RHOT_VID_LC,pv,RHOT_VID_LC,pv1,j,ke2D) = BndMatD(i,RHOT_VID_LC,pv,RHOT_VID_LC,pv1,j,ke2D) - 2.0_RP * tmp2(i,pv) * WT(i,pv1,j,ke2D,ke_z)
-
+            ! d ( Eqs. ) / d DENS
+            Lblk(i,DENS_VID_LC,pv,DENS_VID_LC) = - tmp1_P(i,pv)
+            Lblk(i,MOMZ_VID_LC,pv,DENS_VID_LC) = 0.0_RP
+            Lblk(i,RHOT_VID_LC,pv,DENS_VID_LC) = - tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2) * WT(i,pv2,j,ke2D,ke_z2)
+            ! d ( Eqs. ) / d MOMZ
+            Lblk(i,DENS_VID_LC,pv,MOMZ_VID_LC) = + tmp2(i,pv)
+            Lblk(i,MOMZ_VID_LC,pv,MOMZ_VID_LC) = - tmp1_P(i,pv)            
+            Lblk(i,RHOT_VID_LC,pv,MOMZ_VID_LC) = + tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2)
+            ! d ( Eqs. ) / d RHOT
+            Lblk(i,DENS_VID_LC,pv,RHOT_VID_LC) = 0.0_RP  
+            Lblk(i,MOMZ_VID_LC,pv,RHOT_VID_LC) = + tmp2(i,pv) * DPDRHOT(i,pv2,j,ke2D,ke_z2)
+            Lblk(i,RHOT_VID_LC,pv,RHOT_VID_LC) = - tmp1_P(i,pv) &
+                                                           + tmp2(i,pv) * WT(i,pv2,j,ke2D,ke_z2)
           end do
-          end do
+          end do            
         else
           do pv=1, elem%Nnode_v
           do i=1, im
             ! d ( Eqs. ) / d DENS
-            BndMatD(i,DENS_VID_LC,pv,DENS_VID_LC,pv1,j,ke2D) = BndMatD(i,DENS_VID_LC,pv,DENS_VID_LC,pv1,j,ke2D) + tmp1(i,pv)
-            BndMatD(i,RHOT_VID_LC,pv,DENS_VID_LC,pv1,j,ke2D) = BndMatD(i,RHOT_VID_LC,pv,DENS_VID_LC,pv1,j,ke2D) + tmp2(i,pv) * POT(i,pv1,j,ke2D,ke_z) * WT(i,pv1,j,ke2D,ke_z)
-
+            Ublk(i,DENS_VID_LC,pv,DENS_VID_LC) = - tmp1_P(i,pv)
+            Ublk(i,MOMZ_VID_LC,pv,DENS_VID_LC) = 0.0_RP
+            Ublk(i,RHOT_VID_LC,pv,DENS_VID_LC) = - tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2) * WT(i,pv2,j,ke2D,ke_z2)
             ! d ( Eqs. ) / d MOMZ
-            BndMatD(i,DENS_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) = BndMatD(i,DENS_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) - tmp2(i,pv)
-            BndMatD(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) = BndMatD(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) + tmp1(i,pv)
-            BndMatD(i,RHOT_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) = BndMatD(i,RHOT_VID_LC,pv,MOMZ_VID_LC,pv1,j,ke2D) - tmp2(i,pv) * POT(i,pv1,j,ke2D,ke_z)
-
+            Ublk(i,DENS_VID_LC,pv,MOMZ_VID_LC) = + tmp2(i,pv)
+            Ublk(i,MOMZ_VID_LC,pv,MOMZ_VID_LC) = - tmp1_P(i,pv)            
+            Ublk(i,RHOT_VID_LC,pv,MOMZ_VID_LC) = + tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2)
             ! d ( Eqs. ) / d RHOT
-            BndMatD(i,MOMZ_VID_LC,pv,RHOT_VID_LC,pv1,j,ke2D) = BndMatD(i,MOMZ_VID_LC,pv,RHOT_VID_LC,pv1,j,ke2D) - tmp2(i,pv) * DPDRHOT(i,pv1,j,ke2D,ke_z)
-            BndMatD(i,RHOT_VID_LC,pv,RHOT_VID_LC,pv1,j,ke2D) = BndMatD(i,RHOT_VID_LC,pv,RHOT_VID_LC,pv1,j,ke2D) + tmp1(i,pv) &
-                                                                                                                - tmp2(i,pv) * WT(i,pv1,j,ke2D,ke_z)
+            Ublk(i,DENS_VID_LC,pv,RHOT_VID_LC) = 0.0_RP  
+            Ublk(i,MOMZ_VID_LC,pv,RHOT_VID_LC) = + tmp2(i,pv) * DPDRHOT(i,pv2,j,ke2D,ke_z2)
+            Ublk(i,RHOT_VID_LC,pv,RHOT_VID_LC) = - tmp1_P(i,pv) &
+                                                           + tmp2(i,pv) * WT(i,pv2,j,ke2D,ke_z2)
           end do
-          end do
-          if ( f1 == 1 ) then
-            do pv=1, elem%Nnode_v
-            do i=1, im
-              ! d ( Eqs. ) / d DENS
-              BndMatL(i,DENS_VID_LC,pv,DENS_VID_LC,j,ke2D) = - tmp1(i,pv)
-              BndMatL(i,MOMZ_VID_LC,pv,DENS_VID_LC,j,ke2D) = 0.0_RP
-              BndMatL(i,RHOT_VID_LC,pv,DENS_VID_LC,j,ke2D) = - tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2) * WT(i,pv2,j,ke2D,ke_z2)
-              ! d ( Eqs. ) / d MOMZ
-              BndMatL(i,DENS_VID_LC,pv,MOMZ_VID_LC,j,ke2D) = + tmp2(i,pv)
-              BndMatL(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,j,ke2D) = - tmp1(i,pv)            
-              BndMatL(i,RHOT_VID_LC,pv,MOMZ_VID_LC,j,ke2D) = + tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2)
-              ! d ( Eqs. ) / d RHOT
-              BndMatL(i,DENS_VID_LC,pv,RHOT_VID_LC,j,ke2D) = 0.0_RP  
-              BndMatL(i,MOMZ_VID_LC,pv,RHOT_VID_LC,j,ke2D) = + tmp2(i,pv) * DPDRHOT(i,pv2,j,ke2D,ke_z2)
-              BndMatL(i,RHOT_VID_LC,pv,RHOT_VID_LC,j,ke2D) = - tmp1(i,pv) &
-                                                             + tmp2(i,pv) * WT(i,pv2,j,ke2D,ke_z2)
-            end do
-            end do            
-          else
-            do pv=1, elem%Nnode_v
-            do i=1, im
-              ! d ( Eqs. ) / d DENS
-              BndMatU(i,DENS_VID_LC,pv,DENS_VID_LC,j,ke2D) = - tmp1(i,pv)
-              BndMatU(i,MOMZ_VID_LC,pv,DENS_VID_LC,j,ke2D) = 0.0_RP
-              BndMatU(i,RHOT_VID_LC,pv,DENS_VID_LC,j,ke2D) = - tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2) * WT(i,pv2,j,ke2D,ke_z2)
-              ! d ( Eqs. ) / d MOMZ
-              BndMatU(i,DENS_VID_LC,pv,MOMZ_VID_LC,j,ke2D) = + tmp2(i,pv)
-              BndMatU(i,MOMZ_VID_LC,pv,MOMZ_VID_LC,j,ke2D) = - tmp1(i,pv)            
-              BndMatU(i,RHOT_VID_LC,pv,MOMZ_VID_LC,j,ke2D) = + tmp2(i,pv) * POT(i,pv2,j,ke2D,ke_z2)
-              ! d ( Eqs. ) / d RHOT
-              BndMatU(i,DENS_VID_LC,pv,RHOT_VID_LC,j,ke2D) = 0.0_RP  
-              BndMatU(i,MOMZ_VID_LC,pv,RHOT_VID_LC,j,ke2D) = + tmp2(i,pv) * DPDRHOT(i,pv2,j,ke2D,ke_z2)
-              BndMatU(i,RHOT_VID_LC,pv,RHOT_VID_LC,j,ke2D) = - tmp1(i,pv) &
-                                                             + tmp2(i,pv) * WT(i,pv2,j,ke2D,ke_z2)
-            end do
-            end do            
-          end if   
-        end if
+          end do            
+        end if   
+      end if
 
-      end do ! end do for f
-    end do ! end for j
-    end do ! end do for ke2D
-    !$omp end do
-    !$omp end parallel
-
-    call PROF_rapend( 'hevi_cal_vi_matbnd', 3)
+    end do ! end do for f
 
     return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd
+  end subroutine construct_block
 
-!OCL SERIAL  
-  subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv( &
-    BndMatL_uv, BndMatD_uv, BndMatU_uv,     & ! (out)
+!OCL SERIAL
+  !> Construct ONE diagonal block (and the off-diagonal blocks L, U) of the uv system for the column (ke2D, j) and the element layer ke_z.
+  !! The diagonal block is I + D(:,:,1) e_1^T + D(:,:,2) e_Nv^T. Only the last column of L and the first column of U are nonzero.
+  !! The terms are zero at the bottom and top boundaries. Called inside OpenMP parallel regions.
+  subroutine construct_block_uv( &
+    D, Lblk, Ublk,                          & ! (out)
     alph, GsqrtV,                           & ! (in)
-    impl_fac, dt,                           & ! (in)
+    impl_fac,                               & ! (in)
     lmesh, elem, im, jm,                    & ! (in)
-    vmapM, vmapP, ke_z                      ) ! (in)
+    ke2D, j, ke_z                           ) ! (in)
 
+    implicit none
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem
     integer, intent(in) :: im, jm
-    real(RP), intent(out) :: BndMatL_uv(im,elem%Nnode_v,jm,lmesh%Ne2D)
-    real(RP), intent(out) :: BndMatD_uv(im,elem%Nnode_v,elem%Nnode_v,jm,lmesh%Ne2D)
-    real(RP), intent(out) :: BndMatU_uv(im,elem%Nnode_v,jm,lmesh%Ne2D)
+    real(RP), intent(out) :: D(im,elem%Nnode_v,2)
+    real(RP), intent(out) :: Lblk(im,elem%Nnode_v)
+    real(RP), intent(out) :: Ublk(im,elem%Nnode_v)
     real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) :: GsqrtV(elem%Np,lmesh%Ne)
     real(RP), intent(in) :: impl_fac
-    real(RP), intent(in) :: dt
-    integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
-    integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)    
-    integer, intent(in) :: ke_z
+    integer, intent(in) :: ke2D, j, ke_z
 
-    integer :: Colmask(elem%Nnode_v)
-    real(RP) :: Id(elem%Nnode_v,elem%Nnode_v)
-    real(RP) :: Dd(elem%Nnode_v)
-    real(RP) :: tmp1(im,elem%Nnode_v)
-
-    integer :: p, pv, pv1, pv2
-    integer :: fp,fp2
-    integer :: ke, ke2D
-    integer :: ke_z2, ke_2
-    integer :: ij, i, j
-    integer :: f1, f2
-
+    real(RP) :: pen_b(im), pen_t(im)  ! Fscale * max(alpha-, alpha+) at the bottom and top faces
+    real(RP) :: gvM_b(im), gvP_b(im)  ! GsqrtV at the inner and outer nodes of the bottom face
+    real(RP) :: gvM_t(im), gvP_t(im)  ! GsqrtV at the inner and outer nodes of the top face
     real(RP) :: fac
-    logical :: bc_flag
+    integer :: ke
+    integer :: i, pv
+    integer :: p, ij0, p_t
+    integer :: fp_b, fp_t
     !---------------------------------------------------------------------------
 
-    call PROF_rapstart( 'hevi_cal_vi_matbnd_uv', 3)
+    ke = ke2D + (ke_z-1)*lmesh%Ne2D
+    ij0 = (j-1)*im
+    fp_b = elem%Nfp_h * elem%Nfaces_h + ij0
+    fp_t = fp_b + elem%Nfp_v
+    p_t = ij0 + (elem%Nnode_v-1)*im*jm
 
-    Id(:,:) = 0.0_RP
-    do p=1, elem%Nnode_v
-      Id(p,p) = 1.0_RP
+    do i=1, im
+      gvM_b(i) = GsqrtV(ij0+i,ke)
+      gvM_t(i) = GsqrtV(p_t+i,ke)
+    end do
+    if ( ke_z > 1 ) then
+      do i=1, im
+        pen_b(i) = lmesh%Fscale(fp_b+i,ke) * max( alph(fp_b+i,ke), alph(fp_t+i,ke-lmesh%Ne2D) )
+        gvP_b(i) = GsqrtV(p_t+i,ke-lmesh%Ne2D)
+      end do
+    else
+      pen_b(:) = 0.0_RP
+      gvP_b(:) = gvM_b(:)
+    end if
+    if ( ke_z < lmesh%NeZ ) then
+      do i=1, im
+        pen_t(i) = lmesh%Fscale(fp_t+i,ke) * max( alph(fp_t+i,ke), alph(fp_b+i,ke+lmesh%Ne2D) )
+        gvP_t(i) = GsqrtV(ij0+i,ke+lmesh%Ne2D)
+      end do
+    else
+      pen_t(:) = 0.0_RP
+      gvP_t(:) = gvM_t(:)
+    end if
+
+    do pv=1, elem%Nnode_v
+    do i=1, im
+      p = i + ij0 + (pv-1)*im*jm
+      fac = 0.5_RP * impl_fac / GsqrtV(p,ke)
+      D(i,pv,1) = fac * elem%Lift(p,fp_b+i) * pen_b(i) * gvM_b(i)
+      D(i,pv,2) = fac * elem%Lift(p,fp_t+i) * pen_t(i) * gvM_t(i)
+      Lblk(i,pv) = - fac * elem%Lift(p,fp_b+i) * pen_b(i) * gvP_b(i)
+      Ublk(i,pv) = - fac * elem%Lift(p,fp_t+i) * pen_t(i) * gvP_t(i)
+    end do
     end do
 
-    !$omp parallel private(ke2D,j,ke, pv2,pv,i, f1, ke_z2, pv1,f2, bc_flag, ij,fp,fp2,p, fac,tmp1) 
-    !$omp do collapse(2)
-    do ke2D=1, lmesh%Ne2D
-    do j=1, jm
-      ke = ke2D + (ke_z-1)*lmesh%Ne2D
-
-      do pv2=1, elem%Nnode_v
-      do pv=1, elem%Nnode_v
-      do i=1, im
-        BndMatD_uv(i,pv,pv2,j,ke2D) = Id(pv,pv2)
-      end do
-      end do
-      end do
-
-      do f1=1, 2
-        if (f1==1) then
-          ke_z2 = max(ke_z-1,1)
-          pv1 = 1; f2 = 2
-        else
-          ke_z2 = min(ke_z+1,lmesh%NeZ)
-          pv1 = elem%Nnode_v; f2 = 1
-        end if
-        ke_2 = ke2D + (ke_z2-1)*lmesh%Ne2D
-
-        if ( (ke_z == 1 .and. f1==1) .or. (ke_z == lmesh%NeZ .and. f1==elem%Nfaces_v) ) then
-          bc_flag = .true.
-          f2 = f1
-        else 
-          bc_flag = .false.    
-        end if
-
-        do pv=1, elem%Nnode_v
-        do i=1, im
-          ij = i + (j-1)*im
-          fp  = elem%Nfp_h * elem%Nfaces_h + (f1-1)*elem%Nfp_v + ij
-          fp2 = elem%Nfp_h * elem%Nfaces_h + (f2-1)*elem%Nfp_v + ij
-          p = ij + (pv-1)*im*jm
-
-          !--
-          fac  = 0.5_RP * impl_fac / GsqrtV(p,ke)
-          tmp1(i,pv) = fac * elem%Lift(p,fp) * lmesh%Fscale(fp,ke) &
-              * max( alph(fp,ke), alph(fp2,ke_2) )
-        end do
-        end do
-
-        if (bc_flag) then
-        else
-          BndMatD_uv(:,:,pv1,j,ke2D) = BndMatD_uv(:,:,pv1,j,ke2D) + tmp1(:,:)
-          if (f1 == 1) then
-            BndMatL_uv(:,:,j,ke2D) = - tmp1(:,:)
-          else
-            BndMatU_uv(:,:,j,ke2D) = - tmp1(:,:)
-          end if
-        end if
-      end do ! end do for f
-
-    end do ! end do for j
-    end do ! end do for ke2D
-    !$omp end do
-    !$omp end parallel
-    call PROF_rapend( 'hevi_cal_vi_matbnd_uv', 3)
-
     return
-  end subroutine atm_dyn_dgm_nonhydro3d_rhot_hevi_common_construct_matbnd_uv
+  end subroutine construct_block_uv
 
-!-- private ----------------
-
+  !> Calculate element boundary fluxes for the uv system
+  !! The penalty terms are proportional to the jump of GsqrtV * q, as in the numerical flux of HEVE.
 !OCL SERIAL  
-  subroutine vi_cal_del_flux_dyn_uv( del_flux, alph,          & ! (out)
+  subroutine vi_cal_del_flux_dyn_uv( del_flux, alph,          & ! (out), (inout)
+    cal_alph,                                                 & ! (in)
     PVARS_, PVARS0_,                                          & ! (in)
-    DENS_hyd, PRES_hyd, Rtot, CPtot, CVtot,                   & ! (in)
-    Gsqrt, G11, G12, G22, GsqrtH, gam, GsqrtV, G13, G23,      & ! (in)
+    DENS_hyd, THERM_hyd, Rtot, CPtot, CVtot,                  & ! (in)
+    G11, G12, G22, gam, GsqrtV, G13, G23,                     & ! (in)
     nz, vmapM, vmapP, iM2Dto3D, lmesh, elem, lmesh2D, elem2D  ) ! (in)
 
     implicit none
@@ -1026,19 +1395,18 @@ contains
     class(LocalMesh2D), intent(in) :: lmesh2D
     class(ElementBase2D), intent(in) :: elem2D
     real(RP), intent(out) ::  del_flux(elem%NfpTot,2,lmesh%Ne)
-    real(RP), intent(out) :: alph(elem%NfpTot,lmesh%Ne)
+    real(RP), intent(inout) :: alph(elem%NfpTot,lmesh%Ne)  ! computed if cal_alph, otherwise given
+    logical, intent(in) :: cal_alph
     real(RP), intent(in) ::  PVARS_ (elem%Np*lmesh%Ne,PRGVAR_NUM)
     real(RP), intent(in) ::  PVARS0_(elem%Np*lmesh%Ne,PRGVAR_NUM)
     real(RP), intent(in) ::  DENS_hyd(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  PRES_hyd(elem%Np*lmesh%NeA)
+    real(RP), intent(in) ::  THERM_hyd(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  Rtot(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  CPtot(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  CVtot(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  Gsqrt(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  G11(elem2D%Np,lmesh2D%Ne)
     real(RP), intent(in) ::  G12(elem2D%Np,lmesh2D%Ne)
     real(RP), intent(in) ::  G22(elem2D%Np,lmesh2D%Ne)
-    real(RP), intent(in) ::  GsqrtH(elem2D%Np,lmesh2D%Ne)
     real(RP), intent(in) :: gam(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  GsqrtV(elem%Np*lmesh%Ne)
     real(RP), intent(in) ::  G13(elem%Np*lmesh%NeA)
@@ -1060,7 +1428,6 @@ contains
     real(RP) :: pres0(elem%NfpTot,2)
     real(RP) :: rdens0(elem%NfpTot,2)
 
-    real(RP) :: Gsqrt_(elem%NfpTot,2)
     real(RP) :: GsqrtV_(elem%NfpTot,2)
     real(RP) :: RGsqrtV(elem%NfpTot,2)
     real(RP) :: rgam2(elem%NfpTot,2)
@@ -1073,21 +1440,26 @@ contains
 
     real(RP) :: tmp1
 
-    real(RP) :: gamm, rgamm, PRES0ovRdry, rP0
+    real(RP) :: gamm, rP0
 
+    integer :: fs, fe
     integer, parameter :: IN = 1
     integer, parameter :: EX = 2
     !------------------------------------------------------------------------
 
+    ! Only the vertical faces are treated: in the vertical implicit part, a horizontal face
+    ! is connected to itself (vmapP = vmapM) and nz = 0 there, so that its flux is zero.
+    ! The entries of the horizontal faces in del_flux are not set (they are ignored by LiftV).
+    fs = elem%Nfp_h * elem%Nfaces_h + 1
+    fe = elem%NfpTot
+
     gamm  = CpDry / CvDry
-    rgamm = CvDry / CpDry
-    PRES0ovRdry = PRES00 / Rdry
     rP0 = 1.0_RP / PRES00
     
     !$omp parallel private( ke, ke2D, fp, iM, iP,                        &
     !$omp MOMX0, MOMY0, DRHOT0, wt0, rdens0, pres0,                      &
     !$omp CPtot_ov_CVtot, Rtot_, rhot_hyd,                               &
-    !$omp Gsqrt_, GsqrtV_, RGsqrtV, G11_, G12_, G22_, G13_, G23_, rgam2, &
+    !$omp GsqrtV_, RGsqrtV, G11_, G12_, G22_, G13_, G23_, rgam2,         &
     !$omp Gxz_, Gyz_, Gnn_M, Gnn_P,                                      &
     !$omp tmp1 )  
 
@@ -1096,69 +1468,70 @@ contains
       ke2D = lmesh%EMap3Dto2D(ke)
       iM(:) = vmapM(:,ke); iP(:) = vmapP(:,ke)
 
-      Gsqrt_(:,IN) = Gsqrt(iM)
-      Gsqrt_(:,EX) = Gsqrt(iP)
+      if ( cal_alph ) then
+        alph(1:fs-1,ke) = 0.0_RP
 
-      rgam2(:,IN) = 1.0_RP / gam(iM)**2
-      rgam2(:,EX) = 1.0_RP / gam(iP)**2
-      GsqrtV_(:,IN) = GsqrtV(iM)
-      GsqrtV_(:,EX) = GsqrtV(iP)
-      RGsqrtV(:,:) = 1.0_RP / GsqrtV_(:,:)      
+        rgam2(fs:fe,IN) = 1.0_RP / gam(iM(fs:fe))**2
+        rgam2(fs:fe,EX) = 1.0_RP / gam(iP(fs:fe))**2
+        GsqrtV_(fs:fe,IN) = GsqrtV(iM(fs:fe))
+        GsqrtV_(fs:fe,EX) = GsqrtV(iP(fs:fe))
+        RGsqrtV(fs:fe,:) = 1.0_RP / GsqrtV_(fs:fe,:)      
 
-      G13_(:,IN) = G13(iM)
-      G13_(:,EX) = G13(iP)
-      G23_(:,IN) = G23(iM)
-      G23_(:,EX) = G23(iP)
+        G13_(fs:fe,IN) = G13(iM(fs:fe))
+        G13_(fs:fe,EX) = G13(iP(fs:fe))
+        G23_(fs:fe,IN) = G23(iM(fs:fe))
+        G23_(fs:fe,EX) = G23(iP(fs:fe))
 
-      MOMX0(:,IN) = PVARS0_(iM(:),MOMX_VID)
-      MOMX0(:,EX) = PVARS0_(iP(:),MOMX_VID)
-      MOMY0(:,IN) = PVARS0_(iM(:),MOMY_VID)
-      MOMY0(:,EX) = PVARS0_(iP(:),MOMY_VID)
-      DRHOT0(:,IN) = PVARS0_(iM(:),RHOT_VID)
-      DRHOT0(:,EX) = PVARS0_(iP(:),RHOT_VID)
-      
-      Rtot_(:,IN) = Rtot(iM(:))
-      Rtot_(:,EX) = Rtot(iP(:))
-      CPtot_ov_CVtot(:,IN) = CPtot(iM(:)) / CVtot(iM(:))
-      CPtot_ov_CVtot(:,EX) = CPtot(iP(:)) / CVtot(iP(:))
+        MOMX0(fs:fe,IN) = PVARS0_(iM(fs:fe),MOMX_VID)
+        MOMX0(fs:fe,EX) = PVARS0_(iP(fs:fe),MOMX_VID)
+        MOMY0(fs:fe,IN) = PVARS0_(iM(fs:fe),MOMY_VID)
+        MOMY0(fs:fe,EX) = PVARS0_(iP(fs:fe),MOMY_VID)
+        DRHOT0(fs:fe,IN) = PVARS0_(iM(fs:fe),RHOT_VID)
+        DRHOT0(fs:fe,EX) = PVARS0_(iP(fs:fe),RHOT_VID)
+        
+        Rtot_(fs:fe,IN) = Rtot(iM(fs:fe))
+        Rtot_(fs:fe,EX) = Rtot(iP(fs:fe))
+        CPtot_ov_CVtot(fs:fe,IN) = CPtot(iM(fs:fe)) / CVtot(iM(fs:fe))
+        CPtot_ov_CVtot(fs:fe,EX) = CPtot(iP(fs:fe)) / CVtot(iP(fs:fe))
 
-      !-
-      rdens0(:,IN) = 1.0_RP / ( DENS_hyd(iM) + PVARS0_(iM,DENS_VID) )
-      rdens0(:,EX) = 1.0_RP / ( DENS_hyd(iP) + PVARS0_(iP,DENS_VID) )
+        !-
+        rdens0(fs:fe,IN) = 1.0_RP / ( DENS_hyd(iM(fs:fe)) + PVARS0_(iM(fs:fe),DENS_VID) )
+        rdens0(fs:fe,EX) = 1.0_RP / ( DENS_hyd(iP(fs:fe)) + PVARS0_(iP(fs:fe),DENS_VID) )
 
-      wt0(:,IN) = ( PVARS0_(iM(:),MOMZ_VID) * RGsqrtV(:,IN) + G13_(:,IN) * MOMX0(:,IN)  &
-                                                            + G23_(:,IN) * MOMY0(:,IN)  ) * rdens0(:,IN)     
-      wt0(:,EX) = ( PVARS0_(iP(:),MOMZ_VID) * RGsqrtV(:,EX) + G13_(:,EX) * MOMX0(:,EX)  &
-                                                            + G23_(:,EX) * MOMY0(:,EX)  ) * rdens0(:,EX)
-      
-      rhot_hyd(:,IN) = PRES0ovRdry * (PRES_hyd(iM(:))/PRES00)**rgamm
-      rhot_hyd(:,EX) = PRES0ovRdry * (PRES_hyd(iP(:))/PRES00)**rgamm
-      pres0(:,:) = PRES00 * ( Rtot_(:,:) * rP0 * ( rhot_hyd(:,:) + DRHOT0(:,:) ) )**CPtot_ov_CVtot(:,:)
+        wt0(fs:fe,IN) = ( PVARS0_(iM(fs:fe),MOMZ_VID) * RGsqrtV(fs:fe,IN) + G13_(fs:fe,IN) * MOMX0(fs:fe,IN)  &
+                                                              + G23_(fs:fe,IN) * MOMY0(fs:fe,IN)  ) * rdens0(fs:fe,IN)     
+        wt0(fs:fe,EX) = ( PVARS0_(iP(fs:fe),MOMZ_VID) * RGsqrtV(fs:fe,EX) + G13_(fs:fe,EX) * MOMX0(fs:fe,EX)  &
+                                                              + G23_(fs:fe,EX) * MOMY0(fs:fe,EX)  ) * rdens0(fs:fe,EX)
+        
+        rhot_hyd(fs:fe,IN) = THERM_hyd(iM(fs:fe))
+        rhot_hyd(fs:fe,EX) = THERM_hyd(iP(fs:fe))
+        pres0(fs:fe,:) = PRES00 * ( Rtot_(fs:fe,:) * rP0 * ( rhot_hyd(fs:fe,:) + DRHOT0(fs:fe,:) ) )**CPtot_ov_CVtot(fs:fe,:)
 
-      !-
-      do fp=1, elem%NfpTot
-        G11_ = G11(iM2Dto3D(fp),ke2D);  G12_ = G12(iM2Dto3D(fp),ke2D);  G22_ = G22(iM2Dto3D(fp),ke2D)
+        !-
+        do fp=fs, fe
+          G11_ = G11(iM2Dto3D(fp),ke2D);  G12_ = G12(iM2Dto3D(fp),ke2D);  G22_ = G22(iM2Dto3D(fp),ke2D)
 
-        Gxz_(fp,IN) = rgam2(fp,IN) * ( G11_ * G13_(fp,IN) + G12_ * G23_(fp,IN) )
-        Gxz_(fp,EX) = rgam2(fp,EX) * ( G11_ * G13_(fp,EX) + G12_ * G23_(fp,EX) )
+          Gxz_(fp,IN) = rgam2(fp,IN) * ( G11_ * G13_(fp,IN) + G12_ * G23_(fp,IN) )
+          Gxz_(fp,EX) = rgam2(fp,EX) * ( G11_ * G13_(fp,EX) + G12_ * G23_(fp,EX) )
 
-        Gyz_(fp,IN) = rgam2(fp,IN) * ( G12_ * G13_(fp,IN) + G22_ * G23_(fp,IN) )
-        Gyz_(fp,EX) = rgam2(fp,EX) * ( G12_ * G13_(fp,EX) + G22_ * G23_(fp,EX) )
-      end do
+          Gyz_(fp,IN) = rgam2(fp,IN) * ( G12_ * G13_(fp,IN) + G22_ * G23_(fp,IN) )
+          Gyz_(fp,EX) = rgam2(fp,EX) * ( G12_ * G13_(fp,EX) + G22_ * G23_(fp,EX) )
+        end do
 
-      do fp=1, elem%NfpTot
-        Gnn_M = ( 1.0_RP * RGsqrtV(fp,IN)**2 + G13_(fp,IN) * Gxz_(fp,IN) + G23_(fp,IN) * Gyz_(fp,IN) ) * abs( nz(fp,ke) )
-        Gnn_P = ( 1.0_RP * RGsqrtV(fp,EX)**2 + G13_(fp,EX) * Gxz_(fp,EX) + G23_(fp,EX) * Gyz_(fp,EX) ) * abs( nz(fp,ke) )
+        do fp=fs, fe
+          Gnn_M = ( 1.0_RP * RGsqrtV(fp,IN)**2 + G13_(fp,IN) * Gxz_(fp,IN) + G23_(fp,IN) * Gyz_(fp,IN) ) * abs( nz(fp,ke) )
+          Gnn_P = ( 1.0_RP * RGsqrtV(fp,EX)**2 + G13_(fp,EX) * Gxz_(fp,EX) + G23_(fp,EX) * Gyz_(fp,EX) ) * abs( nz(fp,ke) )
 
-        alph(fp,ke) = nz(fp,ke)**2 * max( abs( wt0(fp,IN) ) + sqrt( Gnn_M * gamm * pres0(fp,IN) * rdens0(fp,IN) ), &
-                                          abs( wt0(fp,EX) ) + sqrt( Gnn_P * gamm * pres0(fp,EX) * rdens0(fp,EX) )  )
-      end do
+          alph(fp,ke) = nz(fp,ke)**2 * max( abs( wt0(fp,IN) ) + sqrt( Gnn_M * gamm * pres0(fp,IN) * rdens0(fp,IN) ), &
+                                            abs( wt0(fp,EX) ) + sqrt( Gnn_P * gamm * pres0(fp,EX) * rdens0(fp,EX) )  )
+        end do
+      end if ! cal_alph
 
       !---- 
-      do fp=1, elem%NfpTot
+      do fp=fs, fe
         tmp1 = - 0.5_RP * lmesh%Fscale(fp,ke) * alph(fp,ke)
-        del_flux(fp,1,ke) = tmp1 * ( PVARS_(iP(fp),MOMX_VID) - PVARS_(iM(fp),MOMX_VID) )
-        del_flux(fp,2,ke) = tmp1 * ( PVARS_(iP(fp),MOMY_VID) - PVARS_(iM(fp),MOMY_VID) )                       
+        del_flux(fp,1,ke) = tmp1 * ( GsqrtV(iP(fp)) * PVARS_(iP(fp),MOMX_VID) - GsqrtV(iM(fp)) * PVARS_(iM(fp),MOMX_VID) )
+        del_flux(fp,2,ke) = tmp1 * ( GsqrtV(iP(fp)) * PVARS_(iP(fp),MOMY_VID) - GsqrtV(iM(fp)) * PVARS_(iM(fp),MOMY_VID) )
       end do
     end do
     !$omp end do
@@ -1167,40 +1540,38 @@ contains
     return
   end subroutine vi_cal_del_flux_dyn_uv
 
+  !> Calculate element boundary fluxes for the (RHO,RHOW,RHOT) system
+  !! The penalty terms are proportional to the jump of GsqrtV * q, as in the numerical flux of HEVE.
+  !! At the bottom and top boundaries, only MOMZ is reflected so that the vertical mass flux vanishes, because
+  !! MOMX and MOMY are solved separately. With HEVE, the momentum in the halo is given by the boundary condition.
 !OCL SERIAL  
   subroutine vi_cal_del_flux_dyn( del_flux, alph,            & ! (out)
-    PVARS_, PVARS0_,                                         & ! (in)
-    DENS_hyd, PRES_hyd, Rtot, CPtot, CVtot,                  & ! (in)
-    Gsqrt, GsqrtH, gam, GsqrtV, G13, G23,                    & ! (in)
-    nz, vmapM, vmapP, iM2Dto3D, lmesh, elem, lmesh2D, elem2D ) ! (in)
+    PVARS_,                                                  & ! (in)
+    DENS_hyd, PRES_hyd, THERM_hyd, Rtot, CPtot, CVtot,       & ! (in)
+    GsqrtV, G13, G23,                                        & ! (in)
+    nz, vmapM, vmapP, lmesh, elem                            ) ! (in)
 
     implicit none
 
     class(LocalMesh3D), intent(in) :: lmesh
     class(ElementBase3D), intent(in) :: elem  
-    class(LocalMesh2D), intent(in) :: lmesh2D
-    class(ElementBase2D), intent(in) :: elem2D 
     real(RP), intent(out) ::  del_flux(elem%NfpTot,PRGVAR_NUM,lmesh%Ne)
     real(RP), intent(in) :: alph(elem%NfpTot,lmesh%Ne)
     real(RP), intent(in) ::  PVARS_ (elem%Np*lmesh%Ne,PRGVAR_NUM)
-    real(RP), intent(in) ::  PVARS0_(elem%Np*lmesh%Ne,PRGVAR_NUM)
     real(RP), intent(in) ::  DENS_hyd(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  PRES_hyd(elem%Np*lmesh%NeA)
+    real(RP), intent(in) ::  THERM_hyd(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  Rtot(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  CPtot(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  CVtot(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  Gsqrt(elem%Np*lmesh%NeA)
-    real(RP), intent(in) ::  GsqrtH(elem2D%Np,lmesh2D%Ne)
-    real(RP), intent(in) :: gam(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  GsqrtV(elem%Np*lmesh%Ne)
     real(RP), intent(in) ::  G13(elem%Np*lmesh%NeA)
     real(RP), intent(in) ::  G23(elem%Np*lmesh%NeA)
     real(RP), intent(in) :: nz(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
-    integer, intent(in) :: iM2Dto3D(elem%NfpTot)
     
-    integer :: fp, ke, ke2D, ke_z, ke_xy
+    integer :: fp, ke, ke_z, ke_xy
     integer :: iP(elem%NfpTot), iM(elem%NfpTot)
     real(RP) :: DDENS(elem%NfpTot,2)
     real(RP) :: MOMZ(elem%NfpTot,2)
@@ -1213,86 +1584,83 @@ contains
     real(RP) :: dpres(elem%NfpTot,2)
     real(RP) :: dens(elem%NfpTot,2)
 
-    real(RP) :: Gsqrt_(elem%NfpTot,2)
     real(RP) :: GsqrtV_(elem%NfpTot,2)
-    real(RP) :: rgam2(elem%NfpTot,2)
     real(RP) :: G13_(elem%NfpTot,2)
     real(RP) :: G23_(elem%NfpTot,2)
 
     real(RP) :: tmp1
 
-    real(RP) :: rgamm, PRES0ovRdry, rP0
+    real(RP) :: rP0
 
+    integer :: fs, fe
     integer, parameter :: IN = 1
     integer, parameter :: EX = 2
     !------------------------------------------------------------------------
 
-    rgamm = CvDry / CpDry
-    PRES0ovRdry = PRES00 / Rdry
+    ! Only the vertical faces are treated: in the vertical implicit part, a horizontal face
+    ! is connected to itself (vmapP = vmapM) and nz = 0 there, so that its flux is zero.
+    ! The entries of the horizontal faces in del_flux are not set (they are ignored by LiftV).
+    fs = elem%Nfp_h * elem%Nfaces_h + 1
+    fe = elem%NfpTot
+
     rP0 = 1.0_RP / PRES00
     
-    !$omp parallel private( ke_z, ke_xy, ke, ke2D, fp, iM, iP, &
+    !$omp parallel private( ke_z, ke_xy, ke, fp, iM, iP,       &
     !$omp DDENS, MOMZ, MOMW, DRHOT,                           &
     !$omp CPtot_ov_CVtot, Rtot_, rhot_hyd, pott, dpres, dens, &
-    !$omp Gsqrt_, GsqrtV_, G13_, G23_, rgam2                  )  
+    !$omp GsqrtV_, G13_, G23_                                 )  
 
     !$omp do collapse(2)
     do ke_z=1, lmesh%NeZ
     do ke_xy=1, lmesh%Ne2D
       ke = ke_xy + (ke_z-1)*lmesh%Ne2D
-      ke2D = lmesh%EMap3Dto2D(ke)
 
       iM(:) = vmapM(:,ke); iP(:) = vmapP(:,ke)
 
-      Gsqrt_(:,IN) = Gsqrt(iM)
-      Gsqrt_(:,EX) = Gsqrt(iP)
+      GsqrtV_(fs:fe,IN) = GsqrtV(iM(fs:fe))
+      GsqrtV_(fs:fe,EX) = GsqrtV(iP(fs:fe))
 
-      rgam2(:,IN) = 1.0_RP / gam(iM)**2
-      rgam2(:,EX) = 1.0_RP / gam(iP)**2
-      GsqrtV_(:,IN) = GsqrtV(iM)
-      GsqrtV_(:,EX) = GsqrtV(iP)
+      G13_(fs:fe,IN) = G13(iM(fs:fe))
+      G13_(fs:fe,EX) = G13(iP(fs:fe))
+      G23_(fs:fe,IN) = G23(iM(fs:fe))
+      G23_(fs:fe,EX) = G23(iP(fs:fe))
 
-      G13_(:,IN) = G13(iM)
-      G13_(:,EX) = G13(iP)
-      G23_(:,IN) = G23(iM)
-      G23_(:,EX) = G23(iP)
+      DDENS(fs:fe,IN) = PVARS_(iM(fs:fe),DENS_VID)
+      DDENS(fs:fe,EX) = PVARS_(iP(fs:fe),DENS_VID)
+      MOMZ(fs:fe,IN) = PVARS_(iM(fs:fe),MOMZ_VID)
+      MOMZ(fs:fe,EX) = PVARS_(iP(fs:fe),MOMZ_VID)
+      DRHOT(fs:fe,IN) = PVARS_(iM(fs:fe),RHOT_VID)
+      DRHOT(fs:fe,EX) = PVARS_(iP(fs:fe),RHOT_VID)
 
-      DDENS(:,IN) = PVARS_(iM(:),DENS_VID)
-      DDENS(:,EX) = PVARS_(iP(:),DENS_VID)
-      MOMZ(:,IN) = PVARS_(iM(:),MOMZ_VID)
-      MOMZ(:,EX) = PVARS_(iP(:),MOMZ_VID)
-      DRHOT(:,IN) = PVARS_(iM(:),RHOT_VID)
-      DRHOT(:,EX) = PVARS_(iP(:),RHOT_VID)
-
-      Rtot_(:,IN) = Rtot(iM(:))
-      Rtot_(:,EX) = Rtot(iP(:))
-      CPtot_ov_CVtot(:,IN) = CPtot(iM(:)) / CVtot(iM(:))
-      CPtot_ov_CVtot(:,EX) = CPtot(iP(:)) / CVtot(iP(:))
+      Rtot_(fs:fe,IN) = Rtot(iM(fs:fe))
+      Rtot_(fs:fe,EX) = Rtot(iP(fs:fe))
+      CPtot_ov_CVtot(fs:fe,IN) = CPtot(iM(fs:fe)) / CVtot(iM(fs:fe))
+      CPtot_ov_CVtot(fs:fe,EX) = CPtot(iP(fs:fe)) / CVtot(iP(fs:fe))
       !-
 
-      dens(:,IN) = DENS_hyd(iM(:)) + DDENS(:,IN)
-      dens(:,EX) = DENS_hyd(iP(:)) + DDENS(:,EX)
+      dens(fs:fe,IN) = DENS_hyd(iM(fs:fe)) + DDENS(fs:fe,IN)
+      dens(fs:fe,EX) = DENS_hyd(iP(fs:fe)) + DDENS(fs:fe,EX)
 
-      rhot_hyd(:,IN) = PRES0ovRdry * (PRES_hyd(iM(:))/PRES00)**rgamm
-      rhot_hyd(:,EX) = PRES0ovRdry * (PRES_hyd(iP(:))/PRES00)**rgamm      
-      pott(:,:) = ( rhot_hyd(:,:) + DRHOT(:,:) ) / dens(:,:)
+      rhot_hyd(fs:fe,IN) = THERM_hyd(iM(fs:fe))
+      rhot_hyd(fs:fe,EX) = THERM_hyd(iP(fs:fe))
+      pott(fs:fe,:) = ( rhot_hyd(fs:fe,:) + DRHOT(fs:fe,:) ) / dens(fs:fe,:)
 
-      dpres(:,:) = PRES00 * ( Rtot_(:,:) * rP0 * dens(:,:) * pott(:,:) )**CPtot_ov_CVtot(:,:)
-      dpres(:,IN) = dpres(:,IN) - PRES_hyd(iM(:)) 
-      dpres(:,EX) = dpres(:,EX) - PRES_hyd(iP(:)) 
+      dpres(fs:fe,:) = PRES00 * ( Rtot_(fs:fe,:) * rP0 * dens(fs:fe,:) * pott(fs:fe,:) )**CPtot_ov_CVtot(fs:fe,:)
+      dpres(fs:fe,IN) = dpres(fs:fe,IN) - PRES_hyd(iM(fs:fe)) 
+      dpres(fs:fe,EX) = dpres(fs:fe,EX) - PRES_hyd(iP(fs:fe)) 
       
       !-
-      MOMW(:,IN) = MOMZ(:,IN) &
-              + GsqrtV_(:,IN) * G13_(:,IN) * PVARS_(iM,MOMX_VID) &
-              + GsqrtV_(:,IN) * G23_(:,IN) * PVARS_(iM,MOMY_VID)
-      MOMW(:,EX) = MOMZ(:,EX) &
-              + GsqrtV_(:,EX) * G13_(:,EX) * PVARS_(iP,MOMX_VID) &
-              + GsqrtV_(:,EX) * G23_(:,EX) * PVARS_(iP,MOMY_VID)
+      MOMW(fs:fe,IN) = MOMZ(fs:fe,IN) &
+              + GsqrtV_(fs:fe,IN) * G13_(fs:fe,IN) * PVARS_(iM(fs:fe),MOMX_VID) &
+              + GsqrtV_(fs:fe,IN) * G23_(fs:fe,IN) * PVARS_(iM(fs:fe),MOMY_VID)
+      MOMW(fs:fe,EX) = MOMZ(fs:fe,EX) &
+              + GsqrtV_(fs:fe,EX) * G13_(fs:fe,EX) * PVARS_(iP(fs:fe),MOMX_VID) &
+              + GsqrtV_(fs:fe,EX) * G23_(fs:fe,EX) * PVARS_(iP(fs:fe),MOMY_VID)
       
       !----                  
                     
       if ( ke_z == 1 .or. ke_z == lmesh%NeZ) then
-        do fp=1, elem%NfpTot
+        do fp=fs, fe
           if ( iM(fp) == iP(fp) ) then
             MOMZ(fp,EX) = - MOMZ(fp,IN) &
                           - 2.0_RP * GsqrtV_(fp,IN) * (  G13_(fp,IN) * PVARS_(iM(fp),MOMX_VID) &
@@ -1303,21 +1671,21 @@ contains
       else
       end if
 
-      do fp=1, elem%NfpTot
+      do fp=fs, fe
         tmp1 = 0.5_RP * lmesh%Fscale(fp,ke)
 
         del_flux(fp,DENS_VID,ke) = tmp1 * ( &
                   + ( MOMW(fp,EX) - MOMW(fp,IN) ) * nz(fp,ke)    &
-                  - alph(fp,ke) * ( DDENS(fp,EX) - DDENS(fp,IN) ) )
+                  - alph(fp,ke) * ( GsqrtV_(fp,EX) * DDENS(fp,EX) - GsqrtV_(fp,IN) * DDENS(fp,IN) ) )
         
         
         del_flux(fp,MOMZ_VID,ke) = tmp1 * ( &
                   + ( dpres(fp,EX) - dpres(fp,IN) ) * nz(fp,ke) &                    
-                  - alph(fp,ke) * ( MOMZ(fp,EX) - MOMZ(fp,IN) ) )
+                  - alph(fp,ke) * ( GsqrtV_(fp,EX) * MOMZ(fp,EX) - GsqrtV_(fp,IN) * MOMZ(fp,IN) ) )
         
         del_flux(fp,RHOT_VID,ke) = tmp1 * ( &
                   + ( pott(fp,EX) * MOMW(fp,EX)  - pott(fp,IN) * MOMW(fp,IN) ) * nz(fp,ke) &
-                  - alph(fp,ke) * ( DRHOT(fp,EX) - DRHOT(fp,IN) ) )
+                  - alph(fp,ke) * ( GsqrtV_(fp,EX) * DRHOT(fp,EX) - GsqrtV_(fp,IN) * DRHOT(fp,IN) ) )
       end do
     end do
     end do

@@ -423,6 +423,7 @@ contains
     !$omp parallel private(temp_, dens_)
     !$omp do
     do ke2D=lmesh2D_a%NeS, lmesh2D_a%NeE
+      ! Note: The horizontal wind is also that at the surface node (hSlice0), unlike AtmosPhySfc without the coupling (#373). 
       dens_(:) = ATM_DENS_hyd(hSlice0(:),ke2D) + ATM_DDENS(hSlice0(:),ke2D)
       temp_(:) = ATM_PRES(hSlice0(:),ke2D) / ( dens_(:) * ATM_Rtot(hSlice0(:),ke2D) )
 

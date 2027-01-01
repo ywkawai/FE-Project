@@ -80,8 +80,12 @@ contains
   !> Initialize an object to manage computational mesh
   !!
   subroutine OceanMeshRM_Init( this )
+    use scale_const, only: &
+      UNDEF => CONST_UNDEF
     use scale_meshutil_vcoord, only: &
       MeshUtil_get_VCoord_TypeID
+    use scale_meshutil_3d, only: &
+      MeshUtil3D_is_FZ_specified
 
     implicit none
     class(OceanMeshRM), target, intent(inout) :: this
@@ -136,16 +140,13 @@ contains
       COMM_USE_MPI_PC,                             &
       COMM_USE_MPI_PC_FUJITSU_EXT
     
-    integer :: k
-    logical :: is_spec_FZ
-
     integer :: ierr
     !-------------------------------------------
 
     LOG_NEWLINE
     LOG_INFO("OCEAN_MESH_setup",*) 'Setup'
 
-    FZ(:) = -1.0_RP
+    FZ(:) = UNDEF
 #ifdef __FUJITSU
     COMM_USE_MPI_PC_FUJITSU_EXT = .true.
 #else
@@ -171,13 +172,7 @@ contains
 
     ! Setup the mesh
     
-    is_spec_FZ = .true.
-    do k=1, NeZ+1
-      if (FZ(k) < 0.0_RP) then
-        is_spec_FZ = .false.
-      end if
-    end do
-    if (is_spec_FZ) then
+    if ( MeshUtil3D_is_FZ_specified( FZ, NeZ ) ) then
       call this%mesh%Init( &
         NprcX*NeX, NprcY*NeY, NeZ,                                 &
         dom_xmin, dom_xmax,dom_ymin, dom_ymax, dom_zmin, dom_zmax, &
@@ -276,7 +271,8 @@ contains
   subroutine OceanMeshRM_setup_restartfile2( this, restart_file, &
     in_basename, in_postfix_timelabel,                           &
     out_basename, out_postfix_timelabel,                         &
-    out_dtype, out_title, var_num, dim_name_postfix              )
+    out_dtype, out_title, var_num, dim_name_postfix,              &
+    in_aggregate, out_aggregate                                  )
     implicit none
     class(OceanMeshRM), target, intent(inout) :: this
     class(FILE_restart_meshfield_component), intent(inout) :: restart_file
@@ -288,12 +284,14 @@ contains
     character(*), intent(in) :: out_dtype  
     integer, intent(in) :: var_num
     character(*), intent(in) :: dim_name_postfix
+    logical, intent(in), optional :: in_aggregate
+    logical, intent(in), optional :: out_aggregate
     !-----------------------------------------------------------
 
     call restart_file%Init( 'OCEAN', in_basename, in_postfix_timelabel, &
       out_basename, out_postfix_timelabel, out_dtype, out_title,       &
       var_num, dim_name_postfix,                                       &
-      mesh3D=this%mesh )
+      mesh3D=this%mesh, in_aggregate=in_aggregate, out_aggregate=out_aggregate )
 
     return
   end subroutine OceanMeshRM_setup_restartfile2

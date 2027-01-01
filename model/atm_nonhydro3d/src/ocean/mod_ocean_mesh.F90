@@ -78,7 +78,8 @@ module mod_ocean_mesh
     subroutine OceanMesh_setup_restartfile2( this, restart_file, &
       in_basename, in_postfix_timelabel,                         &
       out_basename, out_postfix_timelabel,                       &
-      out_dtype, out_title, var_num, dim_name_postfix            )
+      out_dtype, out_title, var_num, dim_name_postfix,            &
+      in_aggregate, out_aggregate                                )
       import OceanMesh
       import FILE_restart_meshfield_component
       class(OceanMesh), target, intent(inout) :: this
@@ -91,6 +92,8 @@ module mod_ocean_mesh
       character(*), intent(in) :: out_dtype  
       integer, intent(in) :: var_num  
       character(*), intent(in) :: dim_name_postfix
+      logical, intent(in), optional :: in_aggregate
+      logical, intent(in), optional :: out_aggregate
     end subroutine OceanMesh_setup_restartfile2
   end interface
   interface

@@ -107,10 +107,11 @@ constant viscosity and diffusivity can be used by setting \nmitem{TB_TYPE} to \v
 }
 
 The scheme-dependent parameters are specified in \namelist{PARAM_ATMOS_PHY_TB_DGM_DNS}.
+The values below are the default values.
 %%
 \editboxtwo{
 \verb|&PARAM_ATMOS_PHY_TB_DGM_DNS | & \\
-\verb|DNS_NU = 0.D0,| & ; Constant viscosity \\
-\verb|DNS_MU = 0.D0,| & ; Constant diffusivity \\
+\verb|DNS_NU = 1.512D-5,| & ; Constant viscosity [m$^2$/s] \\
+\verb|DNS_MU = 1.8D-5,|   & ; Constant diffusivity [m$^2$/s] \\
 \verb|/ | & \\
 }

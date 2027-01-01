@@ -1,0 +1,62 @@
+################################################################################
+#
+# Shared build recipe for the unit tests of the C++ version of the model
+# (test/unit/<directory of src>, programs test_XXX_cpp), included by the Makefile of
+# each test, which sets TOPDIR and BINNAME (the source file is BINNAME.cpp).
+#
+# They are linked with the library of the model, libScaleDGCpp, which must be built
+# first (make -C ../../src), and the same libraries as the model.
+#
+#   make         build the test
+#   make run     run it with one MPI process, in the directory .libs/run
+#
+################################################################################
+
+SCALEFELIBDIR := $(TOPDIR)/FElib
+SYSDEP_DIR    := $(TOPDIR)/sysdep
+SRCDIR         = $(TOPDIR)/model/atm_nonhydro3d_cpp/src
+
+BUILD_DIR = "undefined"
+include $(SYSDEP_DIR)/Makedef.$(SCALE_FE_SYS)
+include $(TOPDIR)/Mkinclude
+
+LIBDG  = $(LIBDIR)/libScaleDGCpp$(POSTFIX).a
+LIBCPP = $(LIBDIR)/libScaleFECoreCpp$(POSTFIX).a
+LIBFE  = $(LIBDIR)/libScaleFECore$(POSTFIX).a
+
+LINK_LIBS = $(LIBDG) $(LIBCPP) $(LIBFE) $(CONTRIB_LIBS) $(SCALE_NETCDF_LIBS) $(SCALE_MATHLIB_LIBS) $(CXX_RUNTIME_LIBS)
+CXXINC    = -I$(SRCDIR) -I$(SCALEFELIBDIR)/src_cpp -I$(SCALEFELIBDIR)/src_cpp/common -I$(SCALEFELIBDIR)/test_cpp
+
+all: build
+
+build: $(BINNAME)
+	@echo "Complete making $(BINNAME)."
+
+$(BINNAME): $(BUILD_DIR)/$(BINNAME).o $(LIBDG) $(LIBCPP) $(LIBFE)
+	$(LD) $(LDFLAGS) $(LDFLAGS_CXXMAIN) -o $@ $(BUILD_DIR)/$(BINNAME).o $(LINK_LIBS)
+
+$(BUILD_DIR)/$(BINNAME).o: $(BINNAME).cpp
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(CXXINC) -MMD -MP -MT $@ -o $@ -c $<
+
+$(LIBDG) $(LIBCPP) $(LIBFE):
+	@echo "$@ not found -- build FElib (Fortran), FElib/src_cpp and the model first"
+	@exit 1
+
+run: $(BINNAME)
+	rm -rf $(BUILD_DIR)/run
+	mkdir -p $(BUILD_DIR)/run
+	cd $(BUILD_DIR)/run && $(subst ",,$(MPIEXEC)) 1 $(CURDIR)/$(BINNAME)
+
+clean:
+	rm -rf $(BUILD_DIR)
+
+distclean: clean
+	rm -f $(BINNAME)
+
+.SUFFIXES:
+.SUFFIXES: .o .cpp .d
+
+.PHONY : all build run clean distclean
+
+-include $(BUILD_DIR)/$(BINNAME).d

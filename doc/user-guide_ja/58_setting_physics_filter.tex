@@ -1,0 +1,85 @@
+%-------------------------------------------------------------------------------
+\section{物理過程のためのフィルタ (応用)} \label{sec:basic_usel_phys_filter}
+%-------------------------------------------------------------------------------
+各節点で計算される物理過程は、節点間隔のスケールのノイズを生じうるが、
+このスケールは力学コアでは十分に解像されない。
+このようなノイズの影響を減らすため、\scaledg は 2 種類のフィルタを提供する。
+物理過程の出力に適用するフィルタと、物理過程に与える大気の変数に適用するフィルタである。
+どちらも、デフォルトでは無効である。
+
+\subsection{物理過程の出力に対するフィルタ}
+%-------------------------------------------------------------------------------
+これらのフィルタは、各過程のネームリスト
+\namelist{PARAM_ATMOS_PHY_MP}、\namelist{PARAM_ATMOS_PHY_MAC}、\namelist{PARAM_ATMOS_PHY_TB}で指定する。
+フィルタは、雲微物理と雲マクロ物理では時間変化率に、
+乱流スキームでは渦粘性係数と渦拡散係数に適用される。
+例えば、次の設定では、雲マクロ物理の時間変化率にモーダルフィルタを適用する。
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_MAC | & \\
+ \verb|PostModalFilter_ALPHA_h = 1.D-1,| & ; 水平モーダルフィルタの無次元強度 \\
+ \verb|PostModalFilter_ORDER_h = 16,|    & ; 水平モーダルフィルタの次数 \\
+ \verb|PostModalFilter_ALPHA_v = 1.D-1,| & ; 鉛直モーダルフィルタの無次元強度 \\
+ \verb|PostModalFilter_ORDER_v = 16,|    & ; 鉛直モーダルフィルタの次数 \\
+ \verb|/ | & \\
+}
+
+すべてのパラメータを、表\ref{tab:phys_post_filter}に示す。
+
+\begin{table}[htbp]
+\begin{center}
+  \caption{物理過程の出力に対するフィルタのパラメータ}
+  \label{tab:phys_post_filter}
+  \begin{tabularx}{150mm}{llX} \hline
+    \rowcolor[gray]{0.9} パラメータ & デフォルト & 説明 \\ \hline
+      \verb|PostModalFilter_ALPHA_h| & \verb|0.D0| & 水平モーダルフィルタの強度。これまたは\verb|PostModalFilter_ALPHA_v|が正の場合、モーダルフィルタが用いられる。 \\
+      \verb|PostModalFilter_ORDER_h| & \verb|16| & 水平モーダルフィルタの次数 \\
+      \verb|PostModalFilter_EtaC_h| & \verb|0.D0| & 水平モーダルフィルタのカットオフパラメータ \\
+      \verb|PostModalFilter_ALPHA_v| & \verb|0.D0| & 鉛直モーダルフィルタの強度 \\
+      \verb|PostModalFilter_ORDER_v| & \verb|16| & 鉛直モーダルフィルタの次数 \\
+      \verb|PostGLFilter_Type| & \verb|'None'| & 水平方向に隣接する要素の値も用いる、準大域 (quasi-global) フィルタの種類: \verb|'ConvolFilter'| (ガウス関数との畳み込み)、\verb|'Reconstruction'|、\verb|'Reconstruction2'| \\
+      \verb|PostGLFilter_GaussinWidthFac| & \verb|1.5D0| & \verb|'ConvolFilter'|におけるガウス関数の幅の係数 \\
+      \verb|PostGLFilter_Nnodeh1D_reconst| & \verb|-1| & \verb|'Reconstruction'|と\verb|'Reconstruction2'|で用いる、水平各方向の節点数。負の場合、要素の節点数を用いる。 \\
+      \verb|PostFilterOnlyApplyRHOH| & \verb|.false.| & フィルタを非断熱加熱率のみに適用するかどうか (\verb|PARAM_ATMOS_PHY_TB|では利用できない) \\
+    \hline
+  \end{tabularx}
+\end{center}
+\end{table}
+
+以下の点に注意されたい。
+\begin{itemize}
+ \item 準大域フィルタは、領域モデルでのみ利用できる。
+ \item \namelist{PARAM_ATMOS_PHY_MP}で\verb|'Reconstruction'|または\verb|'Reconstruction2'|を用いる場合は、\nmitem{PostGLFilter_Nnodeh1D_reconst}を明示的に指定する。省略すると、モデルは停止する。
+\end{itemize}
+
+\subsection{物理過程に与える大気の変数に対するフィルタ}
+%-------------------------------------------------------------------------------
+物理過程では、力学コアの変数の代わりに、フィルタを適用した大気の変数の複製を用いることができる。
+複製を用いるには、その過程のネームリストで、\nmitem{atm_var_container_typeid}を 2 から 16 までの整数に設定する。
+デフォルトは 1 であり、力学コアの変数を意味する。
+同じ番号を持つ過程は、同じ複製を共有する。
+このパラメータは、乱流過程 (\namelist{PARAM_ATMOS_PHY_TB}) を除くすべての物理過程で利用できる。
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_MAC | & \\
+ \verb|atm_var_container_typeid = 2,| & ; 大気の変数の組の ID (デフォルト: 1) \\
+ \verb|/ | & \\
+}
+
+各複製に対するフィルタは、別のファイルで指定する。このファイルは、1 以外の各番号に対して必要である。
+ファイル名は、\namelist{PARAM_ATMOS_VARS}の\nmitem{PHY_PREPROC_FILE_BASENAME} (デフォルト: \verb|phy_preoperation|)、
+2 桁の番号、\verb|.conf|からなる。上記の例では、\verb|phy_preoperation02.conf|である。
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS_VARS_CONTAINER | & \\
+ \verb|PHY_PREPROC_OPERATION_TYPE = "ModalFilter",| & ; フィルタの種類: None, ModalFilter, GlobalFilter \\
+ \verb|MF_ALPHA_h = 1.D-1,| & ; 水平モーダルフィルタの無次元強度 (デフォルト: 0) \\
+ \verb|MF_ORDER_h = 16,|    & ; 水平モーダルフィルタの次数 \\
+ \verb|MF_ALPHA_v = 1.D-1,| & ; 鉛直モーダルフィルタの無次元強度 (デフォルト: 0) \\
+ \verb|MF_ORDER_v = 16,|    & ; 鉛直モーダルフィルタの次数 \\
+ \verb|/ | & \\
+}
+
+\nmitem{PHY_PREPROC_OPERATION_TYPE}が\verb|"GlobalFilter"|の場合 (領域モデルでのみ利用可能)、
+準大域フィルタは、\nmitem{GLFilterOptrType} (\verb|'None'|を除き、\nmitem{PostGLFilter_Type}と同じ選択肢)、
+\nmitem{GLFilterWidthFac} (デフォルト: 1.0)、\nmitem{Nnode_h1D_reconst}で指定する。

@@ -150,9 +150,11 @@ contains
     integer :: ke
     integer :: ke_x, ke_y, ke_z
     integer :: keZtop
+    integer :: p
     real(RP) :: wdamp_coef(elem%Np)
     real(RP) :: zTop(elem%Nnode_h1D**2)
     real(RP) :: s
+    real(RP) :: wdamp_tau, wdamp_height
     !-----------------------------------------------------------------
 
     if ( this%hveldamp_flag ) then
@@ -160,23 +162,34 @@ contains
     else
       s = 0.0_RP
     end if
+    wdamp_tau    = this%wdamp_tau
+    wdamp_height = this%wdamp_height
 
-    !$omp parallel do collapse(3) private(ke,keZtop,zTop,wdamp_coef)
+    !$omp parallel do collapse(3) private(ke,keZtop,p,zTop,wdamp_coef)
+    !$acc parallel loop gang collapse(3) private(ke,keZtop,zTop,wdamp_coef) &
+    !$acc   present(MOMX_dt,MOMY_dt,MOMZ_dt,MOMX_,MOMY_,MOMZ_,lmesh,elem)
     do ke_z = 1, lmesh%NeZ
     do ke_y = 1, lmesh%NeY
     do ke_x = 1, lmesh%NeX
       ke = ke_x + (ke_y-1)*lmesh%NeX + (ke_z-1)*lmesh%NeX*lmesh%NeY
       keZtop =  ke_x + (ke_y-1)*lmesh%NeX + (lmesh%NeZ-1)*lmesh%NeX*lmesh%NeY
-      zTop(:) = lmesh%pos_en(elem%Hslice(:,elem%Nnode_v),keZtop,3)
+
+      !$acc loop vector
+      do p=1, elem%Nnode_h1D**2
+        zTop(p) = lmesh%pos_en(elem%Hslice(p,elem%Nnode_v),keZtop,3)
+      end do
 
       call calc_wdampcoef( &
-        this%wdamp_tau, this%wdamp_height, lmesh%pos_en(:,ke,3), zTop(:), &
-        elem%Nnode_h1D, elem%Nnode_v,                                     &
-        wdamp_coef(:) )
+        wdamp_tau, wdamp_height, lmesh%pos_en(:,ke,3), zTop(:), & ! (in)
+        elem%Nnode_h1D, elem%Nnode_v,                           & ! (in)
+        wdamp_coef(:)                                           ) ! (out)
 
-      MOMX_dt(:,ke) = MOMX_dt(:,ke) - s * wdamp_coef(:) * MOMX_(:,ke)
-      MOMY_dt(:,ke) = MOMY_dt(:,ke) - s * wdamp_coef(:) * MOMY_(:,ke)
-      MOMZ_dt(:,ke) = MOMZ_dt(:,ke) - wdamp_coef(:) * MOMZ_(:,ke)
+      !$acc loop vector
+      do p=1, elem%Np
+        MOMX_dt(p,ke) = MOMX_dt(p,ke) - s * wdamp_coef(p) * MOMX_(p,ke)
+        MOMY_dt(p,ke) = MOMY_dt(p,ke) - s * wdamp_coef(p) * MOMY_(p,ke)
+        MOMZ_dt(p,ke) = MOMZ_dt(p,ke) - wdamp_coef(p) * MOMZ_(p,ke)
+      end do
     end do
     end do
     end do
@@ -190,6 +203,7 @@ contains
   subroutine calc_wdampcoef( &
     wdamp_tau, wdamp_height, z, zTop, Nnode_h1D, Nnode_v, & ! (in)
     wdamp_coef                                            ) ! (out)
+    !$acc routine vector
 
     use scale_const, only: &
       PI => CONST_PI
@@ -203,16 +217,18 @@ contains
     real(RP), intent(in) :: z(Nnode_h1D**2,Nnode_v)
     real(RP), intent(in) :: zTop(Nnode_h1D**2)
 
-    integer :: p_z
-    real(RP) :: sw(Nnode_h1D**2)
+    integer :: p, p_z
     real(RP) :: r_wdamp_tau
     !-----------------------------------------------------------------
 
     r_wdamp_tau = 1.0_RP / wdamp_tau
+    !$acc loop vector collapse(2)
     do p_z=1, Nnode_v
-      wdamp_coef(:,p_z) = 0.25_RP * r_wdamp_tau                                        &
-        * ( 1.0_RP + sign( 1.0_RP, z(:,p_z) - wdamp_height )                         ) &
-        * ( 1.0_RP - cos( PI * (z(:,p_z) - wdamp_height)/(zTop(:) - wdamp_height) )  )
+    do p=1, Nnode_h1D**2
+      wdamp_coef(p,p_z) = 0.25_RP * r_wdamp_tau                                       &
+        * ( 1.0_RP + sign( 1.0_RP, z(p,p_z) - wdamp_height )                        ) &
+        * ( 1.0_RP - cos( PI * (z(p,p_z) - wdamp_height)/(zTop(p) - wdamp_height) ) )
+    end do
     end do
 
     return

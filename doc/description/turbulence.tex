@@ -13,7 +13,7 @@ while the effects of unresolved SGS motions are represented through eddy-viscosi
 
 \subsection{Smagorinsky-type model}\label{sec:turbulence_model_SMG}
 %% 
-As a turbulent model, 
+As a turbulence model, 
 this subsection describes 
 a Smagorinsky--Lilly type model \citep{smagorinsky1963general,lilly1962numerical} 
 that considered the stratification effect \citep{brown1994largeeddy}. 
@@ -28,32 +28,32 @@ because the manipulations grow increasingly complex.
 However, 
 previous studies that utilized tensor analysis help us provide a systematic derivation \citep[e.g.,][]{ullrich_global_2014,Rancic2017Nonhydro}. 
 In the absence of a vertical coordinate transformation, 
-the parameterized fluxes with the turbulent model can be represented in the general curvilinear coordinates as 
+the parameterized fluxes with the turbulence model can be represented in the general curvilinear coordinates as 
 %%
 \begin{align}    
 &\bm{f}_\textrm{SGS}(\bm{q},\nabla \bm{q})
     =\begin{pmatrix}
     0 \\
-    -\sqrt{G} \rho \tau^{11}  \\
-    -\sqrt{G} \rho \tau^{12}  \\
-    -\sqrt{G} \rho \tau^{13}  \\
-    -\sqrt{G} \rho \tau_*^1
+    \sqrt{G} \rho \tau^{11}  \\
+    \sqrt{G} \rho \tau^{12}  \\
+    \sqrt{G} \rho \tau^{13}  \\
+    \sqrt{G} \rho \tau_*^1
   \end{pmatrix}, \;\;\;
 \bm{g}_\textrm{SGS}(\bm{q},\nabla \bm{q})
     =\begin{pmatrix}
     0 \\
-    -\sqrt{G} \rho \tau^{21}  \\
-    -\sqrt{G} \rho \tau^{22}  \\
-    -\sqrt{G} \rho \tau^{23}  \\
-    -\sqrt{G} \rho \tau_*^2
+    \sqrt{G} \rho \tau^{21}  \\
+    \sqrt{G} \rho \tau^{22}  \\
+    \sqrt{G} \rho \tau^{23}  \\
+    \sqrt{G} \rho \tau_*^2
     \end{pmatrix}, \\
 &\bm{h}_\textrm{SGS}(\bm{q},\nabla \bm{q})
     =\begin{pmatrix}
     0 \\
-    -\sqrt{G} \rho \tau^{31}  \\
-    -\sqrt{G} \rho \tau^{32}  \\
-    -\sqrt{G} \rho \tau^{33}  \\
-    -\sqrt{G} \rho \tau_*^3
+    \sqrt{G} \rho \tau^{31}  \\
+    \sqrt{G} \rho \tau^{32}  \\
+    \sqrt{G} \rho \tau^{33}  \\
+    \sqrt{G} \rho \tau_*^3
     \end{pmatrix}, 
 \end{align}
 %%%%
@@ -79,7 +79,7 @@ $\tau^{ij}$ is the contravariant components of parameterized eddy viscous flux t
    \left( 
     S^{ij} - \dfrac{G^{ij}}{3} D
    \right)
-   - \dfrac{2}{3} G^{ij} K_\textrm{SGS}, 
+   + \dfrac{2}{3} G^{ij} K_\textrm{SGS}, 
 \end{eqnarray} 
 %%
 where
@@ -97,7 +97,7 @@ The strain velocity tensor is represented as
 %         = [G^im u^j,m] a_i a_j
 \begin{equation}
   S^{ij} = \dfrac{1}{2} 
-  \left( G^{im} \dfrac{\partial u^j_{,m}}{\partial \xi^m} + G^{jm} \dfrac{\partial u^i_{,m}}{\partial \xi^m} \right), 
+  \left( G^{im} u^j_{,m} + G^{jm} u^i_{,m} \right), 
 \end{equation}
 %%
 using the covariant derivative of the contravariant velocity component 
@@ -110,14 +110,15 @@ The eddy viscosity is written as
 %%
 \begin{equation}
   \nu_\textrm{SGS} 
- = C_s \Delta_\textrm{SGS} |S|, 
+ = \left( C_s \Delta_\textrm{SGS} \right)^2 |S| \; f_m({\rm Ri}), 
 \end{equation}
 %%
 where 
 $C_s$, $\Delta_\textrm{SGS}$, 
 and $|S|$ represent the Smagorinsky constant, 
 the filter length, 
-and the norm of strain tensor defined as $\sqrt{2 G_{im}G_{jn}S^{ij}S^{mn}}$, respectively.
+and the norm of strain tensor defined as $\sqrt{2 G_{im}G_{jn}S^{ij}S^{mn}}$, respectively. 
+$f_m$ is the stability function of \cite{brown1994largeeddy}, which represents the stratification effect and depends on the gradient Richardson number ${\rm Ri}$.
 The parameterized eddy diffusive flux can be written 
 as 
 %%
@@ -127,7 +128,7 @@ as
 %%
 where 
 $\nu^*_\textrm{SGS}$ is the eddy diffusion coefficient.  
-For further details of the turbulent model, 
+For further details of the turbulence model, 
 refer to Sect.\,2.2 of \cite{nishizawa2015influence}. 
 
 \subsection{Common formulation}

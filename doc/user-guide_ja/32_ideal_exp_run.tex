@@ -1,0 +1,117 @@
+\section{モデルの実行方法} \label{sec:ideal_exp_run}
+%====================================================================================
+
+
+\subsubsection{実験設定}
+本チュートリアルでは、
+準 2 次元の山岳波のテストケースを扱う。
+表\ref{tab:setting_ideal}に、実験設定を示す。
+
+\begin{table}[htb]
+\begin{minipage}{150mm}
+\begin{center}
+\caption{理想実験の実験設定}
+\begin{tabularx}{150mm}{|l|X|X|} \hline
+ \rowcolor[gray]{0.9} ~~ & 設定内容 & 備考 \\ \hline
+ MPI プロセス数 & $x$-方向: 4、$y$-方向: 1 & 計 4 MPI プロセス \\ \hline
+ 水平自由度 (DOF) & $x$-方向: 36 要素 $\times$ 8 DOF ($p=7$)、$y$-方向: 1 要素 $\times$ 8 DOF ($p=7$) &  \\ \hline
+ 鉛直自由度 (DOF) & 5 要素 $\times$ 8 DOF ($p=7$) & \\ \hline
+ 水平要素幅 & $x$-方向: 約 13.3 km、$y$-方向: 10 km & $x$-方向と鉛直方向の準 2 次元実験 \\ \hline
+ 側面境界条件 & 周期境界条件 & 東西、南北方向とも \\ \hline
+ 時間刻み幅 & 9.6 sec     & 力学過程は 1.6 sec \\ \hline
+ 積分時間     & 10 時間 & 計 3750 ステップ \\ \hline
+ データ出力の時間間隔 & 1 時間  &  \\ \hline
+\end{tabularx}
+\label{tab:setting_ideal}
+\end{center}
+\end{minipage}
+\end{table}
+
+\subsubsection{準備} %\label{subsec:ideal_exp_prepare}
+%------------------------------------------------------
+
+第\ref{sec:compile}節で説明したように、
+対象のテストケースのディレクトリに移動し、\scaledg をコンパイルする。
+\begin{alltt}
+  $ cd FE-Project-{\version}/model/atm_nonhydro3d/test/case/
+  $ cd mountain_wave/linear_hydrostatic_case/
+  $ make -j4
+\end{alltt}
+すると、
+現在のディレクトリに以下の 3 つの実行ファイルが生成される。
+\begin{verbatim}
+ scale-dg  scale-dg_init  scale-dg_pp
+\end{verbatim}
+
+\subsubsection{初期値の作成} \label{subsec:ideal_exp_init}
+%------------------------------------------------------
+
+初期値を作成するには、\verb|scale-dg_init|のための設定ファイルが必要である。
+設定ファイル\verb|init.conf|は、
+表\ref{tab:setting_ideal}に従って用意されている。
+\verb|scale-dg_init|は、この設定ファイルを読み込んで、大気の成層構造と初期擾乱を計算する。
+
+\scaledg の実行コマンドの一般的な形式は、次の通りである。
+\begin{verbatim}
+  $ mpirun -n [プロセス数] \
+    [実行バイナリ名] [設定ファイル]
+\end{verbatim}
+[プロセス数] には、MPI 並列で使用するプロセス数を与える。
+[実行バイナリ名] には、\verb|scale-dg|や\verb|scale-dg_init|等の実行バイナリの名前を与える。
+[設定ファイル] には、実験設定を記述した設定ファイルを与える。
+設定ファイルとして\verb|init.conf|を用い、
+4 つの MPI プロセスで\verb|scale-dg_init|を実行する場合は、
+次のようにコマンドを与える。
+\begin{verbatim}
+  $ mpirun  -n  4  ./scale-dg_init  ./init.conf
+\end{verbatim}
+\noindent
+実行が成功した場合には、
+コマンドラインに以下のメッセージが表示される。
+
+\msgbox{
+ *** Start Launch System for SCALE-DG\\
+ *** Execute preprocess? :  T\\
+ *** Execute model?      :  F\\
+ *** End   Launch System for SCALE-DG\\
+}
+
+以上により、そのディレクトリに以下のファイルが作成される。
+\begin{verbatim}
+  init_LOG.pe000000
+  init_00000101-000000.000.pe00000[0-3].nc
+  TOPO.pe00000[0-3].nc
+\end{verbatim}
+ここで、
+ファイル名の\verb|pe|に続く番号は、MPI のプロセス番号を示す。
+ログファイル\verb|init_LOG.pe000000|には、
+コマンドラインに表示されない詳細な情報が記録される。
+4 つの MPI プロセスを使用しているが、
+デフォルトでは 0 番目の MPI ランク (マスターランク) のログファイルのみが出力される。
+実行が正常に終了すると、
+LOG ファイルの最後にプログラムの各部分の経過時間が出力される。
+
+「.nc」で終わる名前のファイルは、\netcdf 形式のファイルである。
+これらは、Xarray や GPhys/Ruby-DCL で直接読み込むことができる。
+
+
+\subsubsection{シミュレーションの実行} %\label{subsec:ideal_exp_run}
+%------------------------------------------------------
+
+並列プロセス数は、初期値を作成した際と同じにする必要がある。
+実行用の設定ファイルは、\verb|run.conf|である。
+
+\begin{verbatim}
+  $ mpirun  -n  4  ./scale-dg  run.conf
+\end{verbatim}
+
+これにより、そのディレクトリに以下のファイルが作成される。
+\begin{verbatim}
+  LOG.pe000000
+  history.pe00000[0-3].nc
+  monitor.peall
+  restart_00000101-100000.000.pe00000[0-3].nc
+\end{verbatim}
+実行が正常に終了すると、
+この LOG ファイルの最後にプログラムの各部分の経過時間が出力される。
+ヒストリファイル\verb|history.pe00000*.nc|には、計算結果が含まれる。

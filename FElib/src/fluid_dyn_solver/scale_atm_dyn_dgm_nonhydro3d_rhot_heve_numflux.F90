@@ -53,6 +53,7 @@ module scale_atm_dyn_dgm_nonhydro3d_rhot_heve_numflux
   public :: atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalhvc_asis
   public :: atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalhvc
   public ::  atm_dyn_dgm_nonhydro3d_rhot_heve_add_bnd_contrib_generalvc
+  public :: atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_check_facenormal
   ! public ::  atm_dyn_dgm_nonhydro3d_rhot_heve_add_bnd_contrib2_generalvc
 
   !-----------------------------------------------------------------------------
@@ -275,61 +276,19 @@ contains
     integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
     class(ElementOperationBase3D), intent(in) :: elem3D_optr
 
-    integer :: ke, fp, i, iP(elem%NfpTot), iM(elem%NfpTot)
-    integer :: ke2D
-    real(RP) :: Vel(elem%NfpTot,2), alpha(elem%NfpTot)
-    real(RP) :: DPRES_(elem%NfpTot,2)
-    real(RP) :: GsqrtDens(elem%NfpTot,2)
-    real(RP) :: GsqrtRhot(elem%NfpTot,2)
-    real(RP) :: GsqrtDDENS(elem%NfpTot,2)
-    real(RP) :: GsqrtMOMX(elem%NfpTot,2)
-    real(RP) :: GsqrtMOMY(elem%NfpTot,2)
-    real(RP) :: GsqrtMOMZ(elem%NfpTot,2)
-    real(RP) :: GsqrtDRHOT(elem%NfpTot,2)
-    real(RP) :: Cs2_(elem%NfpTot,2)
-    real(RP) :: Gsqrt_(elem%NfpTot,2)
-    real(RP) :: GsqrtV_(elem%NfpTot,2)
-    real(RP) :: RGsqrtV(elem%NfpTot,2)
-    real(RP) :: G13_(elem%NfpTot,2)
-    real(RP) :: G23_(elem%NfpTot,2)
-    real(RP) :: Gnn_M, Gnn_P
-
-    real(RP) :: gamm, rgamm    
+    integer :: ke, i, iv
+    real(RP) :: gamm
     real(RP) :: rP0
-    real(RP) :: RovP0, P0ovR
-    
-    integer, parameter :: IN = 1
-    integer, parameter :: EX = 2
-
-    real(RP) :: tmp1, tmp2, tmp3, tmp4, tmp01, tmp02, tmp03
-    real(RP) :: del_flux_tmp_mom(elem%NfpTot,3)
-
-    integer :: iv
-    integer :: p
     real(RP) :: del_flux(elem%NfpTot,5)
     real(RP) :: Lift(elem%Np,5)
     real(RP) :: RGsqrt(elem%Np)
-
-    integer :: iim, iip, fpp
-    integer, parameter :: Nfp_s = 0
     !------------------------------------------------------------------------
 
     gamm  = CPDry / CvDry
-    rgamm = CvDry / CpDry
     rP0   = 1.0_RP / PRES00
-    RovP0 = Rdry * rP0
-    P0ovR = PRES00 / Rdry
     call PROF_rapstart('cal_dyn_tend_bndflux1', 3)
 
-    !$omp parallel private( &
-    !$omp ke, iM, iP, ke2D, fp, i, iim, iip, fpp,                                                    &
-    !$omp alpha, Vel,                                                                   &
-    !$omp dpres_, GsqrtDens, GsqrtRhot,                                                 &
-    !$omp GsqrtDDENS, GsqrtMOMX, GsqrtMOMY, GsqrtMOMZ, GsqrtDRHOT,                      &
-    !$omp Cs2_,                                                                         &
-    !$omp Gsqrt_, GsqrtV_, RGsqrtV, G13_, G23_,                                         &
-    !$omp Gnn_P, Gnn_M, tmp1, tmp2, tmp3, tmp4, tmp01, tmp02, tmp03, del_flux_tmp_mom,  &
-    !$omp del_flux, p, iv, Lift, RGsqrt )
+    !$omp parallel private( ke, i, iv, del_flux, Lift, RGsqrt )
 
     !$omp do
     do i=elem%Np*lmesh%NeE+1, elem%Np*lmesh%NeE+size(lmesh%VMapB)
@@ -337,151 +296,14 @@ contains
                - PRES_hyd(i)
     end do
     !$omp end do
-!OCL PREFETCH
     !$omp do
     do ke=lmesh%NeS, lmesh%NeE
-      iM(:) = vmapM(:,ke); iP(:) = vmapP(:,ke)
-      ke2D = lmesh%EMap3Dto2D(ke)
-
-      do fp=1, elem%NfpTot
-        iim = iM(fp)
-        Gsqrt_(fp,IN) = Gsqrt(iim)
-        GsqrtV_(fp,IN) = Gsqrt_(fp,IN)
-        RGsqrtV(fp,IN) = 1.0_RP / GsqrtV_(fp,IN)  
-
-        GsqrtDDENS(fp,IN) = Gsqrt_(fp,IN) * DDENS_(iim)
-        GsqrtDens(fp,IN) = GsqrtDDENS(fp,IN) + Gsqrt_(fp,IN) * DENS_hyd(iim)
-
-        GsqrtDRHOT(fp,IN) = Gsqrt_(fp,IN) * DRHOT_(iim)
-        GsqrtRhot(fp,IN) = GsqrtDRHOT(fp,IN) + Gsqrt_(fp,IN) * THERM_hyd(iim) 
-      end do
-      do fp=1, elem%NfpTot
-        iim = iM(fp)
-
-        DPRES_(fp,IN) = DPRES(iim)
-        Cs2_(fp,IN) = gamm * ( PRES_hyd(iim) + DPRES_(fp,IN) ) * Gsqrt_(fp,IN) / GsqrtDens(fp,IN)
-      end do
-      do fp=1, elem%NfpTot
-        iim = iM(fp)
-        GsqrtMOMX (fp,IN) = Gsqrt_(fp,IN) * MOMX_ (iim)
-        GsqrtMOMY (fp,IN) = Gsqrt_(fp,IN) * MOMY_ (iim)
-        GsqrtMOMZ (fp,IN) = Gsqrt_(fp,IN) * MOMZ_ (iim)
-        
-        G13_(fp,IN) = G13(iim)
-        G23_(fp,IN) = G23(iim)
-      end do
-      do fp=1, elem%NfpTot
-        fpp = Nfp_s + fp
-        Vel(fp,IN) = ( GsqrtMOMX(fp,IN) * nx(fpp,ke) + GsqrtMOMY(fp,IN) * ny(fpp,ke)                     &
-                  + ( ( GsqrtMOMZ(fp,IN) * RGsqrtV(fp,IN)                                                &
-                      + G13_(fp,IN) * GsqrtMOMX(fp,IN) + G23_(fp,IN) * GsqrtMOMY(fp,IN) ) * nz(fpp,ke) ) &
-                  ) / GsqrtDens(fp,IN)
-      end do
-
-      !-
-      do fp=1, elem%NfpTot
-        iip = iP(fp)
-
-        Gsqrt_(fp,EX) = Gsqrt(iip)
-        GsqrtV_(fp,EX) = Gsqrt_(fp,EX)
-        RGsqrtV(fp,EX) = 1.0_RP / GsqrtV_(fp,EX)  
-
-
-        GsqrtDDENS(fp,EX) = Gsqrt_(fp,EX) * DDENS_(iip)
-        GsqrtDens(fp,EX) = GsqrtDDENS(fp,EX) + Gsqrt_(fp,EX) * DENS_hyd(iip)
-
-        GsqrtDRHOT(fp,EX) = Gsqrt_(fp,EX) * DRHOT_(iip)
-        GsqrtRhot(fp,EX) = GsqrtDRHOT(fp,EX) + Gsqrt_(fp,EX) * THERM_hyd(iip)
-      end do
-      do fp=1, elem%NfpTot
-        iip = iP(fp)
-        DPRES_(fp,EX) = DPRES(iip)
-        Cs2_(fp,EX) = gamm * ( PRES_hyd(iip) + DPRES_(fp,EX) ) * Gsqrt_(fp,EX) / GsqrtDens(fp,EX)
-      end do
-      do fp=1, elem%NfpTot
-        iip = iP(fp)
-        GsqrtMOMX (fp,EX) = Gsqrt_(fp,EX) * MOMX_ (iip)
-        GsqrtMOMY (fp,EX) = Gsqrt_(fp,EX) * MOMY_ (iip)
-        GsqrtMOMZ (fp,EX) = Gsqrt_(fp,EX) * MOMZ_ (iip)
-
-        G13_(fp,EX) = G13(iip)
-        G23_(fp,EX) = G23(iip)
-      end do
-      do fp=1, elem%NfpTot
-        fpp = Nfp_s + fp
-        Vel(fp,EX) = ( GsqrtMOMX(fp,EX) * nx(fpp,ke) + GsqrtMOMY(fp,EX) * ny(fpp,ke)                     &
-                  + ( ( GsqrtMOMZ(fp,EX) * RGsqrtV(fp,EX)                                                &
-                      + G13_(fp,EX) * GsqrtMOMX(fp,EX) + G23_(fp,EX) * GsqrtMOMY(fp,EX) ) * nz(fpp,ke) ) &
-                  ) / GsqrtDens(fp,EX)
-      end do
-
-      do fp=1, elem%NfpTot
-        tmp1 = abs( nx(fp,ke) ) + abs( ny(fp,ke) )
-        Gnn_M = tmp1 &
-                + ( 1.0_RP * RGsqrtV(fp,IN)**2 + G13_(fp,IN)**2 + G23_(fp,IN)**2 ) * abs( nz(fp,ke) )
-        Gnn_P = tmp1 &
-                + ( 1.0_RP * RGsqrtV(fp,EX)**2 + G13_(fp,EX)**2 + G23_(fp,EX)**2 ) * abs( nz(fp,ke) )
-
-        alpha(fp) = max( sqrt( Gnn_M * Cs2_(fp,IN) ) + abs(Vel(fp,IN)), &
-                         sqrt( Gnn_P * Cs2_(fp,EX) ) + abs(Vel(fp,EX))  )
-      end do
-      do fp=1, elem%NfpTot
-        tmp1 = lmesh%Fscale(fp,ke) * 0.5_RP
-
-        tmp2 = - alpha(fp) * ( GsqrtDDENS(fp,EX) - GsqrtDDENS(fp,IN) )
-        del_flux(fp,DENS_VID) = tmp1 * ( &
-                        GsqrtDens(fp,EX) * Vel(fp,EX) - GsqrtDens(fp,IN) * Vel(fp,IN)  &
-                      + tmp2  )
-
-        tmp2 = - alpha(fp) * ( GsqrtDRHOT(fp,EX) - GsqrtDRHOT(fp,IN) )
-        del_flux(fp,RHOT_VID) = tmp1 * ( &
-                        GsqrtRhot(fp,EX) * Vel(fp,EX) - GsqrtRhot(fp,IN) * Vel(fp,IN) &
-                      + tmp2 )
-      end do
-
-      do fp=1, elem%NfpTot
-        tmp3 = Gsqrt_(fp,EX) * dpres_(fp,EX)
-        tmp4 = Gsqrt_(fp,IN) * dpres_(fp,IN)
-
-        del_flux_tmp_mom(fp,1) = &
-                (  tmp3 * RGsqrtV(fp,EX)               &
-                 - tmp4 * RGsqrtV(fp,IN) ) * nz(fp,ke)
-        
-        del_flux_tmp_mom(fp,2) = &
-              ( nx(fp,ke) + G13_(fp,EX) * nz(fp,ke) ) * tmp3   &
-            - ( nx(fp,ke) + G13_(fp,IN) * nz(fp,ke) ) * tmp4
-        
-        del_flux_tmp_mom(fp,3) = &
-              ( ny(fp,ke) + G23_(fp,EX) * nz(fp,ke) ) * tmp3   &
-            - ( ny(fp,ke) + G23_(fp,IN) * nz(fp,ke) ) * tmp4
-      end do
-
-      do fp=1, elem%NfpTot
-        tmp1 = lmesh%Fscale(fp,ke) * 0.5_RP
-
-        tmp2 = - alpha(fp) * ( GsqrtMOMZ(fp,EX) - GsqrtMOMZ(fp,IN) )
-        del_flux(fp,MOMZ_VID) = tmp1 * ( &
-                        GsqrtMOMZ(fp,EX) * Vel(fp,EX) - GsqrtMOMZ(fp,IN) * Vel(fp,IN) &
-                      + del_flux_tmp_mom(fp,1) &
-                      + tmp2 )
-      end do
-
-      !-
-      do fp=1, elem%NfpTot
-        tmp1 = lmesh%Fscale(fp,ke) * 0.5_RP
-
-        tmp2 = - alpha(fp) * ( GsqrtMOMX(fp,EX) - GsqrtMOMX(fp,IN) )
-        del_flux(fp,MOMX_VID) = tmp1 * ( &
-                        GsqrtMOMX(fp,EX) * Vel(fp,EX) - GsqrtMOMX(fp,IN) * Vel(fp,IN) &
-                      + del_flux_tmp_mom(fp,2) &
-                      + tmp2 )
-
-        tmp2 = - alpha(fp) * ( GsqrtMOMY(fp,EX) - GsqrtMOMY(fp,IN) )
-        del_flux(fp,MOMY_VID) = tmp1 * ( &
-                        GsqrtMOMY(fp,EX) * Vel(fp,EX) - GsqrtMOMY(fp,IN) * Vel(fp,IN) &
-                      + del_flux_tmp_mom(fp,3) &
-                      + tmp2 )
-      end do
+      call calc_del_flux_elem_generalvc( del_flux,                & ! (out)
+        DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES,                 & ! (in)
+        DENS_hyd, PRES_hyd, THERM_hyd, Gsqrt, G13, G23,             & ! (in)
+        nx(:,ke), ny(:,ke), nz(:,ke), lmesh%Fscale(:,ke),           & ! (in)
+        vmapM(:,ke), vmapP(:,ke), gamm,                             & ! (in)
+        elem%NfpTot, elem%Nfp_h*elem%Nfaces_h, elem%Np*lmesh%NeA    ) ! (in)
 
       call elem3D_optr%Lift_var5( del_flux, Lift )
       RGsqrt(:) = 1.0_RP / lmesh%Gsqrt(:,ke)
@@ -978,160 +800,20 @@ contains
     integer, intent(in) :: vmapM(elem%NfpTot,lmesh%Ne)
     integer, intent(in) :: vmapP(elem%NfpTot,lmesh%Ne)
     
-    integer :: ke, fp, i, iP(elem%NfpTot), iM(elem%NfpTot)
-    integer :: ke2D
-    real(RP) :: Vel(elem%NfpTot,2), alpha(elem%NfpTot)
-    real(RP) :: DPRES_(elem%NfpTot,2)
-    real(RP) :: GsqrtDens(elem%NfpTot,2)
-    real(RP) :: GsqrtRhot(elem%NfpTot,2)
-    real(RP) :: GsqrtDDENS(elem%NfpTot,2)
-    real(RP) :: GsqrtMOMX(elem%NfpTot,2)
-    real(RP) :: GsqrtMOMY(elem%NfpTot,2)
-    real(RP) :: GsqrtMOMZ(elem%NfpTot,2)
-    real(RP) :: GsqrtDRHOT(elem%NfpTot,2)
-    real(RP) :: Phyd_(elem%NfpTot,2)
-    real(RP) :: Gsqrt_(elem%NfpTot,2)
-    real(RP) :: GsqrtV_(elem%NfpTot,2)
-    real(RP) :: RGsqrtV(elem%NfpTot,2)
-    real(RP) :: G13_(elem%NfpTot,2)
-    real(RP) :: G23_(elem%NfpTot,2)
-    real(RP) :: Gnn_M, Gnn_P
-
-    real(RP) :: gamm, rgamm    
-    real(RP) :: rP0
-    real(RP) :: RovP0, P0ovR
-    
-    integer, parameter :: IN = 1
-    integer, parameter :: EX = 2
-
-    real(RP) :: tmp1, tmp2, tmp3, tmp4, tmp01, tmp02, tmp03
-    real(RP) :: del_flux_tmp_mom(elem%NfpTot,3)
+    integer :: ke
+    real(RP) :: gamm
     !------------------------------------------------------------------------
 
     gamm  = CPDry / CvDry
-    rgamm = CvDry / CpDry
-    rP0   = 1.0_RP / PRES00
-    RovP0 = Rdry * rP0
-    P0ovR = PRES00 / Rdry
 
-    !$omp parallel do private( &
-    !$omp ke, iM, iP, ke2D, fp,                                                         &
-    !$omp alpha, Vel,                                                                   &
-    !$omp dpres_, GsqrtDens, GsqrtRhot,                                                 &
-    !$omp GsqrtDDENS, GsqrtMOMX, GsqrtMOMY, GsqrtMOMZ, GsqrtDRHOT,                      &
-    !$omp Phyd_,                                                                        &
-    !$omp Gsqrt_, GsqrtV_, RGsqrtV, G13_, G23_,                                         &
-    !$omp Gnn_P, Gnn_M, tmp1, tmp2, tmp3, tmp4, tmp01, tmp02, tmp03, del_flux_tmp_mom                                          )
-!OCL PREFETCH
+    !$omp parallel do private( ke )
     do ke=lmesh%NeS, lmesh%NeE
-      iM(:) = vmapM(:,ke); iP(:) = vmapP(:,ke)
-      ke2D = lmesh%EMap3Dto2D(ke)
-
-      Gsqrt_(:,IN) = Gsqrt(iM)
-      Gsqrt_(:,EX) = Gsqrt(iP)
-      GsqrtV_(:,:) = Gsqrt_(:,:)
-      RGsqrtV(:,:) = 1.0_RP / GsqrtV_(:,:)      
-
-      G13_(:,IN) = G13(iM)
-      G13_(:,EX) = G13(iP)
-      G23_(:,IN) = G23(iM)
-      G23_(:,EX) = G23(iP)
-
-      GsqrtDDENS(:,IN) = Gsqrt_(:,IN) * DDENS_(iM)
-      GsqrtDDENS(:,EX) = Gsqrt_(:,EX) * DDENS_(iP)
-      GsqrtMOMX (:,IN) = Gsqrt_(:,IN) * MOMX_ (iM)
-      GsqrtMOMX (:,EX) = Gsqrt_(:,EX) * MOMX_ (iP)
-      GsqrtMOMY (:,IN) = Gsqrt_(:,IN) * MOMY_ (iM)
-      GsqrtMOMY (:,EX) = Gsqrt_(:,EX) * MOMY_ (iP)
-      GsqrtMOMZ (:,IN) = Gsqrt_(:,IN) * MOMZ_ (iM)
-      GsqrtMOMZ (:,EX) = Gsqrt_(:,EX) * MOMZ_ (iP)
-      GsqrtDRHOT(:,IN) = Gsqrt_(:,IN) * DRHOT_(iM)
-      GsqrtDRHOT(:,EX) = Gsqrt_(:,EX) * DRHOT_(iP)
-
-      Phyd_(:,IN) = PRES_hyd(iM)
-      Phyd_(:,EX) = PRES_hyd(iP)
-      DPRES_(:,IN) = DPRES(iM)
-      DPRES_(:,EX) = DPRES(iP)
-
-      GsqrtDens(:,IN) = GsqrtDDENS(:,IN) + Gsqrt_(:,IN) * DENS_hyd(iM)
-      GsqrtDens(:,EX) = GsqrtDDENS(:,EX) + Gsqrt_(:,EX) * DENS_hyd(iP)
-
-      GsqrtRhot(:,IN) = Gsqrt_(:,IN) * THERM_hyd(iM) + GsqrtDRHOT(:,IN)
-      GsqrtRhot(:,EX) = Gsqrt_(:,EX) * THERM_hyd(iP) + GsqrtDRHOT(:,EX)
-
-      Vel(:,IN) = ( GsqrtMOMX(:,IN) * nx(:,ke) + GsqrtMOMY(:,IN) * ny(:,ke)                  &
-                + ( ( GsqrtMOMZ(:,IN) * RGsqrtV(:,IN)                                        &
-                    + G13_(:,IN) * GsqrtMOMX(:,IN) + G23_(:,IN) * GsqrtMOMY(:,IN) ) * nz(:,ke) ) &
-                ) / GsqrtDens(:,IN)
-      Vel(:,EX) = ( GsqrtMOMX(:,EX) * nx(:,ke) + GsqrtMOMY(:,EX) * ny(:,ke)                  &
-                + ( ( GsqrtMOMZ(:,EX) * RGsqrtV(:,EX)                                        &
-                    + G13_(:,EX) * GsqrtMOMX(:,EX) + G23_(:,EX) * GsqrtMOMY(:,EX) ) * nz(:,ke) ) &
-                ) / GsqrtDens(:,EX)
-            
-      do fp=1, elem%NfpTot
-        tmp1 = abs( nx(fp,ke) ) + abs( ny(fp,ke) )
-        Gnn_M = tmp1 &
-                + ( 1.0_RP * RGsqrtV(fp,IN)**2 + G13_(fp,IN)**2 + G23_(fp,IN)**2 ) * abs( nz(fp,ke) )
-        Gnn_P = tmp1 &
-                + ( 1.0_RP * RGsqrtV(fp,EX)**2 + G13_(fp,EX)**2 + G23_(fp,EX)**2 ) * abs( nz(fp,ke) )
-
-        alpha(fp) = max( sqrt( Gnn_M * gamm * ( Phyd_(fp,IN) + dpres_(fp,IN) ) * Gsqrt_(fp,IN) / GsqrtDens(fp,IN) ) + abs(Vel(fp,IN)), &
-                         sqrt( Gnn_P * gamm * ( Phyd_(fp,EX) + dpres_(fp,EX) ) * Gsqrt_(fp,EX) / GsqrtDens(fp,EX) ) + abs(Vel(fp,EX))  )
-      end do
-      do fp=1, elem%NfpTot
-        tmp1 = lmesh%Fscale(fp,ke) * 0.5_RP
-
-        tmp2 = - alpha(fp) * ( GsqrtDDENS(fp,EX) - GsqrtDDENS(fp,IN) )
-        del_flux(fp,DENS_VID,ke) = tmp1 * ( &
-                        GsqrtDens(fp,EX) * Vel(fp,EX) - GsqrtDens(fp,IN) * Vel(fp,IN)  &
-                      + tmp2  )
-
-        tmp2 = - alpha(fp) * ( GsqrtDRHOT(fp,EX) - GsqrtDRHOT(fp,IN) )
-        del_flux(fp,RHOT_VID,ke) = tmp1 * ( &
-                        GsqrtRhot(fp,EX) * Vel(fp,EX) - GsqrtRhot(fp,IN) * Vel(fp,IN) &
-                      + tmp2 )
-      end do
-
-      do fp=1, elem%NfpTot
-        tmp3 = Gsqrt_(fp,EX) * dpres_(fp,EX)
-        tmp4 = Gsqrt_(fp,IN) * dpres_(fp,IN)
-
-        del_flux_tmp_mom(fp,1) = &
-                (  tmp3 * RGsqrtV(fp,EX)               &
-                 - tmp4 * RGsqrtV(fp,IN) ) * nz(fp,ke)
-        
-        del_flux_tmp_mom(fp,2) = &
-              ( nx(fp,ke) + G13_(fp,EX) * nz(fp,ke) ) * tmp3   &
-            - ( nx(fp,ke) + G13_(fp,IN) * nz(fp,ke) ) * tmp4
-        
-        del_flux_tmp_mom(fp,3) = &
-              ( ny(fp,ke) + G23_(fp,EX) * nz(fp,ke) ) * tmp3   &
-            - ( ny(fp,ke) + G23_(fp,IN) * nz(fp,ke) ) * tmp4
-      end do
-      do fp=1, elem%NfpTot
-        tmp1 = lmesh%Fscale(fp,ke) * 0.5_RP
-
-        tmp2 = - alpha(fp) * ( GsqrtMOMZ(fp,EX) - GsqrtMOMZ(fp,IN) )
-        del_flux(fp,MOMZ_VID,ke) = tmp1 * ( &
-                        GsqrtMOMZ(fp,EX) * Vel(fp,EX) - GsqrtMOMZ(fp,IN) * Vel(fp,IN) &
-                      + del_flux_tmp_mom(fp,1) &
-                      + tmp2 )
-      end do
-      do fp=1, elem%NfpTot
-        tmp1 = lmesh%Fscale(fp,ke) * 0.5_RP
-
-        tmp2 = - alpha(fp) * ( GsqrtMOMX(fp,EX) - GsqrtMOMX(fp,IN) )
-        del_flux(fp,MOMX_VID,ke) = tmp1 * ( &
-                        GsqrtMOMX(fp,EX) * Vel(fp,EX) - GsqrtMOMX(fp,IN) * Vel(fp,IN) &
-                      + del_flux_tmp_mom(fp,2) &
-                      + tmp2 )
-
-        tmp2 = - alpha(fp) * ( GsqrtMOMY(fp,EX) - GsqrtMOMY(fp,IN) )
-        del_flux(fp,MOMY_VID,ke) = tmp1 * ( &
-                        GsqrtMOMY(fp,EX) * Vel(fp,EX) - GsqrtMOMY(fp,IN) * Vel(fp,IN) &
-                      + del_flux_tmp_mom(fp,3) &
-                      + tmp2 )
-      end do
+      call calc_del_flux_elem_generalvc( del_flux(:,:,ke),        & ! (out)
+        DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES,                 & ! (in)
+        DENS_hyd, PRES_hyd, THERM_hyd, Gsqrt, G13, G23,             & ! (in)
+        nx(:,ke), ny(:,ke), nz(:,ke), lmesh%Fscale(:,ke),           & ! (in)
+        vmapM(:,ke), vmapP(:,ke), gamm,                             & ! (in)
+        elem%NfpTot, elem%Nfp_h*elem%Nfaces_h, elem%Np*lmesh%NeA    ) ! (in)
     end do
 
     return
@@ -1771,4 +1453,153 @@ contains
     return
   end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_get_generalhvc
   
+
+!> Calculate the jump of the numerical flux on all the faces of one element
+!! (Rusanov flux; regional general vertical coordinate)
+!!
+!! This kernel assumes that
+!!  (a) the first Nfp_hface face nodes are on the lateral faces and the others are on the top/bottom faces
+!!      (the face ordering of HexahedralElement);
+!!  (b) the normal vector in the computational space is (nx, ny, 0) on the lateral faces and (0, 0, nz)
+!!      on the top/bottom faces (box elements; the terrain enters only through Gsqrt, G13, and G23).
+!!      This is checked by atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_check_facenormal at setup;
+!!  (c) sqrt(G_V) = sqrt(G), which holds for the regional domain (the global domain uses the *_generalhvc routines).
+!! The two kinds of faces are handled in separate loops, which removes the terms multiplied by a zero normal component.
+!OCL SERIAL
+  subroutine calc_del_flux_elem_generalvc( del_flux,         & ! (out)
+    DDENS_, MOMX_, MOMY_, MOMZ_, DRHOT_, DPRES,                & ! (in)
+    DENS_hyd, PRES_hyd, THERM_hyd, Gsqrt, G13, G23,            & ! (in)
+    nx, ny, nz, Fscale, iM, iP, gamm, NfpTot, Nfp_hface, Npts  ) ! (in)
+    implicit none
+    integer, intent(in) :: NfpTot, Nfp_hface, Npts
+    real(RP), intent(out) :: del_flux(NfpTot,PRGVAR_NUM)
+    real(RP), intent(in) :: DDENS_(Npts), MOMX_(Npts), MOMY_(Npts), MOMZ_(Npts), DRHOT_(Npts), DPRES(Npts)
+    real(RP), intent(in) :: DENS_hyd(Npts), PRES_hyd(Npts), THERM_hyd(Npts)
+    real(RP), intent(in) :: Gsqrt(Npts), G13(Npts), G23(Npts)
+    real(RP), intent(in) :: nx(NfpTot), ny(NfpTot), nz(NfpTot), Fscale(NfpTot)
+    integer, intent(in) :: iM(NfpTot), iP(NfpTot)
+    real(RP), intent(in) :: gamm
+
+    integer :: fp, im_, ip_
+    real(RP) :: GsM, GsP, rdensM, rdensP, momxM, momxP, momyM, momyP, momzM, momzP
+    real(RP) :: mnM, mnP, velM, velP, dpM, dpP, alpha, hf
+    real(RP) :: RGsM, RGsP, g13M, g13P, g23M, g23P
+    !------------------------------------------------------------------------
+
+    ! Lateral faces (nz = 0)
+    do fp=1, Nfp_hface
+      im_ = iM(fp); ip_ = iP(fp)
+      GsM = Gsqrt(im_); GsP = Gsqrt(ip_)
+      rdensM = 1.0_RP / ( DDENS_(im_) + DENS_hyd(im_) )
+      rdensP = 1.0_RP / ( DDENS_(ip_) + DENS_hyd(ip_) )
+      momxM = MOMX_(im_); momxP = MOMX_(ip_)
+      momyM = MOMY_(im_); momyP = MOMY_(ip_)
+      momzM = MOMZ_(im_); momzP = MOMZ_(ip_)
+      dpM = DPRES(im_); dpP = DPRES(ip_)
+
+      mnM = momxM * nx(fp) + momyM * ny(fp)
+      mnP = momxP * nx(fp) + momyP * ny(fp)
+      velM = mnM * rdensM
+      velP = mnP * rdensP
+
+      alpha = ( abs(nx(fp)) + abs(ny(fp)) ) * gamm
+      alpha = max( sqrt( alpha * ( PRES_hyd(im_) + dpM ) * rdensM ) + abs(velM), &
+                   sqrt( alpha * ( PRES_hyd(ip_) + dpP ) * rdensP ) + abs(velP)  )
+      hf = 0.5_RP * Fscale(fp)
+
+      del_flux(fp,DENS_VID) = hf * ( GsP * mnP - GsM * mnM &
+        - alpha * ( GsP * DDENS_(ip_) - GsM * DDENS_(im_) ) )
+      del_flux(fp,RHOT_VID) = hf * ( &
+          GsP * ( THERM_hyd(ip_) + DRHOT_(ip_) ) * velP - GsM * ( THERM_hyd(im_) + DRHOT_(im_) ) * velM &
+        - alpha * ( GsP * DRHOT_(ip_) - GsM * DRHOT_(im_) ) )
+      del_flux(fp,MOMZ_VID) = hf * ( GsP * momzP * velP - GsM * momzM * velM &
+        - alpha * ( GsP * momzP - GsM * momzM ) )
+      del_flux(fp,MOMX_VID) = hf * ( GsP * momxP * velP - GsM * momxM * velM &
+        + nx(fp) * ( GsP * dpP - GsM * dpM ) &
+        - alpha * ( GsP * momxP - GsM * momxM ) )
+      del_flux(fp,MOMY_VID) = hf * ( GsP * momyP * velP - GsM * momyM * velM &
+        + ny(fp) * ( GsP * dpP - GsM * dpM ) &
+        - alpha * ( GsP * momyP - GsM * momyM ) )
+    end do
+
+    ! Top/bottom faces (nx = ny = 0)
+    do fp=Nfp_hface+1, NfpTot
+      im_ = iM(fp); ip_ = iP(fp)
+      GsM = Gsqrt(im_); GsP = Gsqrt(ip_)
+      RGsM = 1.0_RP / GsM; RGsP = 1.0_RP / GsP
+      g13M = G13(im_); g13P = G13(ip_)
+      g23M = G23(im_); g23P = G23(ip_)
+      rdensM = 1.0_RP / ( DDENS_(im_) + DENS_hyd(im_) )
+      rdensP = 1.0_RP / ( DDENS_(ip_) + DENS_hyd(ip_) )
+      momxM = MOMX_(im_); momxP = MOMX_(ip_)
+      momyM = MOMY_(im_); momyP = MOMY_(ip_)
+      momzM = MOMZ_(im_); momzP = MOMZ_(ip_)
+      dpM = DPRES(im_); dpP = DPRES(ip_)
+
+      ! contravariant vertical mass flux times nz
+      mnM = ( momzM * RGsM + g13M * momxM + g23M * momyM ) * nz(fp)
+      mnP = ( momzP * RGsP + g13P * momxP + g23P * momyP ) * nz(fp)
+      velM = mnM * rdensM
+      velP = mnP * rdensP
+
+      alpha = max( sqrt( ( RGsM**2 + g13M**2 + g23M**2 ) * abs(nz(fp)) * gamm * ( PRES_hyd(im_) + dpM ) * rdensM ) + abs(velM), &
+                   sqrt( ( RGsP**2 + g13P**2 + g23P**2 ) * abs(nz(fp)) * gamm * ( PRES_hyd(ip_) + dpP ) * rdensP ) + abs(velP)  )
+      hf = 0.5_RP * Fscale(fp)
+
+      del_flux(fp,DENS_VID) = hf * ( GsP * mnP - GsM * mnM &
+        - alpha * ( GsP * DDENS_(ip_) - GsM * DDENS_(im_) ) )
+      del_flux(fp,RHOT_VID) = hf * ( &
+          GsP * ( THERM_hyd(ip_) + DRHOT_(ip_) ) * velP - GsM * ( THERM_hyd(im_) + DRHOT_(im_) ) * velM &
+        - alpha * ( GsP * DRHOT_(ip_) - GsM * DRHOT_(im_) ) )
+      del_flux(fp,MOMZ_VID) = hf * ( GsP * momzP * velP - GsM * momzM * velM &
+        + nz(fp) * ( dpP - dpM ) &
+        - alpha * ( GsP * momzP - GsM * momzM ) )
+      del_flux(fp,MOMX_VID) = hf * ( GsP * momxP * velP - GsM * momxM * velM &
+        + nz(fp) * ( g13P * GsP * dpP - g13M * GsM * dpM ) &
+        - alpha * ( GsP * momxP - GsM * momxM ) )
+      del_flux(fp,MOMY_VID) = hf * ( GsP * momyP * velP - GsM * momyM * velM &
+        + nz(fp) * ( g23P * GsP * dpP - g23M * GsM * dpM ) &
+        - alpha * ( GsP * momyP - GsM * momyM ) )
+    end do
+
+    return
+  end subroutine calc_del_flux_elem_generalvc
+
+!> Check that the normal vectors at face nodes satisfy the assumption (b) of calc_del_flux_elem_generalvc
+!!
+!! The normal vector in the computational space should be (nx, ny, 0) on the lateral faces and (0, 0, nz)
+!! on the top/bottom faces. Abort if a zero component exceeds a tolerance relative to the normal vector.
+!!
+!OCL SERIAL
+  subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_check_facenormal( mesh )
+    implicit none
+    class(MeshBase3D), intent(in) :: mesh
+
+    integer :: n, ke, Nfp_hface, NfpTot
+    real(RP) :: err, nmax
+    real(RP), parameter :: REL_TOL = 1.0E-10_RP
+    !------------------------------------------------------------------------
+
+    do n=1, mesh%LOCAL_MESH_NUM
+    associate( lmesh => mesh%lcmesh_list(n) )
+      NfpTot = lmesh%refElem3D%NfpTot
+      Nfp_hface = lmesh%refElem3D%Nfp_h * lmesh%refElem3D%Nfaces_h
+      err = 0.0_RP; nmax = 0.0_RP
+      do ke=lmesh%NeS, lmesh%NeE
+        err = max( err, &
+          maxval( abs( lmesh%normal_fn(1:Nfp_hface,ke,3) ) ),          &
+          maxval( abs( lmesh%normal_fn(Nfp_hface+1:NfpTot,ke,1:2) ) )  )
+        nmax = max( nmax, maxval( abs( lmesh%normal_fn(:,ke,:) ) ) )
+      end do
+      if ( err > REL_TOL * nmax ) then
+        LOG_ERROR("atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_check_facenormal",*) &
+          'The normal vector at face nodes has a component that should be zero. Check! err=', err, ', domID=', n
+        call PRC_abort
+      end if
+    end associate
+    end do
+
+    return
+  end subroutine atm_dyn_dgm_nonhydro3d_rhot_heve_numflux_check_facenormal
+
 end module scale_atm_dyn_dgm_nonhydro3d_rhot_heve_numflux
