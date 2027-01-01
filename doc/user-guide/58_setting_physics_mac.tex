@@ -23,7 +23,8 @@ The scheme and its calling interval are specified in \namelist{PARAM_ATMOS_PHY_M
 }
 
 \nmitem{MAC_TYPE} must be specified when the component is activated, because no scheme is selected by default.
-The values of \nmitem{do_precipitation}, \nmitem{evap_precip}, and \nmitem{tau_evap_precip} shown above are the default values.
+The values of \nmitem{do_precipitation}, \nmitem{evap_precip}, and \nmitem{tau_evap_precip} shown above are the default values,
+except that the default value of \nmitem{evap_precip} is \verb|.false.| for \nmitem{MAC_TYPE} = \verb|"LSCOND"|.
 \nmitem{evap_precip} and \nmitem{tau_evap_precip} are effective only when \nmitem{do_precipitation} is \verb|.true.|.
 
 \begin{table}[htbp]
@@ -61,8 +62,8 @@ All the condensed water is removed from the atmosphere as precipitation in each 
 that is, with a timescale of \nmitem{TIME_DT}.
 The scheme has no parameters of its own.
 
-A part of the precipitation evaporates on the way to the surface if \nmitem{evap_precip} is \verb|.true.| (default).
-Specify \nmitem{evap_precip} = \verb|.false.| to remove all of it without evaporation.
+The precipitation does not evaporate on the way to the surface by default.
+Specify \nmitem{evap_precip} = \verb|.true.| to let a part of it evaporate.
 
 In version 1.2.0 and earlier, this scheme was one of the cloud microphysics schemes, and the precipitation did not evaporate.
 To use it in the same way, change the configuration files for these versions as follows, for both init and run executions:
@@ -71,7 +72,6 @@ To use it in the same way, change the configuration files for these versions as 
  \item replace \nmitem{MP_TYPE} = \verb|"LSCOND"| in \namelist{PARAM_ATMOS_PHY_MP} by \nmitem{MAC_TYPE} = \verb|"LSCOND"| in \namelist{PARAM_ATMOS_PHY_MAC},
        and move \nmitem{TIME_DT}, \nmitem{TIME_DT_UNIT}, \nmitem{do_precipitation}, \nmitem{atm_var_container_typeid},
        and the parameters whose names begin with \verb|Post| (Section \ref{sec:basic_usel_phys_filter}) there (the other parameters are not available there);
- \item add \nmitem{evap_precip} = \verb|.false.| to \namelist{PARAM_ATMOS_PHY_MAC};
  \item replace the prefix \verb|MP_| in the names of the output variables by \verb|MAC_| (Table \ref{tab:mac_history}).
 \end{itemize}
 

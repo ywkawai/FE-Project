@@ -28,7 +28,7 @@ cloud::DriverMacParams ReadMacParams(const std::string& conf, const atmosphere::
     p.tracers = tracers;
     double TIME_DT = Const().UNDEF8, tau_evap_precip = 3600.0;
     std::string TIME_DT_UNIT = "SEC", MAC_TYPE = "NONE";
-    bool evap_precip = true;
+    bool evap_precip = false;  // the default of LSCOND
     int atm_var_container_typeid = 1;  // ATM_VARS_CONTAINER_PRIMARY_ID
     std::string PostGLFilter_Type = "None";
     // without effect

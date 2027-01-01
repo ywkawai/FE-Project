@@ -334,8 +334,7 @@ contains
     !   QA_MP = ATMOS_PHY_MP_SN14_ntracers
     case ( 'LSCOND' )
       LOG_ERROR("ATMOS_PHY_MP_setup",*) 'The large-scale condensation is a scheme of the cloud macrophysics. Check!'
-      LOG_ERROR_CONT(*) 'Set ATMOS_PHY_MAC_DO = .true. in PARAM_ATMOS and MAC_TYPE = "LSCOND" in PARAM_ATMOS_PHY_MAC,'
-      LOG_ERROR_CONT(*) 'with evap_precip = .false. if the precipitation should not evaporate, as with MP_TYPE = "LSCOND".'
+      LOG_ERROR_CONT(*) 'Set ATMOS_PHY_MAC_DO = .true. in PARAM_ATMOS and MAC_TYPE = "LSCOND" in PARAM_ATMOS_PHY_MAC.'
       call PRC_abort
     case default
       LOG_ERROR("ATMOS_PHY_MP_setup",*) 'Not appropriate names of MP_TYPE in namelist PARAM_ATMOS_PHY_MP. Check!'

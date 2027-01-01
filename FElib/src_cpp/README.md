@@ -181,8 +181,8 @@ A test case adds tracers by registering them to the SCALE library in
 `UserBase::RegisterTracers` (see `tracer_advection/user.cpp`). `ATMOS_USE_QV = .true.` in `PARAM_ATMOS`
 adds the water vapor QV, which changes the specific heats and the pressure of the air. `ATMOS_PHY_MP_DO = .true.`
 adds the tracers of the cloud microphysics `MP_TYPE` in `PARAM_ATMOS_PHY_MP` (`KESSLER` or `TOMITA08`), and
-`ATMOS_PHY_MAC_DO = .true.` those of the cloud macrophysics `MAC_TYPE` in `PARAM_ATMOS_PHY_MAC` (`LSCOND`, with
-`evap_precip = .false.`), in both `init.conf` and `run.conf`. Only one of the two can be used. The surface
+`ATMOS_PHY_MAC_DO = .true.` those of the cloud macrophysics `MAC_TYPE` in `PARAM_ATMOS_PHY_MAC` (`LSCOND`,
+without `evap_precip = .true.`), in both `init.conf` and `run.conf`. Only one of the two can be used. The surface
 fluxes of the precipitation (`PREC`, `RAIN`, `MP_SFLX_RAIN`, `MAC_SFLX_RAIN`, ...) are negative for rain, as in Fortran. Choose `ntmax_sedimentation` so that the rain falls not more than about half the node spacing in
 each of the steps.
 

@@ -156,7 +156,7 @@ contains
     character(len=H_MID) :: mac_TYPE = 'NONE'                !< Type of a cloud model scheme
 
     logical :: do_precipitation         !< Flag whether sedimentation (precipitation) is applied
-    logical :: evap_precip              !< Apply evaporation of precipitation?
+    logical :: evap_precip              !< Apply evaporation of precipitation? (default: .false. for LSCOND, .true. for the others)
     real(RP) :: tau_evap_precip         !< Timescale for evaporation of precipitation [s]
 
     integer :: atm_var_container_typeid !< Type ID of variable container for mac model
@@ -216,6 +216,12 @@ contains
     !--- read namelist
     rewind(IO_FID_CONF)
     read(IO_FID_CONF,nml=PARAM_ATMOS_PHY_MAC,iostat=ierr)
+    if ( ierr == 0 .and. mac_TYPE == 'LSCOND' ) then
+      ! The default of evap_precip depends on mac_TYPE. Read the namelist again after setting it.
+      evap_precip = .false.
+      rewind(IO_FID_CONF)
+      read(IO_FID_CONF,nml=PARAM_ATMOS_PHY_MAC,iostat=ierr)
+    end if
     if( ierr < 0 ) then !--- missing
       LOG_INFO("ATMOS_phy_mac_setup",*) 'Not found namelist. Default used.'
     elseif( ierr > 0 ) then !--- fatal error
