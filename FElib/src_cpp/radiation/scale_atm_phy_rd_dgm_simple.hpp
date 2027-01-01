@@ -25,7 +25,7 @@
 #pragma once
 
 #include <array>
-#include <cstddef>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -42,21 +42,21 @@ using Real = double;
 
 //! Parameters (the Fortran namelist PARAM_ATMOS_PHY_RD_DGM_SIMPLE). The prefix V2018_ of the names is left out.
 struct RdSimpleParams {
-    std::string simple_rd_type = "Gray";  //< SIMPLE_RD_TYPE: Gray or LWbnd2+SWbnd1
+    std::string simple_rd_type = "Gray";  //!< SIMPLE_RD_TYPE: Gray or LWbnd2+SWbnd1
 
-    std::string gray_params_type = "V2018";       //< GRAY_OPTDEPTH_PARAMS_TYPE: BO2013, V2018 or USER
-    std::array<Real, 4> gray_optdepth_lw{};       //< GRAY_OPTDEPTH_LW_PARAMS (A, mu, B, C), used with USER
+    std::string gray_params_type = "V2018";       //!< GRAY_OPTDEPTH_PARAMS_TYPE: BO2013, V2018 or USER
+    std::array<Real, 4> gray_optdepth_lw{};       //!< GRAY_OPTDEPTH_LW_PARAMS (A, mu, B, C), used with USER
 
-    std::string bnd_params_type = "V2018";        //< LWbnd2SWbnd1_OPTDEPTH_PARAMS_TYPE: V2018 or USER
-    std::array<Real, 2> bnd_optdepth_sw{};        //< LWbnd2SWbnd1_OPTDEPTH_SW_PARAMS (a, c), used with USER
-    std::array<Real, 4> bnd_optdepth_lw{};        //< LWbnd2SWbnd1_OPTDEPTH_LW_PARAMS (a, b, c, d), used with USER
-    std::array<Real, 4> bnd_optdepth_lw_window{}; //< LWbnd2SWbnd1_OPTDEPTH_LW_window_PARAMS (a, b, c, d), with USER
-    Real bnd_lw_window_frac = 0.0;                //< LWbnd2SWbnd1_LW_window_FRAC, used with USER
-    int bnd_sw_kadd = 4;                 //< LWbnd2SWbnd1_OPTDEPTH_SW_kadd: number of layers above the model top
-    Real bnd_sw_qv_above_mot = 1.0e-3;   //< LWbnd2SWbnd1_OPTDEPTH_SW_QV_above_MOT: QV there
+    std::string bnd_params_type = "V2018";        //!< LWbnd2SWbnd1_OPTDEPTH_PARAMS_TYPE: V2018 or USER
+    std::array<Real, 2> bnd_optdepth_sw{};        //!< LWbnd2SWbnd1_OPTDEPTH_SW_PARAMS (a, c), used with USER
+    std::array<Real, 4> bnd_optdepth_lw{};        //!< LWbnd2SWbnd1_OPTDEPTH_LW_PARAMS (a, b, c, d), used with USER
+    std::array<Real, 4> bnd_optdepth_lw_window{}; //!< LWbnd2SWbnd1_OPTDEPTH_LW_window_PARAMS (a, b, c, d), with USER
+    Real bnd_lw_window_frac = 0.0;                //!< LWbnd2SWbnd1_LW_window_FRAC, used with USER
+    int bnd_sw_kadd = 4;                 //!< LWbnd2SWbnd1_OPTDEPTH_SW_kadd: number of layers above the model top
+    Real bnd_sw_qv_above_mot = 1.0e-3;   //!< LWbnd2SWbnd1_OPTDEPTH_SW_QV_above_MOT: QV there
 
-    Real diffusivity_factor = 1.0;  //< DiffusivityFactor
-    Real pCO2 = 360.0;              //< pCO2 [ppmv]
+    Real diffusivity_factor = 1.0;  //!< DiffusivityFactor
+    Real pCO2 = 360.0;              //!< pCO2 [ppmv]
 };
 
 //! The state. QV may be nullptr (dry air).
@@ -68,6 +68,34 @@ struct RdInput {
 //! The upward and downward fluxes [W/m2] (positive) of the longwave and shortwave radiation at one level.
 struct RdFluxes2D {
     MeshField2D &LW_up, &LW_dn, &SW_up, &SW_dn;
+};
+
+//! The optical depths of a layer (Fortran calc_optical_thick); the equation numbers are those of Vallis et al. (2018).
+//! The terms of CO2, which is uniform, are included in the constant coefficients a_*.
+//! qv: specific humidity, dsig: difference of sigma (the pressure divided by 1000 hPa) between both ends of the layer.
+struct RdOptDepth {
+    bool is_gray;
+    Real a_lw, b_lw, c_lw;     //!< longwave; not in the window in the case of two bands
+    Real a_win, b_win, c_win;  //!< longwave, window
+    Real a_sw;                 //!< shortwave
+    Real FRAC_LW[2];           //!< the fraction of the longwave spectrum in each band
+    Real diffFactor;           //!< diffusivity factor
+    int kadd;                  //!< number of layers above the model top, for the shortwave radiation
+    Real QV_above_MOT;         //!< specific humidity there
+
+    //! Eq. 5
+    Real DtauGray(Real qv, Real dsig) const { return (a_lw + b_lw * qv) * dsig; }
+    //! Eq. 7a
+    Real DtauLW(Real qv, Real dsig) const { return (a_lw + b_lw * std::log(c_lw * qv + 1.0)) * dsig; }
+    //! Eq. 7b
+    Real DtauWindow(Real qv, Real dsig) const { return (a_win + qv * (b_win + c_win * qv)) * dsig; }
+    //! Eq. 6. @param tau_sw the optical depth above the layer
+    Real DtauSW(Real tau_sw, Real qv, Real dsig) const
+    {
+        const Real t = tau_sw + 5.194e-1;
+        const Real b_sw = std::exp(1.887e-2 / (tau_sw + 9.522e-3) + 1.603 / (t * t));
+        return (a_sw + b_sw * qv) * dsig;
+    }
 };
 
 class RdSimple {
@@ -86,19 +114,12 @@ public:
                   const MeshField2D& SOLINS, const MeshField2D& SFC_TEMP, const MeshField2D& SFC_ALB);
 
 private:
-    //! The coefficients of the optical depths, with the terms of CO2 in the constant ones.
-    struct Coef {
-        bool gray;
-        Real a_sw, a_lw, b_lw, c_lw, a_win, b_win, c_win;
-        Real frac[2];  //< of the longwave bands
-        Real diffusivity;
-        int kadd;
-        Real qv_above;
-    };
+    void CheckFields(const MeshField3D& FLX_net, const RdFluxes2D& sfc, const RdFluxes2D& toa, const RdInput& in,
+                     const MeshField2D& SOLINS, const MeshField2D& SFC_TEMP, const MeshField2D& SFC_ALB) const;
 
     const mesh::MeshBase3D* mesh_;
-    Coef coef_;
-    std::vector<utility::DualArray<Real>> work_;  //< for each local mesh: (Np * Ne, 3)
+    RdOptDepth optdep_;
+    std::vector<utility::DualArray<Real>> work_;  //!< for each local mesh: (Np * Ne, 3), trans_lw and Src
 };
 
 }  // namespace radiation

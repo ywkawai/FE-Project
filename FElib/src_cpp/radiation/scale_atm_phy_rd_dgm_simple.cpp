@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <initializer_list>
+#include <cstddef>
 #include <stdexcept>
 
 #include "common/scale_const.hpp"
@@ -16,188 +16,283 @@ using std::size_t;
 
 namespace {
 
-constexpr Real kP0 = 1.0e5;  //< of sigma in the optical depths [Pa]
+constexpr Real P0 = 1.0e5;  // of sigma in the optical depths [Pa]
 
 void Invalid(const std::string& msg) { throw std::invalid_argument("RdSimple: " + msg); }
 
-//! The coefficient of QV in the shortwave optical depth, for the optical depth tau above.
-Real CoefSwQv(Real tau)
+RdOptDepth GetOptDepthGray(const RdSimpleParams& params)
 {
-    const Real t = tau + 5.194e-1;
-    return std::exp(1.887e-2 / (tau + 9.522e-3) + 1.603 / (t * t));
+    std::array<Real, 4> eq5;  // A, mu, B, C
+    if (params.gray_params_type == "BO2013") {
+        eq5 = {0.8678, 1.0, 1997.9, 0.0};
+    } else if (params.gray_params_type == "V2018") {
+        eq5 = {0.1627, 1.0, 1997.9, 0.17};
+    } else if (params.gray_params_type == "USER") {
+        eq5 = params.gray_optdepth_lw;
+    } else {
+        Invalid("V2018_GRAY_OPTDEPTH_PARAMS_TYPE is not supported: " + params.gray_params_type);
+    }
+    const Real ln_CO2ov360ppm = std::log(params.pCO2 / 360.0);
+
+    RdOptDepth optdep{};
+    optdep.is_gray = true;
+    optdep.a_lw = eq5[0] * eq5[1] + eq5[3] * ln_CO2ov360ppm;
+    optdep.b_lw = eq5[2];
+    optdep.FRAC_LW[0] = 1.0;
+    optdep.diffFactor = params.diffusivity_factor;
+    return optdep;
 }
 
-//! The node v of the element kz in a column.
-struct ColumnNode {
-    size_t base, Nh, NpNe2D;
-    size_t operator()(size_t v, size_t kz) const { return base + Nh * v + NpNe2D * kz; }
-};
+RdOptDepth GetOptDepthLWbnd2SWbnd1(const RdSimpleParams& params)
+{
+    std::array<Real, 2> eq6a{5.96e-2, 2.9e-3};                       // a_sw, c_sw
+    std::array<Real, 4> eq7a{0.1, 23.8, 254.0, 0.2023};              // a_lw, b_lw, c_lw, d_lw
+    std::array<Real, 4> eq7b{0.215, 1.4711e2, 1.0814e4, 0.0954};     // a_win, b_win, c_win, d_win
+    std::array<Real, 2> FRAC_LW{0.6268, 0.3732};
+    if (params.bnd_params_type == "USER") {
+        eq6a = params.bnd_optdepth_sw;
+        eq7a = params.bnd_optdepth_lw;
+        eq7b = params.bnd_optdepth_lw_window;
+        FRAC_LW = {1.0 - params.bnd_lw_window_frac, params.bnd_lw_window_frac};
+    } else if (params.bnd_params_type != "V2018") {
+        Invalid("V2018_LWbnd2SWbnd1_OPTDEPTH_PARAMS_TYPE is not supported: " + params.bnd_params_type);
+    }
+    if (params.bnd_sw_kadd < 1) Invalid("V2018_LWbnd2SWbnd1_OPTDEPTH_SW_kadd must be positive");
+    const Real ln_CO2ov360ppm = std::log(params.pCO2 / 360.0);
+
+    RdOptDepth optdep{};
+    optdep.is_gray = false;
+    optdep.a_sw = eq6a[0] + eq6a[1] * ln_CO2ov360ppm;
+    optdep.a_lw = eq7a[0] + eq7a[3] * ln_CO2ov360ppm;
+    optdep.b_lw = eq7a[1];
+    optdep.c_lw = eq7a[2];
+    optdep.a_win = eq7b[0] + eq7b[3] * ln_CO2ov360ppm;
+    optdep.b_win = eq7b[1];
+    optdep.c_win = eq7b[2];
+    optdep.FRAC_LW[0] = FRAC_LW[0];
+    optdep.FRAC_LW[1] = FRAC_LW[1];
+    optdep.diffFactor = params.diffusivity_factor;
+    optdep.kadd = params.bnd_sw_kadd;
+    optdep.QV_above_MOT = params.bnd_sw_qv_above_mot;
+    return optdep;
+}
+
+RdOptDepth GetOptDepth(const RdSimpleParams& params)
+{
+    if (!(params.pCO2 > 0.0)) Invalid("pCO2 must be positive");
+    if (params.simple_rd_type == "Gray") return GetOptDepthGray(params);
+    if (params.simple_rd_type != "LWbnd2+SWbnd1") {
+        Invalid("SIMPLE_RD_TYPE is not supported: " + params.simple_rd_type);
+    }
+    return GetOptDepthLWbnd2SWbnd1(params);
+}
 
 template <typename Field>
 auto Val(Field& f, int n)
 {
-    return f.Local(n).DeviceData().val.data();
+    return f.Local(n).DeviceVal().data();
+}
+
+struct MeshSizes {
+    size_t Nfp_v, Nnode_v, Np, Ne2D, NeZ, Ne;
+};
+
+//! The state in a local mesh. The index i is that of a node, p + Np * ke.
+struct AtmosViews {
+    const Real *DDENS, *DENS_hyd, *PRES, *Rtot;
+    const Real* QV;  // nullptr: dry
+
+    inline Real TEMP(size_t i) const { return PRES[i] / (Rtot[i] * (DENS_hyd[i] + DDENS[i])); }
+};
+
+//! The layer between the nodes i (bottom) and i + Nfp_v (top) has the index i.
+struct LayerViews {
+    AtmosViews atm;
+    Real* trans_lw[2];  // transmission in the longwave bands
+    Real* Src;          // source of the longwave radiation, sigma_SB T^4
+    size_t Nfp_v;
+
+    inline Real QV(size_t i) const { return atm.QV != nullptr ? 0.5 * (atm.QV[i] + atm.QV[i + Nfp_v]) : 0.0; }
+    inline Real TEMP(size_t i) const { return 0.5 * (atm.TEMP(i) + atm.TEMP(i + Nfp_v)); }
+    inline Real dsig(size_t i) const { return std::max(atm.PRES[i] - atm.PRES[i + Nfp_v], 0.0) / P0; }
+};
+
+//! The node p_z of the element ke_z in a column.
+struct ColumnNode {
+    size_t base, Nfp_v, NpNe2D;
+    inline size_t operator()(size_t p_z, size_t ke_z) const { return base + Nfp_v * p_z + NpNe2D * ke_z; }
+};
+
+//! The fluxes in one direction at a level of a column.
+struct ColumnFlux {
+    Real lw[2];  // in the longwave bands
+    Real sw;
+
+    inline Real lw_tot() const { return lw[0] + lw[1]; }
+    inline Real tot() const { return lw[0] + lw[1] + sw; }
+
+    //! The longwave fluxes after the layer i.
+    inline void PassLayerLW(const LayerViews& layer, size_t i, const RdOptDepth& optdep)
+    {
+        for (int bnd_i = 0; bnd_i < (optdep.is_gray ? 1 : 2); ++bnd_i) {
+            const Real trans_lw = layer.trans_lw[bnd_i][i];
+            lw[bnd_i] = lw[bnd_i] * trans_lw + optdep.FRAC_LW[bnd_i] * layer.Src[i] * (1.0 - trans_lw);
+        }
+    }
+};
+
+//! The transmissions and the source of the longwave radiation.
+void CalcLayersLW(const LayerViews& layer, const RdOptDepth& optdep, const MeshSizes& size)
+{
+    const Real STB = common::Const().STB, D = optdep.diffFactor;
+    const size_t Np = size.Np;
+    utility::ParallelFor(size.Nfp_v * (size.Nnode_v - 1), size.Ne, [=](size_t p, size_t ke) {
+        const size_t i = p + Np * ke;
+        const Real temp = layer.TEMP(i), qv = layer.QV(i), dsig = layer.dsig(i);
+        layer.Src[i] = STB * (temp * temp) * (temp * temp);
+        if (optdep.is_gray) {
+            layer.trans_lw[0][i] = std::exp(-D * optdep.DtauGray(qv, dsig));
+        } else {
+            layer.trans_lw[0][i] = std::exp(-D * optdep.DtauLW(qv, dsig));
+            layer.trans_lw[1][i] = std::exp(-D * optdep.DtauWindow(qv, dsig));
+        }
+    });
+}
+
+//! The arguments of CalcColumns in a local mesh.
+struct ColumnViews {
+    LayerViews layer;
+    RdOptDepth optdep;
+    MeshSizes size;
+    Real* FLX_net;
+
+    //! Integrates the downward fluxes from the top; FLX_net = - (downward flux).
+    //! @param flux (in) at the top of the atmosphere, (out) at the surface.
+    //! @return the shortwave flux at the model top.
+    inline Real CalcDownward(const ColumnNode& node, ColumnFlux& flux) const
+    {
+        Real tau_sw = 0.0;
+        if (!optdep.is_gray) {  // the layers above the model top
+            const Real dsig_above_MOT = layer.atm.PRES[node(size.Nnode_v - 1, size.NeZ - 1)] / P0;
+            const Real dsig = dsig_above_MOT / static_cast<Real>(optdep.kadd);
+            for (int k = 0; k < optdep.kadd; ++k) tau_sw += optdep.DtauSW(tau_sw, optdep.QV_above_MOT, dsig);
+            flux.sw *= std::exp(-tau_sw);
+        }
+        const Real sw_top = flux.sw;
+        for (size_t ke_z = size.NeZ; ke_z-- > 0;) {
+            FLX_net[node(size.Nnode_v - 1, ke_z)] = -flux.tot();
+            for (size_t p_z = size.Nnode_v - 1; p_z-- > 0;) {
+                const size_t i = node(p_z, ke_z);
+                flux.PassLayerLW(layer, i, optdep);
+                if (!optdep.is_gray) {
+                    const Real dtau_sw = optdep.DtauSW(tau_sw, layer.QV(i), layer.dsig(i));
+                    flux.sw *= std::exp(-dtau_sw);
+                    tau_sw += dtau_sw;
+                }
+                FLX_net[i] = -flux.tot();
+            }
+        }
+        return sw_top;
+    }
+
+    //! Integrates the upward fluxes from the surface, and adds them to FLX_net. The shortwave one is not absorbed.
+    //! @param flux (in) at the surface, (out) at the model top.
+    inline void CalcUpward(const ColumnNode& node, ColumnFlux& flux) const
+    {
+        for (size_t ke_z = 0; ke_z < size.NeZ; ++ke_z) {
+            FLX_net[node(0, ke_z)] += flux.tot();
+            for (size_t p_z = 0; p_z + 1 < size.Nnode_v; ++p_z) {
+                const size_t i = node(p_z, ke_z);
+                flux.PassLayerLW(layer, i, optdep);
+                FLX_net[i + size.Nfp_v] += flux.tot();
+            }
+        }
+    }
+};
+
+//! RdFluxes2D in a local mesh.
+struct Flux2DViews {
+    Real *LW_up, *LW_dn, *SW_up, *SW_dn;
+
+    Flux2DViews(const RdFluxes2D& f, int n)
+        : LW_up(Val(f.LW_up, n)), LW_dn(Val(f.LW_dn, n)), SW_up(Val(f.SW_up, n)), SW_dn(Val(f.SW_dn, n))
+    {
+    }
+};
+
+//! The fluxes in the columns at the horizontal nodes.
+void CalcColumns(const ColumnViews& col, const Flux2DViews& sfc, const Flux2DViews& toa, const Real* SOLINS,
+                 const Real* SFC_TEMP, const Real* SFC_ALB)
+{
+    const Real STB = common::Const().STB;
+    utility::ParallelFor(col.size.Nfp_v, col.size.Ne2D, [=](size_t p2D, size_t ke2D) {
+        const MeshSizes& size = col.size;
+        const size_t i2D = p2D + size.Nfp_v * ke2D;
+        const ColumnNode node{p2D + size.Np * ke2D, size.Nfp_v, size.Np * size.Ne2D};
+
+        ColumnFlux flux{{0.0, 0.0}, SOLINS[i2D]};
+        toa.LW_dn[i2D] = 0.0;
+        toa.SW_dn[i2D] = col.CalcDownward(node, flux);
+        sfc.LW_dn[i2D] = flux.lw_tot();
+        sfc.SW_dn[i2D] = flux.sw;
+
+        const Real temp = SFC_TEMP[i2D], emission = STB * (temp * temp) * (temp * temp);
+        flux.lw[0] = col.optdep.FRAC_LW[0] * emission;
+        flux.lw[1] = col.optdep.FRAC_LW[1] * emission;
+        flux.sw *= SFC_ALB[i2D];
+        sfc.LW_up[i2D] = flux.lw_tot();
+        sfc.SW_up[i2D] = flux.sw;
+        col.CalcUpward(node, flux);
+        toa.LW_up[i2D] = flux.lw_tot();
+        toa.SW_up[i2D] = flux.sw;
+    });
 }
 
 }  // namespace
 
-RdSimple::RdSimple(const mesh::MeshBase3D& mesh, const RdSimpleParams& p) : mesh_(&mesh), coef_{}
+RdSimple::RdSimple(const mesh::MeshBase3D& mesh, const RdSimpleParams& params)
+    : mesh_(&mesh), optdep_(GetOptDepth(params))
 {
-    if (!(p.pCO2 > 0.0)) Invalid("pCO2 must be positive");
-    const Real ln_co2 = std::log(p.pCO2 / 360.0);
-    coef_.diffusivity = p.diffusivity_factor;
-    if (p.simple_rd_type == "Gray") {
-        std::array<Real, 4> c;
-        if (p.gray_params_type == "BO2013") {
-            c = {0.8678, 1.0, 1997.9, 0.0};
-        } else if (p.gray_params_type == "V2018") {
-            c = {0.1627, 1.0, 1997.9, 0.17};
-        } else if (p.gray_params_type == "USER") {
-            c = p.gray_optdepth_lw;
-        } else {
-            Invalid("V2018_GRAY_OPTDEPTH_PARAMS_TYPE is not supported: " + p.gray_params_type);
-        }
-        coef_.gray = true;
-        coef_.a_lw = c[0] * c[1] + c[3] * ln_co2;
-        coef_.b_lw = c[2];
-        coef_.frac[0] = 1.0;
-    } else if (p.simple_rd_type == "LWbnd2+SWbnd1") {
-        std::array<Real, 2> sw{5.96e-2, 2.9e-3};
-        std::array<Real, 4> lw{0.1, 23.8, 254.0, 0.2023}, win{0.215, 1.4711e2, 1.0814e4, 0.0954};
-        coef_.frac[0] = 0.6268;
-        coef_.frac[1] = 0.3732;
-        if (p.bnd_params_type == "USER") {
-            sw = p.bnd_optdepth_sw;
-            lw = p.bnd_optdepth_lw;
-            win = p.bnd_optdepth_lw_window;
-            coef_.frac[0] = 1.0 - p.bnd_lw_window_frac;
-            coef_.frac[1] = p.bnd_lw_window_frac;
-        } else if (p.bnd_params_type != "V2018") {
-            Invalid("V2018_LWbnd2SWbnd1_OPTDEPTH_PARAMS_TYPE is not supported: " + p.bnd_params_type);
-        }
-        if (p.bnd_sw_kadd < 1) Invalid("V2018_LWbnd2SWbnd1_OPTDEPTH_SW_kadd must be positive");
-        coef_.a_sw = sw[0] + sw[1] * ln_co2;
-        coef_.a_lw = lw[0] + lw[3] * ln_co2;
-        coef_.b_lw = lw[1];
-        coef_.c_lw = lw[2];
-        coef_.a_win = win[0] + win[3] * ln_co2;
-        coef_.b_win = win[1];
-        coef_.c_win = win[2];
-        coef_.kadd = p.bnd_sw_kadd;
-        coef_.qv_above = p.bnd_sw_qv_above_mot;
-    } else {
-        Invalid("SIMPLE_RD_TYPE is not supported: " + p.simple_rd_type);
-    }
     for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
-        work_.emplace_back(static_cast<size_t>(mesh.RefElem3D().Np()) *
-                           static_cast<size_t>(mesh.LocalMesh(n).Ne()) * 3);
+        work_.emplace_back(size_t(mesh.RefElem3D().Np()) * mesh.LocalMesh(n).Ne() * 3);
+    }
+}
+
+void RdSimple::CheckFields(const MeshField3D& FLX_net, const RdFluxes2D& sfc, const RdFluxes2D& toa,
+                           const RdInput& in, const MeshField2D& SOLINS, const MeshField2D& SFC_TEMP,
+                           const MeshField2D& SFC_ALB) const
+{
+    const std::vector<const MeshField3D*> fields{&FLX_net, &in.DDENS, &in.DENS_hyd, &in.PRES, &in.Rtot, in.QV};
+    for (const MeshField3D* f : fields) {
+        if (f != nullptr && &f->Mesh() != mesh_) Invalid("a field is not on the mesh");
+    }
+    const std::vector<const MeshField2D*> fields2D{&sfc.LW_up, &sfc.LW_dn, &sfc.SW_up, &sfc.SW_dn,
+                                                   &toa.LW_up, &toa.LW_dn, &toa.SW_up, &toa.SW_dn,
+                                                   &SOLINS,    &SFC_TEMP,  &SFC_ALB};
+    for (const MeshField2D* f : fields2D) {
+        if (&f->Mesh() != &mesh_->Mesh2D()) Invalid("a 2D field is not on the mesh");
     }
 }
 
 void RdSimple::CalcFlux(MeshField3D& FLX_net, const RdFluxes2D& sfc, const RdFluxes2D& toa, const RdInput& in,
                         const MeshField2D& SOLINS, const MeshField2D& SFC_TEMP, const MeshField2D& SFC_ALB)
 {
-    for (const MeshField3D* f : std::initializer_list<const MeshField3D*>{&FLX_net, &in.DDENS, &in.DENS_hyd,
-                                                                          &in.PRES, &in.Rtot, in.QV}) {
-        if (f != nullptr && &f->Mesh() != mesh_) Invalid("a field is not on the mesh");
-    }
-    for (const MeshField2D* f : std::initializer_list<const MeshField2D*>{
-             &sfc.LW_up, &sfc.LW_dn, &sfc.SW_up, &sfc.SW_dn, &toa.LW_up, &toa.LW_dn, &toa.SW_up, &toa.SW_dn, &SOLINS,
-             &SFC_TEMP, &SFC_ALB}) {
-        if (&f->Mesh() != &mesh_->Mesh2D()) Invalid("a 2D field is not on the mesh");
-    }
+    CheckFields(FLX_net, sfc, toa, in, SOLINS, SFC_TEMP, SFC_ALB);
 
-    const size_t nh = static_cast<size_t>(mesh_->RefElem3D().Nfp_v()),
-                 nv = static_cast<size_t>(mesh_->RefElem3D().Nnode_v()), np = nh * nv;
-    const Coef c = coef_;
-    const int nbnd = c.gray ? 1 : 2;
-    const Real stb = common::Const().STB;
+    const auto& elem = mesh_->RefElem3D();
     for (int n = 0; n < mesh_->LocalMeshNum(); ++n) {
-        const auto& lc = mesh_->LocalMesh(n);
-        const size_t ne = static_cast<size_t>(lc.Ne()), ne2d = static_cast<size_t>(lc.Ne2D()), len = np * ne;
-        const size_t nez = static_cast<size_t>(lc.NeZ());
-        const Real *const ddens = Val(in.DDENS, n), *const dens_hyd = Val(in.DENS_hyd, n),
-                   *const pres = Val(in.PRES, n), *const rtot = Val(in.Rtot, n),
-                   *const qv = in.QV != nullptr ? Val(*in.QV, n) : nullptr;
-        const Real *const solins = Val(SOLINS, n), *const sfc_temp = Val(SFC_TEMP, n), *const alb = Val(SFC_ALB, n);
-        Real* const flx = Val(FLX_net, n);
-        // of the layer between the nodes i and i + nh: transmissions in the longwave bands, and the source
-        Real* const trans = work_[static_cast<size_t>(n)].DeviceData();
-        Real* const src = trans + 2 * len;
+        const auto lmesh = mesh_->LocalMesh(n).DeviceData();
+        const MeshSizes size{size_t(elem.Nfp_v()), size_t(elem.Nnode_v()), size_t(elem.Np()),
+                             lmesh.Ne2D,           lmesh.NeZ,              lmesh.Ne};
+        const AtmosViews atm{Val(in.DDENS, n), Val(in.DENS_hyd, n), Val(in.PRES, n), Val(in.Rtot, n),
+                             in.QV != nullptr ? Val(*in.QV, n) : nullptr};
+        Real* const work = work_[n].DeviceData();
+        const size_t len = size.Np * size.Ne;
+        const LayerViews layer{atm, {work, work + len}, work + 2 * len, size.Nfp_v};
 
-        utility::ParallelFor(nh * (nv - 1), ne, [=](size_t p, size_t ke) {
-            const size_t i = p + np * ke, j = i + nh;
-            const Real t = 0.5 * (pres[i] / (rtot[i] * (dens_hyd[i] + ddens[i])) +
-                                  pres[j] / (rtot[j] * (dens_hyd[j] + ddens[j])));
-            const Real q = qv != nullptr ? 0.5 * (qv[i] + qv[j]) : 0.0;
-            const Real dsig = std::max(pres[i] - pres[j], 0.0) / kP0;
-            src[i] = stb * (t * t) * (t * t);
-            if (c.gray) {
-                trans[i] = std::exp(-c.diffusivity * ((c.a_lw + c.b_lw * q) * dsig));
-            } else {
-                trans[i] = std::exp(-c.diffusivity * ((c.a_lw + c.b_lw * std::log(c.c_lw * q + 1.0)) * dsig));
-                trans[i + len] = std::exp(-c.diffusivity * ((c.a_win + q * (c.b_win + c.c_win * q)) * dsig));
-            }
-        });
-
-        Real *const sfc_lw_up = Val(sfc.LW_up, n), *const sfc_lw_dn = Val(sfc.LW_dn, n),
-             *const sfc_sw_up = Val(sfc.SW_up, n), *const sfc_sw_dn = Val(sfc.SW_dn, n);
-        Real *const toa_lw_up = Val(toa.LW_up, n), *const toa_lw_dn = Val(toa.LW_dn, n),
-             *const toa_sw_up = Val(toa.SW_up, n), *const toa_sw_dn = Val(toa.SW_dn, n);
-        utility::ParallelFor(nh, ne2d, [=](size_t h, size_t ke2d) {
-            const size_t h2d = h + nh * ke2d;
-            const ColumnNode node{h + np * ke2d, nh, np * ne2d};
-
-            // downward, from the top; flx is minus the downward flux
-            Real lw[2] = {0.0, 0.0}, sw = solins[h2d], tau = 0.0;
-            if (!c.gray) {
-                const Real dsig = pres[node(nv - 1, nez - 1)] / kP0 / static_cast<Real>(c.kadd);
-                for (int k = 0; k < c.kadd; ++k) tau += (c.a_sw + CoefSwQv(tau) * c.qv_above) * dsig;
-                sw *= std::exp(-tau);
-            }
-            toa_lw_dn[h2d] = 0.0;
-            toa_sw_dn[h2d] = sw;
-            for (size_t kz = nez; kz-- > 0;) {
-                flx[node(nv - 1, kz)] = -(lw[0] + lw[1] + sw);
-                for (size_t v = nv - 1; v-- > 0;) {
-                    const size_t i = node(v, kz);
-                    for (int b = 0; b < nbnd; ++b) {
-                        const Real tr = trans[i + len * static_cast<size_t>(b)];
-                        lw[b] = lw[b] * tr + c.frac[b] * src[i] * (1.0 - tr);
-                    }
-                    if (!c.gray) {
-                        const Real q = qv != nullptr ? 0.5 * (qv[i] + qv[i + nh]) : 0.0;
-                        const Real dtau =
-                            (c.a_sw + CoefSwQv(tau) * q) * (std::max(pres[i] - pres[i + nh], 0.0) / kP0);
-                        sw *= std::exp(-dtau);
-                        tau += dtau;
-                    }
-                    flx[i] = -(lw[0] + lw[1] + sw);
-                }
-            }
-            sfc_lw_dn[h2d] = lw[0] + lw[1];
-            sfc_sw_dn[h2d] = sw;
-
-            // upward, from the surface; the shortwave radiation is not absorbed
-            const Real ts = sfc_temp[h2d], emit = stb * (ts * ts) * (ts * ts);
-            for (int b = 0; b < 2; ++b) lw[b] = c.frac[b] * emit;
-            sw *= alb[h2d];
-            sfc_lw_up[h2d] = lw[0] + lw[1];
-            sfc_sw_up[h2d] = sw;
-            for (size_t kz = 0; kz < nez; ++kz) {
-                flx[node(0, kz)] += lw[0] + lw[1] + sw;
-                for (size_t v = 0; v + 1 < nv; ++v) {
-                    const size_t i = node(v, kz);
-                    for (int b = 0; b < nbnd; ++b) {
-                        const Real tr = trans[i + len * static_cast<size_t>(b)];
-                        lw[b] = lw[b] * tr + c.frac[b] * src[i] * (1.0 - tr);
-                    }
-                    flx[i + nh] += lw[0] + lw[1] + sw;
-                }
-            }
-            toa_lw_up[h2d] = lw[0] + lw[1];
-            toa_sw_up[h2d] = sw;
-        });
+        CalcLayersLW(layer, optdep_, size);
+        CalcColumns({layer, optdep_, size, Val(FLX_net, n)}, Flux2DViews(sfc, n), Flux2DViews(toa, n),
+                    Val(SOLINS, n), Val(SFC_TEMP, n), Val(SFC_ALB, n));
     }
     utility::Fence();
 }
