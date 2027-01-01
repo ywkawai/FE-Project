@@ -23,10 +23,10 @@ namespace surface {
 
 //! The state of the air near the surface (the interior is read).
 struct SfInput2D {
-    const MeshField2D &U, &V, &W;            //< wind [m/s; U, V on the cubed sphere: rad/s]
-    const MeshField2D &TEMP, &QV;            //< temperature [K] and specific humidity [kg/kg]
-    const MeshField2D &SFC_DENS, &SFC_PRES;  //< density [kg/m3] and pressure [Pa] at the surface
-    const MeshField2D &ZLEV;                 //< height of U, V [m]; used only on the cubed sphere
+    const MeshField2D &U, &V, &W;            //!< wind [m/s; U, V on the cubed sphere: rad/s]
+    const MeshField2D &TEMP, &QV;            //!< temperature [K] and specific humidity [kg/kg]
+    const MeshField2D &SFC_DENS, &SFC_PRES;  //!< density [kg/m3] and pressure [Pa] at the surface
+    const MeshField2D &ZLEV;                 //!< height of U, V [m]; used only on the cubed sphere
 };
 
 class SfSimpleFlux2D {
@@ -42,8 +42,8 @@ public:
 
 private:
     const mesh::MeshBase2D* mesh_;
-    bool cubed_sphere_;
-    Real rplanet_;  //< only for the cubed sphere
+    bool is_cubed_sphere_;
+    Real RPlanet_;  //!< only for the cubed sphere
     SfSimpleFlux scheme_;
 };
 

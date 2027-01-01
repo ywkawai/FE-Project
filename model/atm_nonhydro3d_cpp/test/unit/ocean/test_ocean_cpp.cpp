@@ -102,12 +102,12 @@ void TestSurfaceHeatFlux(const Fixture& fx)
         const auto set = [&](int i, Real S::*m) {
             SetField(atm[i], [&](int n, size_t p, size_t ke) { return state(n, p, ke).*m; });
         };
-        set(V::ATM_U, &S::U);
-        set(V::ATM_V, &S::V);
-        set(V::ATM_W, &S::W);
-        set(V::ATM_TEMP, &S::TEMP);
-        set(V::ATM_QV, &S::QV);
-        set(V::ATM_SFC_DENS, &S::DENS);
+        set(V::ATM_U, &S::ATM_U);
+        set(V::ATM_V, &S::ATM_V);
+        set(V::ATM_W, &S::ATM_W);
+        set(V::ATM_TEMP, &S::ATM_TEMP);
+        set(V::ATM_QV, &S::ATM_QV);
+        set(V::ATM_SFC_DENS, &S::SFC_DENS);
         set(V::ATM_SFC_PRES, &S::SFC_PRES);
         SetField(vars.Aux2DVars()[V::SFC_TEMP],
                  [&](int n, size_t p, size_t ke) { return state(n, p, ke).SFC_TEMP; });
