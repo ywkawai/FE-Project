@@ -37,18 +37,17 @@ public:
     void Apply(const SedimentationState& s, MeshField2D& SFLX_rain, MeshField2D& SFLX_snow, MeshField2D& SFLX_ENGI,
                const MeshField3D& TEMP, Real dt) const;
 
-    //! Overwrites the tendencies of the momentum (interior).
+    //! Calculates the tendencies of the momentum.
     //! @param DENS_t the tendency of the density due to the removal. @param DENS the density before it.
     //! @throws std::invalid_argument if a field is not on the mesh.
-    void CalcMomentumTendency(MeshField3D& MOMX_t, MeshField3D& MOMY_t, MeshField3D& MOMZ_t, const MeshField3D& DENS_t,
-                              const MeshField3D& DENS, const MeshField3D& MOMX, const MeshField3D& MOMY,
-                              const MeshField3D& MOMZ) const;
+    void CalcMomentumTendency(const MomentumTends& tend, const MomentumFields& mom, const MeshField3D& DENS_t,
+                              const MeshField3D& DENS) const;
 
 private:
     const mesh::MeshBase3D* mesh_;
     atmosphere::HydrometeorTable hydro_;
     int nwaters_, nices_;
-    utility::DualArray<Real> wv_;  //< (Nnode_v) integration weights in the vertical direction
+    utility::DualArray<Real> IntWeight_v_;  //!< (Nnode_v) integration weights in the vertical direction
 };
 
 }  // namespace cloud

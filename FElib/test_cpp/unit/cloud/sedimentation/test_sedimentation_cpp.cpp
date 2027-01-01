@@ -207,7 +207,7 @@ void TestMomentum()
     dens0.UpdateDevice();
     mom.UpdateDevice();
     c.Step(5.0);
-    c.sed.CalcMomentumTendency(t[0], t[1], t[2], dens0, mom, zero, zero, c.f[9]);
+    c.sed.CalcMomentumTendency({t[0], t[1], t[2]}, {mom, zero, zero}, dens0, c.f[9]);
     for (auto& g : t) g.UpdateHost();
     const double *const tx = t[0].Local(0).val().data(), *const flx = c.Val(9);
     // The fluxes at the bottom and the top are those in the element.
@@ -230,7 +230,7 @@ void TestErrors()
         [&] { c.sed.Step({c.f[0], c.f[1], c.f[2], c.f[3], {&c.f[4]}}, {c.f[9], c.rain, c.snow, c.engi}, c.f[6],
                          {&c.f[7], &c.f[8]}, 1.0, 1.0); },
         "too few hydrometeors");
-    CheckThrows([&] { c.sed.CalcMomentumTendency(c.f[0], c.f[1], c.f[2], c.f[3], c.f[4], c.f[5], c.f[6], g); },
+    CheckThrows([&] { c.sed.CalcMomentumTendency({c.f[0], c.f[1], c.f[2]}, {c.f[4], c.f[5], c.f[6]}, c.f[3], g); },
                 "a field on another mesh");
 }
 

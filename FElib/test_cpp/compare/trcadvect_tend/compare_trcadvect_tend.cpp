@@ -341,7 +341,7 @@ void RunCase(const std::string& name, int ph, int pv, bool tensorprod)
         std::vector<Real> fq;
         for (const auto& x : q) fq.insert(fq.end(), H(x), H(x) + np * nea);
         FElib::cloud::NegativeFixer fixer(mesh, thermo);
-        fixer.Apply(qp, v[0], v[1], v[4], v[2], v[3], v[6], &v[5], f[DENS_hyd], v[7]);
+        fixer.Apply(qp, {v[0], v[1], v[4], v[2], v[3], v[6], &v[5], f[DENS_hyd], v[7]});
         felib_cmp_trc_f_negative_fixer(fnp, fnea, static_cast<int>(q.size()), fq.data(), fv[0].data(), fv[1].data(),
                                        fv[2].data(), fv[3].data(), fv[4].data(), fv[5].data(), H(f[DENS_hyd]),
                                        H(f[PRES_hyd]));

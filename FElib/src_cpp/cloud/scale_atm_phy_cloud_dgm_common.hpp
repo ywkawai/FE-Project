@@ -2,8 +2,8 @@
  * @par Description
  * Common parts of the cloud processes for the DGM.
  * Ported from FElib/src/cloud/common/scale_atm_phy_cloud_dgm_common.F90 (only the negative fixer,
- * atm_phy_cloud_dgm_common_negative_fixer, which the tracer advection also uses). Also the arguments and the
- * heating which the drivers of the microphysics and the macrophysics share.
+ * atm_phy_cloud_dgm_common_negative_fixer, which the tracer advection also uses). Also the arguments which the
+ * cloud processes share.
  *
  * Negative fixer, in each element: the negative values of rho q of each tracer are removed, and the others
  * are multiplied by a factor so that the mass of the tracer in the element does not change (0 if it is
@@ -20,7 +20,7 @@
  */
 #pragma once
 
-#include <cmath>
+#include <string>
 #include <vector>
 
 #include "atmosphere/scale_atmos_thermodyn.hpp"
@@ -46,30 +46,48 @@ struct CloudTracers {
 //! The variables of the atmosphere (the interior is read).
 struct CloudInput {
     const MeshField3D &DDENS, &MOMX, &MOMY, &MOMZ, &DENS_hyd, &PRES, &Rtot, &CVtot, &CPtot;
-    std::vector<const MeshField3D*> Q;  //< the mass ratios of the tracers of the scheme, from QV
+    std::vector<const MeshField3D*> Q;  //!< the mass ratios of the tracers of the scheme, from QV
 };
 
 //! The tendencies (the interior is overwritten).
 struct CloudTends {
     MeshField3D& DENS_t;
     MeshField3D &MOMX_t, &MOMY_t, &MOMZ_t;
-    MeshField3D& RHOH;                 //< heating [J/m3/s]
-    MeshField3D& EVAPORATE;            //< number concentration of evaporated cloud [/m3/s]
-    std::vector<MeshField3D*> RHOQ_t;  //< those of rho q, in the order of CloudInput::Q
+    MeshField3D& RHOH;                 //!< heating [J/m3/s]
+    MeshField3D& EVAPORATE;            //!< number concentration of evaporated cloud [/m3/s]
+    std::vector<MeshField3D*> RHOQ_t;  //!< those of rho q, in the order of CloudInput::Q
 };
 
 //! The fluxes at the surface, positive upward, on Mesh2D() of the mesh (the interior is overwritten).
 struct CloudSfcFluxes {
-    MeshField2D &RAIN, &SNOW;  //< mass fluxes of the liquid water and the ice [kg/m2/s]
-    MeshField2D& ENGI;         //< flux of the internal energy, with the latent heat of the ice [J/m2/s]
+    MeshField2D &RAIN, &SNOW;  //!< mass fluxes of the liquid water and the ice [kg/m2/s]
+    MeshField2D& ENGI;         //!< flux of the internal energy, with the latent heat of the ice [J/m2/s]
 };
 
-//! The heating of the dynamical core [J/m3/s] from the tendencies of the internal energy and the specific heats
-//! (rp00: 1 / PRE00).
-inline Real CloudHeating(Real rhoe_t, Real cp_t, Real cv_t, Real pres, Real rtot, Real cvtot, Real cptot, Real rp00)
-{
-    return rhoe_t - (cp_t + std::log(pres * rp00) * (cvtot / cptot * cp_t - cv_t)) * pres / rtot;
-}
+//! The momentum, and its tendencies (the interior is overwritten).
+struct MomentumFields {
+    const MeshField3D &MOMX, &MOMY, &MOMZ;
+};
+struct MomentumTends {
+    MeshField3D &MOMX_t, &MOMY_t, &MOMZ_t;
+};
+
+//! Work of the drivers: the state which the precipitation changes.
+struct PrecipState {
+    MeshField3D DENS, TEMP, CPtot, CVtot;
+    MeshField3D RHOE;  //!< internal energy [J/m3]
+
+    //! @param prefix of the names of the fields
+    PrecipState(const std::string& prefix, const mesh::MeshBase3D& mesh);
+};
+
+//! The variables which NegativeFixer changes with the tracers, over the interior.
+struct NegativeFixerFields {
+    MeshField3D &DDENS, &PRES, &Rtot, &CVtot, &CPtot;  //!< (in/out) the specific heats must be those of the tracers
+    MeshField3D& Qdry;                                 //!< (out) the mass ratio of the dry air
+    MeshField3D* DRHOT;                                //!< (out) nullptr if it is not needed
+    const MeshField3D &DENS_hyd, &THERM_hyd;
+};
 
 class NegativeFixer {
 public:
@@ -78,19 +96,20 @@ public:
     NegativeFixer(const mesh::MeshBase3D& mesh, const std::vector<atmosphere::TracerThermo>& thermo);
 
     //! Fixes the tracers, over the interior.
-    //! @param q the mass ratios of the tracers (in/out)
-    //! @param DDENS, PRES, Rtot, CVtot, CPtot (in/out); the specific heats must be those of q
-    //! @param Qdry (out) the mass ratio of the dry air
-    //! @param DRHOT (out) nullptr if it is not needed
-    //! @throws std::invalid_argument if a field is not on the mesh, or the number of q is not that of thermo.
-    void Apply(const std::vector<MeshField3D*>& q, MeshField3D& DDENS, MeshField3D& PRES, MeshField3D& Rtot,
-               MeshField3D& CVtot, MeshField3D& CPtot, MeshField3D& Qdry, MeshField3D* DRHOT,
-               const MeshField3D& DENS_hyd, const MeshField3D& THERM_hyd);
+    //! @param QTRC the mass ratios of the tracers (in/out)
+    //! @throws std::invalid_argument if a field is not on the mesh, or the number of QTRC is not that of thermo.
+    void Apply(const std::vector<MeshField3D*>& QTRC, const NegativeFixerFields& f);
 
 private:
+    //! Removes the negative values of rho q, and changes DDENS and InternalEn_ with them. Local mesh n.
+    void FixTracerMass(const std::vector<MeshField3D*>& QTRC, const NegativeFixerFields& f, int n);
+    //! PRES and DRHOT of the internal energy, whose integral in the element is kept. Local mesh n.
+    void CalcPressure(const NegativeFixerFields& f, int n);
+
     const mesh::MeshBase3D* mesh_;
     std::vector<atmosphere::TracerThermo> thermo_;
-    MeshField3D ddens0_, engi0_, engi_;  //< DDENS and the internal energy before the fixer; the new internal energy
+    MeshField3D DDENS0_, InternalEn0_;  //!< DDENS and the internal energy before the fixer
+    MeshField3D InternalEn_;            //!< the new internal energy
 };
 
 }  // namespace cloud

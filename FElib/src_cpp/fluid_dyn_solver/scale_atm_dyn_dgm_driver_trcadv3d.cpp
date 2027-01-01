@@ -376,8 +376,8 @@ void AtmDynDGMDriverTrcAdv3D::UpdatePressureSpecificHeat(const StepFields& f)
 void AtmDynDGMDriverTrcAdv3D::FixNegativeVal(const StepFields& f)
 {
     ProfScope prof("ATM_DYN_trc_negative_fixer");
-    moist_->negative_fixer.Apply(f.qtrc, f.prg.DDENS, f.aux.PRES, f.aux.Rtot, f.aux.CVtot, f.aux.CPtot, moist_->QDRY,
-                                 &f.prg.THERM, f.aux.DENS_hyd, f.aux.THERM_hyd);
+    moist_->negative_fixer.Apply(f.qtrc, {f.prg.DDENS, f.aux.PRES, f.aux.Rtot, f.aux.CVtot, f.aux.CPtot, moist_->QDRY,
+                                          &f.prg.THERM, f.aux.DENS_hyd, f.aux.THERM_hyd});
 }
 
 }  // namespace fluid_dyn_solver
