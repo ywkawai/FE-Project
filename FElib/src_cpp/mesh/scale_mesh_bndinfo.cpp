@@ -25,15 +25,11 @@ int BndTypeNameToID(const std::string& bnd_type_name)
 MeshBndInfo::MeshBndInfo(int list_size, std::string tag) : tag_(std::move(tag))
 {
     if (list_size < 0) throw std::invalid_argument("MeshBndInfo: list_size must be >= 0");
-    const std::size_t n = static_cast<std::size_t>(list_size);
-    list_ = utility::DualArray<int>(n);
-    val_ = utility::DualArray<Real>(n);
-    const Real undef = common::Const().UNDEF8;
-    for (std::size_t i = 0; i < n; ++i) {
-        list_.HostData()[i] = kBndTypeNospecID;
-        val_.HostData()[i] = undef;
-    }
-    if (n > 0) {
+    list_ = utility::DualArray<int>(list_size);
+    val_ = utility::DualArray<Real>(list_size);
+    std::fill_n(list_.HostData(), list_size, kBndTypeNospecID);
+    std::fill_n(val_.HostData(), list_size, common::Const().UNDEF8);
+    if (list_size > 0) {
         list_.UpdateDevice();
         val_.UpdateDevice();
     }
@@ -62,20 +58,19 @@ void MeshBndInfo::Set(int is, int ie, int bnd_type_id, Real val)
 
 void MeshBndInfo::SetFacenodeList(const std::vector<int>& bnd_type_ids, HostView<const int, 2> VMapP, int Np_interior)
 {
-    const std::size_t nfpTot = VMapP.extent(0), ne = VMapP.extent(1);
-    const int nlist = ListSize();
+    const int NfpTot = VMapP.extent(0), Ne = VMapP.extent(1);
     std::vector<int> p_list, ke_list, type_list;
-    for (std::size_t ke = 0; ke < ne; ++ke) {
-        for (std::size_t p = 0; p < nfpTot; ++p) {
+    for (int ke = 0; ke < Ne; ++ke) {
+        for (int p = 0; p < NfpTot; ++p) {
             const int b = VMapP(p, ke) - Np_interior;
             if (b < 0) continue;
-            if (b >= nlist) {
+            if (b >= ListSize()) {
                 throw std::invalid_argument("MeshBndInfo::SetFacenodeList: VMapP points beyond the boundary list");
             }
             const int btype = list_.HostData()[b];
             if (std::find(bnd_type_ids.begin(), bnd_type_ids.end(), btype) == bnd_type_ids.end()) continue;
-            p_list.push_back(static_cast<int>(p));
-            ke_list.push_back(static_cast<int>(ke));
+            p_list.push_back(p);
+            ke_list.push_back(ke);
             type_list.push_back(btype);
         }
     }

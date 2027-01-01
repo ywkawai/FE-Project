@@ -38,10 +38,10 @@ using utility::HostView;
 
 //! Information on a dimension of a mesh (for file output).
 struct MeshDimInfo {
-    std::string name;            //< Name of the dimension
-    std::string desc;            //< Description
-    std::string unit;            //< Unit
-    bool positive_down = false;  //< Whether the positive direction is downward (e.g. a vertical dimension)
+    std::string name;            //!< Name of the dimension
+    std::string desc;            //!< Description
+    std::string unit;            //!< Unit
+    bool positive_down = false;  //!< Whether the positive direction is downward (e.g. a vertical dimension)
 };
 
 class MeshBase {
@@ -82,7 +82,7 @@ public:
 
     int DimTypeNum() const noexcept { return static_cast<int>(dimInfo_.size()); }
     //! @throws std::out_of_range if dimID is not in [0, DimTypeNum()).
-    const MeshDimInfo& DimInfo(int dimID) const { return dimInfo_.at(static_cast<std::size_t>(dimID)); }
+    const MeshDimInfo& DimInfo(int dimID) const { return dimInfo_.at(dimID); }
 
     //! Total volume (length, area) of the computational domain.
     Real DomVol() const noexcept { return dom_vol_; }
@@ -105,6 +105,10 @@ protected:
     {
         return HostView<int, 2>(m.data(), nside_tile_, LocalMeshNumGlobal());
     }
+    static HostView<int, 1> TileListMutable(std::vector<int>& m) { return HostView<int, 1>(m.data(), m.size()); }
+
+    //! Tile of the local mesh n of this process.
+    int TileIDOfLocalMesh(int n) const noexcept { return n + prc_myrank_ * local_mesh_num_; }
 
     int local_mesh_num_ = 0;
     int prc_num_ = 0;

@@ -28,31 +28,29 @@ MeshRectDom2D::MeshRectDom2D(int NeGX, int NeGY, Real dom_xmin, Real dom_xmax, R
     dom_vol_ = (xmax_gl_ - xmin_gl_) * (ymax_gl_ - ymin_gl_);
 
     // Tile placement (Fortran MeshRectDom2D_assignDomID).
-    const int ntile = LocalMeshNumGlobal();
-    std::vector<int> panelID_table(static_cast<std::size_t>(ntile)), pi_table(static_cast<std::size_t>(ntile)),
-        pj_table(static_cast<std::size_t>(ntile));
-    meshutil2d::BuildGlobalMap(HostView<int, 1>(panelID_table.data(), ntile), HostView<int, 1>(pi_table.data(), ntile),
-                               HostView<int, 1>(pj_table.data(), ntile), TileMapMutable(tileID_globalMap_),
-                               TileMapMutable(tileFaceID_globalMap_), TileMapMutable(tilePanelID_globalMap_),
-                               isPeriodicX_, isPeriodicY_, NprcX_, NprcY_);
+    const int Ntile = LocalMeshNumGlobal();
+    std::vector<int> panelID_table(Ntile), pi_table(Ntile), pj_table(Ntile);
+    meshutil2d::BuildGlobalMap(TileListMutable(panelID_table), TileListMutable(pi_table), TileListMutable(pj_table),
+                               TileMapMutable(tileID_globalMap_), TileMapMutable(tileFaceID_globalMap_),
+                               TileMapMutable(tilePanelID_globalMap_), isPeriodicX_, isPeriodicY_, NprcX_, NprcY_);
     SetRankMaps();
 
     // Local meshes of this process (Fortran MeshRectDom2D_generate / setupLocalDom).
-    const Real delx = (dom_xmax - dom_xmin) / static_cast<Real>(NprcX);
-    const Real dely = (dom_ymax - dom_ymin) / static_cast<Real>(NprcY);
-    lcmesh_list_.reserve(static_cast<std::size_t>(local_mesh_num_));
+    const Real delx = (dom_xmax - dom_xmin) / NprcX;
+    const Real dely = (dom_ymax - dom_ymin) / NprcY;
+    lcmesh_list_.reserve(local_mesh_num_);
     for (int n = 0; n < local_mesh_num_; ++n) {
-        const int tileID = n + prc_myrank_ * local_mesh_num_;
-        const std::size_t t = static_cast<std::size_t>(tileID);
+        const int tileID = TileIDOfLocalMesh(n);
+        const int i = pi_table[tileID], j = pj_table[tileID];
         RectLocalDomain2D dom;
         dom.tileID = tileID;
-        dom.panelID = panelID_table[t];
+        dom.panelID = panelID_table[tileID];
         dom.NeX = NeGX / NprcX;
         dom.NeY = NeGY / NprcY;
-        dom.xmin = dom_xmin + pi_table[t] * delx;
-        dom.xmax = dom_xmin + (pi_table[t] + 1) * delx;
-        dom.ymin = dom_ymin + pj_table[t] * dely;
-        dom.ymax = dom_ymin + (pj_table[t] + 1) * dely;
+        dom.xmin = dom_xmin + i * delx;
+        dom.xmax = dom_xmin + (i + 1) * delx;
+        dom.ymin = dom_ymin + j * dely;
+        dom.ymax = dom_ymin + (j + 1) * dely;
         lcmesh_list_.emplace_back(n, refElem, prc_myrank_, dom);
     }
 }

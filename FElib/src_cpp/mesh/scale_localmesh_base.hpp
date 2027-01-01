@@ -29,6 +29,7 @@
 #pragma once
 
 #include <cstddef>
+#include <vector>
 
 #include "element/scale_element_base.hpp"
 #include "utility/device.hpp"
@@ -45,28 +46,28 @@ using utility::HostView;
 //! Trivially copyable: capture by value in kernels.
 template <typename MemSpace>
 struct LocalMeshBaseData {
-    std::size_t Ne = 0;    //< Number of elements in the local mesh
-    std::size_t NeS = 0;   //< First interior element (0)
-    std::size_t NeE = 0;   //< One past the last interior element (= Ne)
-    std::size_t NeA = 0;   //< Ne + number of halo elements
-    std::size_t Nv = 0;    //< Number of vertices in the local mesh
-    std::size_t Ndim = 0;  //< Number of spatial dimensions
-    utility::View<const Real, 2, MemSpace> pos_ev;     //< (Nv, ndim)
-    utility::View<const Real, 3, MemSpace> pos_en;     //< (Np, Ne, ndim)
-    utility::View<const Real, 3, MemSpace> normal_fn;  //< (NfpTot, Ne, ndim)
-    utility::View<const Real, 2, MemSpace> sJ;         //< (NfpTot, Ne)
-    utility::View<const Real, 2, MemSpace> J;          //< (Np, Ne)
-    utility::View<const Real, 4, MemSpace> Escale;     //< (Np, Ne, ndim, ndim)
-    utility::View<const Real, 2, MemSpace> Fscale;     //< (NfpTot, Ne)
-    utility::View<const Real, 2, MemSpace> Gsqrt;      //< (Np, NeA)
-    utility::View<const int, 2, MemSpace> EToV;        //< (Ne, Nv of the element)
-    utility::View<const int, 2, MemSpace> EToE;        //< (Ne, Nfaces)
-    utility::View<const int, 2, MemSpace> EToF;        //< (Ne, Nfaces)
-    utility::View<const int, 2, MemSpace> VMapM;       //< (NfpTot, Ne)
-    utility::View<const int, 2, MemSpace> VMapP;       //< (NfpTot, Ne)
-    utility::View<const int, 2, MemSpace> MapM;        //< (NfpTot, Ne)
-    utility::View<const int, 2, MemSpace> MapP;        //< (NfpTot, Ne)
-    utility::View<const int, 1, MemSpace> VMapB;       //< (number of boundary face nodes)
+    std::size_t Ne = 0;    //!< Number of elements in the local mesh
+    std::size_t NeS = 0;   //!< First interior element (0)
+    std::size_t NeE = 0;   //!< One past the last interior element (= Ne)
+    std::size_t NeA = 0;   //!< Ne + number of halo elements
+    std::size_t Nv = 0;    //!< Number of vertices in the local mesh
+    std::size_t Ndim = 0;  //!< Number of spatial dimensions
+    utility::View<const Real, 2, MemSpace> pos_ev;     //!< (Nv, ndim)
+    utility::View<const Real, 3, MemSpace> pos_en;     //!< (Np, Ne, ndim)
+    utility::View<const Real, 3, MemSpace> normal_fn;  //!< (NfpTot, Ne, ndim)
+    utility::View<const Real, 2, MemSpace> sJ;         //!< (NfpTot, Ne)
+    utility::View<const Real, 2, MemSpace> J;          //!< (Np, Ne)
+    utility::View<const Real, 4, MemSpace> Escale;     //!< (Np, Ne, ndim, ndim)
+    utility::View<const Real, 2, MemSpace> Fscale;     //!< (NfpTot, Ne)
+    utility::View<const Real, 2, MemSpace> Gsqrt;      //!< (Np, NeA)
+    utility::View<const int, 2, MemSpace> EToV;        //!< (Ne, Nv of the element)
+    utility::View<const int, 2, MemSpace> EToE;        //!< (Ne, Nfaces)
+    utility::View<const int, 2, MemSpace> EToF;        //!< (Ne, Nfaces)
+    utility::View<const int, 2, MemSpace> VMapM;       //!< (NfpTot, Ne)
+    utility::View<const int, 2, MemSpace> VMapP;       //!< (NfpTot, Ne)
+    utility::View<const int, 2, MemSpace> MapM;        //!< (NfpTot, Ne)
+    utility::View<const int, 2, MemSpace> MapP;        //!< (NfpTot, Ne)
+    utility::View<const int, 1, MemSpace> VMapB;       //!< (number of boundary face nodes)
 };
 
 class LocalMeshBase {
@@ -75,7 +76,7 @@ public:
 
     int Ne() const noexcept { return Ne_; }
     int NeS() const noexcept { return 0; }
-    int NeE() const noexcept { return Ne_; }  //< exclusive
+    int NeE() const noexcept { return Ne_; }  //!< exclusive
     int NeA() const noexcept { return NeA_; }
     int Nv() const noexcept { return Nv_; }
     int Ndim() const noexcept { return ndim_; }
@@ -138,19 +139,23 @@ protected:
     //! Ne_/NeA_/Nv_ must already be set.
     void AllocateBase();
 
+    //! Allocates and sets VMapB_.
+    void SetVMapB(const std::vector<int>& VMapB);
+
     //! Copies every array from the host to the device.
     void SyncToDeviceBase();
 
     void FillDeviceData(LocalMeshBaseData<utility::DeviceSpace>& d) const;
 
-    std::size_t ne() const { return static_cast<std::size_t>(Ne_); }
-    std::size_t neA() const { return static_cast<std::size_t>(NeA_); }
-    std::size_t nv() const { return static_cast<std::size_t>(Nv_); }
-    std::size_t nd() const { return static_cast<std::size_t>(ndim_); }
-    std::size_t np() const { return static_cast<std::size_t>(refElem_->Np()); }
-    std::size_t nfpTot() const { return static_cast<std::size_t>(refElem_->NfpTot()); }
-    std::size_t nfaces() const { return static_cast<std::size_t>(refElem_->Nfaces()); }
-    std::size_t nvElem() const { return static_cast<std::size_t>(refElem_->Nv()); }
+    // The sizes as std::size_t: the products of them (numbers of the array elements) may exceed the range of int.
+    std::size_t ne() const { return Ne_; }
+    std::size_t neA() const { return NeA_; }
+    std::size_t nv() const { return Nv_; }
+    std::size_t nd() const { return ndim_; }
+    std::size_t np() const { return refElem_->Np(); }
+    std::size_t nfpTot() const { return refElem_->NfpTot(); }
+    std::size_t nfaces() const { return refElem_->Nfaces(); }
+    std::size_t nvElem() const { return refElem_->Nv(); }
 
     int Ne_ = 0;
     int NeA_ = 0;

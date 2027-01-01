@@ -27,24 +27,16 @@ LocalMesh1D::LocalMesh1D(int lcdomID, const element::ElementBase1D& refElem, int
 
     AllocateBase();
 
-    const std::size_t ne = this->ne();
-    meshutil1d::GenLineDomain(pos_ev_.HostView<2>(nv(), std::size_t(1)), EToV_.HostView<2>(ne, std::size_t(2)),
-                              xmin_, xmax_, HostView<const Real, 1>(FX_lc.data(), FX_lc.size()));
-
+    meshutil1d::GenLineDomain(pos_ev_.HostView<2>(nv(), 1), EToV_.HostView<2>(ne(), 2), xmin_, xmax_,
+                              HostView<const Real, 1>(FX_lc.data(), FX_lc.size()));
     SetGeometricInfo();
+    meshutil1d::GenConnectivity(EToE_.HostView<2>(ne(), nfaces()), EToF_.HostView<2>(ne(), nfaces()), EToV());
 
-    const auto EToE = EToE_.HostView<2>(ne, nfaces());
-    const auto EToF = EToF_.HostView<2>(ne, nfaces());
-    meshutil1d::GenConnectivity(EToE, EToF, this->EToV());
-
-    const auto VMapP = VMapP_.HostView<2>(nfpTot(), ne);
-    meshutil1d::BuildInteriorMap(VMapM_.HostView<2>(nfpTot(), ne), VMapP, MapM_.HostView<2>(nfpTot(), ne),
-                                 MapP_.HostView<2>(nfpTot(), ne), pos_en(), pos_ev(), this->EToE(), this->EToF(),
-                                 this->EToV(), refElem.Fmask());
-
-    const std::vector<int> vmapB = meshutil1d::GenPatchBoundaryMap(VMapP, pos_en(), xmin_, xmax_, refElem.Fmask());
-    VMapB_ = utility::DualArray<int>(vmapB.size());
-    for (std::size_t i = 0; i < vmapB.size(); ++i) VMapB_.HostData()[i] = vmapB[i];
+    const auto VMapP = VMapP_.HostView<2>(nfpTot(), ne());
+    meshutil1d::BuildInteriorMap(VMapM_.HostView<2>(nfpTot(), ne()), VMapP, MapM_.HostView<2>(nfpTot(), ne()),
+                                 MapP_.HostView<2>(nfpTot(), ne()), pos_en(), pos_ev(), EToE(), EToF(), EToV(),
+                                 refElem.Fmask());
+    SetVMapB(meshutil1d::GenPatchBoundaryMap(VMapP, pos_en(), xmin_, xmax_, refElem.Fmask()));
 
     SyncToDeviceBase();
 }
@@ -52,34 +44,33 @@ LocalMesh1D::LocalMesh1D(int lcdomID, const element::ElementBase1D& refElem, int
 void LocalMesh1D::SetGeometricInfo()
 {
     const element::ElementBase1D& elem = *refElem1D_;
-    const std::size_t np = this->np(), ne = this->ne(), nfp = static_cast<std::size_t>(elem.Nfp());
+    const int Np = elem.Np(), Nfp = elem.Nfp(), NfpTot = elem.NfpTot();
     const auto x1 = elem.x1();
-    const auto fmask = elem.Fmask();
+    const auto Fmask = elem.Fmask();
     const auto EToV = this->EToV();
     const auto pos_ev = this->pos_ev();
 
-    const auto pos_en = pos_en_.HostView<3>(np, ne, std::size_t(1));
-    const auto J = J_.HostView<2>(np, ne);
-    const auto Escale = Escale_.HostView<4>(np, ne, std::size_t(1), std::size_t(1));
-    const auto normal_fn = normal_fn_.HostView<3>(nfpTot(), ne, std::size_t(1));
-    const auto sJ = sJ_.HostView<2>(nfpTot(), ne);
-    const auto Fscale = Fscale_.HostView<2>(nfpTot(), ne);
+    const auto pos_en = pos_en_.HostView<3>(Np, Ne_, 1);
+    const auto J = J_.HostView<2>(Np, Ne_);
+    const auto Escale = Escale_.HostView<4>(Np, Ne_, 1, 1);
+    const auto normal_fn = normal_fn_.HostView<3>(NfpTot, Ne_, 1);
+    const auto sJ = sJ_.HostView<2>(NfpTot, Ne_);
+    const auto Fscale = Fscale_.HostView<2>(NfpTot, Ne_);
 
-    for (std::size_t ke = 0; ke < ne; ++ke) {
-        const Real vx0 = pos_ev(static_cast<std::size_t>(EToV(ke, 0)), 0);
-        const Real vx1 = pos_ev(static_cast<std::size_t>(EToV(ke, 1)), 0);
-        const Real xr = 0.5 * (vx1 - vx0);
-        for (std::size_t p = 0; p < np; ++p) {
-            pos_en(p, ke, 0) = vx0 + 0.5 * (x1(p) + 1.0) * (vx1 - vx0);
+    for (int ke = 0; ke < Ne_; ++ke) {
+        const Real vx[2] = {pos_ev(EToV(ke, 0), 0), pos_ev(EToV(ke, 1), 0)};
+        const Real xr = 0.5 * (vx[1] - vx[0]);
+        for (int p = 0; p < Np; ++p) {
+            pos_en(p, ke, 0) = vx[0] + 0.5 * (x1(p) + 1.0) * (vx[1] - vx[0]);
             J(p, ke) = xr;
             Escale(p, ke, 0, 0) = 1.0 / xr;
         }
-        for (std::size_t f = 0; f < 2; ++f) {
-            for (std::size_t i = 0; i < nfp; ++i) {
-                const std::size_t fp = i + f * nfp;
+        for (int f = 0; f < 2; ++f) {
+            for (int i = 0; i < Nfp; ++i) {
+                const int fp = i + f * Nfp;
                 normal_fn(fp, ke, 0) = (f == 0) ? -1.0 : 1.0;
                 sJ(fp, ke) = 1.0;
-                Fscale(fp, ke) = sJ(fp, ke) / J(static_cast<std::size_t>(fmask(i, f)), ke);
+                Fscale(fp, ke) = sJ(fp, ke) / J(Fmask(i, f), ke);
             }
         }
     }

@@ -15,29 +15,28 @@ MeshBase::MeshBase(int ndimtype, const element::ElementBase& refElem, int NLocal
     if (myrank < 0 || myrank >= nprocs) throw std::invalid_argument("MeshBase: myrank must be in [0, nprocs)");
     if (NsideTile < 1 || ndimtype < 1) throw std::invalid_argument("MeshBase: NsideTile and ndimtype must be >= 1");
 
-    const std::size_t ntile = static_cast<std::size_t>(LocalMeshNumGlobal());
-    const std::size_t nside = static_cast<std::size_t>(NsideTile);
-    tileID_globalMap_.assign(nside * ntile, 0);
-    tileFaceID_globalMap_.assign(nside * ntile, 0);
-    tilePanelID_globalMap_.assign(nside * ntile, 0);
-    tileFaceReversed_globalMap_.assign(nside * ntile, 0);
-    tileID_global2localMap_.assign(ntile, 0);
-    PRCrank_globalMap_.assign(ntile, 0);
-    dimInfo_.resize(static_cast<std::size_t>(ndimtype));
+    const int Ntile = LocalMeshNumGlobal();
+    tileID_globalMap_.assign(NsideTile * Ntile, 0);
+    tileFaceID_globalMap_.assign(NsideTile * Ntile, 0);
+    tilePanelID_globalMap_.assign(NsideTile * Ntile, 0);
+    tileFaceReversed_globalMap_.assign(NsideTile * Ntile, 0);
+    tileID_global2localMap_.assign(Ntile, 0);
+    PRCrank_globalMap_.assign(Ntile, 0);
+    dimInfo_.resize(ndimtype);
 }
 
 void MeshBase::SetRankMaps()
 {
-    for (int t = 0; t < LocalMeshNumGlobal(); ++t) {
-        tileID_global2localMap_[static_cast<std::size_t>(t)] = t % local_mesh_num_;
-        PRCrank_globalMap_[static_cast<std::size_t>(t)] = t / local_mesh_num_;
+    for (int tileID = 0; tileID < LocalMeshNumGlobal(); ++tileID) {
+        tileID_global2localMap_[tileID] = tileID % local_mesh_num_;
+        PRCrank_globalMap_[tileID] = tileID / local_mesh_num_;
     }
 }
 
 void MeshBase::SetDimInfo(int dimID, const std::string& name, const std::string& unit, const std::string& desc,
                           bool positive_down)
 {
-    MeshDimInfo& d = dimInfo_.at(static_cast<std::size_t>(dimID));
+    MeshDimInfo& d = dimInfo_.at(dimID);
     d.name = name;
     d.unit = unit;
     d.desc = desc;

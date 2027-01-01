@@ -37,7 +37,7 @@ struct CubeLocalDomain3D {
     int NeY = 0;
     Real xmin = 0.0, xmax = 0.0;
     Real ymin = 0.0, ymax = 0.0;
-    std::vector<Real> FZ;  //< (NeZ+1) z of the element boundaries (strictly increasing); NeZ = FZ.size() - 1
+    std::vector<Real> FZ;  //!< (NeZ+1) z of the element boundaries (strictly increasing); NeZ = FZ.size() - 1
 };
 
 //! LocalMeshBaseData plus the arrays of a LocalMesh3D.
@@ -45,15 +45,15 @@ template <typename MemSpace>
 struct LocalMesh3DData : LocalMeshBaseData<MemSpace> {
     std::size_t NeX = 0, NeY = 0, NeZ = 0, Ne2D = 0, Ne2DA = 0;
     Real xmin = 0.0, xmax = 0.0, ymin = 0.0, ymax = 0.0, zmin = 0.0, zmax = 0.0;
-    utility::View<const Real, 3, MemSpace> GI3;     //< (Np, NeA, 2)
-    utility::View<const Real, 2, MemSpace> GsqrtH;  //< (Nfp_v, Ne2D)
-    utility::View<const Real, 2, MemSpace> zlev;    //< (Np, Ne)
-    utility::View<const Real, 2, MemSpace> gam;     //< (Np, NeA)
-    utility::View<const Real, 4, MemSpace> G_ij;    //< (Nfp_v, Ne2D, 2, 2)
-    utility::View<const Real, 4, MemSpace> GIJ;     //< (Nfp_v, Ne2D, 2, 2)
-    utility::View<const Real, 2, MemSpace> lon2D;   //< (Nfp_v, Ne2D)
-    utility::View<const Real, 2, MemSpace> lat2D;   //< (Nfp_v, Ne2D)
-    utility::View<const int, 1, MemSpace> EMap3Dto2D;  //< (Ne)
+    utility::View<const Real, 3, MemSpace> GI3;     //!< (Np, NeA, 2)
+    utility::View<const Real, 2, MemSpace> GsqrtH;  //!< (Nfp_v, Ne2D)
+    utility::View<const Real, 2, MemSpace> zlev;    //!< (Np, Ne)
+    utility::View<const Real, 2, MemSpace> gam;     //!< (Np, NeA)
+    utility::View<const Real, 4, MemSpace> G_ij;    //!< (Nfp_v, Ne2D, 2, 2)
+    utility::View<const Real, 4, MemSpace> GIJ;     //!< (Nfp_v, Ne2D, 2, 2)
+    utility::View<const Real, 2, MemSpace> lon2D;   //!< (Nfp_v, Ne2D)
+    utility::View<const Real, 2, MemSpace> lat2D;   //!< (Nfp_v, Ne2D)
+    utility::View<const int, 1, MemSpace> EMap3Dto2D;  //!< (Ne)
 };
 
 class LocalMesh3D : public LocalMeshBase {
@@ -87,7 +87,7 @@ public:
 
     //! Contravariant components G^13, G^23 of the metric tensor with the
     //! vertical general coordinate (Np, NeA, 2); zero until SetVCoordMetrics.
-    HostView<const Real, 3> GI3() const { return GI3_.HostView<3>(np(), neA(), std::size_t(2)); }
+    HostView<const Real, 3> GI3() const { return GI3_.HostView<3>(np(), neA(), 2); }
     //! Jacobian of the horizontal transformation (Nfp_v, Ne2D); 1 on a box.
     HostView<const Real, 2> GsqrtH() const { return GsqrtH_.HostView<2>(nfp_v(), ne2D()); }
     //! Actual z of the nodes (Np, Ne).
@@ -95,8 +95,8 @@ public:
     //! Factor for the approximation of a spherical shell (r/a) (Np, NeA); 1 on a box.
     HostView<const Real, 2> gam() const { return gam_.HostView<2>(np(), neA()); }
     //! Covariant / contravariant horizontal metric tensor (Nfp_v, Ne2D, 2, 2); the identity on a box.
-    HostView<const Real, 4> G_ij() const { return G_ij_.HostView<4>(nfp_v(), ne2D(), std::size_t(2), std::size_t(2)); }
-    HostView<const Real, 4> GIJ() const { return GIJ_.HostView<4>(nfp_v(), ne2D(), std::size_t(2), std::size_t(2)); }
+    HostView<const Real, 4> G_ij() const { return G_ij_.HostView<4>(nfp_v(), ne2D(), 2, 2); }
+    HostView<const Real, 4> GIJ() const { return GIJ_.HostView<4>(nfp_v(), ne2D(), 2, 2); }
     //! Longitude / latitude on the 2D mesh (Nfp_v, Ne2D): set only by the
     //! cubed-sphere meshes; zero on a box (left undefined in Fortran).
     HostView<const Real, 2> lon2D() const { return lon2D_.HostView<2>(nfp_v(), ne2D()); }
@@ -134,22 +134,26 @@ public:
     LocalMesh3DData<utility::DeviceSpace> DeviceData() const;
 
 private:
-    //! Positions, Jacobians, normal vectors and metrics (Fortran MeshBase3D_setGeometricInfo).
-    //! coord_conv(vx, vy, vz, ke, dxdr) fills the node positions of element ke
-    //! with vertex coordinates vx, vy, vz (8), and dxdr (Np, 3, 3):
-    //! dxdr(p, a, i) = d x_a / d xi_i (a, i = 0: x, 1: y, 2: z);
-    //! calc_normal(Escale_f, normal) fills the (unnormalized) normal (NfpTot, 3)
-    //! from Escale at the face nodes (NfpTot, 3, 3).
-    template <typename CoordConv, typename CalcNormal>
-    void SetGeometricInfo(CoordConv&& coord_conv, CalcNormal&& calc_normal);
+    //! Allocates the arrays that only the 3D mesh has (zero-filled).
+    void AllocateArrays();
+
+    //! Positions, Jacobians and normal vectors (Fortran MeshBase3D_setGeometricInfo with
+    //! MeshCubeDom3D_coord_conv and MeshCubeDom3D_calc_normal).
+    void SetGeometricInfo();
+
+    //! Metrics of a box without topography: GsqrtH = gam = 1, G_ij = GIJ = identity.
+    void SetDefaultMetrics();
+
+    //! Connectivity of the elements, and the maps of the face nodes and of the 2D elements.
+    void SetMaps();
 
     //! Gsqrt(p, ke) = f(p, ke) * gam^2 * GsqrtH over all NeA elements, with GsqrtH of the own
     //! side on the halo nodes (1 at the unused nodes of the halo elements), on the host.
     template <typename F>
     void SetGsqrt(F&& f);
 
-    std::size_t nfp_v() const { return static_cast<std::size_t>(refElem3D_->Nfp_v()); }
-    std::size_t ne2D() const { return static_cast<std::size_t>(NeX_ * NeY_); }
+    std::size_t nfp_v() const { return refElem3D_->Nfp_v(); }
+    std::size_t ne2D() const { return NeX_ * NeY_; }
 
     const element::ElementBase3D* refElem3D_ = nullptr;
     const LocalMesh2D* lcmesh2D_ = nullptr;

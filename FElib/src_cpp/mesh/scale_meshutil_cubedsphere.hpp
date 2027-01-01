@@ -24,9 +24,9 @@ constexpr int kPanelNum = 6;
 
 //! The panel edge beyond lateral face f (0: south, 1: east, 2: north, 3: west) of a panel.
 struct PanelEdge {
-    int panelID;   //< neighbor panel
-    int faceID;    //< its face
-    bool reversed; //< whether the coordinates along the edge run in opposite directions on the two panels
+    int panelID;   //!< neighbor panel
+    int faceID;    //!< its face
+    bool reversed; //!< whether the coordinates along the edge run in opposite directions on the two panels
 };
 
 //! @throws std::out_of_range unless panelID is in [0, 6) and faceID in [0, 4).

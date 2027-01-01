@@ -26,11 +26,11 @@ public:
 
     //! Local mesh lcdomID (in [0, LocalMeshNum())) of this process (Fortran lcmesh_list(lcdomID+1)).
     //! @throws std::out_of_range if lcdomID is out of range.
-    const LocalMesh1D& LocalMesh(int lcdomID) const { return lcmesh_list_.at(static_cast<std::size_t>(lcdomID)); }
+    const LocalMesh1D& LocalMesh(int lcdomID) const { return lcmesh_list_.at(lcdomID); }
 
     const element::ElementBase1D& RefElem1D() const noexcept { return *refElem1D_; }
-    int NeG() const noexcept { return NeG_; }   //< Number of elements of the global mesh.
-    int Nprc() const noexcept { return Nprc_; } //< Number of processes.
+    int NeG() const noexcept { return NeG_; }   //!< Number of elements of the global mesh.
+    int Nprc() const noexcept { return Nprc_; } //!< Number of processes.
     Real xmin_gl() const noexcept { return xmin_gl_; }
     Real xmax_gl() const noexcept { return xmax_gl_; }
     //! Coordinates of the element boundaries of the global mesh (NeG + 1).

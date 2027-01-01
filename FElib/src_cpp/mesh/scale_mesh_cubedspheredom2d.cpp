@@ -19,19 +19,19 @@ namespace {
 void SetMetrics(LocalMesh2D& lcmesh, Real RPlanet)
 {
     const common::CubedSphereCoordCnv cnv(lcmesh.PanelID());
-    const std::size_t np = static_cast<std::size_t>(lcmesh.RefElem2D().Np());
-    const std::size_t ne = static_cast<std::size_t>(lcmesh.Ne()), len = np * ne;
+    const int Np = lcmesh.RefElem2D().Np(), Ne = lcmesh.Ne();
+    const std::size_t len = static_cast<std::size_t>(Np) * Ne;
     std::vector<Real> Gsqrt(len), G_ij(4 * len), GIJ(4 * len), lon(len), lat(len);
     const auto pos = lcmesh.pos_en();
     FELIB_OMP(omp parallel for)
-    for (std::size_t ke = 0; ke < ne; ++ke) {
-        for (std::size_t p = 0; p < np; ++p) {
-            const std::size_t n = p + ke * np;
+    for (int ke = 0; ke < Ne; ++ke) {
+        for (int p = 0; p < Np; ++p) {
+            const int n = p + ke * Np;
             const Real alpha = pos(p, ke, 0), beta = pos(p, ke, 1);
             const auto metric = common::CubedSphereGetMetric(alpha, beta, RPlanet);
             Gsqrt[n] = metric.Gsqrt;
-            for (std::size_t j = 0; j < 2; ++j) {
-                for (std::size_t i = 0; i < 2; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                for (int i = 0; i < 2; ++i) {
                     G_ij[n + (i + 2 * j) * len] = metric.G_ij[i][j];
                     GIJ[n + (i + 2 * j) * len] = metric.GIJ[i][j];
                 }
@@ -41,10 +41,8 @@ void SetMetrics(LocalMesh2D& lcmesh, Real RPlanet)
             lat[n] = lonlat.v2;
         }
     }
-    const auto scalar = [&](const std::vector<Real>& a) { return HostView<const Real, 2>(a.data(), np, ne); };
-    const auto tensor = [&](const std::vector<Real>& a) {
-        return HostView<const Real, 4>(a.data(), np, ne, std::size_t(2), std::size_t(2));
-    };
+    const auto scalar = [&](const std::vector<Real>& a) { return HostView<const Real, 2>(a.data(), Np, Ne); };
+    const auto tensor = [&](const std::vector<Real>& a) { return HostView<const Real, 4>(a.data(), Np, Ne, 2, 2); };
     lcmesh.SetHorizontalMetrics(scalar(Gsqrt), tensor(G_ij), tensor(GIJ), scalar(lon), scalar(lat));
 }
 
@@ -70,29 +68,29 @@ MeshCubedSphereDom2D::MeshCubedSphereDom2D(int NeGX, int NeGY, Real RPlanet, con
     SetDimInfo(kDimTypeID_XYT, "xyt", "1", "XY-coordinate");
 
     // Tile placement (Fortran MeshCubedSphereDom2D_assignDomID).
-    const std::size_t nt = static_cast<std::size_t>(LocalMeshNumGlobal());
-    std::vector<int> panelID_table(nt), pi_table(nt), pj_table(nt);
+    const int Ntile = LocalMeshNumGlobal();
+    std::vector<int> panelID_table(Ntile), pi_table(Ntile), pj_table(Ntile);
     meshutil_cubedsphere::BuildGlobalMap(
-        HostView<int, 1>(panelID_table.data(), nt), HostView<int, 1>(pi_table.data(), nt),
-        HostView<int, 1>(pj_table.data(), nt), TileMapMutable(tileID_globalMap_), TileMapMutable(tileFaceID_globalMap_),
+        TileListMutable(panelID_table), TileListMutable(pi_table), TileListMutable(pj_table),
+        TileMapMutable(tileID_globalMap_), TileMapMutable(tileFaceID_globalMap_),
         TileMapMutable(tilePanelID_globalMap_), TileMapMutable(tileFaceReversed_globalMap_), Nprc1D_);
     SetRankMaps();
 
     // Local meshes of this process (Fortran MeshCubedSphereDom2D_generate / setupLocalDom).
-    const Real del = (xmax_gl_ - xmin_gl_) / static_cast<Real>(Nprc1D_);
-    lcmesh_list_.reserve(static_cast<std::size_t>(local_mesh_num_));
+    const Real del = (xmax_gl_ - xmin_gl_) / Nprc1D_;
+    lcmesh_list_.reserve(local_mesh_num_);
     for (int n = 0; n < local_mesh_num_; ++n) {
-        const int tileID = n + prc_myrank_ * local_mesh_num_;
-        const std::size_t t = static_cast<std::size_t>(tileID);
+        const int tileID = TileIDOfLocalMesh(n);
+        const int i = pi_table[tileID], j = pj_table[tileID];
         RectLocalDomain2D dom;
         dom.tileID = tileID;
-        dom.panelID = panelID_table[t];
+        dom.panelID = panelID_table[tileID];
         dom.NeX = NeGX / Nprc1D_;
         dom.NeY = NeGY / Nprc1D_;
-        dom.xmin = xmin_gl_ + pi_table[t] * del;
-        dom.xmax = xmin_gl_ + (pi_table[t] + 1) * del;
-        dom.ymin = xmin_gl_ + pj_table[t] * del;
-        dom.ymax = xmin_gl_ + (pj_table[t] + 1) * del;
+        dom.xmin = xmin_gl_ + i * del;
+        dom.xmax = xmin_gl_ + (i + 1) * del;
+        dom.ymin = xmin_gl_ + j * del;
+        dom.ymax = xmin_gl_ + (j + 1) * del;
         lcmesh_list_.emplace_back(n, refElem, prc_myrank_, dom);
         SetMetrics(lcmesh_list_.back(), RPlanet_);
     }

@@ -18,16 +18,16 @@ MeshBase1D::MeshBase1D(int NeG, Real dom_xmin, Real dom_xmax, const element::Ele
         throw std::invalid_argument("MeshBase1D: NeG must be divisible by nprocs * NLocalMeshPerPrc");
     }
 
-    const std::size_t neg = static_cast<std::size_t>(NeG);
+    const std::size_t FX_size = NeG + 1;
     if (FX.empty()) {
         // Accumulated as in Fortran, so that the coordinates match bit for bit.
-        FX_.assign(neg + 1, 0.0);
+        FX_.assign(FX_size, 0.0);
         FX_[0] = dom_xmin;
-        FX_[neg] = dom_xmax;
-        const Real dx = (dom_xmax - dom_xmin) / static_cast<Real>(NeG);
-        for (std::size_t k = 1; k < neg; ++k) FX_[k] = FX_[k - 1] + dx;
+        FX_[NeG] = dom_xmax;
+        const Real dx = (dom_xmax - dom_xmin) / NeG;
+        for (int i = 1; i < NeG; ++i) FX_[i] = FX_[i - 1] + dx;
     } else {
-        if (FX.size() != neg + 1) throw std::invalid_argument("MeshBase1D: FX must have NeG + 1 entries");
+        if (FX.size() != FX_size) throw std::invalid_argument("MeshBase1D: FX must have NeG + 1 entries");
         FX_ = FX;
     }
 
@@ -37,31 +37,21 @@ MeshBase1D::MeshBase1D(int NeG, Real dom_xmin, Real dom_xmax, const element::Ele
 
 void MeshBase1D::GenerateLocalMeshes()
 {
-    const int ntile = LocalMeshNumGlobal();
-    std::vector<int> panelID_table(static_cast<std::size_t>(ntile)), pi_table(static_cast<std::size_t>(ntile));
-    meshutil1d::BuildGlobalMap(HostView<int, 1>(panelID_table.data(), ntile), HostView<int, 1>(pi_table.data(), ntile),
+    const int Ntile = LocalMeshNumGlobal();
+    std::vector<int> panelID_table(Ntile), pi_table(Ntile);
+    meshutil1d::BuildGlobalMap(TileListMutable(panelID_table), TileListMutable(pi_table),
                                TileMapMutable(tileID_globalMap_), TileMapMutable(tileFaceID_globalMap_),
                                TileMapMutable(tilePanelID_globalMap_));
+    SetRankMaps();
 
-    // Tile t = n + p * LocalMeshNum() is local mesh n of process p.
-    for (int p = 0; p < prc_num_; ++p) {
-        for (int n = 0; n < local_mesh_num_; ++n) {
-            const std::size_t t = static_cast<std::size_t>(n + p * local_mesh_num_);
-            tileID_global2localMap_[t] = n;
-            PRCrank_globalMap_[t] = p;
-        }
-    }
-
-    const std::size_t ne_lc = static_cast<std::size_t>(NeG_ / ntile);
+    const int Ne = NeG_ / Ntile;
     lcmesh_list_.clear();
-    lcmesh_list_.reserve(static_cast<std::size_t>(local_mesh_num_));
+    lcmesh_list_.reserve(local_mesh_num_);
     for (int n = 0; n < local_mesh_num_; ++n) {
-        const int tileID = n + prc_myrank_ * local_mesh_num_;
-        const std::size_t i = static_cast<std::size_t>(pi_table[static_cast<std::size_t>(tileID)]);
-        const std::vector<Real> FX_lc(FX_.begin() + static_cast<std::ptrdiff_t>(i * ne_lc),
-                                      FX_.begin() + static_cast<std::ptrdiff_t>((i + 1) * ne_lc + 1));
-        lcmesh_list_.emplace_back(n, *refElem1D_, prc_myrank_, tileID,
-                                  panelID_table[static_cast<std::size_t>(tileID)], FX_lc);
+        const int tileID = TileIDOfLocalMesh(n);
+        const auto FX_start = FX_.begin() + pi_table[tileID] * Ne;
+        const std::vector<Real> FX_lc(FX_start, FX_start + Ne + 1);
+        lcmesh_list_.emplace_back(n, *refElem1D_, prc_myrank_, tileID, panelID_table[tileID], FX_lc);
     }
 }
 

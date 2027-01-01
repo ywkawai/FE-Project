@@ -6,7 +6,6 @@
  */
 #include "mesh/scale_mesh_topography.hpp"
 
-#include <cstddef>
 #include <stdexcept>
 
 #include "mesh/scale_meshutil_vcoord.hpp"
@@ -15,7 +14,6 @@ namespace FElib {
 namespace mesh {
 
 using data::MeshField3D;
-using std::size_t;
 
 void MeshTopography::SetVCoordinate(MeshBase3D& mesh3D, int vcoord_id, Real zTop, data::MeshFieldCommBase& comm3D,
                                     data::MeshFieldCommBase& comm2D)
@@ -26,8 +24,8 @@ void MeshTopography::SetVCoordinate(MeshBase3D& mesh3D, int vcoord_id, Real zTop
     }
     for (int n = 0; n < mesh2D.LocalMeshNum(); ++n) {
         const auto h = topo_.Local(n).val();
-        for (size_t ke = 0; ke < static_cast<size_t>(mesh2D.LocalMesh(n).Ne()); ++ke) {
-            for (size_t p = 0; p < h.extent(0); ++p) {
+        for (int ke = 0; ke < mesh2D.LocalMesh(n).Ne(); ++ke) {
+            for (int p = 0; p < mesh2D.RefElem().Np(); ++p) {
                 if (!(h(p, ke) < zTop)) {
                     throw std::invalid_argument("MeshTopography::SetVCoordinate: the topography must be below zTop");
                 }
