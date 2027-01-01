@@ -29,9 +29,9 @@ namespace common {
 //! FElib/src/common/scale_cbind_scalelib.F90 (all members are double, in the same order).
 struct ConstTable {
     double PI, D2R, R2D;
-    double EPS, EPS1, HUGE_;           //< HUGE_ is CONST_HUGE (HUGE is a macro of glibc <math.h>)
+    double EPS, EPS1, HUGE_;           //!< HUGE_ is CONST_HUGE (HUGE is a macro of glibc <math.h>)
     double UNDEF, UNDEF8;
-    double RADIUS, OHM, GRAV;          //< [m], [1/s], [m/s2]
+    double RADIUS, OHM, GRAV;          //!< [m], [1/s], [m/s2]
     double STB, KARMAN, R;
     double Mdry, Rdry, CPdry, CVdry, LAPS, LAPSdry;
     double Mvap, Rvap, CPvap, CVvap, CL, CI;

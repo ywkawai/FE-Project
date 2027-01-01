@@ -26,10 +26,10 @@ namespace FElib {
 namespace common {
 
 struct ProcContext {
-    MPI_Comm comm = MPI_COMM_NULL;  //< communicator of the domain (not owned)
-    int myrank = 0;                 //< rank of this process in comm
-    int nprocs = 1;                 //< number of processes in comm
-    bool ismaster = false;          //< true on the master process (rank master_rank of FromComm)
+    MPI_Comm comm = MPI_COMM_NULL;  //!< communicator of the domain (not owned)
+    int myrank = 0;                 //!< rank of this process in comm
+    int nprocs = 1;                 //!< number of processes in comm
+    bool ismaster = false;          //!< true on the master process (rank master_rank of FromComm)
 
     //! Builds the context of communicator comm; the master process is rank master_rank.
     //! @throws std::invalid_argument if MPI is not initialized, comm is MPI_COMM_NULL,

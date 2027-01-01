@@ -147,8 +147,8 @@ TimeIntRK<Rank>::TimeIntRK(std::string_view rk_scheme_name, Real dt, int var_num
 
     std::size_t field_size = 1;
     for (auto e : extents_) field_size *= e;
-    const std::size_t nv = static_cast<std::size_t>(var_num_);
-    const std::size_t tbs = static_cast<std::size_t>(tend_buf_size_);
+    const std::size_t nv = var_num_;
+    const std::size_t tbs = tend_buf_size_;
     var0_ = utility::DualArray<Real>(field_size * nv);
     var_tmp_ = utility::DualArray<Real>(field_size * nv);
     tend_ex_ = utility::DualArray<Real>(field_size * tbs * nv);
@@ -219,126 +219,162 @@ void TimeIntRK<Rank>::CheckArgs(const char* where, FieldView q, int varID, const
 template <int Rank>
 void TimeIntRK<Rank>::BuildStagePlan()
 {
+    plan_.assign(nstage_, StagePlan{});
+    wplan_.assign(nstage_, StagePlan{});
+    for (int s = 0; s < nstage_; ++s) {
+        if (low_storage_flag_) {
+            plan_[s] = StagePlanLowStorage(s);
+            wplan_[s] = StagePlanWeightedLowStorage(s);
+        } else if (imex_flag_) {
+            plan_[s] = StagePlanImex(s);  // (weighted variables are not supported)
+        } else {
+            plan_[s] = StagePlanErk(s);
+            wplan_[s] = StagePlanWeightedErk(s);
+        }
+    }
+}
+
+template <int Rank>
+StagePlan TimeIntRK<Rank>::StagePlanLowStorage(int s) const
+{
+    const int S = nstage_;
+    const auto sig = CoefN1xN(coef_sig_ex_);
+    const auto gam = CoefN1xN(coef_gam_ex_);
+    const Real sig_ss = sig(s + 1, s);
+    const Real sig_Ns = sig(S, s);
+    const Real one_minus_sig_ss = 1.0 - sig_ss;
+    const Real gam_ss = dt_ * gam(s + 1, s);
+    const Real gam_Ns = dt_ * gam(S, s);
+
+    StagePlan p;
+    p.c[0] = one_minus_sig_ss;
+    p.c[1] = sig_ss;
+    p.c[2] = gam_ss;
+    p.c[3] = sig_Ns;
+    p.c[4] = gam_Ns;
+    p.kt[0] = 0;
+
+    // As in Fortran (EPS => CONST_EPS): skip the update of varTmp
+    // when both coefficients are negligible.
+    const Real eps = Const().EPS;
+    const bool do_tmp = std::abs(sig_Ns) > eps || std::abs(gam_Ns) > eps;
+    if (s == S - 1) {
+        p.shape = StageShape::kLsLast;
+    } else if (s == 0) {
+        p.shape = do_tmp ? StageShape::kLsFirstTmp : StageShape::kLsFirst;
+    } else if (do_tmp) {
+        p.shape = StageShape::kLsTmp;
+    } else if (one_minus_sig_ss == 0.0) {
+        p.shape = StageShape::kLsStep;
+    } else {
+        p.shape = StageShape::kLsPlain;
+    }
+    return p;
+}
+
+template <int Rank>
+StagePlan TimeIntRK<Rank>::StagePlanImex(int s) const
+{
     const int S = nstage_;
     const auto a_ex = CoefNxN(coef_a_ex_);
     const auto a_im = CoefNxN(coef_a_im_);
-    const auto sig = CoefN1xN(coef_sig_ex_);
-    const auto gam = CoefN1xN(coef_gam_ex_);
 
-    plan_.assign(S, StagePlan{});
-    for (int s = 0; s < S; ++s) {
-        StagePlan& p = plan_[s];
-        if (low_storage_flag_) {
-            const Real sig_ss = sig(s + 1, s);
-            const Real sig_Ns = sig(S, s);
-            const Real one_minus_sig_ss = 1.0 - sig_ss;
-            const Real gam_ss = dt_ * gam(s + 1, s);
-            const Real gam_Ns = dt_ * gam(S, s);
-            // As in Fortran (EPS => CONST_EPS): skip the update of varTmp
-            // when both coefficients are negligible.
-            const Real eps = Const().EPS;
-            const bool do_tmp = std::abs(sig_Ns) > eps || std::abs(gam_Ns) > eps;
-            p.c[0] = one_minus_sig_ss;
-            p.c[1] = sig_ss;
-            p.c[2] = gam_ss;
-            p.c[3] = sig_Ns;
-            p.c[4] = gam_Ns;
-            p.kt[0] = 0;
-            if (s == S - 1) {
-                p.shape = StageShape::kLsLast;
-            } else if (s == 0) {
-                p.shape = do_tmp ? StageShape::kLsFirstTmp : StageShape::kLsFirst;
-            } else if (do_tmp) {
-                p.shape = StageShape::kLsTmp;
-            } else if (one_minus_sig_ss == 0.0) {
-                p.shape = StageShape::kLsStep;
-            } else {
-                p.shape = StageShape::kLsPlain;
-            }
-        } else if (imex_flag_) {
-            p.c[0] = dt_ * coef_b_ex_[s];
-            p.c[1] = dt_ * coef_b_im_[s];
-            p.kt[0] = tend_buf_indmap_[s];
-            if (s < S - 1) {
-                for (int m = 0; m <= s; ++m) {
-                    p.c[2 * m + 2] = dt_ * a_im(s + 1, m);
-                    p.c[2 * m + 3] = dt_ * a_ex(s + 1, m);
-                    p.kt[1 + m] = m;
-                }
-            }
-            if (s == S - 1) {
-                p.shape = StageShape::kImexLast;
-            } else if (s == 0) {
-                p.shape = StageShape::kImexFirst;
-            } else if (s == 1) {
-                p.shape = StageShape::kImexN2;
-            } else if (s == 2) {
-                p.shape = StageShape::kImexN3;
-            } else {
-                p.shape = StageShape::kImexNg;
-            }
-            p.nt = s + 1;
-        } else {
-            p.c[0] = dt_ * coef_b_ex_[s];
-            p.kt[0] = tend_buf_indmap_[s];
-            if (s == S - 1) {
-                p.shape = (S == 1) ? StageShape::kErkOne : StageShape::kErkLast;
-            } else if (s == 0) {
-                p.shape = StageShape::kErkFirst;
-                p.c[1] = dt_ * a_ex(1, 0);
-                p.kt[1] = 0;
-            } else if (tend_buf_size_ == 1) {
-                p.shape = StageShape::kErkTbs1;
-                p.c[1] = dt_ * a_ex(s + 1, s);
-                p.kt[1] = 0;
-            } else {
-                for (int m = 0; m <= s; ++m) {
-                    p.c[1 + m] = dt_ * a_ex(s + 1, m);
-                    p.kt[1 + m] = m;
-                }
-                p.shape = (s == 1) ? StageShape::kErkN2 : (s == 2) ? StageShape::kErkN3 : StageShape::kErkNg;
-                p.nt = s + 1;
-            }
+    StagePlan p;
+    p.c[0] = dt_ * coef_b_ex_[s];
+    p.c[1] = dt_ * coef_b_im_[s];
+    p.kt[0] = tend_buf_indmap_[s];
+    p.nt = s + 1;
+    if (s < S - 1) {
+        for (int m = 0; m <= s; ++m) {
+            p.c[2 * m + 2] = dt_ * a_im(s + 1, m);
+            p.c[2 * m + 3] = dt_ * a_ex(s + 1, m);
+            p.kt[1 + m] = m;
         }
     }
 
-    // Weighted variables (AdvanceTracerVar; not for IMEX schemes): the forms
-    // correspond to those above and use the same c[] and kt[].
-    wplan_.assign(S, StagePlan{});
-    if (imex_flag_) return;
-    for (int s = 0; s < S; ++s) {
-        StagePlan& w = wplan_[s];
-        w = plan_[s];
-        if (low_storage_flag_) {
-            w.cw[0] = coef_c_ex_[s];
-            if (s < S - 1) w.cw[1] = coef_c_ex_[s + 1];
-            switch (plan_[s].shape) {
-            case StageShape::kLsLast: w.shape = StageShape::kWLsLast; break;
-            case StageShape::kLsFirst: w.shape = StageShape::kWLsFirst; break;
-            case StageShape::kLsFirstTmp: w.shape = StageShape::kWLsFirstTmp; break;
-            case StageShape::kLsTmp: w.shape = StageShape::kWLsTmp; break;
-            default: w.shape = StageShape::kWLsPlain; break;  // LS_STEP, LS_PLAIN
-            }
-        } else {
-            switch (plan_[s].shape) {
-            case StageShape::kErkOne: w.shape = StageShape::kWErkOne; break;
-            case StageShape::kErkLast: w.shape = StageShape::kWErkLast; break;
-            case StageShape::kErkFirst:
-                w.shape = StageShape::kWErkFirst;
-                w.cw[1] = (tend_buf_size_ == 1) ? a_ex(s + 1, s) : coef_c_ex_[s + 1];
-                break;
-            case StageShape::kErkTbs1:
-                w.shape = StageShape::kWErkTbs1;
-                w.cw[1] = a_ex(s + 1, s);
-                break;
-            default:  // ERK_N2, ERK_N3, ERK_NG
-                w.shape = StageShape::kWErkNg;
-                w.cw[1] = coef_c_ex_[s + 1];
-                w.nt = s + 1;
-                break;
-            }
+    if (s == S - 1) {
+        p.shape = StageShape::kImexLast;
+    } else if (s == 0) {
+        p.shape = StageShape::kImexFirst;
+    } else if (s == 1) {
+        p.shape = StageShape::kImexN2;
+    } else if (s == 2) {
+        p.shape = StageShape::kImexN3;
+    } else {
+        p.shape = StageShape::kImexNg;
+    }
+    return p;
+}
+
+template <int Rank>
+StagePlan TimeIntRK<Rank>::StagePlanErk(int s) const
+{
+    const int S = nstage_;
+    const auto a_ex = CoefNxN(coef_a_ex_);
+
+    StagePlan p;
+    p.c[0] = dt_ * coef_b_ex_[s];
+    p.kt[0] = tend_buf_indmap_[s];
+    if (s == S - 1) {
+        p.shape = (S == 1) ? StageShape::kErkOne : StageShape::kErkLast;
+    } else if (s == 0) {
+        p.shape = StageShape::kErkFirst;
+        p.c[1] = dt_ * a_ex(1, 0);
+        p.kt[1] = 0;
+    } else if (tend_buf_size_ == 1) {
+        p.shape = StageShape::kErkTbs1;
+        p.c[1] = dt_ * a_ex(s + 1, s);
+        p.kt[1] = 0;
+    } else {
+        p.shape = (s == 1) ? StageShape::kErkN2 : (s == 2) ? StageShape::kErkN3 : StageShape::kErkNg;
+        p.nt = s + 1;
+        for (int m = 0; m <= s; ++m) {
+            p.c[1 + m] = dt_ * a_ex(s + 1, m);
+            p.kt[1 + m] = m;
         }
     }
+    return p;
+}
+
+template <int Rank>
+StagePlan TimeIntRK<Rank>::StagePlanWeightedLowStorage(int s) const
+{
+    StagePlan w = plan_[s];
+    w.cw[0] = coef_c_ex_[s];
+    if (s < nstage_ - 1) w.cw[1] = coef_c_ex_[s + 1];
+    switch (plan_[s].shape) {
+    case StageShape::kLsLast: w.shape = StageShape::kWLsLast; break;
+    case StageShape::kLsFirst: w.shape = StageShape::kWLsFirst; break;
+    case StageShape::kLsFirstTmp: w.shape = StageShape::kWLsFirstTmp; break;
+    case StageShape::kLsTmp: w.shape = StageShape::kWLsTmp; break;
+    default: w.shape = StageShape::kWLsPlain; break;  // LS_STEP, LS_PLAIN
+    }
+    return w;
+}
+
+template <int Rank>
+StagePlan TimeIntRK<Rank>::StagePlanWeightedErk(int s) const
+{
+    const auto a_ex = CoefNxN(coef_a_ex_);
+    StagePlan w = plan_[s];
+    switch (plan_[s].shape) {
+    case StageShape::kErkOne: w.shape = StageShape::kWErkOne; break;
+    case StageShape::kErkLast: w.shape = StageShape::kWErkLast; break;
+    case StageShape::kErkFirst:
+        w.shape = StageShape::kWErkFirst;
+        w.cw[1] = (tend_buf_size_ == 1) ? a_ex(s + 1, s) : coef_c_ex_[s + 1];
+        break;
+    case StageShape::kErkTbs1:
+        w.shape = StageShape::kWErkTbs1;
+        w.cw[1] = a_ex(s + 1, s);
+        break;
+    default:  // ERK_N2, ERK_N3, ERK_NG
+        w.shape = StageShape::kWErkNg;
+        w.cw[1] = coef_c_ex_[s + 1];
+        w.nt = s + 1;
+        break;
+    }
+    return w;
 }
 
 // ---------------------------------------------------------------------------

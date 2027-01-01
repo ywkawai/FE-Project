@@ -125,15 +125,14 @@ public:
 
     //! Coefficients b and c of the Butcher table at a stage (0-based), of the explicit and the implicit parts.
     //! CoefBIm is 0 for explicit schemes.
-    Real CoefBEx(int nowstage) const { return coef_b_ex_.at(static_cast<std::size_t>(nowstage)); }
-    Real CoefBIm(int nowstage) const { return imex_flag_ ? coef_b_im_.at(static_cast<std::size_t>(nowstage)) : 0.0; }
-    Real CoefCEx(int nowstage) const { return coef_c_ex_.at(static_cast<std::size_t>(nowstage)); }
+    Real CoefBEx(int nowstage) const { return coef_b_ex_.at(nowstage); }
+    Real CoefBIm(int nowstage) const { return imex_flag_ ? coef_b_im_.at(nowstage) : 0.0; }
+    Real CoefCEx(int nowstage) const { return coef_c_ex_.at(nowstage); }
     //! gamma / sigma of the Shu-Osher form of the stage update, gam_ex(s+1, s) / sig_ex(s+1, s): the ratio of the
     //! length of the forward Euler step in the stage to dt. Not finite or 0 if the scheme does not have that form.
     Real EulerStepRatio(int nowstage) const
     {
-        const auto s = static_cast<std::size_t>(nowstage);
-        return CoefN1xN(coef_gam_ex_)(s + 1, s) / CoefN1xN(coef_sig_ex_)(s + 1, s);
+        return CoefN1xN(coef_gam_ex_)(nowstage + 1, nowstage) / CoefN1xN(coef_sig_ex_)(nowstage + 1, nowstage);
     }
 
     int Nstage() const noexcept { return nstage_; }
@@ -193,16 +192,23 @@ private:
     //! a_ex/a_im are (nstage, nstage), sig/gam are (nstage+1, nstage).
     utility::HostView<const Real, 2> CoefNxN(const std::vector<Real>& c) const
     {
-        const auto n = static_cast<std::size_t>(nstage_);
-        return utility::HostView<const Real, 2>(c.data(), n, n);
+        return utility::HostView<const Real, 2>(c.data(), nstage_, nstage_);
     }
     utility::HostView<const Real, 2> CoefN1xN(const std::vector<Real>& c) const
     {
-        const auto n = static_cast<std::size_t>(nstage_);
-        return utility::HostView<const Real, 2>(c.data(), n + 1, n);
+        return utility::HostView<const Real, 2>(c.data(), nstage_ + 1, nstage_);
     }
 
+    //! Set plan_ and wplan_ (Fortran rk_build_stage_plan).
     void BuildStagePlan();
+    //! The plan of stage s (0-based) of Advance, for each kind of the schemes.
+    timeint_rk_detail::StagePlan StagePlanLowStorage(int s) const;
+    timeint_rk_detail::StagePlan StagePlanErk(int s) const;
+    timeint_rk_detail::StagePlan StagePlanImex(int s) const;
+    //! The plan of stage s of AdvanceTracerVar: the form corresponding to that of plan_[s] (set before), with the same
+    //! c[] and kt[], and the times of the weights.
+    timeint_rk_detail::StagePlan StagePlanWeightedLowStorage(int s) const;
+    timeint_rk_detail::StagePlan StagePlanWeightedErk(int s) const;
     void CheckArgs(const char* where, FieldView q, int varID, const Box& box) const;
     void RunStage(const timeint_rk_detail::StagePlan& p, FieldView q, int varID, const Box& box);
     //! RunStage for n (<= 8) variables in one kernel.

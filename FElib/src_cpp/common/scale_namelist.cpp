@@ -184,7 +184,98 @@ void SplitKey(const std::string& word, int line, std::string& key, std::size_t& 
     }
     const int i = ToInt(idx, where);
     if (i < 1) Fail(where + ": the index of '" + word + "' must be >= 1");
-    start = static_cast<std::size_t>(i - 1);
+    start = i - 1;
+}
+
+//! Skip the text outside the groups to the next '&' of a group (as Fortran skips the lines between groups), and read
+//! the name of the group. pos is then after the name, and line is the line of the '&'.
+//! @return false at the end of the text.
+bool FindGroup(const std::string& text, std::size_t& pos, int& line, std::string& gname)
+{
+    while (pos < text.size()) {
+        const char c = text[pos];
+        if (c == '!') {
+            while (pos < text.size() && text[pos] != '\n') ++pos;
+        } else if (c == '&') {
+            const std::size_t b = ++pos;
+            const auto in_name = [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; };
+            while (pos < text.size() && in_name(text[pos])) ++pos;
+            gname = text.substr(b, pos - b);
+            if (!gname.empty() && Upper(gname) != "END") return true;
+        } else {
+            if (c == '\n') ++line;
+            ++pos;
+        }
+    }
+    return false;
+}
+
+//! Read the values of key up to the next key (a word followed by '=') or the end of the group.
+//! t is then the first token after the values.
+//! @param where the group, for the messages of the errors.
+//! @param quoted whether a value is a quoted string.
+std::vector<std::string> ReadValues(Lexer& lex, Token& t, const std::string& key, const std::string& where,
+                                    bool& quoted)
+{
+    std::vector<std::string> values;
+    bool after_value = false;
+    quoted = false;
+    t = lex.Next();
+    while (true) {
+        if (t.type == Tok::kString || t.type == Tok::kWord) {
+            if (t.type == Tok::kWord) {
+                Lexer peek = lex;
+                if (peek.Next().type == Tok::kEq) break;  // the next key
+                if (t.text.find('*') != std::string::npos) {
+                    Fail(where + ": repeat counts are not supported ('" + t.text + "' at line " +
+                         std::to_string(t.line) + ")");
+                }
+            }
+            // (values separated only by blanks are allowed, as in Fortran)
+            quoted = quoted || (t.type == Tok::kString);
+            values.push_back(t.text);
+            after_value = true;
+            t = lex.Next();
+        } else if (t.type == Tok::kComma) {
+            if (!after_value) {
+                Fail(where + ": null values are not supported ('" + key + "' at line " + std::to_string(t.line) + ")");
+            }
+            after_value = false;
+            t = lex.Next();
+        } else {
+            break;  // '/', end of file, or a stray '='
+        }
+    }
+    return values;
+}
+
+//! Read the assignments "key = values" of a group up to its end.
+NamelistGroup ReadGroupBody(Lexer& lex, const std::string& gname, const std::string& where)
+{
+    NamelistGroup g(gname);
+    Token t = lex.Next();
+    while (t.type != Tok::kEnd) {
+        if (t.type == Tok::kEof) Fail(where + ": the group is not closed with '/'");
+        if (t.type == Tok::kComma) {
+            t = lex.Next();
+            continue;
+        }
+        if (t.type != Tok::kWord) Fail(where + ": a key is expected at line " + std::to_string(t.line));
+        std::string key;
+        std::size_t start = 0;
+        SplitKey(t.text, t.line, key, start);
+        const Token eq = lex.Next();
+        if (eq.type != Tok::kEq) {
+            Fail(where + ": '=' is expected after '" + t.text + "' at line " + std::to_string(t.line));
+        }
+
+        bool quoted = false;
+        std::vector<std::string> values = ReadValues(lex, t, key, where, quoted);
+        if (values.empty()) Fail(where + ": no value for '" + key + "' at line " + std::to_string(eq.line));
+        if (t.type == Tok::kEq) Fail(where + ": unexpected '=' at line " + std::to_string(t.line));
+        g.Add(key, start, std::move(values), quoted);
+    }
+    return g;
 }
 
 }  // namespace
@@ -303,88 +394,10 @@ Namelist Namelist::FromString(const std::string& text)
     Namelist nml;
     std::size_t pos = 0;
     int line = 1;
-    while (pos < text.size()) {
-        // Outside a group: skip to a '&' that starts a group (as Fortran skips
-        // the lines between groups).
-        const char c = text[pos];
-        if (c == '\n') {
-            ++line;
-            ++pos;
-            continue;
-        }
-        if (c == '!') {
-            while (pos < text.size() && text[pos] != '\n') ++pos;
-            continue;
-        }
-        if (c != '&') {
-            ++pos;
-            continue;
-        }
-        std::size_t e = pos + 1;
-        while (e < text.size() && (std::isalnum(static_cast<unsigned char>(text[e])) || text[e] == '_')) ++e;
-        const std::string gname = text.substr(pos + 1, e - pos - 1);
-        if (gname.empty() || Upper(gname) == "END") {
-            pos = e;
-            continue;
-        }
-        const int gline = line;
-        const std::string where = "&" + gname + " (line " + std::to_string(gline) + ")";
-
-        NamelistGroup g(gname);
-        Lexer lex(text, e, line);
-        Token t = lex.Next();
-        while (true) {
-            if (t.type == Tok::kEnd) break;
-            if (t.type == Tok::kEof) Fail(where + ": the group is not closed with '/'");
-            if (t.type == Tok::kComma) {
-                t = lex.Next();
-                continue;
-            }
-            if (t.type != Tok::kWord) Fail(where + ": a key is expected at line " + std::to_string(t.line));
-            std::string key;
-            std::size_t start = 0;
-            SplitKey(t.text, t.line, key, start);
-            const Token eq = lex.Next();
-            if (eq.type != Tok::kEq) {
-                Fail(where + ": '=' is expected after '" + t.text + "' at line " + std::to_string(t.line));
-            }
-
-            // values up to the next key (a word followed by '=') or the end of the group
-            std::vector<std::string> values;
-            bool quoted = false;
-            bool after_value = false;
-            t = lex.Next();
-            while (true) {
-                if (t.type == Tok::kString || t.type == Tok::kWord) {
-                    if (t.type == Tok::kWord) {
-                        Lexer peek = lex;
-                        if (peek.Next().type == Tok::kEq) break;  // the next key
-                        if (t.text.find('*') != std::string::npos) {
-                            Fail(where + ": repeat counts are not supported ('" + t.text + "' at line " +
-                                 std::to_string(t.line) + ")");
-                        }
-                    }
-                    // (values separated only by blanks are allowed, as in Fortran)
-                    quoted = quoted || (t.type == Tok::kString);
-                    values.push_back(t.text);
-                    after_value = true;
-                    t = lex.Next();
-                } else if (t.type == Tok::kComma) {
-                    if (!after_value) {
-                        Fail(where + ": null values are not supported ('" + key + "' at line " +
-                             std::to_string(t.line) + ")");
-                    }
-                    after_value = false;
-                    t = lex.Next();
-                } else {
-                    break;  // '/', end of file, or a stray '='
-                }
-            }
-            if (values.empty()) Fail(where + ": no value for '" + key + "' at line " + std::to_string(eq.line));
-            if (t.type == Tok::kEq) Fail(where + ": unexpected '=' at line " + std::to_string(t.line));
-            g.Add(key, start, std::move(values), quoted);
-        }
-        nml.groups_.push_back(std::move(g));
+    std::string gname;
+    while (FindGroup(text, pos, line, gname)) {
+        Lexer lex(text, pos, line);
+        nml.groups_.push_back(ReadGroupBody(lex, gname, "&" + gname + " (line " + std::to_string(line) + ")"));
         pos = lex.Pos();
         line = lex.Line();
     }
