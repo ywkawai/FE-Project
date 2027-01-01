@@ -1,0 +1,38 @@
+%====================================================================================
+\section{初期値・境界値データの作成方法} \label{sec:adv_datainput}
+%====================================================================================
+
+%%%---------------------------------------------------------------------------------%%%%
+\subsubsection{NetCDF 形式に共通の設定} \label{sec:datainput_common_setting}
+%%
+出力する初期値ファイルのベース名は、次のように\namelist{PARAM_RESTART}の\nmitem{OUT_BASENAME}で設定する。
+%%
+\editbox{
+\verb|&PARAM_RESTART|\\
+\verb| OUTPUT_FLAG  = .true.,|  ; 初期値 (またはリスタート) ファイルを出力するかどうか \\
+\verb| OUT_BASENAME = "init",|  ; 初期値 (またはリスタート) ファイルのベース名 \\
+\verb|/|\\
+}
+初期値ファイルを作成するには、\nmitem{OUTPUT_FLAG}を\verb|.true.|に設定する。
+初期値ファイルのベース名は、\nmitem{OUT_BASENAME}で指定する。
+これらの設定は、\scaledg の実行時にリスタートファイルを出力する際にも用いる。
+作成されるリスタートファイルの構造は、初期値ファイルと同じである。
+
+デフォルトでは、各プロセスがそれぞれのファイルを入出力する。
+次のように設定すると、\pnetcdf を用いて、全プロセスの初期値 (またはリスタート) データを 1 つのファイル (例: \verb|init_00000101-000000.000.nc|) に集約できる。
+%%
+\editboxtwo{
+\verb|&PARAM_RESTART| & \\
+\verb| IN_AGGREGATE  = .true.,| & ; 全プロセスのデータを 1 つのファイルから読み込むかどうか (デフォルト: \verb|.false.|) \\
+\verb| OUT_AGGREGATE = .true.,| & ; 全プロセスのデータを 1 つのファイルに出力するかどうか (デフォルト: \verb|.false.|) \\
+\verb|/|\\
+}
+これらのオプションを使用する際は、以下の点に注意されたい。
+\begin{itemize}
+\item SCALE ライブラリと\scaledg の両方を、\verb|SCALE_ENABLE_PNETCDF=T|としてコンパイルする必要がある。
+\item \nmitem{IN_AGGREGATE}は、入力ファイルの種類に合わせる必要がある。例えば、初期値ファイルの作成時に\nmitem{OUT_AGGREGATE}を\verb|.true.|にした場合は、シミュレーションで\nmitem{IN_AGGREGATE}を\verb|.true.|に設定する。
+\item 全体のメッシュ (要素の総数と多項式次数) が同じであれば、プロセス数は、集約ファイルを出力した際と異なっていてもよい。
+\item \namelist{PARAM_ATMOS_VARS_RESTART}、\namelist{PARAM_OCEAN_VARS_RESTART}、または\namelist{PARAM_SW_VARS_RESTART}によって、コンポーネントが独自のリスタートファイルを持つ場合は、そのコンポーネントのネームリストでもこれらのオプションを指定する。
+\item ファイル形式 (64-bit offset) の制約により、1 つの変数のサイズは 4 GiB 未満でなければならない。
+\item 地形ファイルは、常に各プロセスが入出力する。
+\end{itemize}

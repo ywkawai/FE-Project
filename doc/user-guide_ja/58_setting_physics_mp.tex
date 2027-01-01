@@ -1,0 +1,82 @@
+\section{雲微物理スキーム} \label{sec:basic_usel_microphys}
+%------------------------------------------------------
+雲微物理の設定は、2 つのネームリストで行う。
+まず、\namelist{PARAM_ATMOS}の\nmitem{ATMOS_PHY_MP_DO}で雲微物理のコンポーネントを有効にする。
+次に、\namelist{PARAM_ATMOS_PHY_MP}で雲微物理スキームとその呼び出しの時間間隔を指定する。
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS | & \\
+ \verb|ATMOS_PHY_MP_DO = .true.,| & ; 雲微物理を有効にする \\
+ \verb|/ | & \\
+}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_MP | & \\
+ \verb|MP_TYPE      = "TOMITA08",| & ; 表\ref{tab:mp_scheme_list}の雲微物理スキームより選択 \\
+ \verb|TIME_DT      = 60.D0,|      & ; 雲微物理過程の時間間隔 \\
+ \verb|TIME_DT_UNIT = "SEC",|      & ; \verb|TIME_DT|の単位 \\
+ \verb|do_precipitation    = .true.,|  & ; 降水粒子の落下を計算する \\
+ \verb|ntmax_sedimentation = 1,|       & ; 落下の計算のサブステップ数 \\
+ \verb|/ | & \\
+}
+
+\nmitem{MP_TYPE}の選択肢を、表\ref{tab:mp_scheme_list}に示す。
+\namelist{PARAM_ATMOS_PHY_MP}では、雲微物理スキームに共通のいくつかのオプションを指定できる。
+\nmitem{TIME_DT}と\nmitem{TIME_DT_UNIT}は、雲微物理過程の時間間隔を指定する。
+\nmitem{do_precipitation}は、降水粒子の落下を計算するかどうかを指定する。
+降水を計算する場合、
+\nmitem{ntmax_sedimentation}は落下の計算に用いるサブステップ数を指定する。
+水物質の負値は、\namelist{PARAM_ATMOS_DYN}の\nmitem{TRACERADV_DISABLE_LIMITER}が\verb|.true.|でない限り、トレーサー移流の後に修正される。
+\nmitem{do_negative_fixer}、\nmitem{max_term_vel}、\nmitem{cldfrac_threshold}も\namelist{PARAM_ATMOS_PHY_MP}で指定できるが、
+現バージョンでは効果がなく、指定すると警告が表示される
+(\nmitem{do_negative_fixer}については、\verb|.false.|の場合)。
+
+Kessler スキームと Tomita08 スキームは、SCALE ライブラリが提供する雲微物理のコンポーネントを用いている。
+したがって、スキームに依存するパラメータは、基本的に SCALE-RM で用いるものと同じである。
+これらのパラメータの詳細は、
+SCALE-RM のユーザーズガイドを参照されたい。
+
+%%%%%%%%%%%
+\begin{table}[htbp]
+\caption{\scaledg で利用できる雲微物理スキーム}
+\label{tab:mp_scheme_list}
+\begin{center}
+\begin{tabularx}{150mm}{lXX}
+\hline
+\rowcolor[gray]{0.9}
+\verb|MP_TYPE| & スキームの説明 & 参考文献 \\
+\hline
+\verb|KESSLER|  & 3-class 1 モーメントバルク法 & \cite{kessler_1969} \\
+\verb|TOMITA08| & 6-class 1 モーメントバルク法 & \cite{tomita_2008} \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+%%%%%%%%%%%
+
+
+\nmitem{MP_TYPE}は、初期値作成用とシミュレーション実行用の設定ファイルの両方で、同じスキームを指定する必要があることに注意されたい。
+
+バージョン 1.2.0 以前に\nmitem{MP_TYPE} = \verb|"LSCOND"|で指定していた大規模凝結スキームは、
+現在は雲マクロ物理スキームの 1 つである (第\ref{subsec:physics_mac_lscond}節)。
+
+
+%------------------------------------------------------------------------
+\subsection{Kessler スキーム}
+\label{subsec:physics_mp_kessler}
+%%
+\cite{kessler_1969}に基づく、3-class 1 モーメントバルク法の雲微物理スキームである。
+水蒸気、雲水、雨水を用いて、暖かい雨の過程を扱う。
+氷相の水物質を含まないため、主に暖かい雲の理想実験や、
+簡単で計算コストの低い雲微物理スキームで十分な場合に適している。
+このスキームは SCALE ライブラリを用いており、パラメータは SCALE-RM と同様に設定する。
+
+%------------------------------------------------------------------------
+\subsection{Tomita08 スキーム}
+\label{subsec:physics_mp_tomita08}
+%%
+\cite{tomita_2008}に基づく、6-class 1 モーメントバルク法の雲微物理スキームである。
+水蒸気、雲水、雨水、雲氷、雪、霰を扱う。
+このスキームは、混合相の雲・降水過程を表現すべき実験に適している。
+このスキームは SCALE ライブラリを用いており、パラメータは SCALE-RM と同様に設定する。
+
+

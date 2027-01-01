@@ -1,0 +1,20 @@
+\section{概要} \label{sec:ideal_exp_intro}
+
+
+本章では、
+山岳波のテストケースを実行しながら、\scaledg の基本的な操作方法を説明する。
+このチュートリアルは、第\ref{part:install}部での\scaledg のコンパイルが完了しているかどうかの確認も兼ねているため、
+実施することを推奨する。
+本章では、\verb|scale-dg|、\verb|scale-dg_init|、\verb|scale-dg_pp|が、
+次のテストケースのディレクトリにすでに生成されており、
+\begin{alltt}
+  FE-Project-{\version}/model/atm_nonhydro3d/test/case/
+    mountain_wave/linear_hydrostatic_case/
+\end{alltt}
+後処理ツール\verb|regrid_tool|が\texttt{FE-Project-{\version}/bin/}に生成されているものとする。
+また、
+描画ツールとして Python スクリプトを使用する。
+
+チュートリアルは、初期値データの作成、シミュレーションの実行、
+出力の後処理、
+結果の描画の順に説明する。

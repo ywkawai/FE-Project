@@ -1,0 +1,222 @@
+%==============================================================%
+本書は、領域・全球大気モデル\scaledg{} version \version の利用者に向けた解説書である。
+本書の構成は次の通りである。
+第\ref{part:overview}部ではモデルの概要、
+第\ref{part:install}部では\scaledg のインストール方法について説明する。
+第\ref{chap:tutorial_ideal}章では、
+理想実験を例にして、
+\scaledg の基本的な操作方法を説明する。
+この章はチュートリアルとなっており、
+\scaledg を初めて使うユーザは一通り通読することを推奨する。
+現実大気実験のチュートリアルは、今後追加する予定である。
+第\ref{part:basic_usel}部では、
+モデルの設定の変更方法を記載し、
+また利用できる機能やツールを説明する。
+各節は基本的にその中で閉じているので、
+これらの章は辞書として用いることができる。
+
+本書は英語版の users guide を翻訳したものである。
+両者の記述に相違がある場合は、英語版を優先する。
+
+% If you have any questions or comments, 
+% please contact us through the users’ mailing list\\ $\langle \verb|scale-users@ml.riken.jp|\rangle$.
+
+
+\section{FE-Project とは?} \label{subsec:scale_feature}
+%--------------------------------------------------------------%
+
+FE-Project は、不連続ガラーキン法 (discontinuous Galerkin method, DGM) のためのライブラリとサンプルプログラムを提供する。
+さらに、DGM に基づく領域・全球力学コアを持つ大気モデル SCALE-DG を提供する。
+FE-Project では、Scalable Computing for Advanced Library and Environment (SCALE) (\scaleweb) を利用している。
+SCALE は、地球や惑星の気象・気候モデルのための基盤ライブラリであり、広く利用されることを目指している。
+
+
+本プロジェクトは、下記に挙げる長所を持つ。
+\begin{itemize}
+\item 
+FE-Project は、「MIT ライセンス」のもとでオープンソースソフトウェアとして提供している。商用、非商用に関わらず、自由な利用、改変、再配布が可能である。
+\item 
+FE-Project には、\scaledg{} (SCALE regional/global model with discontinuous Galerkin method) という領域・全球大気モデルが含まれる。
+\item 
+SCALE-DG では、SCALE ライブラリが提供する物理過程のフレームワークを用いて、いくつかの物理過程を DG 力学コアに結合している。
+\end{itemize}
+ライセンスの詳細は、トップディレクトリ直下のファイル\texttt{COPYRIGHT}を参照されたい。
+% This explanation of its use is also provided on the SCALE webpage (\scaleweb).
+SCALE-DG の基本的な参考文献は、\cite{KT2023NumAccuracyDG,KT2025SCALEDG}である。
+SCALE-DG を研究に利用した場合は、
+SCALE ライブラリの参考文献\citep{nishizawa2015influence,sato2015impacts}に加えて、これらの 2 つの論文を引用していただきたい。
+
+
+本節では、
+FE-Project の思想や実際のモデルとの関係について説明する。
+モデルの実行とは直接的には関係しないため、必要なければ読み飛ばしても構わない。
+
+\clearpage
+\Item{FE-Project (\scaledg) と SCALE の関係について}
+
+\begin{figure}[htb]
+\begin{center}
+  \includegraphics[width=0.9\hsize]{./../figure/library.pdf}\\
+  \caption{\scalelib のねらい (SCALE users guide の図 1.1.1 より引用)}
+  \label{fig:scale}
+\end{center}
+\end{figure}
+\begin{figure}[hbt]
+\begin{center}
+  \includegraphics[width=0.9\hsize]{./../figure/scale.pdf}\\
+  \caption{\scalelib ライブラリとモデル SCALE-RM の関係 (SCALE users guide の図 1.1.2 より引用)}
+  \label{fig:scale-rm}
+\end{center}
+\end{figure}
+
+\scalelib は、いくつかの外部共同研究者と共に理化学研究所計算科学研究センター (RIKEN R-CCS) で開発され、
+その改良と拡張が継続的に行われている。
+図\ref{fig:scale}に、\scalelib の思想の概念図を示す。
+この図に示されるように、SCALE は様々な問題に対応することを目指している。
+\scalelib は、小型 PC クラスターから次世代のスーパーコンピュータに至るまで、
+様々な計算環境で広く用いられることを念頭に開発されている。
+この目的のため、気象・気候科学を専門とする科学者と
+計算機科学を専門とする科学者が協力している。
+図\ref{fig:scale-rm}に示すように、
+\scalelib は、並列プロセスの管理、
+ファイルの入出力、プロセス間の通信を行う。
+また、\scalelib は、大気の流れのソルバ (Arakawa C-grid を用いた有限体積法による力学コア) や、
+雲微物理や放射等の物理過程も提供する。
+SCALE-RM は、\scalelib を全面的に利用した領域大気モデルである。
+
+%This has led to high computational performance of SCALE not only in supercomputers,
+%such as the K Computer and the Fujitsu FX10,
+%but also for general-purpose commercial computers,
+%such as Intel processor-based machines.
+
+
+
+図\ref{fig:FE-Project_relation}に、\scalelib ライブラリと FE-Project の関係を示す。
+FElib は、有限要素、データ通信、様々な時間積分スキームを扱う DGM のための Fortran モジュールと、
+多数の簡単なサンプルを提供する。
+FElib では、ファイルの入出力、エラー処理、物理過程等に\scalelib ライブラリを用いている。
+\scaledg は、FElib が提供する機能を組み合わせることで構築されている。
+\scaledg 自体は、大気の状態の入力データを予報変数として読み込み、
+時間積分を行う。
+ユーザは行いたい実験に応じて、各コンポーネントのスキームを選択できる。
+
+
+\begin{figure}[hbt]
+\begin{center}
+  \includegraphics[width=0.9\hsize]{./../figure/FE-project_top.png}\\
+  \caption{\scalelib ライブラリと\scaledg を含む FE-Project の関係}
+  \label{fig:FE-Project_relation}
+\end{center}
+\end{figure}
+
+本書で説明する Fortran 版に加えて、
+FE-Project には\mbox{FElib}と\scaledg の実験的な C++ 版が含まれる。
+C++ 版は Fortran 版の機能の一部のみに対応しており、そのインターフェースは予告なく変更される可能性がある。
+詳細は、ソースコード内の\verb|FElib/src_cpp/README.md|を参照されたい。
+
+
+\section{\scaledg の構成}  \label{subsec:sturcture_scale_rm}
+%--------------------------------------------------------------%
+\scaledg では、\scalelib ライブラリに含まれるいくつかの物理過程を利用できる。
+コンポーネントは 3 つの部分 (フレームワーク、力学コア、物理過程) に分類される。
+% Components with various schemes already implemented
+% in the current version of \scaledg are listed below\footnote{Refer to \citet{scale_2015},\citet{satoy_2015b}, and \citet{nishizawa_2015} for the details of the model structure and the discretization method.}.
+
+\subsubsection{フレームワーク}
+\begin{itemize}
+ \item 領域モデルのための 3 次元カーテシアン格子系と、全球モデルのための 3 次元立方球面格子系
+ \item MPI (Message Passing Interface) 通信を用いた 2 次元領域分割
+%  \item Several map projections commonly used
+%  \item Domain nesting system ( one-way, i.e., data transfer from parent domain to child domain. )
+%    \begin{itemize}
+%     \item  On-line nesting: concurrent execution of multiple domains).
+%     \item  Offline nesting: execution of computation in an inner domain after that in an outer domain.
+  %  \end{itemize}
+ \item 複数事例一括実行システム (バルクジョブシステム)
+ \item CF (Climate and Forecast) 規約\footnote{\url{http://cfconventions.org/}}に基づく\netcdf ファイル I/O
+  %  \begin{itemize}
+  %  \item Selection of {\netcdf}3 and {\netcdf}4 formats
+  %  \end{itemize}
+ \item 理想実験のための初期値データ生成
+%  \item Generation of topographical and land-use data, converted from external data
+%  \item Generation of initial and boundary data from external data
+  %  \begin{itemize}
+  %   \item 
+%      Supporting inputs from the WRF-ARW\footnote{\url{http://www.wrf-model.org/}} and
+  %     \grads \footnote{\url{http://cola.gmu.edu/grads/}} formats.
+  %  \end{itemize}
+\end{itemize}
+
+\subsubsection{力学コア}
+\begin{itemize}
+ \item 支配方程式系: 3 次元完全圧縮非静力学方程式系
+ \item 空間離散化: 節点型 (nodal) 不連続ガラーキン法 \citep{hesthaven2007nodal}
+    \begin{itemize}
+      \item 数値精度に関わる多項式次数は、任意に選択可能
+      \item 数値フラックス: Rusanov フラックス \citep{Rusanov1961}
+      \item 安定化機構: 数値フラックスに伴う数値散逸と、陽的なモーダルフィルタ。
+        領域モデルでは、オプションとして陽的な数値拡散も利用可能
+    \end{itemize}
+ \item 時間離散化: 様々なルンゲ・クッタ (RK) スキーム
+    \begin{itemize}
+      \item 完全陽的な RK スキームを用いた「水平陽解法-鉛直陽解法」(HEVE)
+      \item IMEX RK スキームを用いた「水平陽解法-鉛直陰解法」(HEVI)
+    \end{itemize}
+ \item トレーサー移流の非負保証:
+    \begin{itemize}
+      \item リミッターによって非負性を保証 \citep{LightPreserving2016}
+    \end{itemize}
+ \item 地形: 地形に沿った座標系
+\end{itemize}
+
+
+\subsubsection{物理過程}
+\begin{itemize}
+\item 乱流過程: 以下から選択可能
+  \begin{itemize}
+  \item \citet{smagorinsky1963general} \& \citet{lilly1962numerical}型のサブグリッドスケール乱流モデル
+    (\citet{brown1994largeeddy}と\citet{Scotti_1993}による補正)
+  % \item \citet{Deardorff_1980} sub-grid scale turbulence model
+  \item MYNN level 2.0 境界層スキーム \citep{Nakanishi2006}
+  % \item MYNN level 2.5 boundary scheme ( \citet{my_1982,nakanishi_2004,nakanishi_2009} )
+  \end{itemize}
+\item 雲微物理: 以下から選択可能
+  \begin{itemize}
+  \item 3-class 1 モーメントバルク法 \citep{kessler_1969}
+  \item 6-class 1 モーメントバルク法 \citep{tomita_2008}
+% \item 6-class 2 moment bulk scheme \citep{sn_2014}
+%  \item spectral bin scheme \citep{suzuki_etal_2010}
+  \end{itemize}
+\item 雲マクロ物理: 以下から選択可能
+  \begin{itemize}
+  \item 大規模凝結スキーム
+  \item Sundqvist 型雲スキーム (実験的) \citep{sundqvist1978,sundqvist1989}
+  \end{itemize}
+\item 積雲対流過程
+  \begin{itemize}
+  \item 湿潤対流調節 \citep{manabe1965}
+  \end{itemize}
+\item 放射過程: 以下から選択可能
+  \begin{itemize}
+    \item 灰色放射スキーム \citep{Byrne2013,Frierson2006}
+    \item 赤外 2 バンド・太陽放射 1 バンドの放射スキーム \citep{Geen2016,Vallis2018}
+%  \item a k-distribution-based broadband radiation transfer model ( \citet{sekiguchi_2008} )
+  \end{itemize}
+\item 地表面過程
+  \begin{itemize}
+  % \item Land model: heat diffusion/bucket model
+    \item 海洋モデル: 以下から選択可能
+    \begin{itemize}
+      \item 初期値固定
+  %   \item Input from external data
+      \item スラブモデル
+    \end{itemize}
+  % \item Urban model: a single-layer canopy model \citep{kusaka_2001}
+  % \item Heat transfer coefficient at surface: selectable from among the following
+  %   \begin{itemize}
+  %   \item The bulk method using the universal function \citep{beljaars_1991,wilson_2001,nishizawa_2018}
+  %   \item Louis-type bulk method \citep{uno_1995}
+  %   \end{itemize}
+    \item 一定の熱フラックス、または一定のバルク係数を用いた簡易的な地表面フラックス
+  \end{itemize}
+\end{itemize}

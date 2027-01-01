@@ -1,0 +1,75 @@
+% Print a name with underscores, and allow a line break after each underscore
+\makeatletter
+\begingroup
+\catcode`\_=12
+\gdef\brk@us#1_#2\@nil{#1\ifx\relax#2\relax\else_\allowbreak\brk@us#2\@nil\fi}
+\gdef\breakablename#1{\expandafter\brk@us\detokenize{#1}_\@nil}
+\endgroup
+\makeatother
+\newcommand{\namelist}[1]{{\color{magenta}\texttt{[\breakablename{#1}]}}}
+\newcommand{\nmitem}[1]{{\color{magenta}\texttt{(\breakablename{#1})}}}
+%数式モード
+\newcommand{\nmitemeq}[1]{{\texttt{\detokenize{#1}}}}
+\newcommand{\XDIR}{X方向}
+\newcommand{\YDIR}{Y方向}
+\newcommand{\ZDIR}{Z方向}
+
+\newcommand{\proofcomment}[1]{{\color{red} \Large 校正コメント: #1}}
+\newcommand{\replycomment}[1]{{\color{blue} \Large 回答: #1}}
+
+\newcommand{\netcdf}{{netCDF}}
+\newcommand{\Netcdf}{{NetCDF}}
+\newcommand{\pnetcdf}{{PnetCDF}}
+\newcommand{\grads}{{GrADS}}
+\newcommand{\gphys}{{GPhys}}
+
+\newcommand{\scale}{{SCALE}}
+\newcommand{\scaledg}{{SCALE-DG}}
+\newcommand{\scalelib}{{SCALE}}
+\newcommand{\scalenetcdf}{{SCALE-netCDF}}
+\newcommand{\regridTool}{{regrid\_tool}}
+
+\newcommand{\scaleweb}{{\url{https://scale.riken.jp/}}}
+\newcommand{\scaledgweb}{{\url{https://ywkawai.github.io/FE-Project_web/}}}
+\newcommand{\ppconf}{{前処理のための設定ファイル}}
+\newcommand{\initconf}{{初期値作成のための設定ファイル}}
+\newcommand{\runconf}{{シミュレーション実行のための設定ファイル}}
+
+\newcommand{\Item}[1]{~\\\noindent{\bf \large \underline{#1}}\\}
+
+\newcommand{\msgbox}[1]{
+~\\~\\\noindent{\small {\rm
+\fbox{
+\begin{tabularx}{147mm}{l}
+#1
+\end{tabularx}
+}}}\\~\\
+}
+
+\newcommand{\editbox}[1]{
+~\\~\\\noindent{\small {\rm
+\ovalbox{
+\begin{tabularx}{147mm}{l}
+#1
+\end{tabularx}
+}}}\\~\\
+}
+
+\newcommand{\editboxtwo}[1]{
+~\\~\\\noindent{\small {\rm
+\ovalbox{
+\begin{tabularx}{147mm}{lX}
+#1
+\end{tabularx}
+}}}\\~\\
+}
+
+
+\newcommand{\msgboxtwo}[1]{
+~\\~\\\noindent{\small {\rm
+\fbox{
+\begin{tabularx}{147mm}{lX}
+#1
+\end{tabularx}
+}}}\\~\\
+}

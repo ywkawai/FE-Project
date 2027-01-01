@@ -1,0 +1,91 @@
+本章では、\scaledg のコンパイル方法と、
+実行に最低限必要な計算環境について説明する。
+
+\section{システム環境} \label{sec:req_env}
+%====================================================================================
+
+\subsubsection{必要なソフトウェア}
+
+  \begin{itemize}
+  \item {\bf OS} : Linux OS, Mac OS
+  \item {\bf コンパイラ} : C, Fortran
+  \end{itemize}
+
+\scalelib ライブラリと FE-Project の Fortran ソースコードは FORTRAN 2008 規格の文法で記述されているため、コンパイラはこれに対応している必要がある。
+対応を確認済みのコンパイラは、表\ref{tab:compatible_compiler}を参照されたい。
+
+
+\begin{table}[tb]
+\begin{center}
+\caption{確認済みのコンパイラ}
+\begin{tabularx}{150mm}{|l|X|} \hline
+ \rowcolor[gray]{0.9} コンパイラ名 &  \\ \hline
+  GNU (gcc/gfortran)    & バージョン 11.4.0 以降に対応 \\ \hline
+  Intel HPC Toolkit (icx/ifx)     & バージョン 2025.0 以降に対応 \\ \hline
+  Fujitsu on Fugaku (fccpx/frtpx) & tcsds-1.2.41 以降に対応 \\ \hline
+  NVIDIA HPC SDK (nvc/nvfortran) & バージョン 24.11 以降に対応 \\ \hline
+\end{tabularx}
+\label{tab:compatible_compiler}
+\end{center}
+\end{table}
+
+NVIDIA HPC SDK を用いると、\scaledg と一部のサンプルプログラムを、GPU で実行するために OpenACC を有効にしてビルドできる。
+この対応は実験的なものである。
+密度で重み付けした温位を用いる力学コアは、領域モデルと全球モデルの両方において、HEVE と HEVI のスキームで GPU 上で実行できる。
+トレーサー移流、数値拡散、物理過程といった\scaledg の他のコンポーネントは、まだ GPU での実行に対応していない。
+OpenACC を有効にしたビルドでこれらのいずれかを使用すると、モデルは開始時にエラーメッセージを出力して停止する。
+テストケースの初期値データは、OpenACC を有効にしたビルドでも作成できる。
+サンプルプログラムの中では、1 次元、2 次元、3 次元のデカルト座標領域における線形移流テストと、1 次元移流拡散テストが GPU での実行に対応している。
+
+
+\subsubsection{必要なライブラリ}\label{sec:inst_env}
+
+必要な外部ライブラリは以下の通りである。
+\begin{itemize}
+\item {\netcdf} ライブラリ (\url{http://www.unidata.ucar.edu/software/netcdf/})
+\item MPI ライブラリ (例: Open MPI \url{http://www.open-mpi.org/})
+\item LAPACK ( \url{http://www.netlib.org/lapack/} )
+\item SCALE ライブラリ ( \url{https://scale.riken.jp} )
+\end{itemize}
+
+いくつかのライブラリのインストールには、
+Linux OS や Mac OS 向けに配布されているバイナリパッケージを利用できる。
+
+MPI ライブラリは、MPI 1.0/2.0 プロトコルに対応している必要がある。
+対応を確認済みの MPI ライブラリは、表\ref{tab:compatible_mpi}を参照されたい。
+
+\begin{table}[tb]
+\begin{center}
+\caption{確認済みの MPI ライブラリ}
+\begin{tabularx}{150mm}{|l|X|} \hline
+ \rowcolor[gray]{0.9} MPI ライブラリ名 &  \\ \hline
+  Open MPI               & バージョン 4.1.2 以降に対応 \\ \hline
+  Intel MPI             & バージョン 2021.14 以降に対応 \\ \hline
+\end{tabularx}
+\label{tab:compatible_mpi}
+\end{center}
+\end{table}
+
+
+\subsubsection{描画ツール}
+
+ここでは、\scaledg の初期値、境界値データ、シミュレーション結果を描画できるツールを紹介する。
+
+第\ref{chap:tutorial_ideal}章のチュートリアルでは、結果のクイックルックやモデル出力の描画に、
+Xarray と Matplotlib を用いた Python スクリプトを使用する。
+\scaledg の出力に用いられる\netcdf ファイル形式を読み込めるツールであれば、
+他のツールも利用できる。
+
+\begin{itemize}
+\item Xarray / Matplotlib
+
+\item 地球流体電脳倶楽部による GPhys / Ruby-DCL
+ \begin{itemize}
+  \item URL: \url{http://ruby.gfd-dennou.org/products/gphys/}
+  \item 備考: \scalelib は、MPI プロセスによる領域分割に応じて分割されたファイルを{\netcdf}形式で出力する。
+  {\gphys}の "gpview" や "gpvect" は、分割されたファイルを後処理なしに直接描画できる。
+  \item インストール方法:
+  地球流体電脳倶楽部の Web ページに、主要な OS へのインストール方法が説明されている。\\
+  \url{http://ruby.gfd-dennou.org/tutorial/install/}\\
+   \end{itemize}
+\end{itemize}

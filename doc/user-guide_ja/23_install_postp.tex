@@ -1,0 +1,32 @@
+%-------------------------------------------------------------------------------
+\section{後処理のためのプログラムのコンパイル} \label{sec:compile_post}
+%-------------------------------------------------------------------------------
+
+\regridTool は、\scalelib ライブラリによって生成された\scalenetcdf ファイルのための後処理ツールである。
+\scaledg の出力ファイルは、計算ノードごとに分割されて保存される。
+\regridTool は、出力ファイル (ヒストリファイル、\verb|history.******.nc|) を読み込み、
+任意の要素数と多項式次数の DG メッシュに内挿する。
+内挿されたデータは、新しいファイルに出力される。
+使い方の詳細は、第\ref{sec:regrid_tool}節で説明する。
+
+\regridTool は、\scaledg のコンパイル時に生成される\verb|libScaleFECore.a|を使用する。
+このライブラリは、\texttt{FE-Project-{\version}/lib}ディレクトリにある。
+\regridTool をコンパイルするには、\scaledg のコンパイル後に次のコマンドを実行する。
+%
+\begin{alltt}
+  $  cd FE-Project-{\version}/model/atm_nonhydro3d/util/regrid_tool/
+  $  make
+\end{alltt}
+コンパイルが成功すると、
+\texttt{FE-Project-{\version}/bin}ディレクトリに実行バイナリファイルが生成される。
+
+
+\regridTool は、次のように実行する。
+%
+\begin{alltt}
+  $  mpirun -n 2 ./regrid_tool regrid.conf
+\end{alltt}
+%
+この例では、「mpirun」コマンドを用いて、2 つの MPI プロセスで\regridTool を実行する。
+最後の引数は、\regridTool の設定ファイルである。
+

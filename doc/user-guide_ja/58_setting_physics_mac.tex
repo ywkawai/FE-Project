@@ -1,0 +1,145 @@
+\section{雲マクロ物理スキーム} \label{sec:basic_usel_macrophys}
+%------------------------------------------------------
+雲マクロ物理のコンポーネントは、水物質のカテゴリ間の詳細な微物理的変換を計算せずに、
+格子セルのスケールでの凝結と降水を表現する。
+
+このコンポーネントは、\namelist{PARAM_ATMOS}の\nmitem{ATMOS_PHY_MAC_DO}で有効にする。
+スキームとその呼び出しの時間間隔は、\namelist{PARAM_ATMOS_PHY_MAC}で指定する。
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS | & \\
+ \verb|ATMOS_PHY_MAC_DO = .true.,| & ; 雲マクロ物理を有効にする (デフォルト: \verb|.false.|) \\
+ \verb|/ | & \\
+}
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_MAC | & \\
+ \verb|MAC_TYPE         = "SUNDQVIST",| & ; 表\ref{tab:mac_scheme_list}の雲マクロ物理スキームより選択 \\
+ \verb|TIME_DT          = 60.D0,|  & ; 雲マクロ物理過程の時間間隔 \\
+ \verb|TIME_DT_UNIT     = "SEC",|  & ; \verb|TIME_DT|の単位 \\
+ \verb|do_precipitation = .true.,| & ; 降水を大気から取り除く \\
+ \verb|evap_precip      = .true.,| & ; 落下する降水の蒸発を有効にする \\
+ \verb|tau_evap_precip  = 3600.D0,| & ; 降水の蒸発の時間スケール [s] \\
+ \verb|/ | & \\
+}
+
+デフォルトではスキームが選択されていないため、コンポーネントを有効にする場合は\nmitem{MAC_TYPE}を指定しなければならない。
+上記の\nmitem{do_precipitation}、\nmitem{evap_precip}、\nmitem{tau_evap_precip}の値は、デフォルト値である。
+ただし、\nmitem{MAC_TYPE} = \verb|"LSCOND"|の場合、\nmitem{evap_precip}のデフォルト値は\verb|.false.|である。
+\nmitem{evap_precip}と\nmitem{tau_evap_precip}は、\nmitem{do_precipitation}が\verb|.true.|の場合にのみ有効である。
+
+\begin{table}[htbp]
+\caption{\scaledg で利用できる雲マクロ物理スキーム}
+\label{tab:mac_scheme_list}
+\begin{center}
+\begin{tabularx}{150mm}{lXX}
+\hline
+\rowcolor[gray]{0.9}
+\verb|MAC_TYPE| & スキームの説明 & 参考文献 \\
+\hline
+\verb|LSCOND|    & 大規模凝結スキーム & \\
+\verb|SUNDQVIST| & Sundqvist 型雲スキーム (実験的) & \cite{sundqvist1978,sundqvist1989} \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+
+雲マクロ物理は、雲微物理 (第\ref{sec:basic_usel_microphys}節) と同時に使用できない。
+どちらのコンポーネントも水物質を登録するためである。
+\nmitem{ATMOS_PHY_MAC_DO}と\nmitem{ATMOS_PHY_MP_DO}の両方が\verb|.true.|の場合、モデルはエラーで停止する。
+雲微物理の場合と同様に、
+初期値作成用とシミュレーション実行用の設定ファイルの両方で、同じ\nmitem{ATMOS_PHY_MAC_DO}と\nmitem{MAC_TYPE}を指定する。
+
+
+%------------------------------------------------------------------------
+\subsection{大規模凝結スキーム}
+\label{subsec:physics_mac_lscond}
+%%
+大規模凝結スキームは、簡略化した湿潤物理スキームである。
+格子平均の水蒸気が飽和値を超えた場所での凝結と、それに伴う潜熱加熱を表現する。
+このスキームは、水蒸気と大気の運動の間のフィードバックは必要だが、
+詳細な雲過程を主な対象としない、理想化された湿潤実験に役立つ。
+凝結した水はすべて、スキームの呼び出しごとに、
+すなわち\nmitem{TIME_DT}の時間スケールで、降水として大気から取り除かれる。
+このスキームには、固有のパラメータはない。
+
+デフォルトでは、降水は地表面に到達するまでに蒸発しない。
+降水の一部を蒸発させるには、\nmitem{evap_precip} = \verb|.true.|を指定する。
+
+バージョン 1.2.0 以前では、このスキームは雲微物理スキームの 1 つであり、降水は蒸発しなかった。
+これと同じように使用するには、初期値作成用とシミュレーション実行用の両方について、これらのバージョンの設定ファイルを次のように変更する。
+\begin{itemize}
+ \item \namelist{PARAM_ATMOS}の\nmitem{ATMOS_PHY_MP_DO}を、\nmitem{ATMOS_PHY_MAC_DO}に置き換える。
+ \item \namelist{PARAM_ATMOS_PHY_MP}の\nmitem{MP_TYPE} = \verb|"LSCOND"|を、\namelist{PARAM_ATMOS_PHY_MAC}の\nmitem{MAC_TYPE} = \verb|"LSCOND"|に置き換え、
+       \nmitem{TIME_DT}、\nmitem{TIME_DT_UNIT}、\nmitem{do_precipitation}、\nmitem{atm_var_container_typeid}、
+       および\verb|Post|で始まる名前のパラメータ (第\ref{sec:basic_usel_phys_filter}節) をそこに移す (他のパラメータは、そこでは利用できない)。
+ \item 出力変数の名前の接頭辞\verb|MP_|を、\verb|MAC_|に置き換える (表\ref{tab:mac_history})。
+\end{itemize}
+
+
+%------------------------------------------------------------------------
+\subsection{Sundqvist 型雲スキーム (実験的)}
+\label{subsec:physics_mac_sundqvist}
+%%
+このスキームは、格子セルの一部のみを覆う雲を表現する。
+このような雲は、格子平均の相対湿度が 100~\%に達する前に形成されうる。
+このスキームは実験的なものであり、定式化とパラメータは将来のバージョンで変わる可能性がある。
+
+このスキームは、\cite{sundqvist1978}と\cite{sundqvist1989}の考え方に従い、
+格子平均の相対湿度から雲量を診断し、雲水を予報する。
+ただし、凝結のクロージャと緩和の扱いは\scaledg 独自のものであり、
+これらの論文の定式化と同一ではないことに注意されたい。
+
+雲は、相対湿度が臨界値\nmitem{RH_CRIT}を超えた場所で形成される。
+このとき、水蒸気は\nmitem{TAU_COND}の時間スケールで雲水に凝結し、
+または雲水は\nmitem{TAU_EVAP_CLOUD}の時間スケールで蒸発する。
+残った過飽和は、直ちに取り除かれる。
+雲水は、\nmitem{TAU_PRECIP}の時間スケールで降水に変換される。
+この変換は、雲内の含水量が\nmitem{QC_CRIT}と同程度かそれより大きい場合に有効になる。
+降水は、スキームの 1 回の呼び出しの間に地表面まで落下し、その一部は途中で蒸発しうる。
+
+パラメータは、\namelist{PARAM_ATMOS_PHY_MAC_SUNDQVIST}で指定する。
+以下の値は、デフォルト値である。
+
+\editboxtwo{
+ \verb|&PARAM_ATMOS_PHY_MAC_SUNDQVIST | & \\
+ \verb|RH_CRIT        = 0.8D0,|   & ; 雲が形成される臨界相対湿度 \\
+ \verb|TAU_COND       = 600.D0,|  & ; 凝結の緩和時間スケール [s] \\
+ \verb|TAU_EVAP_CLOUD = 600.D0,|  & ; 雲水の蒸発の緩和時間スケール [s] \\
+ \verb|QC_CRIT        = 5.D-4,|   & ; 降水の生成に関する、特徴的な雲内の含水量 [kg/kg] \\
+ \verb|TAU_PRECIP     = 1000.D0,| & ; 降水への変換の時間スケール [s] \\
+ \verb|RE_CLOUD       = 8.D-6,|   & ; 雲水の有効半径 [m] \\
+ \verb|/ | & \\
+}
+
+デフォルト値は、特定の解像度や問題に対する推奨値ではない。
+ユーザは、自身の実験に応じてパラメータを慎重に調整されたい。
+
+現在の実装には、以下の制限がある。
+\begin{itemize}
+ \item 液体の水のみを考慮する。氷相の過程は含まれない。
+ \item 雲量は、スキームの内部でのみ用いられる。出力変数としては利用できず、放射過程にも渡されない。
+ \item 相対湿度が\nmitem{RH_CRIT}を超えている間は、凝結が続く。そのため、水蒸気の供給がない場合、部分的に雲のあるセルの相対湿度は\nmitem{RH_CRIT}に向かって低下し、雲は消失する。
+ \item 積雲パラメタリゼーションを併用する場合、積雲スキームが働いている点では、このスキームの凝結、蒸発、降水の生成は適用されない。
+\end{itemize}
+
+表\ref{tab:mac_history}の変数は、\namelist{HISTORY_ITEM}で出力できる (第\ref{sec:output}節)。
+
+\begin{table}[htbp]
+\caption{雲マクロ物理のコンポーネントの主な出力変数}
+\label{tab:mac_history}
+\begin{center}
+\begin{tabularx}{150mm}{lXl}
+\hline
+\rowcolor[gray]{0.9}
+変数名 & 説明 & 単位 \\
+\hline
+\verb|MAC_DENS_t|    & 密度の時間変化率 & kg/m$^3$/s \\
+\verb|MAC_MOMX_t|, \verb|MAC_MOMY_t|, \verb|MAC_MOMZ_t| & 運動量の時間変化率 & kg/m$^2$/s$^2$ \\
+\verb|MAC_RHOH|      & 非断熱加熱率 & J/m$^3$/s \\
+\verb|MAC_EVAPORATE| & 単位時間あたりに蒸発した雲粒の数濃度 & num/m$^3$/s \\
+\verb|MAC_SFLX_RAIN| & 地表面降水フラックス (液体) & kg/m$^2$/s \\
+\verb|MAC_SFLX_ENGI| & 降水による地表面の内部エネルギーフラックス & J/m$^2$/s \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}

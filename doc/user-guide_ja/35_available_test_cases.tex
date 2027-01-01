@@ -1,0 +1,98 @@
+%------------------------------------------------------
+\section{利用できるテストケース}
+\label{sec:available_test_cases}
+%------------------------------------------------------
+
+いくつかのテストケースとサンプル実験が、
+\verb|model/atm_nonhydro3d/test/case/|以下に用意されている。
+これらは、\scaledg のインストールや基本的な動作の確認だけでなく、
+ユーザが独自の実験を行う際の雛形としても役立つ。
+これらのディレクトリの 1 つをコピーし、
+目的に応じて、設定ファイル、初期値、物理過程、格子の設定、
+出力の設定を変更するとよい。
+
+用意されているテストケースには、領域と全球の設定、力学コアのテスト問題、
+トレーサー移流テスト、物理過程を用いた実験、
+理想化された惑星大気の実験がある。
+表\ref{tab:available_test_cases}に力学コアとトレーサー移流のケースを、
+表\ref{tab:available_test_cases_phys}に物理過程を用いるケースを示す。
+
+%%%%%%%%%%%
+\begin{table}[htbp]
+\caption{力学コアとトレーサー移流のテストケース}
+\label{tab:available_test_cases}
+\begin{center}
+\begin{tabularx}{150mm}{l>{\raggedright\arraybackslash}X}
+\hline
+\rowcolor[gray]{0.9}
+ディレクトリ & 説明 \\
+\hline
+\multicolumn{2}{l}{\textit{領域モデル}} \\
+\verb|density_current| & 密度流 \\
+\verb|rising_thermal_bubble/dry| & 乾燥大気中を上昇するサーマルバブル \\
+\verb|sound_wave| & 音波の伝播 \\
+\verb|inertia_gravity_wave| & 慣性重力波 \\
+\verb|mountain_wave| & 山岳波: 線形静力学、線形非静力学、Sch\"ar のケース \\
+\verb|baroclinic_wave| & チャネル領域における傾圧不安定波 \\
+\verb|tracer_advection| & トレーサー移流 \\
+\verb|isentropic_vortex| & 等エントロピー渦 \\
+\hline
+\multicolumn{2}{l}{\textit{全球モデル}} \\
+\verb|sound_wave_global| & 音波の伝播 \\
+\verb|inertia_gravity_wave_global| & 慣性重力波 \\
+\verb|mountain_wave_global| & 山岳波 \\
+\verb|baroclinic_wave_global| & 傾圧不安定波 \\
+\verb|tracer_advection_global| & トレーサー移流 \\
+\verb|equatorial_wave_global| & 赤道波 \\
+\verb|Earth_like_atm/dyncore_test| & 簡略化した強制を与える、理想化された地球型大気: Held and Suarez (1994) および Menou and Rauscher (2009) \\
+\verb|tidally_locked_planet_atm/dyncore_test| & 簡略化した強制を与える、理想化された潮汐固定惑星の大気: Heng et al. (2011) \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+
+\begin{table}[htbp]
+\caption{物理過程を用いるテストケース}
+\label{tab:available_test_cases_phys}
+\begin{center}
+\begin{tabularx}{150mm}{l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\rowcolor[gray]{0.9}
+ディレクトリ & 説明 & 物理過程 \\
+\hline
+\multicolumn{3}{l}{\textit{領域モデル}} \\
+\verb|Kelvin_Helmholtz_wave| & ケルビン・ヘルムホルツ不安定 & Smagorinsky 型 SGS モデル \\
+\verb|RB_convection| & レイリー・ベナール対流 & 一定の粘性係数と拡散係数 (DNS) \\
+\verb|pbl_turbulence| & 惑星境界層乱流 & Smagorinsky 型 SGS モデル、一定の地表面フラックス \\
+\begin{tabular}[t]{@{}l@{}}\texttt{rising\_thermal\_bubble/} \\ \texttt{\ \ moist\_mp\_kessler}, \\ \texttt{\ \ moist\_mp\_tomita08}\end{tabular} & 湿潤大気中を上昇するサーマルバブル & Kessler または Tomita (2008) の雲微物理、Smagorinsky 型 SGS モデル \\
+\hline
+\multicolumn{3}{l}{\textit{力学過程を含まない物理過程のテスト}} \\
+\verb|boundary_layer| & 境界層乱流スキームによる鉛直混合 & MYNN level 2.0 スキーム \\
+\verb|radiation| & 放射スキーム & 簡易放射スキーム \\
+\verb|coupling/atm_ocn| & 大気海洋結合 & 簡易放射スキーム、スラブ海洋 \\
+\hline
+\multicolumn{3}{l}{\textit{全球モデル}} \\
+\begin{tabular}[t]{@{}l@{}}\texttt{Earth\_like\_atm/dyncore\_test/} \\ \texttt{\ \ moist\_Held\_Suarez\_TJ2016}\end{tabular} & 湿潤 Held--Suarez テスト \citep{thatcher2016} & 大規模凝結、バルク法による地表面フラックス \\
+\hline
+\end{tabularx}
+\end{center}
+\end{table}
+%%%%%%%%%%%
+
+典型的な手順では、対象のディレクトリに移動して、次のコマンドを実行する。
+
+\begin{verbatim}
+$ make
+$ make run
+\end{verbatim}
+
+一部のテストケースでは、描画スクリプトや追加のサンプル設定ファイルも提供している。
+例えば、Makefile に描画のターゲットが用意されている場合は、
+次のコマンドで図を作成できる。
+
+\begin{verbatim}
+$ make vis
+\end{verbatim}
+
+これらのテストケースの設定は、あらゆる科学的応用を網羅することを意図したものではない。
+新しい実験を構築するための出発点とみなされたい。
