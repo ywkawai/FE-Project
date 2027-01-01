@@ -17,12 +17,12 @@ namespace detail {
 
 std::vector<Real> ExpFilter1D(const ModalFilterParams& params, int poly_order, bool tend_flag)
 {
-    std::vector<Real> sigma(static_cast<std::size_t>(poly_order) + 1, tend_flag ? 0.0 : 1.0);
+    std::vector<Real> sigma(poly_order + 1, tend_flag ? 0.0 : 1.0);
     for (int p = 1; p <= poly_order; ++p) {
-        const Real eta = static_cast<Real>(p) / static_cast<Real>(poly_order);
+        const Real eta = static_cast<Real>(p) / poly_order;
         if (eta > params.etac) {
             const Real s = -params.alpha * std::pow((eta - params.etac) / (1.0 - params.etac), params.order);
-            sigma[static_cast<std::size_t>(p)] = tend_flag ? s : std::exp(s);
+            sigma[p] = tend_flag ? s : std::exp(s);
         }
     }
     return sigma;
@@ -31,13 +31,13 @@ std::vector<Real> ExpFilter1D(const ModalFilterParams& params, int poly_order, b
 }  // namespace detail
 
 ModalFilter::ModalFilter(const ElementBase1D& elem, const ModalFilterParams& params, bool tend_flag)
-    : np_(static_cast<std::size_t>(elem.Np())), FilterMat_(np_ * np_)
+    : np_(elem.Np()), FilterMat_(np_ * np_)
 {
     Build(elem.V(), elem.InvV(), detail::ExpFilter1D(params, elem.PolyOrder(), tend_flag));
 }
 
 ModalFilter::ModalFilter(const ElementBase2D& elem, const ModalFilterParams& params, bool tend_flag)
-    : np_(static_cast<std::size_t>(elem.Np())), FilterMat_(np_ * np_)
+    : np_(elem.Np()), FilterMat_(np_ * np_)
 {
     const auto s1 = detail::ExpFilter1D(params, elem.PolyOrder(), tend_flag);
     const std::size_t n = s1.size();
@@ -49,7 +49,7 @@ ModalFilter::ModalFilter(const ElementBase2D& elem, const ModalFilterParams& par
 
 ModalFilter::ModalFilter(const ElementBase3D& elem, const ModalFilterParams& params_h,
                          const ModalFilterParams& params_v, bool tend_flag)
-    : np_(static_cast<std::size_t>(elem.Np())), FilterMat_(np_ * np_)
+    : np_(elem.Np()), FilterMat_(np_ * np_)
 {
     const auto sh = detail::ExpFilter1D(params_h, elem.PolyOrder_h(), tend_flag);
     const auto sv = detail::ExpFilter1D(params_v, elem.PolyOrder_v(), tend_flag);

@@ -31,91 +31,62 @@ LineElement::LineElement(int elem_order, bool lumped_mass_mat_flag)
 
 void LineElement::ConstructElement()
 {
-    const std::size_t n = np();
-    const Lgl1D basis(PolyOrder_);
-    const auto pts = basis.Pts();
-    const auto DLagr = basis.DLagr();
+    const Lgl1D lgl(PolyOrder_);
+    const auto lglPts1D = lgl.Pts(), intWeight = lgl.Weights();
+    const auto V1D = lgl.V(), DLagr1D = lgl.DLagr();
 
-    // Fmask(:, 0) = the single boundary node on the left face (node 0);
-    // Fmask(:, 1) = the single boundary node on the right face (node Np-1).
-    const auto fmask = Fmask_.HostView<2>(nfp(), nfaces());
-    fmask(0, 0) = 0;
-    fmask(0, 1) = static_cast<int>(n) - 1;
+    //- The nodes of the faces: the left and right ends
+    const auto Fmask = Fmask_.HostView<2>(nfp(), nfaces());
+    Fmask(0, 0) = 0;
+    Fmask(0, 1) = Np_ - 1;
 
-    const auto x1 = x1_.HostView<1>(n);
-    const auto V = V_.HostView<2>(n, n);
-    const auto Dx1 = Dx1_.HostView<2>(n, n);
-    const auto V1D = basis.V();
-    for (std::size_t l = 0; l < n; ++l) {
-        for (std::size_t i = 0; i < n; ++i) {
-            V(i, l) = V1D(i, l);
-            Dx1(i, l) = DLagr(l, i);
+    //- The coordinates of the LGL points, the Vandermonde and differential matrices, and the weights
+    const auto x1 = x1_.HostView<1>(np()), w = IntWeightLgl_.HostView<1>(np());
+    const auto V = V_.HostView<2>(np(), np()), Dx1 = Dx1_.HostView<2>(np(), np());
+    for (int n = 0; n < Np_; ++n) {
+        x1(n) = lglPts1D(n);
+        w(n) = intWeight(n);
+        for (int l = 0; l < Np_; ++l) {
+            V(n, l) = V1D(n, l);
+            Dx1(n, l) = DLagr1D(l, n);
         }
     }
-    for (std::size_t i = 0; i < n; ++i) x1(i) = pts(i);
-    common::linalgebra::Inv(V, invV_.HostView<2>(n, n));
+    common::linalgebra::Inv(V, invV_.HostView<2>(np(), np()));
 
-    const auto w = IntWeightLgl_.HostView<1>(n);
-    const auto w_lgl = basis.Weights();
-    for (std::size_t i = 0; i < n; ++i) w(i) = w_lgl(i);
+    //- The mass and stiffness matrices
+    SetMassMat();
+    ConstructStiffMat(M(), InvM(), Dx1, Sx1_.HostView<2>(np(), np()));
 
-    const auto M = M_.HostView<2>(n, n);
-    const auto invM = invM_.HostView<2>(n, n);
-    if (IsLumpedMatrix()) {
-        // M_ / invM_ are zero-filled by AllocateBase.
-        for (std::size_t i = 0; i < n; ++i) {
-            M(i, i) = w(i);
-            invM(i, i) = 1.0 / w(i);
-        }
-    } else {
-        ConstructMassMat(V, M, invM);
-    }
-
-    ConstructStiffMat(M, invM, Dx1, Sx1_.HostView<2>(n, n));
-
-    // Emat(Np, NfpTot): for each face f, the Nfp x Nfp identity block
-    // (MassEdge; a face of a line is a point) is scattered into rows
-    // Fmask(:,f), columns [f*Nfp, (f+1)*Nfp). Only the diagonal entries are
-    // nonzero, so only they are written.
-    std::vector<Real> Emat_buf(n * nfpTot(), 0.0);
-    HostView<Real, 2> Emat(Emat_buf.data(), n, nfpTot());
-    for (std::size_t f = 0; f < nfaces(); ++f) {
-        for (std::size_t k = 0; k < nfp(); ++k) {
-            Emat(static_cast<std::size_t>(fmask(k, f)), f * nfp() + k) = 1.0;
-        }
-    }
-    ConstructLiftMat(invM, Emat, Lift_.HostView<2>(n, nfpTot()));
+    //- The lift matrix (a face is a point: its mass matrix is 1)
+    const Real mass_edge = 1.0;
+    std::vector<Real> Emat_buf(np() * nfpTot(), 0.0);
+    const HostView<Real, 2> Emat(Emat_buf.data(), np(), nfpTot());
+    SetFacesOfEMat(Fmask, HostView<const Real, 2>(&mass_edge, 1, 1), 0, Emat);
+    ConstructLiftMat(InvM(), Emat, Lift_.HostView<2>(np(), nfpTot()));
 }
 
 LineElement::IntrpResult LineElement::GenIntGaussLegendreIntrpMat(int interp_poly_order) const
 {
-    using common::polynomial::GenGaussLegendrePt;
-    using common::polynomial::GenGaussLegendrePtIntWeight;
-    using common::polynomial::GenLegendrePoly;
+    using namespace common::polynomial;
 
+    const int ni = interp_poly_order;
     IntrpResult result;
-    result.points = GenGaussLegendrePt(interp_poly_order);
-    result.weights = GenGaussLegendrePtIntWeight(interp_poly_order);
+    result.points = GenGaussLegendrePt(ni);
+    result.weights = GenGaussLegendrePtIntWeight(ni);
 
-    const auto n_intrp = static_cast<std::size_t>(interp_poly_order);
-    const std::size_t n = np();
+    // P_int1D_ori(p1_, p1): the Legendre polynomial of degree p1 at point p1_
+    const std::vector<Real> P_buf = GenLegendrePoly(PolyOrder_, HostView<const Real, 1>(result.points.data(), ni));
+    const HostView<const Real, 2> P_int1D_ori(P_buf.data(), ni, Np_);
 
-    HostView<const Real, 1> pts_view(result.points.data(), n_intrp);
-    // P_int1D_ori(p1_, p1) = value of the degree-p1 Legendre polynomial at result.points[p1_].
-    const std::vector<Real> P_int1D_ori = GenLegendrePoly(PolyOrder_, pts_view);
-    HostView<const Real, 2> P_int1D_view(P_int1D_ori.data(), n_intrp, n);
-
-    std::vector<Real> Vint_buf(n_intrp * n);
-    HostView<Real, 2> Vint(Vint_buf.data(), n_intrp, n);
-    for (std::size_t p1 = 0; p1 < n; ++p1) {
-        for (std::size_t p1_ = 0; p1_ < n_intrp; ++p1_) {
-            Vint(p1_, p1) = P_int1D_view(p1_, p1) * LegendreNormFac(p1);
-        }
+    std::vector<Real> Vint_buf(ni * np());
+    const HostView<Real, 2> Vint(Vint_buf.data(), ni, Np_);
+    for (int p1 = 0; p1 < Np_; ++p1) {
+        for (int p1_ = 0; p1_ < ni; ++p1_) Vint(p1_, p1) = P_int1D_ori(p1_, p1) * LegendreNormFac(p1);
     }
 
-    // IntrpMat = Vint * invV  (column-major, shape (interp_poly_order, Np) as in Fortran)
-    result.matrix.assign(n_intrp * n, 0.0);
-    common::linalgebra::MatMul(Vint, InvV(), HostView<Real, 2>(result.matrix.data(), n_intrp, n));
+    // IntrpMat = Vint * invV
+    result.matrix.assign(ni * np(), 0.0);
+    common::linalgebra::MatMul(Vint, InvV(), HostView<Real, 2>(result.matrix.data(), ni, Np_));
     return result;
 }
 

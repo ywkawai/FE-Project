@@ -8,6 +8,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "scale_element_line.hpp"
 
@@ -42,8 +43,8 @@ void CheckFilterArgs(std::size_t np, utility::DeviceView<const Real, 2> q, utili
 }
 
 void CheckFusedDivArgs(std::size_t np, std::size_t nfptot, std::size_t nvar, std::size_t ne,
-                       utility::DeviceView<const Real, 3> fq, const DivMetric& metric, utility::DeviceView<Real, 4> work,
-                       bool use_work)
+                       utility::DeviceView<const Real, 3> fq, const DivMetric& metric,
+                       utility::DeviceView<Real, 4> work, bool use_work)
 {
     bool ok = fq.extent(0) == nfptot && fq.extent(1) == nvar && fq.extent(2) == ne;
     for (const auto& m : {metric.e11, metric.e22, metric.e33, metric.gsqrt}) {
@@ -71,8 +72,8 @@ void CheckFusedGradArgs(std::size_t np, std::size_t nfptot, std::size_t ne, util
 // ---------------------------------------------------------------------------
 
 ElementOperationTensorProd3D::ElementOperationTensorProd3D(const ElementBase3D& elem)
-    : nh_(static_cast<std::size_t>(elem.Nnode_h1D())),
-      nv_(static_cast<std::size_t>(elem.Nnode_v())),
+    : nh_(elem.Nnode_h1D()),
+      nv_(elem.Nnode_v()),
       Dh_(nh_ * nh_),
       Dv_(nv_ * nv_),
       LiftH_(nh_ * 2),
@@ -80,70 +81,76 @@ ElementOperationTensorProd3D::ElementOperationTensorProd3D(const ElementBase3D& 
       VFilter_(nv_ * nv_),
       LiftM_(nh_ * nh_ * nv_ * 6)
 {
-    const std::size_t nh = nh_, nv = nv_, nh2 = nh * nh;
-    const std::size_t nfph = nh * nv;
+    SetDiffMats(elem);
+    SetLiftMats(elem);
+    SetVFilter(elem);
+    for (auto* a : {&Dh_, &Dv_, &LiftH_, &LiftV_, &VFilter_, &LiftM_}) a->UpdateDevice();
+}
 
-    auto Dh = Dh_.HostView<2>(nh, nh);
-    auto Dv = Dv_.HostView<2>(nv, nv);
-    auto LiftH = LiftH_.HostView<2>(nh, 2);
-    auto LiftV = LiftV_.HostView<2>(nv, 2);
-    auto VFilter = VFilter_.HostView<2>(nv, nv);
+// The 3D matrices of elem are tensor products: the 1D matrices are taken from a line of nodes,
+// (i, 0, 0) in the horizontal and (0, 0, k) in the vertical.
 
-    // The 3D matrices are tensor products; take the 1D factors from a line of nodes.
-    const auto Dx1 = elem.Dx1();
-    const auto Dx3 = elem.Dx3();
+void ElementOperationTensorProd3D::SetDiffMats(const ElementBase3D& elem)
+{
+    const int nh = elem.Nnode_h1D(), nv = elem.Nnode_v(), nh2 = nh * nh;
+    const auto Dx1 = elem.Dx1(), Dx3 = elem.Dx3();
+    const auto Dh = Dh_.HostView<2>(nh, nh), Dv = Dv_.HostView<2>(nv, nv);
+    for (int l = 0; l < nh; ++l) {
+        for (int i = 0; i < nh; ++i) Dh(i, l) = Dx1(i, l);
+    }
+    for (int l = 0; l < nv; ++l) {
+        for (int k = 0; k < nv; ++k) Dv(k, l) = Dx3(k * nh2, l * nh2);
+    }
+}
+
+void ElementOperationTensorProd3D::SetLiftMats(const ElementBase3D& elem)
+{
+    const int nh = elem.Nnode_h1D(), nv = elem.Nnode_v(), nh2 = nh * nh;
     const auto Lift = elem.Lift();
-    for (std::size_t l = 0; l < nh; ++l) {
-        for (std::size_t i = 0; i < nh; ++i) Dh(i, l) = Dx1(i, l);
+    // The first face node of each face: 0: south, 1: east, 2: north, 3: west, 4: bottom, 5: top
+    const int nfph = nh * nv;
+    const int is[6] = {0, nfph, 2 * nfph, 3 * nfph, 4 * nfph, 4 * nfph + nh2};
+
+    const auto LiftH = LiftH_.HostView<2>(nh, 2), LiftV = LiftV_.HostView<2>(nv, 2);
+    for (int i = 0; i < nh; ++i) {
+        LiftH(i, 0) = Lift(i, is[3]);
+        LiftH(i, 1) = Lift(i, is[1]);
     }
-    for (std::size_t l = 0; l < nv; ++l) {
-        for (std::size_t k = 0; k < nv; ++k) Dv(k, l) = Dx3(k * nh2, l * nh2);
-    }
-    // Face 3 (x1 = -1) and face 1 (x1 = +1) at the face node (j, k) = (0, 0): nodes (i, 0, 0).
-    for (std::size_t i = 0; i < nh; ++i) {
-        LiftH(i, 0) = Lift(i, 3 * nfph);
-        LiftH(i, 1) = Lift(i, 1 * nfph);
-    }
-    // Bottom (face 4) and top (face 5) at the face node (i, j) = (0, 0): nodes (0, 0, k).
-    for (std::size_t k = 0; k < nv; ++k) {
-        LiftV(k, 0) = Lift(k * nh2, 4 * nfph);
-        LiftV(k, 1) = Lift(k * nh2, 4 * nfph + nh2);
+    for (int k = 0; k < nv; ++k) {
+        LiftV(k, 0) = Lift(k * nh2, is[4]);
+        LiftV(k, 1) = Lift(k * nh2, is[5]);
     }
 
-    // The lifting coefficient of each node for the face node on its normal line through each
-    // face, as Lift_mat(i,j,k,f) of Fortran setup_elem_operator (used by the GPU kernels).
-    // The entries of Lift differ from the 1D factors above by 1 ULP at some nodes.
-    {
-        auto LiftM = LiftM_.HostView<2>(nh2 * nv, 6);
-        const std::size_t is = 4 * nfph;
-        for (std::size_t k = 0; k < nv; ++k)
-            for (std::size_t j = 0; j < nh; ++j)
-                for (std::size_t i = 0; i < nh; ++i) {
-                    const std::size_t n = i + nh * j + nh2 * k;
-                    LiftM(n, 0) = Lift(n, i + k * nh);
-                    LiftM(n, 1) = Lift(n, nfph + j + k * nh);
-                    LiftM(n, 2) = Lift(n, 2 * nfph + i + k * nh);
-                    LiftM(n, 3) = Lift(n, 3 * nfph + j + k * nh);
-                    LiftM(n, 4) = Lift(n, is + i + j * nh);
-                    LiftM(n, 5) = Lift(n, is + nh2 + i + j * nh);
-                }
+    // The coefficient of each node for the face node on its normal line through each face, as
+    // Lift_mat(i,j,k,f) of Fortran setup_elem_operator (used by the GPU kernels). These entries of
+    // Lift differ from the 1D factors above by 1 ULP at some nodes.
+    const auto LiftM = LiftM_.HostView<2>(elem.Np(), 6);
+    for (int k = 0; k < nv; ++k) {
+        for (int j = 0; j < nh; ++j) {
+            for (int i = 0; i < nh; ++i) {
+                const int n = i + nh * j + nh2 * k;
+                LiftM(n, 0) = Lift(n, is[0] + i + k * nh);
+                LiftM(n, 1) = Lift(n, is[1] + j + k * nh);
+                LiftM(n, 2) = Lift(n, is[2] + i + k * nh);
+                LiftM(n, 3) = Lift(n, is[3] + j + k * nh);
+                LiftM(n, 4) = Lift(n, is[4] + i + j * nh);
+                LiftM(n, 5) = Lift(n, is[5] + i + j * nh);
+            }
+        }
     }
+}
 
-    // Fortran: IntrpMat_VPOrdM1 = Generate_ModalTruncationMat(PolyOrder_h, PolyOrder_v - 1)
-    const std::size_t np = static_cast<std::size_t>(elem.Np());
-    utility::DualArray<Real> full(np * np);
-    auto F = full.HostView<2>(np, np);
-    elem.GenModalTruncationMat(elem.PolyOrder_h(), elem.PolyOrder_v() - 1, F);
-    for (std::size_t l = 0; l < nv; ++l) {
-        for (std::size_t k = 0; k < nv; ++k) VFilter(k, l) = F(k * nh2, l * nh2);
+void ElementOperationTensorProd3D::SetVFilter(const ElementBase3D& elem)
+{
+    const int nv = elem.Nnode_v(), nh2 = elem.Nfp_v();
+    const std::size_t Np = elem.Np();
+    std::vector<Real> buf(Np * Np);
+    const HostView<Real, 2> IntrpMat_VPOrdM1(buf.data(), Np, Np);
+    elem.GenModalTruncationMat(elem.PolyOrder_h(), elem.PolyOrder_v() - 1, IntrpMat_VPOrdM1);
+    const auto VFilter = VFilter_.HostView<2>(nv, nv);
+    for (int l = 0; l < nv; ++l) {
+        for (int k = 0; k < nv; ++k) VFilter(k, l) = IntrpMat_VPOrdM1(k * nh2, l * nh2);
     }
-
-    Dh_.UpdateDevice();
-    Dv_.UpdateDevice();
-    LiftH_.UpdateDevice();
-    LiftV_.UpdateDevice();
-    VFilter_.UpdateDevice();
-    LiftM_.UpdateDevice();
 }
 
 TensorProd3DOp<std::size_t, std::size_t, utility::DeviceSpace> ElementOperationTensorProd3D::DeviceOp() const
@@ -175,15 +182,15 @@ TensorProd3DOp<std::size_t, std::size_t, utility::HostSpace> ElementOperationTen
 // ---------------------------------------------------------------------------
 
 ElementOperationGeneral::ElementOperationGeneral(const ElementBase3D& elem)
-    : nh_(static_cast<std::size_t>(elem.Nnode_h1D())),
-      nv_(static_cast<std::size_t>(elem.Nnode_v())),
+    : nh_(elem.Nnode_h1D()),
+      nv_(elem.Nnode_v()),
       Dx_(elem.Dx1(), std::nullopt, common::StorageFormat::ELL),
       Dy_(elem.Dx2(), std::nullopt, common::StorageFormat::ELL),
       Dz_(elem.Dx3(), std::nullopt, common::StorageFormat::ELL),
-      Lift_(elem.Lift(), std::nullopt, common::StorageFormat::ELL),
-      VFilter_(static_cast<std::size_t>(elem.Np()) * static_cast<std::size_t>(elem.Np()))
+      Lift_(elem.Lift(), std::nullopt, common::StorageFormat::ELL)
 {
-    const std::size_t np = static_cast<std::size_t>(elem.Np());
+    const std::size_t np = elem.Np();
+    VFilter_ = utility::DualArray<Real>(np * np);
     elem.GenModalTruncationMat(elem.PolyOrder_h(), elem.PolyOrder_v() - 1, VFilter_.HostView<2>(np, np));
     VFilter_.UpdateDevice();
 }
@@ -208,8 +215,8 @@ General3DOp<utility::HostSpace> ElementOperationGeneral::HostOp() const
 
 ModalFilter3DTensorProd::ModalFilter3DTensorProd(const ElementBase3D& elem, const ModalFilterParams& params_h,
                                                  const ModalFilterParams& params_v, bool tend_flag)
-    : nh_(static_cast<std::size_t>(elem.Nnode_h1D())),
-      nv_(static_cast<std::size_t>(elem.Nnode_v())),
+    : nh_(elem.Nnode_h1D()),
+      nv_(elem.Nnode_v()),
       Fh_(nh_ * nh_),
       Fv_(nv_ * nv_)
 {
@@ -242,8 +249,8 @@ ModalFilter3DTensorProdOp<std::size_t, std::size_t, utility::HostSpace> ModalFil
 
 ModalFilter3DGeneral::ModalFilter3DGeneral(const ElementBase3D& elem, const ModalFilterParams& params_h,
                                            const ModalFilterParams& params_v, bool tend_flag)
-    : nh_(static_cast<std::size_t>(elem.Nnode_h1D())),
-      nv_(static_cast<std::size_t>(elem.Nnode_v())),
+    : nh_(elem.Nnode_h1D()),
+      nv_(elem.Nnode_v()),
       filter_(elem, params_h, params_v, tend_flag)
 {
 }

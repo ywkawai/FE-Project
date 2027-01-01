@@ -50,6 +50,7 @@
 #pragma once
 
 #include <cstddef>
+#include <vector>
 
 #include "utility/device.hpp"
 #include "utility/dual_array.hpp"
@@ -70,12 +71,12 @@ struct ElementBaseData {
     std::size_t Nfaces = 0;
     std::size_t NfpTot = 0;
     std::size_t Nv = 0;
-    utility::View<const Real, 2, MemSpace> V;             //< (Np, Np)
-    utility::View<const Real, 2, MemSpace> invV;          //< (Np, Np)
-    utility::View<const Real, 2, MemSpace> M;             //< (Np, Np)
-    utility::View<const Real, 2, MemSpace> invM;          //< (Np, Np)
-    utility::View<const Real, 2, MemSpace> Lift;          //< (Np, NfpTot)
-    utility::View<const Real, 1, MemSpace> IntWeightLgl;  //< (Np)
+    utility::View<const Real, 2, MemSpace> V;             //!< (Np, Np)
+    utility::View<const Real, 2, MemSpace> invV;          //!< (Np, Np)
+    utility::View<const Real, 2, MemSpace> M;             //!< (Np, Np)
+    utility::View<const Real, 2, MemSpace> invM;          //!< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Lift;          //!< (Np, NfpTot)
+    utility::View<const Real, 1, MemSpace> IntWeightLgl;  //!< (Np)
 };
 
 //! ElementBaseData plus the arrays of an ElementBase1D.
@@ -83,10 +84,10 @@ template <typename MemSpace>
 struct ElementBase1DData : ElementBaseData<MemSpace> {
     std::size_t PolyOrder = 0;
     std::size_t Nfp = 0;
-    utility::View<const int, 2, MemSpace> Fmask;   //< (Nfp, Nfaces), 0-based node indices
-    utility::View<const Real, 1, MemSpace> x1;     //< (Np)
-    utility::View<const Real, 2, MemSpace> Dx1;    //< (Np, Np)
-    utility::View<const Real, 2, MemSpace> Sx1;    //< (Np, Np)
+    utility::View<const int, 2, MemSpace> Fmask;   //!< (Nfp, Nfaces), 0-based node indices
+    utility::View<const Real, 1, MemSpace> x1;     //!< (Np)
+    utility::View<const Real, 2, MemSpace> Dx1;    //!< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Sx1;    //!< (Np, Np)
 };
 
 //! ElementBaseData plus the arrays of an ElementBase2D.
@@ -94,13 +95,13 @@ template <typename MemSpace>
 struct ElementBase2DData : ElementBaseData<MemSpace> {
     std::size_t PolyOrder = 0;
     std::size_t Nfp = 0;
-    utility::View<const int, 2, MemSpace> Fmask;   //< (Nfp, Nfaces), 0-based node indices
-    utility::View<const Real, 1, MemSpace> x1;     //< (Np)
-    utility::View<const Real, 1, MemSpace> x2;     //< (Np)
-    utility::View<const Real, 2, MemSpace> Dx1;    //< (Np, Np)
-    utility::View<const Real, 2, MemSpace> Dx2;    //< (Np, Np)
-    utility::View<const Real, 2, MemSpace> Sx1;    //< (Np, Np)
-    utility::View<const Real, 2, MemSpace> Sx2;    //< (Np, Np)
+    utility::View<const int, 2, MemSpace> Fmask;   //!< (Nfp, Nfaces), 0-based node indices
+    utility::View<const Real, 1, MemSpace> x1;     //!< (Np)
+    utility::View<const Real, 1, MemSpace> x2;     //!< (Np)
+    utility::View<const Real, 2, MemSpace> Dx1;    //!< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Dx2;    //!< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Sx1;    //!< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Sx2;    //!< (Np, Np)
 };
 
 //! ElementBaseData plus the arrays of an ElementBase3D.
@@ -108,16 +109,16 @@ template <typename MemSpace>
 struct ElementBase3DData : ElementBaseData<MemSpace> {
     std::size_t PolyOrder_h = 0, Nnode_h1D = 0, Nfaces_h = 0, Nfp_h = 0;
     std::size_t PolyOrder_v = 0, Nnode_v = 0, Nfaces_v = 0, Nfp_v = 0;
-    utility::View<const int, 2, MemSpace> Fmask_h;          //< (Nfp_h, Nfaces_h)
-    utility::View<const int, 2, MemSpace> Fmask_v;          //< (Nfp_v, Nfaces_v)
-    utility::View<const int, 2, MemSpace> Colmask;          //< (Nnode_v, Nfp_v)
-    utility::View<const int, 2, MemSpace> Hslice;           //< (Nfp_v, Nnode_v)
-    utility::View<const int, 1, MemSpace> IndexH2Dto3D;     //< (Np)
-    utility::View<const int, 1, MemSpace> IndexH2Dto3D_bnd; //< (NfpTot)
-    utility::View<const int, 1, MemSpace> IndexZ1Dto3D;     //< (Np)
-    utility::View<const Real, 1, MemSpace> x1, x2, x3;      //< (Np)
-    utility::View<const Real, 2, MemSpace> Dx1, Dx2, Dx3;   //< (Np, Np)
-    utility::View<const Real, 2, MemSpace> Sx1, Sx2, Sx3;   //< (Np, Np)
+    utility::View<const int, 2, MemSpace> Fmask_h;          //!< (Nfp_h, Nfaces_h)
+    utility::View<const int, 2, MemSpace> Fmask_v;          //!< (Nfp_v, Nfaces_v)
+    utility::View<const int, 2, MemSpace> Colmask;          //!< (Nnode_v, Nfp_v)
+    utility::View<const int, 2, MemSpace> Hslice;           //!< (Nfp_v, Nnode_v)
+    utility::View<const int, 1, MemSpace> IndexH2Dto3D;     //!< (Np)
+    utility::View<const int, 1, MemSpace> IndexH2Dto3D_bnd; //!< (NfpTot)
+    utility::View<const int, 1, MemSpace> IndexZ1Dto3D;     //!< (Np)
+    utility::View<const Real, 1, MemSpace> x1, x2, x3;      //!< (Np)
+    utility::View<const Real, 2, MemSpace> Dx1, Dx2, Dx3;   //!< (Np, Np)
+    utility::View<const Real, 2, MemSpace> Sx1, Sx2, Sx3;   //!< (Np, Np)
 };
 
 //! Common base for every finite element: the Vandermonde matrix and the
@@ -126,10 +127,10 @@ class ElementBase {
 public:
     virtual ~ElementBase() = default;
 
-    int Np() const noexcept { return Np_; }             //< Number of nodes within the element.
-    int Nfaces() const noexcept { return Nfaces_; }      //< Number of faces.
-    int NfpTot() const noexcept { return NfpTot_; }       //< Total number of nodes on faces.
-    int Nv() const noexcept { return Nv_; }              //< Number of vertices.
+    int Np() const noexcept { return Np_; }             //!< Number of nodes within the element.
+    int Nfaces() const noexcept { return Nfaces_; }      //!< Number of faces.
+    int NfpTot() const noexcept { return NfpTot_; }       //!< Total number of nodes on faces.
+    int Nv() const noexcept { return Nv_; }              //!< Number of vertices.
     bool IsLumpedMatrix() const noexcept { return lumped_mat_flag_; }
 
     HostView<const Real, 2> V() const { return V_.HostView<2>(np(), np()); }
@@ -160,8 +161,11 @@ protected:
 
     void FillDeviceData(ElementBaseData<utility::DeviceSpace>& d) const;
 
-    std::size_t np() const { return static_cast<std::size_t>(Np_); }
-    std::size_t nfpTot() const { return static_cast<std::size_t>(NfpTot_); }
+    //! Sets M_ and invM_ from V_, or from IntWeightLgl_ if the mass matrix is lumped.
+    void SetMassMat();
+
+    std::size_t np() const { return Np_; }
+    std::size_t nfpTot() const { return NfpTot_; }
 
     int Np_ = 0;
     int Nfaces_ = 0;
@@ -204,8 +208,8 @@ protected:
     //! Copies every array (ElementBase's and the ones above) from the host to the device.
     void SyncToDevice1D();
 
-    std::size_t nfp() const { return static_cast<std::size_t>(Nfp_); }
-    std::size_t nfaces() const { return static_cast<std::size_t>(Nfaces_); }
+    std::size_t nfp() const { return Nfp_; }
+    std::size_t nfaces() const { return Nfaces_; }
 
     int PolyOrder_ = 0;
     int Nfp_ = 0;
@@ -261,8 +265,8 @@ protected:
     //! Copies every array (ElementBase's and the ones above) from the host to the device.
     void SyncToDevice2D();
 
-    std::size_t nfp() const { return static_cast<std::size_t>(Nfp_); }
-    std::size_t nfaces() const { return static_cast<std::size_t>(Nfaces_); }
+    std::size_t nfp() const { return Nfp_; }
+    std::size_t nfaces() const { return Nfaces_; }
 
     int PolyOrder_ = 0;
     int Nfp_ = 0;
@@ -292,13 +296,13 @@ private:
 class ElementBase3D : public ElementBase {
 public:
     int PolyOrder_h() const noexcept { return PolyOrder_h_; }
-    int Nnode_h1D() const noexcept { return Nnode_h1D_; }   //< Number of nodes along a horizontal direction.
-    int Nfaces_h() const noexcept { return Nfaces_h_; }     //< Number of horizontal (lateral) faces.
-    int Nfp_h() const noexcept { return Nfp_h_; }           //< Number of nodes on a horizontal face.
+    int Nnode_h1D() const noexcept { return Nnode_h1D_; }   //!< Number of nodes along a horizontal direction.
+    int Nfaces_h() const noexcept { return Nfaces_h_; }     //!< Number of horizontal (lateral) faces.
+    int Nfp_h() const noexcept { return Nfp_h_; }           //!< Number of nodes on a horizontal face.
     int PolyOrder_v() const noexcept { return PolyOrder_v_; }
-    int Nnode_v() const noexcept { return Nnode_v_; }       //< Number of nodes along the vertical direction.
-    int Nfaces_v() const noexcept { return Nfaces_v_; }     //< Number of vertical (bottom/top) faces.
-    int Nfp_v() const noexcept { return Nfp_v_; }           //< Number of nodes on a vertical face.
+    int Nnode_v() const noexcept { return Nnode_v_; }       //!< Number of nodes along the vertical direction.
+    int Nfaces_v() const noexcept { return Nfaces_v_; }     //!< Number of vertical (bottom/top) faces.
+    int Nfp_v() const noexcept { return Nfp_v_; }           //!< Number of nodes on a vertical face.
 
     //! Fmask_h(k, f): node index of the k-th node on horizontal face f.
     HostView<const int, 2> Fmask_h() const { return Fmask_h_.HostView<2>(nfp_h(), nfaces_h()); }
@@ -356,12 +360,12 @@ protected:
     //! Copies every array (ElementBase's and the ones above) from the host to the device.
     void SyncToDevice3D();
 
-    std::size_t nnode_h1D() const { return static_cast<std::size_t>(Nnode_h1D_); }
-    std::size_t nnode_v() const { return static_cast<std::size_t>(Nnode_v_); }
-    std::size_t nfaces_h() const { return static_cast<std::size_t>(Nfaces_h_); }
-    std::size_t nfaces_v() const { return static_cast<std::size_t>(Nfaces_v_); }
-    std::size_t nfp_h() const { return static_cast<std::size_t>(Nfp_h_); }
-    std::size_t nfp_v() const { return static_cast<std::size_t>(Nfp_v_); }
+    std::size_t nnode_h1D() const { return Nnode_h1D_; }
+    std::size_t nnode_v() const { return Nnode_v_; }
+    std::size_t nfaces_h() const { return Nfaces_h_; }
+    std::size_t nfaces_v() const { return Nfaces_v_; }
+    std::size_t nfp_h() const { return Nfp_h_; }
+    std::size_t nfp_v() const { return Nfp_v_; }
 
     int PolyOrder_h_ = 0, Nnode_h1D_ = 0, Nfaces_h_ = 0, Nfp_h_ = 0;
     int PolyOrder_v_ = 0, Nnode_v_ = 0, Nfaces_v_ = 0, Nfp_v_ = 0;
@@ -395,6 +399,15 @@ void ConstructMassMat(HostView<const Real, 2> V, HostView<Real, 2> mass_mat, Hos
 //! @throws std::invalid_argument on a shape mismatch between the arguments.
 void ConstructStiffMat(HostView<const Real, 2> mass_mat, HostView<const Real, 2> inv_mass_mat,
                        HostView<const Real, 2> d_mat, HostView<Real, 2> stiff_mat);
+
+//! The mass matrix of a face (Fortran: MassEdge) from its Vandermonde matrix V (Nfp, Nfp), or the
+//! lumped one from its integration weights w (Nfp).
+void ConstructFaceMassMat(bool lumped, HostView<const Real, 2> V, const std::vector<Real>& w,
+                          HostView<Real, 2> mass_edge);
+
+//! Emat(Fmask(:,f), is + f*Nfp : is + (f+1)*Nfp) = mass_edge for the faces f of Fmask (Nfp, number of the faces).
+//! @param is index of the first node of these faces in the NfpTot face nodes.
+void SetFacesOfEMat(HostView<const int, 2> Fmask, HostView<const Real, 2> mass_edge, int is, HostView<Real, 2> Emat);
 
 //! LiftMat = InvMassMat * EMat.
 //! @throws std::invalid_argument on a shape mismatch between the arguments.

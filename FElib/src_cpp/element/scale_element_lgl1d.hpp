@@ -25,7 +25,7 @@ using Real = double;
 
 //! Normalization factor of the degree-p Legendre polynomial: sqrt(p + 1/2).
 //! The modal basis of the elements is P_p(x) * sqrt(p + 1/2) (orthonormal on [-1, 1]).
-inline Real LegendreNormFac(std::size_t p) { return std::sqrt(static_cast<Real>(p) + 0.5); }
+inline Real LegendreNormFac(int p) { return std::sqrt(p + 0.5); }
 
 //! 1D data on the LGL nodes of polynomial order `order` (n = order + 1 nodes).
 //! All matrices are column-major with the index order of the Fortran sources.

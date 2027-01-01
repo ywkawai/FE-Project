@@ -19,6 +19,10 @@
 namespace FElib {
 namespace element {
 
+namespace detail {
+class Lgl1D;
+}
+
 class QuadrilateralElement : public ElementBase2D {
 public:
     //! @param elem_order polynomial order in each direction (Np = (elem_order + 1)^2).
@@ -31,10 +35,10 @@ public:
     //! points and their integration weights (always returned; optional in
     //! Fortran). Point n_ = p1_ + p2_*interp_poly_order.
     struct IntrpResult {
-        std::vector<Real> matrix;   //< (interp_poly_order^2, Np), column-major
-        std::vector<Real> weights;  //< (interp_poly_order^2)
-        std::vector<Real> x;        //< (interp_poly_order^2)
-        std::vector<Real> y;        //< (interp_poly_order^2)
+        std::vector<Real> matrix;   //!< (interp_poly_order^2, Np), column-major
+        std::vector<Real> weights;  //!< (interp_poly_order^2)
+        std::vector<Real> x;        //!< (interp_poly_order^2)
+        std::vector<Real> y;        //!< (interp_poly_order^2)
     };
 
     //! @throws std::invalid_argument if interp_poly_order < 1.
@@ -42,6 +46,11 @@ public:
 
 private:
     void ConstructElement();
+    //! Steps of ConstructElement (Fortran: construct_Element)
+    void SetFmask();
+    //! x1, x2, V, invV, Dx1, Dx2 and IntWeightLgl
+    void SetCoordAndMatrices(const detail::Lgl1D& lgl);
+    void SetLiftMat(const detail::Lgl1D& lgl);
 };
 
 }  // namespace element

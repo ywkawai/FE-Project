@@ -22,9 +22,10 @@
  *     const Real* qe = &qd(0, ke);   // element ke of qd (Np, Ne)
  *     op.Dx([&](std::size_t n) { return qe[n]; }, i, j, k)
  * (reading through a pointer to the element's column avoids the 2D index
- * arithmetic with the run-time extent in every access), so a kernel can combine several operations and its own terms (metric
- * factors, several variables) without temporary arrays. The batched
- * functions (ApplyDx, ..., Div) run such kernels over all elements.
+ * arithmetic with the run-time extent in every access), so a kernel can combine
+ * several operations and its own terms (metric factors, several variables)
+ * without temporary arrays. The batched functions (ApplyDx, ..., Div) run such
+ * kernels over all elements.
  *
  * Node n = i + j*nh + k*nh*nh (nh = Nnode_h1D, nv = Nnode_v); face nodes as in
  * HexahedralElement (scale_element_hexahedral.hpp).
@@ -121,15 +122,16 @@ struct TensorProd3DOp {
     template <typename T, int R>
     using V = utility::View<const T, R, MemSpace>;
 
-    NH nh{};                   //< Nnode_h1D
-    NV nv{};                   //< Nnode_v
-    V<Real, 2> Dh;             //< (nh, nh) 1D differential matrix, horizontal: Dh(i, l) = dL_l/dx (x_i)
-    V<Real, 2> Dv;             //< (nv, nv) 1D differential matrix, vertical
-    V<Real, 2> LiftH;          //< (nh, 2) lifting coefficients along the normal of the lateral faces (0: at -1, 1: at +1)
-    V<Real, 2> LiftV;          //< (nv, 2) lifting coefficients along the normal of the bottom (0) and top (1) faces
-    V<Real, 2> VFilter;        //< (nv, nv) 1D vertical filter removing the highest mode
-    V<Real, 2> LiftM;          //< (Np, 6) the lifting coefficient of each node for the face node on its normal line
-                               //< through each face (Fortran: Lift_mat(i,j,k,f) of the GPU kernels)
+    NH nh{};                   //!< Nnode_h1D
+    NV nv{};                   //!< Nnode_v
+    V<Real, 2> Dh;             //!< (nh, nh) 1D differential matrix, horizontal: Dh(i, l) = dL_l/dx (x_i)
+    V<Real, 2> Dv;             //!< (nv, nv) 1D differential matrix, vertical
+    V<Real, 2> LiftH;          //!< (nh, 2) lifting coefficients along the normal of the lateral faces
+                               //!< (0: at -1, 1: at +1)
+    V<Real, 2> LiftV;          //!< (nv, 2) lifting coefficients along the normal of the bottom (0) and top (1) faces
+    V<Real, 2> VFilter;        //!< (nv, nv) 1D vertical filter removing the highest mode
+    V<Real, 2> LiftM;          //!< (Np, 6) the lifting coefficient of each node for the face node on its normal line
+                               //!< through each face (Fortran: Lift_mat(i,j,k,f) of the GPU kernels)
 
     std::size_t Np() const { return nh * nh * nv; }
     std::size_t NfpTot() const { return 4 * nh * nv + 2 * nh * nh; }
@@ -259,8 +261,8 @@ template <typename MemSpace = utility::DeviceSpace>
 struct General3DOp {
     std::size_t nh = 0;
     std::size_t nv = 0;
-    common::EllView<MemSpace> DxMat, DyMat, DzMat, LiftMat;  //< (Np, Np) x 3, (Np, NfpTot)
-    utility::View<const Real, 2, MemSpace> VFilterMat;        //< (Np, Np), dense
+    common::EllView<MemSpace> DxMat, DyMat, DzMat, LiftMat;  //!< (Np, Np) x 3, (Np, NfpTot)
+    utility::View<const Real, 2, MemSpace> VFilterMat;        //!< (Np, Np), dense
 
     std::size_t Np() const { return nh * nh * nv; }
     std::size_t NfpTot() const { return 4 * nh * nv + 2 * nh * nh; }
@@ -302,8 +304,8 @@ template <typename NH = std::size_t, typename NV = std::size_t, typename MemSpac
 struct ModalFilter3DTensorProdOp {
     NH nh{};
     NV nv{};
-    utility::View<const Real, 2, MemSpace> Fh;  //< (nh, nh) 1D filter matrix, horizontal
-    utility::View<const Real, 2, MemSpace> Fv;  //< (nv, nv) 1D filter matrix, vertical
+    utility::View<const Real, 2, MemSpace> Fh;  //!< (nh, nh) 1D filter matrix, horizontal
+    utility::View<const Real, 2, MemSpace> Fv;  //!< (nv, nv) 1D filter matrix, vertical
 
     std::size_t Np() const { return nh * nh * nv; }
 
@@ -344,7 +346,7 @@ template <typename MemSpace = utility::DeviceSpace>
 struct ModalFilter3DGeneralOp {
     std::size_t nh = 0;
     std::size_t nv = 0;
-    utility::View<const Real, 2, MemSpace> FilterMat;  //< (Np, Np)
+    utility::View<const Real, 2, MemSpace> FilterMat;  //!< (Np, Np)
 
     std::size_t Np() const { return nh * nh * nv; }
 
@@ -403,7 +405,8 @@ template <typename Op, typename F, std::size_t... P>
 void DispatchFixed(const Op& op, F& f, std::index_sequence<P...>)
 {
     // P = 0, 1, ... -> Nnode = P + 2 (p = P + 1)
-    const bool done = op.nh == op.nv && ((op.nh == P + 2 && (f(op.template WithFixedExtents<P + 2, P + 2>()), true)) || ...);
+    const bool done =
+        op.nh == op.nv && ((op.nh == P + 2 && (f(op.template WithFixedExtents<P + 2, P + 2>()), true)) || ...);
     if (!done) f(op);
 }
 }  // namespace operation_detail
@@ -446,6 +449,10 @@ public:
     TensorProd3DOp<std::size_t, std::size_t, utility::HostSpace> HostOp() const;
 
 private:
+    void SetDiffMats(const ElementBase3D& elem);  //!< Dh_, Dv_
+    void SetLiftMats(const ElementBase3D& elem);  //!< LiftH_, LiftV_, LiftM_
+    void SetVFilter(const ElementBase3D& elem);   //!< VFilter_
+
     std::size_t nh_ = 0, nv_ = 0;
     utility::DualArray<Real> Dh_, Dv_, LiftH_, LiftV_, VFilter_, LiftM_;
 };
@@ -544,7 +551,8 @@ namespace operation_detail {
 //! out(i) = s + sum of a(i, c) * x(incx * c) for the K columns of a (column-major, m rows), in the
 //! order of the columns, with s = 0 (Add = false) or s = out(i). The loop over the rows is vectorized.
 template <std::size_t K, bool Add, typename M>
-inline void ColumnsHost(M m_, const Real* __restrict a, const Real* __restrict x, std::size_t incx, Real* __restrict out)
+inline void ColumnsHost(M m_, const Real* __restrict a, const Real* __restrict x, std::size_t incx,
+                        Real* __restrict out)
 {
     const std::size_t m = m_;
     FELIB_OMP_SIMD(omp simd)
@@ -651,8 +659,8 @@ struct DivMetric {
 
 namespace operation_detail {
 void CheckFusedDivArgs(std::size_t np, std::size_t nfptot, std::size_t nvar, std::size_t ne,
-                       utility::DeviceView<const Real, 3> fq, const DivMetric& metric, utility::DeviceView<Real, 4> work,
-                       bool use_work);
+                       utility::DeviceView<const Real, 3> fq, const DivMetric& metric,
+                       utility::DeviceView<Real, 4> work, bool use_work);
 
 template <typename T>
 struct IsTensorProd3DOp : std::false_type {};
@@ -1185,7 +1193,8 @@ void ApplyModalFilter(const ModalFilter3DGeneralOp<MemSpace>& op, utility::Devic
     (void)queue;
     operation_detail::ApplyModalFilterHost(op, q, out);
 #else
-    operation_detail::ForEachNode(op, q.extent(1), queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
+    const std::size_t ne = q.extent(1);
+    operation_detail::ForEachNode(op, ne, queue, [=](const auto& o, std::size_t ij, std::size_t k, std::size_t ke) {
         const Real* qe = &q(0, ke);
         out(ij + k * o.nh * o.nh, ke) = o.Filter([&](std::size_t n) { return qe[n]; }, ij % o.nh, ij / o.nh, k);
     });

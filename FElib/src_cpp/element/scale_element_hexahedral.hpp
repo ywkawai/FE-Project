@@ -23,6 +23,10 @@
 namespace FElib {
 namespace element {
 
+namespace detail {
+class Lgl1D;
+}
+
 class HexahedralElement : public ElementBase3D {
 public:
     //! @param elem_order_h polynomial order in the horizontal directions.
@@ -36,11 +40,11 @@ public:
     //! points and their integration weights (always returned; optional in
     //! Fortran). Point n_ = p1_ + p2_*m + p3_*m^2 (m = interp_poly_order).
     struct IntrpResult {
-        std::vector<Real> matrix;   //< (interp_poly_order^3, Np), column-major
-        std::vector<Real> weights;  //< (interp_poly_order^3)
-        std::vector<Real> x;        //< (interp_poly_order^3)
-        std::vector<Real> y;        //< (interp_poly_order^3)
-        std::vector<Real> z;        //< (interp_poly_order^3)
+        std::vector<Real> matrix;   //!< (interp_poly_order^3, Np), column-major
+        std::vector<Real> weights;  //!< (interp_poly_order^3)
+        std::vector<Real> x;        //!< (interp_poly_order^3)
+        std::vector<Real> y;        //!< (interp_poly_order^3)
+        std::vector<Real> z;        //!< (interp_poly_order^3)
     };
 
     //! @throws std::invalid_argument if interp_poly_order < 1.
@@ -48,6 +52,11 @@ public:
 
 private:
     void ConstructElement();
+    //! Steps of ConstructElement (Fortran: construct_Element)
+    void SetNodeIndices();  //!< Fmask_h, Fmask_v, Colmask, Hslice, IndexH2Dto3D, IndexH2Dto3D_bnd, IndexZ1Dto3D
+    //! x1, x2, x3, V, invV, Dx1, Dx2, Dx3 and IntWeightLgl
+    void SetCoordAndMatrices(const detail::Lgl1D& lgl_h, const detail::Lgl1D& lgl_v);
+    void SetLiftMat(const detail::Lgl1D& lgl_h, const detail::Lgl1D& lgl_v);
 };
 
 }  // namespace element

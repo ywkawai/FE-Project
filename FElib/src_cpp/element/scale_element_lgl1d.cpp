@@ -15,7 +15,7 @@ Lgl1D::Lgl1D(int order) : order_(order), n_(0)
     if (order < 1) {
         throw std::invalid_argument("Lgl1D: order must be >= 1");
     }
-    n_ = static_cast<std::size_t>(order) + 1;
+    n_ = order + 1;
 
     pts_ = GenGaussLobattoPt(order);
     w_ = GenGaussLobattoPtIntWeight(order);
@@ -27,8 +27,8 @@ Lgl1D::Lgl1D(int order) : order_(order), n_(0)
     V_.resize(n_ * n_);
     HostView<Real, 2> V(V_.data(), n_, n_);
     const auto P = this->P();
-    for (std::size_t p = 0; p < n_; ++p) {
-        for (std::size_t i = 0; i < n_; ++i) V(i, p) = P(i, p) * LegendreNormFac(p);
+    for (int p = 0; p <= order; ++p) {
+        for (int i = 0; i <= order; ++i) V(i, p) = P(i, p) * LegendreNormFac(p);
     }
 }
 

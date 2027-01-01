@@ -39,247 +39,192 @@ HexahedralElement::HexahedralElement(int elem_order_h, int elem_order_v, bool lu
     SyncToDevice3D();
 }
 
-namespace {
-
-//! Mass matrix of a face from its 2D Vandermonde matrix (or the lumped one from the weights).
-void FaceMassMat(bool lumped, HostView<const Real, 2> V2D, const std::vector<Real>& w2D, HostView<Real, 2> mass)
+void HexahedralElement::ConstructElement()
 {
-    const std::size_t n = V2D.extent(0);
-    if (lumped) {
-        for (std::size_t j = 0; j < n; ++j)
-            for (std::size_t i = 0; i < n; ++i) mass(i, j) = (i == j) ? w2D[i] : 0.0;
-    } else {
-        std::vector<Real> inv_buf(n * n);
-        ConstructMassMat(V2D, mass, HostView<Real, 2>(inv_buf.data(), n, n));
+    const Lgl1D lgl_h(PolyOrder_h_), lgl_v(PolyOrder_v_);
+
+    SetNodeIndices();
+    SetCoordAndMatrices(lgl_h, lgl_v);
+
+    //- The mass and stiffness matrices
+    SetMassMat();
+    ConstructStiffMat(M(), InvM(), Dx1(), Sx1_.HostView<2>(np(), np()));
+    ConstructStiffMat(M(), InvM(), Dx2(), Sx2_.HostView<2>(np(), np()));
+    ConstructStiffMat(M(), InvM(), Dx3(), Sx3_.HostView<2>(np(), np()));
+
+    SetLiftMat(lgl_h, lgl_v);
+}
+
+void HexahedralElement::SetNodeIndices()
+{
+    const int nh = Nnode_h1D_, nv = Nnode_v_;
+    const auto node = [=](int i, int j, int k) { return i + j * nh + k * nh * nh; };
+
+    //- Fmask_h, Fmask_v: the nodes of the faces
+    const auto Fmask_h = Fmask_h_.HostView<2>(nfp_h(), nfaces_h());
+    const auto Fmask_v = Fmask_v_.HostView<2>(nfp_v(), nfaces_v());
+    for (int k = 0; k < nv; ++k) {
+        for (int i = 0; i < nh; ++i) {
+            const int fp = i + k * nh;
+            Fmask_h(fp, 0) = node(i, 0, k);
+            Fmask_h(fp, 1) = node(nh - 1, i, k);
+            Fmask_h(fp, 2) = node(i, nh - 1, k);
+            Fmask_h(fp, 3) = node(0, i, k);
+        }
+    }
+    for (int fp = 0; fp < Nfp_v_; ++fp) {
+        Fmask_v(fp, 0) = fp;
+        Fmask_v(fp, 1) = fp + (nv - 1) * Nfp_v_;
+    }
+
+    //- Colmask, Hslice, IndexH2Dto3D, IndexZ1Dto3D: node n is horizontal node n2 of layer k
+    const auto Colmask = Colmask_.HostView<2>(nnode_v(), nfp_v());
+    const auto Hslice = Hslice_.HostView<2>(nfp_v(), nnode_v());
+    const auto IndexH2Dto3D = IndexH2Dto3D_.HostView<1>(np());
+    const auto IndexZ1Dto3D = IndexZ1Dto3D_.HostView<1>(np());
+    for (int k = 0; k < nv; ++k) {
+        for (int n2 = 0; n2 < Nfp_v_; ++n2) {
+            const int n = n2 + k * Nfp_v_;
+            Colmask(k, n2) = n;
+            Hslice(n2, k) = n;
+            IndexH2Dto3D(n) = n2;
+            IndexZ1Dto3D(n) = k;
+        }
+    }
+
+    //- IndexH2Dto3D_bnd: the horizontal node of each face node (Fortran takes it from the Fmask of a
+    //  QuadrilateralElement)
+    const auto IndexH2Dto3D_bnd = IndexH2Dto3D_bnd_.HostView<1>(nfpTot());
+    int fp_tot = 0;
+    for (int f = 0; f < Nfaces_h_; ++f) {
+        for (int fp = 0; fp < Nfp_h_; ++fp) IndexH2Dto3D_bnd(fp_tot++) = IndexH2Dto3D(Fmask_h(fp, f));
+    }
+    for (int f = 0; f < Nfaces_v_; ++f) {
+        for (int fp = 0; fp < Nfp_v_; ++fp) IndexH2Dto3D_bnd(fp_tot++) = IndexH2Dto3D(Fmask_v(fp, f));
     }
 }
 
-}  // namespace
-
-void HexahedralElement::ConstructElement()
+void HexahedralElement::SetCoordAndMatrices(const Lgl1D& lgl_h, const Lgl1D& lgl_v)
 {
-    const std::size_t n = np();
-    const std::size_t nh = nnode_h1D();
-    const std::size_t nv = nnode_v();
-    const Lgl1D lgl_h(PolyOrder_h_);
-    const Lgl1D lgl_v(PolyOrder_v_);
-    const auto pts_h = lgl_h.Pts();
-    const auto pts_v = lgl_v.Pts();
-    const auto Ph = lgl_h.P();
-    const auto Pv = lgl_v.P();
-    const auto DLh = lgl_h.DLagr();
-    const auto DLv = lgl_v.DLagr();
-    const auto wh = lgl_h.Weights();
-    const auto wv = lgl_v.Weights();
+    const int nh = Nnode_h1D_, nv = Nnode_v_;
+    const auto lglPts1D_h = lgl_h.Pts(), lglPts1D_v = lgl_v.Pts();
+    const auto intWeight_h = lgl_h.Weights(), intWeight_v = lgl_v.Weights();
+    const auto P1D_ori_h = lgl_h.P(), P1D_ori_v = lgl_v.P();
+    const auto DLagr1D_h = lgl_h.DLagr(), DLagr1D_v = lgl_v.DLagr();
 
-    auto node = [nh](std::size_t i, std::size_t j, std::size_t k) { return static_cast<int>(i + j * nh + k * nh * nh); };
-    // Node index on an edge of the 2D (horizontal) element (QuadrilateralElement's Fmask).
-    auto quad_fmask = [nh](std::size_t k, std::size_t f) -> int {
-        switch (f) {
-            case 0: return static_cast<int>(k);
-            case 1: return static_cast<int>(nh - 1 + k * nh);
-            case 2: return static_cast<int>(k + (nh - 1) * nh);
-            default: return static_cast<int>(k * nh);
-        }
-    };
-
-    // Face masks
-    const auto fmask_h = Fmask_h_.HostView<2>(nfp_h(), nfaces_h());
-    const auto fmask_v = Fmask_v_.HostView<2>(nfp_v(), nfaces_v());
-    for (std::size_t k = 0; k < nv; ++k) {
-        for (std::size_t a = 0; a < nh; ++a) {
-            const std::size_t fp = a + k * nh;
-            fmask_h(fp, 0) = node(a, 0, k);
-            fmask_h(fp, 1) = node(nh - 1, a, k);
-            fmask_h(fp, 2) = node(a, nh - 1, k);
-            fmask_h(fp, 3) = node(0, a, k);
-        }
-    }
-    for (std::size_t j = 0; j < nh; ++j) {
-        for (std::size_t i = 0; i < nh; ++i) {
-            fmask_v(i + j * nh, 0) = node(i, j, 0);
-            fmask_v(i + j * nh, 1) = node(i, j, nv - 1);
-        }
-    }
-
-    // Colmask, Hslice, IndexH2Dto3D, IndexZ1Dto3D
-    const auto colmask = Colmask_.HostView<2>(nv, nfp_v());
-    const auto hslice = Hslice_.HostView<2>(nfp_v(), nv);
-    const auto h2d = IndexH2Dto3D_.HostView<1>(n);
-    const auto z1d = IndexZ1Dto3D_.HostView<1>(n);
-    for (std::size_t k = 0; k < nv; ++k) {
-        for (std::size_t j = 0; j < nh; ++j) {
-            for (std::size_t i = 0; i < nh; ++i) {
-                const std::size_t n2 = i + j * nh;
-                const auto nn = static_cast<std::size_t>(node(i, j, k));
-                colmask(k, n2) = node(i, j, k);
-                hslice(n2, k) = node(i, j, k);
-                h2d(nn) = static_cast<int>(n2);
-                z1d(nn) = static_cast<int>(k);
-            }
-        }
-    }
-
-    // IndexH2Dto3D_bnd: the horizontal node of each face node. Fortran builds a
-    // temporary QuadrilateralElement for its Fmask; the same formula is used directly.
-    const auto h2d_bnd = IndexH2Dto3D_bnd_.HostView<1>(nfpTot());
-    for (std::size_t f = 0; f < nfaces_h(); ++f)
-        for (std::size_t k = 0; k < nv; ++k)
-            for (std::size_t a = 0; a < nh; ++a) h2d_bnd(a + k * nh + f * nfp_h()) = quad_fmask(a, f);
-    for (std::size_t f = 0; f < nfaces_v(); ++f)
-        for (std::size_t j = 0; j < nh; ++j)
-            for (std::size_t i = 0; i < nh; ++i)
-                h2d_bnd(i + j * nh + f * nfp_v() + nfaces_h() * nfp_h()) = static_cast<int>(i + j * nh);
-
-    // Coordinates, Vandermonde and differential matrices
-    const auto x1 = x1_.HostView<1>(n);
-    const auto x2 = x2_.HostView<1>(n);
-    const auto x3 = x3_.HostView<1>(n);
-    const auto V = V_.HostView<2>(n, n);
-    const auto Dx1 = Dx1_.HostView<2>(n, n);  // zero-filled
-    const auto Dx2 = Dx2_.HostView<2>(n, n);
-    const auto Dx3 = Dx3_.HostView<2>(n, n);
-    for (std::size_t k = 0; k < nv; ++k) {
-        for (std::size_t j = 0; j < nh; ++j) {
-            for (std::size_t i = 0; i < nh; ++i) {
-                const auto nn = static_cast<std::size_t>(node(i, j, k));
-                x1(nn) = pts_h(i);
-                x2(nn) = pts_h(j);
-                x3(nn) = pts_v(k);
-                for (std::size_t p3 = 0; p3 < nv; ++p3) {
-                    for (std::size_t p2 = 0; p2 < nh; ++p2) {
-                        for (std::size_t p1 = 0; p1 < nh; ++p1) {
-                            const auto l = static_cast<std::size_t>(node(p1, p2, p3));
-                            V(nn, l) = (Ph(i, p1) * Ph(j, p2) * Pv(k, p3)) *
-                                       std::sqrt((static_cast<Real>(p1) + 0.5) * (static_cast<Real>(p2) + 0.5) *
-                                                 (static_cast<Real>(p3) + 0.5));
-                            if (p2 == j && p3 == k) Dx1(nn, l) = DLh(p1, i);
-                            if (p1 == i && p3 == k) Dx2(nn, l) = DLh(p2, j);
-                            if (p1 == i && p2 == j) Dx3(nn, l) = DLv(p3, k);
+    const auto x1 = x1_.HostView<1>(np()), x2 = x2_.HostView<1>(np()), x3 = x3_.HostView<1>(np());
+    const auto w = IntWeightLgl_.HostView<1>(np());
+    const auto V = V_.HostView<2>(np(), np());
+    const auto Dx1 = Dx1_.HostView<2>(np(), np());  // Dx1, Dx2 and Dx3 are zero-filled
+    const auto Dx2 = Dx2_.HostView<2>(np(), np());
+    const auto Dx3 = Dx3_.HostView<2>(np(), np());
+    for (int k = 0; k < nv; ++k) {
+        for (int j = 0; j < nh; ++j) {
+            for (int i = 0; i < nh; ++i) {
+                const int n = i + j * nh + k * nh * nh;
+                x1(n) = lglPts1D_h(i);
+                x2(n) = lglPts1D_h(j);
+                x3(n) = lglPts1D_v(k);
+                w(n) = intWeight_h(i) * intWeight_h(j) * intWeight_v(k);
+                for (int p3 = 0; p3 < nv; ++p3) {
+                    for (int p2 = 0; p2 < nh; ++p2) {
+                        for (int p1 = 0; p1 < nh; ++p1) {
+                            const int l = p1 + p2 * nh + p3 * nh * nh;
+                            V(n, l) = (P1D_ori_h(i, p1) * P1D_ori_h(j, p2) * P1D_ori_v(k, p3)) *
+                                      std::sqrt((p1 + 0.5) * (p2 + 0.5) * (p3 + 0.5));
+                            if (p2 == j && p3 == k) Dx1(n, l) = DLagr1D_h(p1, i);
+                            if (p1 == i && p3 == k) Dx2(n, l) = DLagr1D_h(p2, j);
+                            if (p1 == i && p2 == j) Dx3(n, l) = DLagr1D_v(p3, k);
                         }
                     }
                 }
             }
         }
     }
-    common::linalgebra::Inv(V, invV_.HostView<2>(n, n));
+    common::linalgebra::Inv(V, invV_.HostView<2>(np(), np()));
+}
 
-    // Integration weights
-    const auto w = IntWeightLgl_.HostView<1>(n);
-    for (std::size_t k = 0; k < nv; ++k)
-        for (std::size_t j = 0; j < nh; ++j)
-            for (std::size_t i = 0; i < nh; ++i) w(static_cast<std::size_t>(node(i, j, k))) = wh(i) * wh(j) * wv(k);
+namespace {
 
-    // Mass matrix
-    const auto M = M_.HostView<2>(n, n);
-    const auto invM = invM_.HostView<2>(n, n);
-    if (IsLumpedMatrix()) {
-        for (std::size_t l = 0; l < n; ++l) {
-            M(l, l) = w(l);
-            invM(l, l) = 1.0 / w(l);
+//! The mass matrix of a face whose nodes are the tensor product of the 1D nodes lgl1 (fastest) and lgl2.
+std::vector<Real> TensorProdFaceMassMat(const Lgl1D& lgl1, const Lgl1D& lgl2, bool lumped)
+{
+    const int n1 = lgl1.Order() + 1, n2 = lgl2.Order() + 1, Nfp = n1 * n2;
+    const auto P1 = lgl1.P(), P2 = lgl2.P();
+    std::vector<Real> V2D_buf(Nfp * Nfp), w2D(Nfp), mass_edge(Nfp * Nfp);
+    const HostView<Real, 2> V2D(V2D_buf.data(), Nfp, Nfp);
+    for (int j = 0; j < n2; ++j) {
+        for (int i = 0; i < n1; ++i) {
+            const int n = i + j * n1;
+            w2D[n] = lgl1.Weights()(i) * lgl2.Weights()(j);
+            for (int p2 = 0; p2 < n2; ++p2) {
+                for (int p1 = 0; p1 < n1; ++p1) {
+                    V2D(n, p1 + p2 * n1) = P1(i, p1) * P2(j, p2) * std::sqrt((p1 + 0.5) * (p2 + 0.5));
+                }
+            }
         }
-    } else {
-        ConstructMassMat(V, M, invM);
     }
+    ConstructFaceMassMat(lumped, V2D, w2D, HostView<Real, 2>(mass_edge.data(), Nfp, Nfp));
+    return mass_edge;
+}
 
-    // Stiffness matrices
-    ConstructStiffMat(M, invM, Dx1, Sx1_.HostView<2>(n, n));
-    ConstructStiffMat(M, invM, Dx2, Sx2_.HostView<2>(n, n));
-    ConstructStiffMat(M, invM, Dx3, Sx3_.HostView<2>(n, n));
+}  // namespace
 
-    // Lift matrix. The face mass matrices are the same for all horizontal
-    // faces and for both vertical faces, so each is built once (Fortran
-    // rebuilds them for every face).
-    const std::size_t nfph = nfp_h();
-    const std::size_t nfpv = nfp_v();
-    std::vector<Real> V2D_h_buf(nfph * nfph), V2D_v_buf(nfpv * nfpv);
-    HostView<Real, 2> V2D_h(V2D_h_buf.data(), nfph, nfph);
-    HostView<Real, 2> V2D_v(V2D_v_buf.data(), nfpv, nfpv);
-    std::vector<Real> w2D_h(nfph), w2D_v(nfpv);
-    for (std::size_t k = 0; k < nv; ++k)
-        for (std::size_t i = 0; i < nh; ++i) {
-            const std::size_t r = i + k * nh;
-            w2D_h[r] = wh(i) * wv(k);
-            for (std::size_t p3 = 0; p3 < nv; ++p3)
-                for (std::size_t p1 = 0; p1 < nh; ++p1)
-                    V2D_h(r, p1 + p3 * nh) = Ph(i, p1) * Pv(k, p3) *
-                                             std::sqrt((static_cast<Real>(p1) + 0.5) * (static_cast<Real>(p3) + 0.5));
-        }
-    for (std::size_t j = 0; j < nh; ++j)
-        for (std::size_t i = 0; i < nh; ++i) {
-            const std::size_t r = i + j * nh;
-            w2D_v[r] = wh(i) * wh(j);
-            for (std::size_t p2 = 0; p2 < nh; ++p2)
-                for (std::size_t p1 = 0; p1 < nh; ++p1)
-                    V2D_v(r, p1 + p2 * nh) = Ph(i, p1) * Ph(j, p2) *
-                                             std::sqrt((static_cast<Real>(p1) + 0.5) * (static_cast<Real>(p2) + 0.5));
-        }
+void HexahedralElement::SetLiftMat(const Lgl1D& lgl_h, const Lgl1D& lgl_v)
+{
+    // The mass matrix is the same for all the lateral faces, and for the bottom and top faces
+    const std::vector<Real> mass_edge_h = TensorProdFaceMassMat(lgl_h, lgl_v, IsLumpedMatrix());
+    const std::vector<Real> mass_edge_v = TensorProdFaceMassMat(lgl_h, lgl_h, IsLumpedMatrix());
 
-    std::vector<Real> mass_h_buf(nfph * nfph), mass_v_buf(nfpv * nfpv);
-    HostView<Real, 2> mass_h(mass_h_buf.data(), nfph, nfph);
-    HostView<Real, 2> mass_v(mass_v_buf.data(), nfpv, nfpv);
-    FaceMassMat(IsLumpedMatrix(), V2D_h, w2D_h, mass_h);
-    FaceMassMat(IsLumpedMatrix(), V2D_v, w2D_v, mass_v);
-
-    std::vector<Real> Emat_buf(n * nfpTot(), 0.0);
-    HostView<Real, 2> Emat(Emat_buf.data(), n, nfpTot());
-    for (std::size_t f = 0; f < nfaces_h(); ++f)
-        for (std::size_t m = 0; m < nfph; ++m)
-            for (std::size_t k = 0; k < nfph; ++k)
-                Emat(static_cast<std::size_t>(fmask_h(k, f)), f * nfph + m) = mass_h(k, m);
-    for (std::size_t f = 0; f < nfaces_v(); ++f)
-        for (std::size_t m = 0; m < nfpv; ++m)
-            for (std::size_t k = 0; k < nfpv; ++k)
-                Emat(static_cast<std::size_t>(fmask_v(k, f)), nfaces_h() * nfph + f * nfpv + m) = mass_v(k, m);
-    ConstructLiftMat(invM, Emat, Lift_.HostView<2>(n, nfpTot()));
+    std::vector<Real> Emat_buf(np() * nfpTot(), 0.0);
+    const HostView<Real, 2> Emat(Emat_buf.data(), np(), nfpTot());
+    SetFacesOfEMat(Fmask_h(), HostView<const Real, 2>(mass_edge_h.data(), nfp_h(), nfp_h()), 0, Emat);
+    SetFacesOfEMat(Fmask_v(), HostView<const Real, 2>(mass_edge_v.data(), nfp_v(), nfp_v()), Nfaces_h_ * Nfp_h_,
+                   Emat);
+    ConstructLiftMat(InvM(), Emat, Lift_.HostView<2>(np(), nfpTot()));
 }
 
 HexahedralElement::IntrpResult HexahedralElement::GenIntGaussLegendreIntrpMat(int interp_poly_order) const
 {
-    using common::polynomial::GenGaussLegendrePt;
-    using common::polynomial::GenGaussLegendrePtIntWeight;
-    using common::polynomial::GenLegendrePoly;
+    using namespace common::polynomial;
 
-    const std::vector<Real> r = GenGaussLegendrePt(interp_poly_order);
-    const std::vector<Real> rw = GenGaussLegendrePtIntWeight(interp_poly_order);
-    const auto ni = static_cast<std::size_t>(interp_poly_order);
-    const std::size_t nh = nnode_h1D();
-    const std::size_t nv = nnode_v();
-    const std::size_t n = np();
-
-    HostView<const Real, 1> r_view(r.data(), ni);
-    const std::vector<Real> Ph_buf = GenLegendrePoly(PolyOrder_h_, r_view);
-    const std::vector<Real> Pv_buf = GenLegendrePoly(PolyOrder_v_, r_view);
-    HostView<const Real, 2> Ph(Ph_buf.data(), ni, nh);
-    HostView<const Real, 2> Pv(Pv_buf.data(), ni, nv);
+    const int ni = interp_poly_order, nh = Nnode_h1D_, nv = Nnode_v_;
+    const std::vector<Real> r_int1D = GenGaussLegendrePt(ni);
+    const std::vector<Real> r_int1Dw = GenGaussLegendrePtIntWeight(ni);
+    // P_int1D_ori_h(p1_, p1): the Legendre polynomial of degree p1 at point p1_
+    const HostView<const Real, 1> r(r_int1D.data(), ni);
+    const std::vector<Real> P_h_buf = GenLegendrePoly(PolyOrder_h_, r), P_v_buf = GenLegendrePoly(PolyOrder_v_, r);
+    const HostView<const Real, 2> P_int1D_ori_h(P_h_buf.data(), ni, nh), P_int1D_ori_v(P_v_buf.data(), ni, nv);
 
     IntrpResult result;
-    const std::size_t nn = ni * ni * ni;
-    result.weights.resize(nn);
-    result.x.resize(nn);
-    result.y.resize(nn);
-    result.z.resize(nn);
-    std::vector<Real> Vint_buf(nn * n);
-    HostView<Real, 2> Vint(Vint_buf.data(), nn, n);
-    for (std::size_t p3_ = 0; p3_ < ni; ++p3_)
-        for (std::size_t p2_ = 0; p2_ < ni; ++p2_)
-            for (std::size_t p1_ = 0; p1_ < ni; ++p1_) {
-                const std::size_t n_ = p1_ + p2_ * ni + p3_ * ni * ni;
-                result.weights[n_] = rw[p1_] * rw[p2_] * rw[p3_];
-                result.x[n_] = r[p1_];
-                result.y[n_] = r[p2_];
-                result.z[n_] = r[p3_];
-                for (std::size_t p3 = 0; p3 < nv; ++p3)
-                    for (std::size_t p2 = 0; p2 < nh; ++p2)
-                        for (std::size_t p1 = 0; p1 < nh; ++p1)
-                            Vint(n_, p1 + p2 * nh + p3 * nh * nh) = Ph(p1_, p1) * LegendreNormFac(p1) *
-                                                                    Ph(p2_, p2) * LegendreNormFac(p2) *
-                                                                    Pv(p3_, p3) * LegendreNormFac(p3);
+    const std::size_t intrp_np = ni * ni * ni;
+    result.weights.resize(intrp_np);
+    result.x.resize(intrp_np);
+    result.y.resize(intrp_np);
+    result.z.resize(intrp_np);
+    std::vector<Real> Vint_buf(intrp_np * np());
+    const HostView<Real, 2> Vint(Vint_buf.data(), intrp_np, np());
+    for (int p3_ = 0; p3_ < ni; ++p3_) {
+        for (int p2_ = 0; p2_ < ni; ++p2_) {
+            for (int p1_ = 0; p1_ < ni; ++p1_) {
+                const int n_ = p1_ + p2_ * ni + p3_ * ni * ni;
+                result.weights[n_] = r_int1Dw[p1_] * r_int1Dw[p2_] * r_int1Dw[p3_];
+                result.x[n_] = r_int1D[p1_];
+                result.y[n_] = r_int1D[p2_];
+                result.z[n_] = r_int1D[p3_];
+                for (int l = 0; l < Np_; ++l) {
+                    const int p1 = l % nh, p2 = l / nh % nh, p3 = l / (nh * nh);
+                    Vint(n_, l) = P_int1D_ori_h(p1_, p1) * LegendreNormFac(p1) *
+                                  P_int1D_ori_h(p2_, p2) * LegendreNormFac(p2) *
+                                  P_int1D_ori_v(p3_, p3) * LegendreNormFac(p3);
+                }
             }
+        }
+    }
 
     // IntrpMat = Vint * invV
-    result.matrix.assign(nn * n, 0.0);
-    common::linalgebra::MatMul(Vint, InvV(), HostView<Real, 2>(result.matrix.data(), nn, n));
+    result.matrix.assign(intrp_np * np(), 0.0);
+    common::linalgebra::MatMul(Vint, InvV(), HostView<Real, 2>(result.matrix.data(), intrp_np, np()));
     return result;
 }
 

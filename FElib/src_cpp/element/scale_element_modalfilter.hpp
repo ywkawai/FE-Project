@@ -37,9 +37,9 @@ namespace element {
 //! Parameters of the exponential filter function (Fortran: MF_ETAC, MF_ALPHA, MF_ORDER).
 //! There are no defaults here; those of the dynamics driver (2/3, 36, 16) belong to its namelist.
 struct ModalFilterParams {
-    Real etac;   //< cutoff: the modes with p / P <= etac are not filtered
-    Real alpha;  //< strength
-    int order;   //< order of the filter function
+    Real etac;   //!< cutoff: the modes with p / P <= etac are not filtered
+    Real alpha;  //!< strength
+    int order;   //!< order of the filter function
 };
 
 class ModalFilter {
