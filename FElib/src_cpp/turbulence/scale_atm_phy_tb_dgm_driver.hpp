@@ -38,6 +38,7 @@
 
 #include "common/scale_proc_context.hpp"
 #include "data/scale_meshfieldcomm_base.hpp"
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_driver_base.hpp"
 #include "mesh/scale_mesh_cubedom3d.hpp"
 #include "mesh/scale_mesh_cubedspheredom3d.hpp"
 #include "turbulence/scale_atm_phy_tb_dgm_common.hpp"
@@ -50,10 +51,10 @@ namespace turbulence {
 
 //! Parameters of the driver (the Fortran namelists PARAM_ATMOS_PHY_TB and PARAM_ATMOS_PHY_TB_DGM_*).
 struct DriverTbParams {
-    std::string tb_type = "SMAGORINSKY";  //< TB_TYPE: DNS, SMAGORINSKY or SMAGORINSKY_GLOBAL
-    TbDnsParams dns;                      //< used with DNS
-    TbSmgParams smg;                      //< used with SMAGORINSKY and SMAGORINSKY_GLOBAL
-    bool modal_filter_flag = false;       //< the modal filter of Nu and Kh
+    std::string tb_type = "SMAGORINSKY";  //!< TB_TYPE: DNS, SMAGORINSKY or SMAGORINSKY_GLOBAL
+    TbDnsParams dns;                      //!< used with DNS
+    TbSmgParams smg;                      //!< used with SMAGORINSKY and SMAGORINSKY_GLOBAL
+    bool modal_filter_flag = false;       //!< the modal filter of Nu and Kh
     //! PostModalFilter_EtaC_h, _ALPHA_h, _ORDER_h and the vertical ones (defaults as in Fortran).
     element::ModalFilterParams mf_h{0.0, 0.0, 16}, mf_v{0.0, 0.0, 16};
 };
@@ -97,10 +98,26 @@ private:
                       const CommFactory& make_comm);
     static Scheme MakeScheme(const DriverTbParams& params, const mesh::MeshCubeDom3D& mesh);
     static Scheme MakeScheme(const DriverTbParams& params, const mesh::MeshCubedSphereDom3D& mesh);
+
+    //! The steps of CalcTendency, for all local meshes.
     template <typename ElemOp>
     void CalcTendencyImpl(const ElemOp& op, const std::vector<MeshField3D*>& tend, TbVars& tb, const TbInput& in,
                           const std::vector<MeshField3D*>& qtrc);
+    //! The boundary conditions of the variables, then the stress tensor, the heat flux, Nu, Kh and TKE.
+    template <typename ElemOp>
+    void CalcStressFlux(const ElemOp& op, TbVars& tb, const TbInput& in);
+    //! The boundary conditions of the stress tensor and the heat flux, then the tendencies of the momentum and RHOT.
+    template <typename ElemOp>
+    void CalcMomentumHeatTend(const ElemOp& op, const TendFields& tend, TbVars& tb, const TbInput& in);
+    //! The tendency of a tracer.
+    //! @param calc_grad_dens calculate also the gradient of the density, which is common to the tracers.
+    template <typename ElemOp>
+    void CalcTracerTend(const ElemOp& op, MeshField3D& RHOQ_t, const MeshField3D& QTRC, const MeshField3D& Kh,
+                        const TbInput& in, bool calc_grad_dens);
     void ApplyModalFilter(MeshField3D& f);
+
+    //! The scheme on the global domain, which has its own tendencies; nullptr on the regional domain.
+    const AtmPhyTbDgmGlobalSmg* GlobalScheme() const { return std::get_if<AtmPhyTbDgmGlobalSmg>(&scheme_); }
 
     const mesh::MeshBase3D* mesh_;
     fluid_dyn_solver::ElemOpRef op_;
@@ -108,10 +125,10 @@ private:
     std::vector<fluid_dyn_solver::TracerSpec> tracers_;
     AtmPhyTbDgmCommon common_;
     Scheme scheme_;
-    std::variant<std::monostate, element::ModalFilter3DTensorProd, element::ModalFilter3DGeneral> filter_;
+    fluid_dyn_solver::ModalFilterVariant modal_filter_;
     utility::DualArray<Real> filter_out_, filter_work_;
-    std::vector<MeshField3D> dfq_, grad_dens_;  //< (x, y, z) each; empty without tracers
-    std::unique_ptr<data::MeshFieldCommBase> comm_aux_, comm_dfq_;
+    std::vector<MeshField3D> DFQ_, grad_dens_;  //!< (x, y, z) each; empty without tracers
+    std::unique_ptr<data::MeshFieldCommBase> comm_aux_, comm_DFQ_;
 };
 
 }  // namespace turbulence

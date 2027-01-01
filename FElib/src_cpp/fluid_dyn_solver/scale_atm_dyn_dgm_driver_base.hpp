@@ -48,6 +48,9 @@ void SetupModalFilter(ModalFilterVariant& filter, ElemOpRef op, const mesh::Mesh
 //!         match the element of mesh.
 void CheckDriverArgs(const std::string& caller, const common::ProcContext& proc, const mesh::MeshBase3D& mesh,
                      ElemOpRef op, double dt);
+//! The same without dt.
+void CheckDriverArgs(const std::string& caller, const common::ProcContext& proc, const mesh::MeshBase3D& mesh,
+                     ElemOpRef op);
 
 //! The RK schemes of the local meshes, for var_num variables of (Np, NeA).
 std::vector<common::TimeIntRK<2>> MakeTimeInt(const std::string& tint_type, double dt, int var_num,

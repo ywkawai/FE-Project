@@ -24,10 +24,16 @@ void SetupModalFilter(ModalFilterVariant& filter, ElemOpRef op, const mesh::Mesh
 void CheckDriverArgs(const std::string& caller, const common::ProcContext& proc, const mesh::MeshBase3D& mesh,
                      ElemOpRef op, double dt)
 {
+    if (!(dt > 0.0)) throw std::invalid_argument(caller + ": dt must be positive");
+    CheckDriverArgs(caller, proc, mesh, op);
+}
+
+void CheckDriverArgs(const std::string& caller, const common::ProcContext& proc, const mesh::MeshBase3D& mesh,
+                     ElemOpRef op)
+{
     const auto require = [&](bool ok, const char* msg) {
         if (!ok) throw std::invalid_argument(caller + ": " + msg);
     };
-    require(dt > 0.0, "dt must be positive");
     require(proc.comm != MPI_COMM_NULL && proc.nprocs == mesh.PrcNum() && proc.myrank == mesh.PrcMyrank(),
             "the process context does not match the mesh (nprocs, myrank)");
     std::visit(

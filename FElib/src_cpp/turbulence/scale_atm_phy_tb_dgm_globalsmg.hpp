@@ -26,7 +26,6 @@
  */
 #pragma once
 
-#include <array>
 #include <vector>
 
 #include "mesh/scale_mesh_cubedspheredom3d.hpp"
@@ -42,28 +41,30 @@ public:
     //! @param params PARAM_ATMOS_PHY_TB_DGM_GLOBALSMG in Fortran, with the same defaults as the regional scheme.
     AtmPhyTbDgmGlobalSmg(const mesh::MeshCubedSphereDom3D& mesh, const TbSmgParams& params);
 
-    //! The variables of tb in local mesh n from the gradients of common.CalGrad (the latter part of
+    //! The variables of tb in local mesh n from the gradients of AtmPhyTbDgmCommon::CalGrad (the latter part of
     //! Fortran atm_phy_tb_dgm_globalsmg_cal_grad).
-    void CalStressFlux(const AtmPhyTbDgmCommon& common, int n, TbVars& tb, const TbInput& in) const;
+    void CalStressFlux(int n, TbVars& tb, const TbInput& in) const;
 
     //! The tendencies of MOMX, MOMY, MOMZ and RHOT in local mesh n (Fortran cal_tend).
+    //! @param common gives the work arrays.
     template <typename ElemOp>
-    void CalTend(AtmPhyTbDgmCommon& common, const ElemOp& op, int n,
-                 const std::array<MeshField3D*, kTbTendNum1>& tend, const TbVars& tb, const TbInput& in) const;
+    void CalTend(AtmPhyTbDgmCommon& common, const ElemOp& op, int n, const TendFields& tend, const TbVars& tb,
+                 const TbInput& in) const;
 
     //! Makes the horizontal components of the flux of a tracer (common.CalGradQtrc) contravariant in local mesh n.
-    void RaiseIndex(int n, const std::array<MeshField3D*, 3>& DFQ) const;
+    void RaiseIndex(int n, const Vec3Fields& DFQ) const;
 
     //! The tendency of rho q in local mesh n (Fortran cal_tend_qtrc).
+    //! @param common gives the work arrays.
     template <typename ElemOp>
-    void CalTendQtrc(AtmPhyTbDgmCommon& common, const ElemOp& op, int n, MeshField3D& RHOQ_t,
-                     const std::array<MeshField3D*, 3>& DFQ, const TbInput& in) const;
+    void CalTendQtrc(AtmPhyTbDgmCommon& common, const ElemOp& op, int n, MeshField3D& RHOQ_t, const Vec3Fields& DFQ,
+                     const TbInput& in) const;
 
 private:
     const mesh::MeshCubedSphereDom3D* mesh_;
     TbSmgParams params_;
-    std::vector<utility::DualArray<Real>> lambda_;  //< (Np, Ne) of each local mesh
-    std::vector<utility::DualArray<Real>> xy_;      //< (Nfp_v, 2, Ne2D) of each: X = tan(alpha), Y = tan(beta)
+    std::vector<utility::DualArray<Real>> lambda_;  //!< (Np, Ne) of each local mesh
+    std::vector<utility::DualArray<Real>> XY_;      //!< (Nfp_v, Ne2D, 2) of each: X = tan(alpha), Y = tan(beta)
 };
 
 }  // namespace turbulence

@@ -3,29 +3,115 @@
 #include <cmath>
 #include <cstddef>
 
+#include "fluid_dyn_solver/scale_atm_dyn_dgm_nonhydro3d_rhot_common.hpp"
+#include "turbulence/scale_atm_phy_tb_dgm_kernel.hpp"
 #include "utility/device.hpp"
 #include "utility/simd_math.hpp"
+
+// GCC does not inline the long kernel of the face terms in CalTend by itself, and then does not vectorize it.
+#if defined(__GNUC__) && !defined(__NVCOMPILER)
+#define FELIB_TB_INLINE_KERNEL __attribute__((always_inline))
+#else
+#define FELIB_TB_INLINE_KERNEL
+#endif
 
 namespace FElib {
 namespace turbulence {
 
+using namespace kernel;
+using fluid_dyn_solver::nonhydro3d::GetDivMetric;
+using std::size_t;
+
 namespace {
 
-using utility::DeviceView;
+//! The horizontal part of the metric tensor: G^ij or G_ij.
+struct HorizMetric {
+    Real x11, x12, x22;
+};
 
-Real* Val(MeshField3D& f, int n) { return f.Local(n).DeviceData().val.data(); }
-const Real* Val(const MeshField3D& f, int n) { return f.Local(n).DeviceData().val.data(); }
+//! The contravariant components of a vector from the covariant ones, with G^ij. G^33 is 1.
+inline Vec3 RaiseIndexOf(HorizMetric GIJ, Vec3 v)
+{
+    return {GIJ.x11 * v.x1 + GIJ.x12 * v.x2, GIJ.x12 * v.x1 + GIJ.x22 * v.x2, v.x3};
+}
 
-//! The components of the fluxes: f[v][d] is the component d of variable v (/ density for RHOT).
-struct Flux {
-    const Real* f[kTbTendNum1][3];
-    //! The component of the flux of variable v along (nx, ny, nz) at node i (a member function, because nvc++
-    //! compiles lambdas with reference captures in the kernels incorrectly).
-    Real Normal(std::size_t v, std::size_t i, Real nx, Real ny, Real nz) const
+//! The position of a node on the panel, X = tan(alpha) and Y = tan(beta).
+struct PanelPos {
+    Real X, Y;
+};
+
+//! The arrays of the horizontal coordinates and metrics.
+struct HorizGeometry {
+    utility::DeviceView<const int, 1> IndexH2Dto3D, EMap3Dto2D;
+    utility::DeviceView<const Real, 3> XY;
+    utility::DeviceView<const Real, 4> GIJ, G_ij;
+
+    PanelPos GetPos(size_t p2D, size_t ke2D) const { return {XY(p2D, ke2D, 0), XY(p2D, ke2D, 1)}; }
+    HorizMetric GetGIJ(size_t p2D, size_t ke2D) const
     {
-        return f[v][0][i] * nx + f[v][1][i] * ny + f[v][2][i] * nz;
+        return {GIJ(p2D, ke2D, 0, 0), GIJ(p2D, ke2D, 0, 1), GIJ(p2D, ke2D, 1, 1)};
+    }
+    HorizMetric GetG_ij(size_t p2D, size_t ke2D) const
+    {
+        return {G_ij(p2D, ke2D, 0, 0), G_ij(p2D, ke2D, 1, 0), G_ij(p2D, ke2D, 1, 1)};
     }
 };
+
+//! The terms of the Christoffel symbols in the covariant derivatives of the horizontal momentum, u^r Gam^i_jr.
+struct ChristoffelTerms {
+    Real DuDx1, DuDx2, DvDx1, DvDx2;
+};
+inline ChristoffelTerms CalcChristoffelTerms(PanelPos pos, Real MOMX, Real MOMY)
+{
+    const Real X = pos.X, Y = pos.Y;
+    const Real Rdel2 = 1.0 / (1.0 + X * X + Y * Y);
+    const Real OnePlusX2 = 1.0 + X * X, OnePlusY2 = 1.0 + Y * Y;
+    ChristoffelTerms c;
+    c.DuDx1 = Rdel2 * Y * (2.0 * X * Y * MOMX - OnePlusY2 * MOMY);
+    c.DuDx2 = -(Rdel2 * Y * OnePlusY2 * MOMX);
+    c.DvDx1 = -(Rdel2 * X * OnePlusX2 * MOMY);
+    c.DvDx2 = Rdel2 * X * (2.0 * X * Y * MOMY - OnePlusX2 * MOMX);
+    return c;
+}
+
+//! The covariant derivative D_j u^i = (d(rho u^i)/dx_j - u^i drho/dx_j + (the Christoffel term for j)) / rho; the
+//! term for j = 3 is zero.
+inline Vec3 CalcCovariantGrad(Vec3 DrhouDxi, Real u, Vec3 DdensDxi, Real christoffel1, Real christoffel2, Real RDENS)
+{
+    return {(DrhouDxi.x1 - u * DdensDxi.x1 + christoffel1) * RDENS,
+            (DrhouDxi.x2 - u * DdensDxi.x2 + christoffel2) * RDENS, (DrhouDxi.x3 - u * DdensDxi.x3) * RDENS};
+}
+
+//! 2 S^ij S_ij, with the mixed components of the horizontal part, S^i_j = S^im G_mj.
+inline Real CalcS2(SymTensor S, HorizMetric G_ij)
+{
+    const Real S1_1 = S.x11 * G_ij.x11 + S.x12 * G_ij.x12, S1_2 = S.x11 * G_ij.x12 + S.x12 * G_ij.x22;
+    const Real S2_1 = S.x12 * G_ij.x11 + S.x22 * G_ij.x12, S2_2 = S.x12 * G_ij.x12 + S.x22 * G_ij.x22;
+    return 2.0 * (S1_1 * S1_1 + 2.0 * S1_2 * S2_1 + S2_2 * S2_2 + S.x33 * S.x33) +
+           4.0 * (G_ij.x11 * S.x31 * S.x31 + 2.0 * G_ij.x12 * S.x31 * S.x23 + G_ij.x22 * S.x23 * S.x23);
+}
+
+//! The stress tensor T^ij = rho (2 Nu (S^ij - G^ij Div / 3) - 2/3 TKE G^ij).
+inline SymTensor CalcGlobalStress(SymTensor S, HorizMetric GIJ, Real Div, EddyCoef c, Real DENS)
+{
+    const Real coef = 2.0 * c.Nu;
+    const Real isotropic = coef * Div * (1.0 / 3.0) + c.TKEMulTwoOvThree;
+    SymTensor T;
+    T.x11 = DENS * (coef * S.x11 - isotropic * GIJ.x11);
+    T.x12 = DENS * (coef * S.x12 - isotropic * GIJ.x12);
+    T.x22 = DENS * (coef * S.x22 - isotropic * GIJ.x22);
+    T.x23 = DENS * coef * S.x23;
+    T.x31 = DENS * coef * S.x31;
+    T.x33 = DENS * (coef * S.x33 - isotropic);
+    return T;
+}
+
+HorizGeometry GetHorizGeometry(const mesh::LocalMesh3D& lmesh, const utility::DualArray<Real>& XY)
+{
+    const auto m = lmesh.DeviceData();
+    return {lmesh.RefElem3D().DeviceData().IndexH2Dto3D, m.EMap3Dto2D,
+            XY.DeviceView<3>(m.GIJ.extent(0), m.GIJ.extent(1), 2), m.GIJ, m.G_ij};
+}
 
 }  // namespace
 
@@ -33,224 +119,169 @@ AtmPhyTbDgmGlobalSmg::AtmPhyTbDgmGlobalSmg(const mesh::MeshCubedSphereDom3D& mes
     : mesh_(&mesh), params_(params)
 {
     for (int n = 0; n < mesh.LocalMeshNum(); ++n) {
-        const auto& lc = mesh.LocalMesh(n);
-        lambda_.push_back(CalcLambda(lc, params.Cs, params.filter_fac));
+        const auto& lmesh = mesh.LocalMesh(n);
+        lambda_.push_back(CalcLambda(lmesh, params.Cs, params.filter_fac));
 
-        const auto pos = lc.LcMesh2D()->pos_en();
-        const std::size_t np = pos.extent(0), ne = pos.extent(1);
-        utility::DualArray<Real> xy(np * 2 * ne);
-        const auto v = xy.HostView<3>(np, std::size_t{2}, ne);
-        for (std::size_t ke = 0; ke < ne; ++ke) {
-            for (std::size_t d = 0; d < 2; ++d) {
-                for (std::size_t p = 0; p < np; ++p) v(p, d, ke) = std::tan(pos(p, ke, d));
+        const auto pos_en = lmesh.LcMesh2D()->pos_en();
+        const size_t Np2D = pos_en.extent(0), Ne2D = pos_en.extent(1);
+        utility::DualArray<Real> XY(Np2D * Ne2D * 2);
+        const auto XY_host = XY.HostView<3>(Np2D, Ne2D, 2);
+        for (size_t d = 0; d < 2; ++d) {
+            for (size_t ke2D = 0; ke2D < Ne2D; ++ke2D) {
+                for (size_t p = 0; p < Np2D; ++p) XY_host(p, ke2D, d) = std::tan(pos_en(p, ke2D, d));
             }
         }
-        xy.UpdateDevice();
-        xy_.push_back(std::move(xy));
+        XY.UpdateDevice();
+        XY_.push_back(std::move(XY));
     }
 }
 
-void AtmPhyTbDgmGlobalSmg::CalStressFlux(const AtmPhyTbDgmCommon&, int n, TbVars& tb, const TbInput& in) const
+void AtmPhyTbDgmGlobalSmg::CalStressFlux(int n, TbVars& tb, const TbInput& in) const
 {
-    struct Ptrs {
-        Real *aux[kTbAuxNum], *diag[kTbDiagNum];
-    } v;
-    for (std::size_t i = 0; i < kTbAuxNum; ++i) v.aux[i] = Val(*tb.aux[i], n);
-    for (std::size_t i = 0; i < kTbDiagNum; ++i) v.diag[i] = Val(*tb.diag[i], n);
-    const auto& lc = mesh_->LocalMesh(n);
-    const auto m = lc.DeviceData();
-    const auto e = lc.RefElem3D().DeviceData();
-    const std::size_t np = static_cast<std::size_t>(e.Np), ne = m.Ne;
-    const auto xy = xy_[static_cast<std::size_t>(n)].DeviceView<3>(m.GIJ.extent(0), std::size_t{2}, m.GIJ.extent(1));
-    const Real *const ddens = Val(in.prg.DDENS, n), *const dens_hyd = Val(in.DENS_hyd, n);
-    const Real *const momx = Val(in.prg.MOMX, n), *const momy = Val(in.prg.MOMY, n), *const momz = Val(in.prg.MOMZ, n);
-    const Real* const ptv = Val(in.PT, n);
-    const SmgEddyCoef coef(params_, lambda_[static_cast<std::size_t>(n)].DeviceView().data(), ptv);
+    const mesh::LocalMesh3D& lmesh = mesh_->LocalMesh(n);
+    const size_t Np = lmesh.RefElem3D().Np();
+    const AtmosViews atm = GetAtmosViews(in, n);
+    const TbViews v = GetTbViews(tb, n);
+    const HorizGeometry geom = GetHorizGeometry(lmesh, XY_[n]);
+    const SmgEddyCoef calc_coef(params_, lambda_[n].DeviceData(), atm.PT);
 
-    utility::ParallelFor(np, ne, [=](std::size_t p, std::size_t ke) {
-        const std::size_t i = p + np * ke;
-        const std::size_t h = static_cast<std::size_t>(e.IndexH2Dto3D(p));
-        const std::size_t ke2D = static_cast<std::size_t>(m.EMap3Dto2D(ke));
-        const Real G11 = m.GIJ(h, ke2D, 0, 0), G12 = m.GIJ(h, ke2D, 0, 1), G22 = m.GIJ(h, ke2D, 1, 1);
-        const Real g11 = m.G_ij(h, ke2D, 0, 0), g12 = m.G_ij(h, ke2D, 1, 0), g22 = m.G_ij(h, ke2D, 1, 1);
-        const Real X = xy(h, 0, ke2D), Y = xy(h, 1, ke2D), X2p1 = 1.0 + X * X, Y2p1 = 1.0 + Y * Y;
-        const Real rdel2 = 1.0 / (1.0 + X * X + Y * Y);
+    utility::ParallelFor(Np, lmesh.Ne(), [=](size_t p, size_t ke) {
+        const size_t i = p + Np * ke;
+        const size_t p2D = geom.IndexH2Dto3D(p), ke2D = geom.EMap3Dto2D(ke);
+        const HorizMetric GIJ = geom.GetGIJ(p2D, ke2D), G_ij = geom.GetG_ij(p2D, ke2D);
 
-        const Real dens = dens_hyd[i] + ddens[i], r = 1.0 / dens;
-        const Real rx = v.diag[0][i], ry = v.diag[1][i], rz = v.diag[2][i];
-        const Real mx = momx[i], my = momy[i], mz = momz[i];
-        const Real u = mx * r, vv = my * r, w = mz * r, pt = ptv[i];
+        // The covariant derivatives, whose index is raised below
+        const Real DENS = atm.DENS(i), RDENS = 1.0 / DENS;
+        const Real MOMX = atm.MOMX[i], MOMY = atm.MOMY[i], MOMZ = atm.MOMZ[i];
+        const Vec3 DdensDxi = v.GetGradDens(i);
+        const ChristoffelTerms gam = CalcChristoffelTerms(geom.GetPos(p2D, ke2D), MOMX, MOMY);
+        const Vec3 DuDxi = CalcCovariantGrad(v.T1.Get(i), MOMX * RDENS, DdensDxi, gam.DuDx1, gam.DuDx2, RDENS);
+        const Vec3 DvDxi = CalcCovariantGrad(v.T2.Get(i), MOMY * RDENS, DdensDxi, gam.DvDx1, gam.DvDx2, RDENS);
+        const Vec3 DwDxi = CalcGradQ(v.T3.Get(i), MOMZ * RDENS, DdensDxi, RDENS);
+        const Vec3 DptDxi = CalcGradQ(v.DF.Get(i), atm.PT[i], DdensDxi, RDENS);
 
-        // the covariant derivatives: a1 = D_1 a and a2 = D_2 a, with the Christoffel symbols
-        const Real u1 = (v.aux[kT11][i] - u * rx + rdel2 * Y * (2.0 * X * Y * mx - Y2p1 * my)) * r;
-        const Real u2 = (v.aux[kT12][i] - u * ry - rdel2 * Y * Y2p1 * mx) * r;
-        const Real u3 = (v.aux[kT13][i] - u * rz) * r;
-        const Real v1 = (v.aux[kT21][i] - vv * rx - rdel2 * X * X2p1 * my) * r;
-        const Real v2 = (v.aux[kT22][i] - vv * ry + rdel2 * X * (2.0 * X * Y * my - X2p1 * mx)) * r;
-        const Real v3 = (v.aux[kT23][i] - vv * rz) * r;
-        const Real w1 = (v.aux[kT31][i] - w * rx) * r;
-        const Real w2 = (v.aux[kT32][i] - w * ry) * r;
-        const Real w3 = (v.aux[kT33][i] - w * rz) * r;
-        const Real pt1 = (v.aux[kDF1][i] - pt * rx) * r;
-        const Real pt2 = (v.aux[kDF2][i] - pt * ry) * r;
-        const Real pt3 = (v.aux[kDF3][i] - pt * rz) * r;
+        const SymTensor S =
+            CalcStrain(RaiseIndexOf(GIJ, DuDxi), RaiseIndexOf(GIJ, DvDxi), RaiseIndexOf(GIJ, DwDxi));
+        const EddyCoef coef = calc_coef(i, CalcS2(S, G_ij), DptDxi.x3);
 
-        // the strain rate tensor (contravariant)
-        const Real S11 = G11 * u1 + G12 * u2, S22 = G12 * v1 + G22 * v2, S33 = w3;
-        const Real S12 = 0.5 * (G11 * v1 + G12 * v2 + G12 * u1 + G22 * u2);
-        const Real S23 = 0.5 * (G12 * w1 + G22 * w2 + v3), S31 = 0.5 * (G11 * w1 + G12 * w2 + u3);
-        // 2 S^ij S_ij, with the mixed components P^i_j of the horizontal part
-        const Real P11 = S11 * g11 + S12 * g12, P12 = S11 * g12 + S12 * g22;
-        const Real P21 = S12 * g11 + S22 * g12, P22 = S12 * g12 + S22 * g22;
-        const Real S2 = 2.0 * (P11 * P11 + 2.0 * P12 * P21 + P22 * P22 + S33 * S33) +
-                        4.0 * (g11 * S31 * S31 + 2.0 * g12 * S31 * S23 + g22 * S23 * S23);
-        const EddyCoef c = coef(i, S2, pt3);
-        v.diag[kTKE][i] = c.TKE;
-        v.diag[kNu][i] = c.Nu;
-        v.diag[kKh][i] = c.Kh;
-
-        // the isotropic part is q G^ij
-        const Real cf = 2.0 * c.Nu, q = cf * (u1 + v2 + w3) * (1.0 / 3.0) + c.tke_stress;
-        const Real t12 = dens * (cf * S12 - q * G12), t23 = dens * cf * S23, t31 = dens * cf * S31;
-        v.aux[kT11][i] = dens * (cf * S11 - q * G11);
-        v.aux[kT12][i] = t12;
-        v.aux[kT13][i] = t31;
-        v.aux[kT21][i] = t12;
-        v.aux[kT22][i] = dens * (cf * S22 - q * G22);
-        v.aux[kT23][i] = t23;
-        v.aux[kT31][i] = t31;
-        v.aux[kT32][i] = t23;
-        v.aux[kT33][i] = dens * (cf * S33 - q);
-        v.aux[kDF1][i] = c.Kh * (G11 * pt1 + G12 * pt2);
-        v.aux[kDF2][i] = c.Kh * (G12 * pt1 + G22 * pt2);
-        v.aux[kDF3][i] = c.Kh * pt3;
+        v.SetCoef(i, coef);
+        v.SetStress(i, CalcGlobalStress(S, GIJ, DuDxi.x1 + DvDxi.x2 + DwDxi.x3, coef, DENS));
+        const Vec3 grad_pt = RaiseIndexOf(GIJ, DptDxi);
+        v.DF.Set(i, {coef.Kh * grad_pt.x1, coef.Kh * grad_pt.x2, coef.Kh * grad_pt.x3});
     });
     utility::Fence();
 }
 
 template <typename ElemOp>
-void AtmPhyTbDgmGlobalSmg::CalTend(AtmPhyTbDgmCommon& common, const ElemOp& op, int n,
-                                   const std::array<MeshField3D*, kTbTendNum1>& tend, const TbVars& tb,
-                                   const TbInput& in) const
+void AtmPhyTbDgmGlobalSmg::CalTend(AtmPhyTbDgmCommon& common, const ElemOp& op, int n, const TendFields& tend,
+                                   const TbVars& tb, const TbInput& in) const
 {
-    const auto& lc = mesh_->LocalMesh(n);
-    const auto m = lc.DeviceData();
-    const auto e = lc.RefElem3D().DeviceData();
-    const auto o = op.DeviceOp();
-    const std::size_t np = o.Np(), nfptot = o.NfpTot(), ne = m.Ne;
-    if (ne == 0) return;
-    const Real *const ddens = Val(in.prg.DDENS, n), *const dens_hyd = Val(in.DENS_hyd, n);
-    const Real* const gsqrt = m.Gsqrt.data();
-    Flux t;
-    constexpr int kID[kTbTendNum1][3] = {
-        {kT11, kT12, kT13}, {kT21, kT22, kT23}, {kT31, kT32, kT33}, {kDF1, kDF2, kDF3}};
-    for (std::size_t v = 0; v < kTbTendNum1; ++v) {
-        for (std::size_t d = 0; d < 3; ++d) t.f[v][d] = Val(*tb.aux[static_cast<std::size_t>(kID[v][d])], n);
-    }
-    const auto del = common.FaceWork(nfptot, kTbTendNum1, ne);
-    const auto inner = common.Inner(n);
-    utility::ParallelFor(nfptot, ne, [=](std::size_t fp, std::size_t ke) {
-        const std::size_t iM = static_cast<std::size_t>(m.VMapM(fp, ke));
-        const std::size_t iP = static_cast<std::size_t>(m.VMapP(fp, ke));
-        const Real nx = m.normal_fn(fp, ke, 0), ny = m.normal_fn(fp, ke, 1), nz = m.normal_fn(fp, ke, 2);
-        // (fP - fM) / 2 or, at a wall, -fM, except for MOMZ
-        const Real b = 0.5 * inner(fp, ke), Fscale = m.Fscale(fp, ke);
-        const Real cP = Fscale * gsqrt[iP], cM = Fscale * gsqrt[iM], wP = b * cP, wM = (1.0 - b) * cM;
-        const Real densP = ddens[iP] + dens_hyd[iP], densM = ddens[iM] + dens_hyd[iM];
-        del(fp, kMOMX_t, ke) = wP * t.Normal(kMOMX_t, iP, nx, ny, nz) - wM * t.Normal(kMOMX_t, iM, nx, ny, nz);
-        del(fp, kMOMY_t, ke) = wP * t.Normal(kMOMY_t, iP, nx, ny, nz) - wM * t.Normal(kMOMY_t, iM, nx, ny, nz);
-        del(fp, kMOMZ_t, ke) = 0.5 * (cP * t.Normal(kMOMZ_t, iP, nx, ny, nz) - cM * t.Normal(kMOMZ_t, iM, nx, ny, nz));
-        del(fp, kRHOT_t, ke) = wP * densP * t.Normal(kRHOT_t, iP, nx, ny, nz) -
-                               wM * densM * t.Normal(kRHOT_t, iM, nx, ny, nz);
+    const auto lmesh = mesh_->LocalMesh(n).DeviceData();
+    const auto elem_op = op.DeviceOp();
+    const size_t Np = elem_op.Np(), NfpTot = elem_op.NfpTot(), Ne = lmesh.Ne;
+    if (Ne == 0) return;
+    const Density DENS = GetDensity(in, n);
+    const TendFluxViews f = GetTendFluxViews(tb, n);
+    const Real* const Gsqrt = lmesh.Gsqrt.data();
+
+    const auto del_flux = common.DelFluxWork(n, kTbTendNum1);
+    const auto is_bound = common.IsBound(n);
+    utility::ParallelFor(NfpTot, Ne, [=](size_t fp, size_t ke) FELIB_TB_INLINE_KERNEL {
+        const size_t iM = lmesh.VMapM(fp, ke), iP = lmesh.VMapP(fp, ke);
+        const Vec3 nvec{lmesh.normal_fn(fp, ke, 0), lmesh.normal_fn(fp, ke, 1), lmesh.normal_fn(fp, ke, 2)};
+        const Real facM = lmesh.Fscale(fp, ke) * Gsqrt[iM], facP = lmesh.Fscale(fp, ke) * Gsqrt[iP];
+        const Real wall = is_bound(fp, ke);
+        for (int v : {kMOMX_t, kMOMY_t}) {
+            del_flux(fp, v, ke) = CalcDelFlux(facM * f.Normal(v, iM, nvec), facP * f.Normal(v, iP, nvec), wall);
+        }
+        del_flux(fp, kMOMZ_t, ke) = 0.5 * (facP * f.Normal(kMOMZ_t, iP, nvec) - facM * f.Normal(kMOMZ_t, iM, nvec));
+        del_flux(fp, kRHOT_t, ke) = CalcDelFlux(facM * DENS(iM) * f.Normal(kRHOT_t, iM, nvec),
+                                                facP * DENS(iP) * f.Normal(kRHOT_t, iP, nvec), wall);
     });
-    Real *const mx = Val(*tend[kMOMX_t], n), *const my = Val(*tend[kMOMY_t], n);
-    Real *const mz = Val(*tend[kMOMZ_t], n), *const rt = Val(*tend[kRHOT_t], n);
-    const auto xy = xy_[static_cast<std::size_t>(n)].DeviceView<3>(m.GIJ.extent(0), std::size_t{2}, m.GIJ.extent(1));
-    const auto flux = [=](const auto&, const element::NodeIndex& nd, Real(&F)[3][kTbTendNum1]) {
-        const std::size_t i = nd.n + np * nd.ke;
-        const Real g = gsqrt[i], gdens = g * (dens_hyd[i] + ddens[i]);
+
+    const auto get_flux = [=](const auto&, const element::NodeIndex& node, Real(&flux)[3][kTbTendNum1]) {
+        const size_t i = node.n + Np * node.ke;
+        const Real G = Gsqrt[i], GsqrtDENS = G * DENS(i);
         for (int d = 0; d < 3; ++d) {
-            F[d][kMOMX_t] = g * t.f[kMOMX_t][d][i];
-            F[d][kMOMY_t] = g * t.f[kMOMY_t][d][i];
-            F[d][kMOMZ_t] = g * t.f[kMOMZ_t][d][i];
-            F[d][kRHOT_t] = gdens * t.f[kRHOT_t][d][i];
+            flux[d][kMOMX_t] = G * f.flux[kMOMX_t][d][i];
+            flux[d][kMOMY_t] = G * f.flux[kMOMY_t][d][i];
+            flux[d][kMOMZ_t] = G * f.flux[kMOMZ_t][d][i];
+            flux[d][kRHOT_t] = GsqrtDENS * f.flux[kRHOT_t][d][i];
         }
     };
-    const auto out = [=](const auto&, const element::NodeIndex& nd, const Real(&div)[kTbTendNum1]) {
-        const std::size_t i = nd.n + np * nd.ke;
-        const std::size_t h = static_cast<std::size_t>(e.IndexH2Dto3D(nd.n));
-        const std::size_t ke2D = static_cast<std::size_t>(m.EMap3Dto2D(nd.ke));
-        const Real X = xy(h, 0, ke2D), Y = xy(h, 1, ke2D);
-        const Real c = 2.0 / (1.0 + X * X + Y * Y);
-        const Real T11 = t.f[0][0][i], T12 = t.f[0][1][i], T22 = t.f[1][1][i];
-        mx[i] = div[kMOMX_t] + c * Y * (X * Y * T11 - (1.0 + Y * Y) * T12);
-        my[i] = div[kMOMY_t] + c * X * (X * Y * T22 - (1.0 + X * X) * T12);
-        mz[i] = div[kMOMZ_t];
-        rt[i] = div[kRHOT_t];
+    Real *const MOMX_t = Val(*tend[kMOMX_t], n), *const MOMY_t = Val(*tend[kMOMY_t], n);
+    Real *const MOMZ_t = Val(*tend[kMOMZ_t], n), *const RHOT_t = Val(*tend[kRHOT_t], n);
+    const HorizGeometry geom = GetHorizGeometry(mesh_->LocalMesh(n), XY_[n]);
+    const auto set_tend = [=](const auto&, const element::NodeIndex& node, const Real(&div)[kTbTendNum1]) {
+        const size_t i = node.n + Np * node.ke;
+        const PanelPos pos = geom.GetPos(geom.IndexH2Dto3D(node.n), geom.EMap3Dto2D(node.ke));
+        const Real X = pos.X, Y = pos.Y;
+        const Real TwoRdel2 = 2.0 / (1.0 + X * X + Y * Y);
+        const Real T11 = f.flux[kMOMX_t][0][i], T12 = f.flux[kMOMX_t][1][i], T22 = f.flux[kMOMY_t][1][i];
+        // the terms of the Christoffel symbols
+        MOMX_t[i] = div[kMOMX_t] + TwoRdel2 * Y * (X * Y * T11 - (1.0 + Y * Y) * T12);
+        MOMY_t[i] = div[kMOMY_t] + TwoRdel2 * X * (X * Y * T22 - (1.0 + X * X) * T12);
+        MOMZ_t[i] = div[kMOMZ_t];
+        RHOT_t[i] = div[kRHOT_t];
     };
-    element::FusedDiv<kTbTendNum1>(o, ne, flux, del, common.Metric(n), out, common.NodeWork(np, kTbTendNum1, ne));
+    element::FusedDiv<kTbTendNum1>(elem_op, Ne, get_flux, del_flux, GetDivMetric(lmesh), set_tend,
+                                   common.FusedDivWork(n, kTbTendNum1));
 }
 
-void AtmPhyTbDgmGlobalSmg::RaiseIndex(int n, const std::array<MeshField3D*, 3>& DFQ) const
+void AtmPhyTbDgmGlobalSmg::RaiseIndex(int n, const Vec3Fields& DFQ) const
 {
-    const auto& lc = mesh_->LocalMesh(n);
-    const auto m = lc.DeviceData();
-    const auto e = lc.RefElem3D().DeviceData();
-    const std::size_t np = static_cast<std::size_t>(e.Np);
-    Real *const fx = Val(*DFQ[0], n), *const fy = Val(*DFQ[1], n);
-    utility::ParallelFor(np, m.Ne, [=](std::size_t p, std::size_t ke) {
-        const std::size_t i = p + np * ke;
-        const std::size_t h = static_cast<std::size_t>(e.IndexH2Dto3D(p));
-        const std::size_t ke2D = static_cast<std::size_t>(m.EMap3Dto2D(ke));
-        const Real a = fx[i], b = fy[i], G12 = m.GIJ(h, ke2D, 0, 1);
-        fx[i] = m.GIJ(h, ke2D, 0, 0) * a + G12 * b;
-        fy[i] = G12 * a + m.GIJ(h, ke2D, 1, 1) * b;
+    const mesh::LocalMesh3D& lmesh = mesh_->LocalMesh(n);
+    const size_t Np = lmesh.RefElem3D().Np();
+    const Vec3Views dfq = GetVec3Views(DFQ, n);
+    const HorizGeometry geom = GetHorizGeometry(lmesh, XY_[n]);
+    utility::ParallelFor(Np, lmesh.Ne(), [=](size_t p, size_t ke) {
+        const size_t i = p + Np * ke;
+        const HorizMetric GIJ = geom.GetGIJ(geom.IndexH2Dto3D(p), geom.EMap3Dto2D(ke));
+        dfq.Set(i, RaiseIndexOf(GIJ, dfq.Get(i)));
     });
 }
 
 template <typename ElemOp>
 void AtmPhyTbDgmGlobalSmg::CalTendQtrc(AtmPhyTbDgmCommon& common, const ElemOp& op, int n, MeshField3D& RHOQ_t,
-                                       const std::array<MeshField3D*, 3>& DFQ, const TbInput& in) const
+                                       const Vec3Fields& DFQ, const TbInput& in) const
 {
-    const auto m = mesh_->LocalMesh(n).DeviceData();
-    const auto o = op.DeviceOp();
-    const std::size_t np = o.Np(), nfptot = o.NfpTot(), ne = m.Ne;
-    if (ne == 0) return;
-    const Real *const ddens = Val(in.prg.DDENS, n), *const dens_hyd = Val(in.DENS_hyd, n);
-    const Real *const fx = Val(*DFQ[0], n), *const fy = Val(*DFQ[1], n), *const fz = Val(*DFQ[2], n);
-    const Real* const gsqrt = m.Gsqrt.data();
-    const auto del = common.FaceWork(nfptot, 1, ne);
-    const auto inner = common.Inner(n);
-    utility::ParallelFor(nfptot, ne, [=](std::size_t fp, std::size_t ke) {
-        const std::size_t iM = static_cast<std::size_t>(m.VMapM(fp, ke));
-        const std::size_t iP = static_cast<std::size_t>(m.VMapP(fp, ke));
-        const Real nx = m.normal_fn(fp, ke, 0), ny = m.normal_fn(fp, ke, 1), nz = m.normal_fn(fp, ke, 2);
-        const Real fM = gsqrt[iM] * (ddens[iM] + dens_hyd[iM]) * (fx[iM] * nx + fy[iM] * ny + fz[iM] * nz);
-        const Real fP = gsqrt[iP] * (ddens[iP] + dens_hyd[iP]) * (fx[iP] * nx + fy[iP] * ny + fz[iP] * nz);
-        // (fP - fM) / 2 or, at a wall, -fM
-        const Real b = 0.5 * inner(fp, ke);
-        del(fp, 0, ke) = m.Fscale(fp, ke) * (b * fP - (1.0 - b) * fM);
+    const auto lmesh = mesh_->LocalMesh(n).DeviceData();
+    const auto elem_op = op.DeviceOp();
+    const size_t Np = elem_op.Np(), NfpTot = elem_op.NfpTot(), Ne = lmesh.Ne;
+    if (Ne == 0) return;
+    const Density DENS = GetDensity(in, n);
+    const Vec3Views dfq = GetVec3Views(DFQ, n);
+    const Real* const Gsqrt = lmesh.Gsqrt.data();
+
+    const auto del_flux = common.DelFluxWork(n, 1);
+    const auto is_bound = common.IsBound(n);
+    utility::ParallelFor(NfpTot, Ne, [=](size_t fp, size_t ke) {
+        const size_t iM = lmesh.VMapM(fp, ke), iP = lmesh.VMapP(fp, ke);
+        const Vec3 nvec{lmesh.normal_fn(fp, ke, 0), lmesh.normal_fn(fp, ke, 1), lmesh.normal_fn(fp, ke, 2)};
+        const Real fluxM = Gsqrt[iM] * DENS(iM) * dfq.Normal(iM, nvec);
+        const Real fluxP = Gsqrt[iP] * DENS(iP) * dfq.Normal(iP, nvec);
+        del_flux(fp, 0, ke) = lmesh.Fscale(fp, ke) * CalcDelFlux(fluxM, fluxP, is_bound(fp, ke));
     });
-    Real* const rq = Val(RHOQ_t, n);
-    const auto flux = [=](const auto&, const element::NodeIndex& nd, Real(&F)[3][1]) {
-        const std::size_t i = nd.n + np * nd.ke;
-        const Real gdens = gsqrt[i] * (dens_hyd[i] + ddens[i]);
-        F[0][0] = gdens * fx[i];
-        F[1][0] = gdens * fy[i];
-        F[2][0] = gdens * fz[i];
+
+    const auto get_flux = [=](const auto&, const element::NodeIndex& node, Real(&flux)[3][1]) {
+        const size_t i = node.n + Np * node.ke;
+        const Real GsqrtDENS = Gsqrt[i] * DENS(i);
+        flux[0][0] = GsqrtDENS * dfq.x1[i];
+        flux[1][0] = GsqrtDENS * dfq.x2[i];
+        flux[2][0] = GsqrtDENS * dfq.x3[i];
     };
-    const auto out = [=](const auto&, const element::NodeIndex& nd, const Real(&div)[1]) {
-        rq[nd.n + np * nd.ke] = div[0];
+    Real* const tend = Val(RHOQ_t, n);
+    const auto set_tend = [=](const auto&, const element::NodeIndex& node, const Real(&div)[1]) {
+        tend[node.n + Np * node.ke] = div[0];
     };
-    element::FusedDiv<1>(o, ne, flux, del, common.Metric(n), out, common.NodeWork(np, 1, ne));
+    element::FusedDiv<1>(elem_op, Ne, get_flux, del_flux, GetDivMetric(lmesh), set_tend, common.FusedDivWork(n, 1));
 }
 
-#define FELIB_TB_INSTANTIATE(OP)                                                                                    \
-    template void AtmPhyTbDgmGlobalSmg::CalTend<OP>(AtmPhyTbDgmCommon&, const OP&, int,                             \
-                                                    const std::array<MeshField3D*, kTbTendNum1>&, const TbVars&,    \
-                                                    const TbInput&) const;                                          \
-    template void AtmPhyTbDgmGlobalSmg::CalTendQtrc<OP>(AtmPhyTbDgmCommon&, const OP&, int, MeshField3D&,           \
-                                                        const std::array<MeshField3D*, 3>&, const TbInput&) const;
+#define FELIB_TB_INSTANTIATE(OP)                                                                                 \
+    template void AtmPhyTbDgmGlobalSmg::CalTend(AtmPhyTbDgmCommon&, const OP&, int, const TendFields&,           \
+                                                const TbVars&, const TbInput&) const;                            \
+    template void AtmPhyTbDgmGlobalSmg::CalTendQtrc(AtmPhyTbDgmCommon&, const OP&, int, MeshField3D&,            \
+                                                    const Vec3Fields&, const TbInput&) const;
 FELIB_TB_INSTANTIATE(element::ElementOperationTensorProd3D)
 FELIB_TB_INSTANTIATE(element::ElementOperationGeneral)
 #undef FELIB_TB_INSTANTIATE

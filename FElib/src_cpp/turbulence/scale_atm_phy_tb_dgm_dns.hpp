@@ -18,17 +18,17 @@ namespace turbulence {
 
 //! Fortran namelist PARAM_ATMOS_PHY_TB_DGM_DNS (the same defaults, for the air at 20 degC).
 struct TbDnsParams {
-    Real nu = 1.512e-5;  //< DNS_NU: kinematic viscosity [m2/s]
-    Real mu = 1.8e-5;    //< DNS_MU: diffusivity of the heat and the tracers [m2/s]
+    Real nu = 1.512e-5;  //!< DNS_NU: kinematic viscosity [m2/s]
+    Real mu = 1.8e-5;    //!< DNS_MU: diffusivity of the heat and the tracers [m2/s]
 };
 
 class AtmPhyTbDgmDns {
 public:
     explicit AtmPhyTbDgmDns(const TbDnsParams& params) : params_(params) {}
 
-    //! The variables of tb in local mesh n from the gradients of common.CalGrad (the latter part of
+    //! The variables of tb in local mesh n from the gradients of AtmPhyTbDgmCommon::CalGrad (the latter part of
     //! Fortran atm_phy_tb_dgm_dns_cal_grad).
-    void CalStressFlux(const AtmPhyTbDgmCommon& common, int n, TbVars& tb, const TbInput& in) const;
+    void CalStressFlux(int n, TbVars& tb, const TbInput& in) const;
 
 private:
     TbDnsParams params_;
