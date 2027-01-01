@@ -267,10 +267,17 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
         for (int n = 0; n < nlocal; ++n) CopyInterior(trc_mflx->DDENS0_TRC, prg.DDENS, n);
     }
 
+    const auto prg_fields = [&](int n) {
+        return nonhydro3d::PrgFields{prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n),
+                                     prg.THERM.Local(n)};
+    };
+    const auto hyd_fields = [&](int n) {
+        return nonhydro3d::HydroFields{aux.DENS_hyd.Local(n), aux.PRES_hyd.Local(n), aux.THERM_hyd.Local(n)};
+    };
     const auto tend_input = [&](int n) {
         return nonhydro3d::TendInput{
-            {prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n), prg.THERM.Local(n)},
-            {aux.DENS_hyd.Local(n), aux.PRES_hyd.Local(n), aux.THERM_hyd.Local(n)},
+            prg_fields(n),
+            hyd_fields(n),
             DPRES_.Local(n),
             DPhydDx_.Local(n),
             DPhydDy_.Local(n),
@@ -290,8 +297,8 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
                                                tint.TendBufIm(kPrgVarMOMY, slot), tint.TendBufIm(kPrgVarMOMZ, slot),
                                                tint.TendBufIm(kPrgVarTHERM, slot)};
                 const nonhydro3d::ViInput vi_input{
-                    {prg.DDENS.Local(n), prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n), prg.THERM.Local(n)},
-                    {aux.DENS_hyd.Local(n), aux.PRES_hyd.Local(n), aux.THERM_hyd.Local(n)},
+                    prg_fields(n),
+                    hyd_fields(n),
                     {tint.Var0(kPrgVarDDENS), tint.Var0(kPrgVarMOMX), tint.Var0(kPrgVarMOMY), tint.Var0(kPrgVarMOMZ),
                      tint.Var0(kPrgVarTHERM)},
                     aux.Rtot.Local(n),
@@ -356,14 +363,14 @@ void AtmDynDGMDriverNonhydro3D::UpdateImpl(const ElemOp& op, const Filter* filte
             }
             if (trc_mflx != nullptr && !no_dyn) {
                 ProfScope prof("ATM_DYN_tavg_mflx");
-                trcadvect3d::SaveMassFlux(
-                    trc_mflx->MFLX_x_tavg.Local(n), trc_mflx->MFLX_y_tavg.Local(n), trc_mflx->MFLX_z_tavg.Local(n),
-                    trc_mflx->alph_dens_M_tavg.Local(n).DeviceData().face_val,
-                    trc_mflx->alph_dens_P_tavg.Local(n).DeviceData().face_val,
-                    alph_vi_ ? alph_vi_->Local(n).DeviceData().face_val : trcadvect3d::BndView(), prg.DDENS.Local(n),
-                    prg.MOMX.Local(n), prg.MOMY.Local(n), prg.MOMZ.Local(n), DPRES_.Local(n), aux.DENS_hyd.Local(n),
-                    aux.PRES_hyd.Local(n), s, tint.CoefBEx(s), hevi != nullptr ? tint.CoefBIm(s) : tint.CoefBEx(s),
-                    hevi != nullptr);
+                const bool is_hevi = (hevi != nullptr);
+                trcadvect3d::SaveMassFlux({trc_mflx->MFLX_x_tavg.Local(n), trc_mflx->MFLX_y_tavg.Local(n),
+                                           trc_mflx->MFLX_z_tavg.Local(n)},
+                                          {trc_mflx->alph_dens_M_tavg.Local(n).DeviceData().face_val,
+                                           trc_mflx->alph_dens_P_tavg.Local(n).DeviceData().face_val},
+                                          alph_vi_ ? alph_vi_->Local(n).DeviceData().face_val : trcadvect3d::BndView(),
+                                          prg_fields(n), hyd_fields(n), DPRES_.Local(n), s, tint.CoefBEx(s),
+                                          is_hevi ? tint.CoefBIm(s) : tint.CoefBEx(s), is_hevi);
             }
             {
                 ProfScope prof("ATM_DYN_update_advance");

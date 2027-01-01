@@ -145,18 +145,20 @@ struct Setup {
     template <typename Op>
     void CalTend(const Op& op, Real dt, bool disable_limiter)
     {
-        trc::SaveMassFlux(mx.Local(0), my.Local(0), mz.Local(0), Bnd(3), Bnd(4), trc::BndView(), ddens.Local(0),
-                          momx.Local(0), momy.Local(0), momz.Local(0), dpres.Local(0), dens_hyd.Local(0), pres_hyd.Local(0), 0, 1.0,
-                          1.0, false);
+        const auto& unused = zero.Local(0);  // DRHOT and THERM_hyd
+        trc::SaveMassFlux({mx.Local(0), my.Local(0), mz.Local(0)}, {Bnd(3), Bnd(4)}, trc::BndView(),
+                          {ddens.Local(0), momx.Local(0), momy.Local(0), momz.Local(0), unused},
+                          {dens_hyd.Local(0), pres_hyd.Local(0), unused}, dpres.Local(0), 0, 1.0, 1.0, false);
         for (auto* x : {&mx, &my, &mz}) x->UpdateHost();
         Exchange(mesh, {&mx, &my, &mz});
         trc::PrepMassFlux(Mflx(), mx.Local(0), my.Local(0), mz.Local(0));
         trc::TrcAdvect3DHeve solver(mesh);
-        solver.CalcFctCoef(fct.Local(0), Bnd(5), Bnd(6), q.Local(0), Mflx(), zero.Local(0), Bnd(3), Bnd(4),
-                           dens_hyd.Local(0), ddens.Local(0), ddens.Local(0), 0.0, dt, disable_limiter);
+        solver.CalcFctCoef(fct.Local(0), {Bnd(5), Bnd(6)}, q.Local(0), Mflx(), {Bnd(3), Bnd(4)}, zero.Local(0),
+                           {dens_hyd.Local(0), ddens.Local(0), ddens.Local(0)}, 0.0, dt, disable_limiter);
         fct.UpdateHost();
         Exchange(mesh, {&fct});
-        solver.CalTend(tend.DeviceView<2>(np, ne), q.Local(0), Mflx(), Bnd(5), Bnd(6), fct.Local(0), zero.Local(0), op);
+        solver.CalTend(tend.DeviceView<2>(np, ne), q.Local(0), Mflx(), {Bnd(5), Bnd(6)}, fct.Local(0), zero.Local(0),
+                       op);
         tend.UpdateHost();
     }
     //! The integral of val(p, ke) over element ke.
@@ -295,7 +297,7 @@ void TestArgumentChecks()
                                        "Tmar: fields on different meshes");
     CheckThrows(
         [&] {
-            trc::CalAlphDensAdvtest(trc::BndView(s.bnd.DeviceData(), s.np, s.ne), s.Bnd(1), s.ddens.Local(0),
+            trc::CalAlphDensAdvtest({trc::BndView(s.bnd.DeviceData(), s.np, s.ne), s.Bnd(1)}, s.ddens.Local(0),
                                     s.momx.Local(0), s.momy.Local(0), s.momz.Local(0), s.dens_hyd.Local(0));
         },
         "CalAlphDensAdvtest: a view of a wrong shape");

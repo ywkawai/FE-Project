@@ -266,7 +266,7 @@ void AtmDynDGMDriverTrcAdv3D::PrepareMassFlux(PrgVars& prg, AuxVars& aux)
     }
     for (int n = 0; n < nlocal; ++n) {
         if (params_.only_traceradv) {  // before the boundary conditions, as in Fortran
-            trcadvect3d::CalAlphDensAdvtest(Face(alph_dens_M_, n), Face(alph_dens_P_, n), ddens_trc_.Local(n),
+            trcadvect3d::CalAlphDensAdvtest({Face(alph_dens_M_, n), Face(alph_dens_P_, n)}, ddens_trc_.Local(n),
                                             mflx_x_.Local(n), mflx_y_.Local(n), mflx_z_.Local(n),
                                             aux.DENS_hyd.Local(n));
         }
@@ -335,10 +335,11 @@ void AtmDynDGMDriverTrcAdv3D::UpdateImpl(const ElemOp& op, const Filter* filter,
                     const auto& tint = tint_[static_cast<std::size_t>(n)];
                     // the ratio is used only with the limiter
                     const Real dt = params_.disable_limiter ? params_.dt : params_.dt * tint.EulerStepRatio(s);
-                    scheme_.CalcFctCoef(fct_coef_[a].Local(n), Face(numflux_[a], n), Face(upw_sign_[a], n),
-                                        qtrc_adv_[a].Local(n), MflxViews(n), tp.Local(n), Face(alph_dens_M_, n),
-                                        Face(alph_dens_P_, n), aux.DENS_hyd.Local(n), ddens_trc_.Local(n),
-                                        ddens0_trc_.Local(n), tint.CoefCEx(s), dt, params_.disable_limiter);
+                    scheme_.CalcFctCoef(fct_coef_[a].Local(n), {Face(numflux_[a], n), Face(upw_sign_[a], n)},
+                                        qtrc_adv_[a].Local(n), MflxViews(n),
+                                        {Face(alph_dens_M_, n), Face(alph_dens_P_, n)}, tp.Local(n),
+                                        {aux.DENS_hyd.Local(n), ddens_trc_.Local(n), ddens0_trc_.Local(n)},
+                                        tint.CoefCEx(s), dt, params_.disable_limiter);
                 }
             }
         }
@@ -353,7 +354,7 @@ void AtmDynDGMDriverTrcAdv3D::UpdateImpl(const ElemOp& op, const Filter* filter,
                 {
                     ProfScope prof("ATM_DYN_update_caltend_ex_trc", 3);
                     scheme_.CalTend(tint.TendBufEx(iq, tint.TendBufIndex(s)), qtrc_adv_[a].Local(n), MflxViews(n),
-                                    Face(numflux_[a], n), Face(upw_sign_[a], n), fct_coef_[a].Local(n),
+                                    {Face(numflux_[a], n), Face(upw_sign_[a], n)}, fct_coef_[a].Local(n),
                                     rhoq_tp[static_cast<std::size_t>(iq)]->Local(n), op);
                 }
                 advance(s, qtrc_adv_[a], iq, n);

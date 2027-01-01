@@ -246,17 +246,18 @@ void CompareTracer(Case& c)
             std::vector<Real> ffct(fct.Local(n).val().data(), fct.Local(n).val().data() + np * nea), ftend(np * nea);
 
             if (mode == 0) {
-                trc::SaveMassFlux(mx.Local(n), my.Local(n), mz.Local(n), B(alphM), B(alphP), B(alphVi), L(DDENS), L(MOMX),
-                                  L(MOMY), L(MOMZ), L(DPRES), L(DENS_hyd), L(PRES_hyd), 0, wh, wv, c.opt.hevi);
+                trc::SaveMassFlux({mx.Local(n), my.Local(n), mz.Local(n)}, {B(alphM), B(alphP)}, B(alphVi),
+                                  {L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DRHOT)},
+                                  {L(DENS_hyd), L(PRES_hyd), L(THERM_hyd)}, L(DPRES), 0, wh, wv, c.opt.hevi);
             } else {
-                trc::CalAlphDensAdvtest(B(alphM), B(alphP), L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DENS_hyd));
+                trc::CalAlphDensAdvtest({B(alphM), B(alphP)}, L(DDENS), L(MOMX), L(MOMY), L(MOMZ), L(DENS_hyd));
             }
             const trc::MassFluxViews mflx{B(mflxM), B(mflxP), B(JFs), V(0), V(1), V(2)};
             trc::PrepMassFlux(mflx, L(MOMX), L(MOMY), L(MOMZ));
-            solver.CalcFctCoef(fct.Local(n), B(nflx), B(sgn), L(Q0 + 4), mflx, L(DENS_tp), B(alphM), B(alphP),
-                               L(DENS_hyd), L(DDENS), L(Q0), rk_c, dt);
+            solver.CalcFctCoef(fct.Local(n), {B(nflx), B(sgn)}, L(Q0 + 4), mflx, {B(alphM), B(alphP)}, L(DENS_tp),
+                               {L(DENS_hyd), L(DDENS), L(Q0)}, rk_c, dt);
             c.WithOp([&](const auto& op) {
-                solver.CalTend(V(3), L(Q0 + 4), mflx, B(nflx), B(sgn), fct.Local(n), L(DENS_tp), op);
+                solver.CalTend(V(3), L(Q0 + 4), mflx, {B(nflx), B(sgn)}, fct.Local(n), L(DENS_tp), op);
             });
             felib_cmp_gnh_f_trc(n + 1, mode, c.np, c.NeA(n), static_cast<int>(nfp), static_cast<int>(ne), wh, wv, rk_c,
                                 dt, ff[0].data(), ff[1].data(), ff[2].data(), ff[3].data(), ff[4].data(), ffct.data(),
