@@ -36,8 +36,8 @@ using utility::HostView;
 
 //! Data type of a local mesh field (Fortran LOCAL_MESHFIELD_TYPE_*).
 enum class LocalMeshFieldType {
-    kNodesVal = 1,      //< val(Np, NeA): all the nodes, including the halo
-    kNodesFaceVal = 2,  //< face_val(NfpTot, Ne): the face nodes
+    kNodesVal = 1,      //!< val(Np, NeA): all the nodes, including the halo
+    kNodesFaceVal = 2,  //!< face_val(NfpTot, Ne): the face nodes
 };
 
 //! Sizes and the device array of a local mesh field. Trivially copyable:
@@ -46,8 +46,8 @@ enum class LocalMeshFieldType {
 template <typename MemSpace>
 struct LocalMeshFieldData {
     std::size_t Np = 0, Ne = 0, NeA = 0, NfpTot = 0;
-    utility::View<Real, 2, MemSpace> val;       //< (Np, NeA)
-    utility::View<Real, 2, MemSpace> face_val;  //< (NfpTot, Ne)
+    utility::View<Real, 2, MemSpace> val;       //!< (Np, NeA)
+    utility::View<Real, 2, MemSpace> face_val;  //!< (NfpTot, Ne)
 };
 
 class LocalMeshFieldBase {
@@ -84,15 +84,15 @@ protected:
     LocalMeshFieldBase& operator=(LocalMeshFieldBase&&) = default;
 
 private:
-    std::size_t np() const { return static_cast<std::size_t>(lcmesh_->RefElem().Np()); }
-    std::size_t ne() const { return static_cast<std::size_t>(lcmesh_->Ne()); }
-    std::size_t neA() const { return static_cast<std::size_t>(lcmesh_->NeA()); }
-    std::size_t nfpTot() const { return static_cast<std::size_t>(lcmesh_->RefElem().NfpTot()); }
+    std::size_t np() const { return lcmesh_->RefElem().Np(); }
+    std::size_t ne() const { return lcmesh_->Ne(); }
+    std::size_t neA() const { return lcmesh_->NeA(); }
+    std::size_t nfpTot() const { return lcmesh_->RefElem().NfpTot(); }
     void Require(LocalMeshFieldType t, const char* what) const;
 
     const mesh::LocalMeshBase* lcmesh_ = nullptr;
     LocalMeshFieldType data_type_ = LocalMeshFieldType::kNodesVal;
-    utility::DualArray<Real> buf_;  //< val or face_val, by data_type_
+    utility::DualArray<Real> buf_;  //!< val or face_val, by data_type_
 };
 
 //! A field on a local mesh of type LocalMeshT (Fortran LocalMeshField1D/2D/3D).

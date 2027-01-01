@@ -54,11 +54,11 @@ public:
 protected:
     //! The nodes of the faces.
     struct Layout {
-        int nfaces = 0;                   //< number of faces of a local mesh
-        std::vector<int> Nnode;           //< nodes of each face (the same for all the local meshes)
-        std::vector<int> VMapB2;          //< widened VMapB, or empty
-        std::vector<int> reversed_nodes;  //< see MeshFieldCommBase
-        std::vector<int> node2D;          //< 2D node (index into (Np, Ne)) of each node of the faces, for halo = 1
+        int nfaces = 0;                   //!< number of faces of a local mesh
+        std::vector<int> Nnode;           //!< nodes of each face (the same for all the local meshes)
+        std::vector<int> VMapB2;          //!< widened VMapB, or empty
+        std::vector<int> reversed_nodes;  //!< see MeshFieldCommBase
+        std::vector<int> node2D;          //!< 2D node (index into (Np, Ne)) of each node of the faces, for halo = 1
     };
 
     //! @param lcmeshes, lcmeshes2D the local meshes, and those of the 2D mesh (the same in 2D).
@@ -67,17 +67,21 @@ protected:
     //!         MeshFieldCommBase).
     MeshFieldCommCubedSphereBase(MPI_Comm comm, int sfield_num, int hvfield_num, int htensorfield_num,
                                  const mesh::MeshBase& mesh, std::vector<const mesh::LocalMeshBase*> lcmeshes,
-                                 const std::vector<const mesh::LocalMesh2D*>& lcmeshes2D, const Layout& layout, int halo);
+                                 const std::vector<const mesh::LocalMesh2D*>& lcmeshes2D, const Layout& layout,
+                                 int halo);
 
 private:
+    //! Sets metric_, metric_inv_ and bnd_node_.
+    void SetMetric(const std::vector<const mesh::LocalMesh2D*>& lcmeshes2D, const Layout& layout);
+    //! Gives the base class the rotation of the vectors received from another panel.
     void SetRotation(const std::vector<const mesh::LocalMesh2D*>& lcmeshes2D, const Layout& layout);
 
     std::vector<const mesh::LocalMeshBase*> lcmeshes_;
     // For each halo node j, or for the boundary node of the own side, VMapB(j), at the same position
     // (empty without vector fields):
-    utility::DualArray<Real> metric_;      //< (3, halo nodes): G_11, G_12, G_22
-    utility::DualArray<Real> metric_inv_;  //< (4, halo nodes): G^11, G^21, G^12, G^22
-    utility::DualArray<int> bnd_node_;     //< (halo nodes): VMapB
+    utility::DualArray<Real> metric_;      //!< (3, halo nodes): G_11, G_12, G_22
+    utility::DualArray<Real> metric_inv_;  //!< (4, halo nodes): G^11, G^21, G^12, G^22
+    utility::DualArray<int> bnd_node_;     //!< (halo nodes): VMapB
 };
 
 }  // namespace data

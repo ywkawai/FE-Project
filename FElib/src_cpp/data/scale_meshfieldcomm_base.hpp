@@ -78,14 +78,14 @@ namespace data {
 
 //! Communication across one face of one local mesh (Fortran LocalMeshCommData).
 struct LocalMeshCommFace {
-    int Nnode = 0;          //< Number of nodes sent and received (Fortran Nnode_LCMeshFace)
-    int faceID = 0;         //< Own face ID
-    int s_tileID = 0;       //< Destination tile
-    int s_faceID = 0;       //< Destination face
-    int s_panelID = 0;      //< Destination panel
-    int s_rank = 0;         //< Destination process
-    int s_tilelocalID = 0;  //< Local mesh index of the destination tile in its process
-    bool reversed = false;  //< The nodes are in the opposite order on the destination face
+    int Nnode = 0;          //!< Number of nodes sent and received (Fortran Nnode_LCMeshFace)
+    int faceID = 0;         //!< Own face ID
+    int s_tileID = 0;       //!< Destination tile
+    int s_faceID = 0;       //!< Destination face
+    int s_panelID = 0;      //!< Destination panel
+    int s_rank = 0;         //!< Destination process
+    int s_tilelocalID = 0;  //!< Local mesh index of the destination tile in its process
+    bool reversed = false;  //!< The nodes are in the opposite order on the destination face
 };
 
 class MeshFieldCommBase {
@@ -167,8 +167,8 @@ protected:
 
     //! Number of the nodes received by local mesh n, and the first one among those of all
     //! the local meshes.
-    std::size_t HaloNodeNum(int n) const { return node_ofs_[static_cast<std::size_t>(n) + 1] - HaloNodeBegin(n); }
-    std::size_t HaloNodeBegin(int n) const { return node_ofs_[static_cast<std::size_t>(n)]; }
+    std::size_t HaloNodeNum(int n) const { return node_ofs_[n + 1] - node_ofs_[n]; }
+    std::size_t HaloNodeBegin(int n) const { return node_ofs_[n]; }
     //! First node of face f among those of local mesh n.
     int FaceBegin(int f, int n) const { return is_f_[FaceIndex(f, n)]; }
     //! Sets the rotation of the vectors and tensors received across some of the faces.
@@ -182,27 +182,62 @@ protected:
 private:
     //! What a field slot is: a component of a vector or tensor (which is rotated), or a scalar.
     struct SlotKind {
-        int rank;   //< 0: scalar, 1: vector, 2: tensor
-        int first;  //< slot of the first component
-        int a, b;   //< indices of the component
+        int rank;   //!< 0: scalar, 1: vector, 2: tensor
+        int first;  //!< slot of the first component
+        int a, b;   //!< indices of the component
     };
     SlotKind Kind(int slot) const;
 
-    std::size_t FaceIndex(int f, int n) const
-    {
-        return static_cast<std::size_t>(f) + static_cast<std::size_t>(n) * static_cast<std::size_t>(nfaces_comm_);
-    }
+    //! A message of a face, sent to or received from process rank.
+    struct Message {
+        Real* buf;
+        int count, rank, tag;
+    };
+
+    //! Steps of the constructor
+    void CheckArguments(MPI_Comm comm, const mesh::MeshBase& mesh, const std::vector<int>& Nnode_face) const;
+    //! Sets the destinations of the faces from the tile maps, and the first node and the offset in
+    //! the buffers of each face.
+    //! @return the size of a buffer.
+    std::size_t SetFaces(const mesh::MeshBase& mesh, const std::vector<int>& Nnode_face);
+    //! The values received across (f, n) are those which its neighbor sends, so that both faces on
+    //! this process must have the same number of nodes.
+    void CheckNeighborFaces() const;
+    void SetSendNodes(const std::vector<int>& reversed_nodes);
+    void SetBufferMaps();     //!< node_base_ and node_stride_
+    void SetLocalCopyMaps();  //!< local_dst_ and local_src_
+    void CheckMaxTag() const;
+
+    //! Index of face f of local mesh n in the arrays of shape (nfaces_comm, LocalMeshNum).
+    int FaceIndex(int f, int n) const { return f + n * nfaces_comm_; }
+    //! First halo node of a field on local mesh n.
+    int HaloBegin(int n) const { return lcmeshes_[n]->RefElem().Np() * lcmeshes_[n]->Ne(); }
     //! Tag of the message received across face f of local mesh n.
     int Tag(int n, int f) const { return n * nfaces_comm_ + f; }
     //! Buffer pointer given to MPI (device with GPU-aware MPI, host otherwise).
-    Real* MPIBuf(const utility::DualArray<Real>& b, std::size_t fi) const
+    Real* MPIBuf(const utility::DualArray<Real>& b, int fi) const
     {
         return (gpu_aware_ ? b.DeviceData() : b.HostData()) + off_[fi];
     }
     bool StageOnHost() const noexcept { return utility::kHasDevice && !gpu_aware_ && has_remote_; }
     void CheckOrder(bool pending_expected, const char* who) const;
+    //! Calls func(send, recv) with the two messages of each face whose neighbor is on another process.
+    template <typename Func>
+    void ForEachRemoteFace(Func func);
     void StartRequests();
     void WaitAll();
+
+    //! Copies the boundary values of fields on local mesh n into the send buffer (Fortran gather_faces_gpu).
+    void GatherFaces(const std::vector<const MeshFieldBase*>& fields, int varid_s, int n);
+    //! Copies the faces whose neighbor is on this process to the receive buffer (Fortran copy_local_faces_gpu).
+    void CopyLocalFaces();
+    //! Copies the received values into the halos of fields on local mesh n, and rotates the vectors
+    //! and tensors (Fortran scatter_faces_gpu).
+    void ScatterFaces(const std::vector<MeshFieldBase*>& fields, int varid_s, int n);
+    //! Sets var to component `kind` of the vectors or tensors received across a face, rotated by R
+    //! (4, Nnode); buf (Nnode, *) holds the received components.
+    static void RotateFace(const SlotKind& kind, const Real* R, const Real* buf, std::size_t Nnode,
+                           Real* var);
 
     MPI_Comm comm_ = MPI_COMM_NULL;
     int myrank_ = 0;
@@ -211,13 +246,13 @@ private:
     int bufsize_per_field_ = 0;
     std::vector<const mesh::LocalMeshBase*> lcmeshes_;
     std::vector<int> VMapB2_;
-    std::vector<LocalMeshCommFace> faces_;  //< (nfaces_comm, LocalMeshNum)
-    std::vector<int> is_f_;                 //< (nfaces_comm, LocalMeshNum): first node of each face
-    std::vector<std::size_t> off_;          //< (nfaces_comm, LocalMeshNum): offset of each face in the buffers
+    std::vector<LocalMeshCommFace> faces_;  //!< (nfaces_comm, LocalMeshNum)
+    std::vector<int> is_f_;                 //!< (nfaces_comm, LocalMeshNum): first node of each face
+    std::vector<std::size_t> off_;          //!< (nfaces_comm, LocalMeshNum): offset of each face in the buffers
     utility::DualArray<Real> send_buf_, recv_buf_;
     //! For boundary node j of local mesh n (j in [0, Nnode_all(n)), at
     //! node_ofs_[n] + j): slot v is at buffer index node_base_ + v * node_stride_.
-    std::vector<std::size_t> node_ofs_;     //< (LocalMeshNum + 1)
+    std::vector<std::size_t> node_ofs_;     //!< (LocalMeshNum + 1)
     utility::DualArray<int> node_base_, node_stride_;
     //! Faces on the same process: recv_buf_[local_dst_[k]] = send_buf_[local_src_[k]].
     //! node_base_, node_stride_, local_dst_ and local_src_ are used by the kernels
@@ -232,8 +267,8 @@ private:
     utility::DualArray<Real> rot_mat_;
     std::vector<int> rot_face_;
     utility::DualArray<int> rot_node_;
-    bool has_remote_ = false;               //< some face is on another process
-    std::vector<MPI_Request> requests_;     //< pending (or persistent) requests
+    bool has_remote_ = false;               //!< some face is on another process
+    std::vector<MPI_Request> requests_;     //!< pending (or persistent) requests
     bool use_pc_ = false;
     bool pending_ = false;
 #ifdef GPU_AWARE_MPI

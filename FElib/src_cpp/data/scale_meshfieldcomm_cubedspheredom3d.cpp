@@ -41,10 +41,9 @@ MeshFieldCommCubedSphereBase::Layout MeshFieldCommCubedSphereDom3D::MakeLayout(c
     const auto vmapB = lc.VMapB();
     const auto h2d = elem.IndexH2Dto3D();
     const auto emap = lc.EMap3Dto2D();
-    const std::size_t np = static_cast<std::size_t>(elem.Np());
-    for (std::size_t b = 0; b < vmapB.extent(0); ++b) {
-        const std::size_t node = static_cast<std::size_t>(vmapB(b));
-        l.node2D.push_back(h2d(node % np) + emap(node / np) * elem.Nfp_v());
+    for (std::size_t b = 0; b < vmapB.size(); ++b) {
+        const int p = vmapB(b) % elem.Np(), ke = vmapB(b) / elem.Np();
+        l.node2D.push_back(h2d(p) + emap(ke) * elem.Nfp_v());
     }
     if (halo_h > 1) {
         l.VMapB2 = mesh::meshutil3d::GenPatchBoundaryMapWide(vmapB, halo_h, halo_v, ne, ne, nez, elem.Nfp_h(),
@@ -56,10 +55,9 @@ MeshFieldCommCubedSphereBase::Layout MeshFieldCommCubedSphereDom3D::MakeLayout(c
             for (int e = 0; e < ne; ++e) {
                 for (int h = 0; h < halo_h; ++h) {
                     for (int pz = 0; pz < nv; ++pz) {
-                        for (int p = 0; p < nh; ++p) {
-                            l.reversed_nodes.push_back((nh - 1 - p) +
-                                                       nh * (pz + nv * (h + halo_h * ((ne - 1 - e) + ne * (k + nez * f)))));
-                        }
+                        const int face_elem = (ne - 1 - e) + ne * (k + nez * f);
+                        const int line = nh * (pz + nv * (h + halo_h * face_elem));
+                        for (int p = 0; p < nh; ++p) l.reversed_nodes.push_back((nh - 1 - p) + line);
                     }
                 }
             }

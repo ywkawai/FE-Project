@@ -79,10 +79,10 @@ public:
 protected:
     //! Partial sums of a process, per variable.
     struct ErrorSums {
-        std::vector<Real> l1, l2, linf, mean_num, mean_exact;
+        std::vector<Real> l1, l2, linf, numsol, exactsol;
     };
     struct Covariances {
-        std::vector<Real> num_num, num_exact, exact_exact;
+        std::vector<Real> numsol_numsol, numsol_exactsol, exactsol_exactsol;
     };
 
     //! @param log_basename the log is <log_basename>.peall, opened by the master process (rank 0 of comm).
@@ -93,7 +93,7 @@ protected:
                                   const std::string& log_basename, int log_step_interval, int nstep);
 
     //! Fortran meshfield_analysis_numerror_base_evaluate: error(tsec) returns the partial sums of
-    //! this process; covariance(tsec, mean_num, mean_exact) the partial covariances.
+    //! this process; covariance(tsec, numsol_mean, exactsol_mean) the partial covariances.
     void EvaluateBase(int tstep, Real tsec, Real dom_vol, const std::function<ErrorSums(Real)>& error,
                       const std::function<Covariances(Real, const std::vector<Real>&, const std::vector<Real>&)>&
                           covariance);
@@ -107,6 +107,7 @@ protected:
 
 private:
     bool DoStep(int tstep);
+    std::vector<Real> AllReduce(const std::vector<Real>& lc, MPI_Op op) const;
 
     int log_step_interval_ = 0;
     int log_rstep_ = 0;
@@ -117,9 +118,9 @@ private:
 
 //! Device buffers of one local mesh, filled by the callback (Fortran set_data_lc).
 struct NumerrorData {
-    utility::View<Real, 3, utility::DeviceSpace> q;             //< (Np, Ne, VarNum): numerical solution
-    utility::View<Real, 3, utility::DeviceSpace> qexact;        //< (Np, Ne, VarNum): exact solution at the nodes
-    utility::View<Real, 3, utility::DeviceSpace> qexact_intrp;  //< (IntrpNp, Ne, VarNum): at the Gauss-Legendre points
+    utility::View<Real, 3, utility::DeviceSpace> q;             //!< (Np, Ne, VarNum): numerical solution
+    utility::View<Real, 3, utility::DeviceSpace> qexact;        //!< (Np, Ne, VarNum): exact solution at the nodes
+    utility::View<Real, 3, utility::DeviceSpace> qexact_intrp;  //!< (IntrpNp, Ne, VarNum): at the Gauss-Legendre points
     //! (IntrpNp, NDim): the coordinates of the points in [-1, 1] (Fortran epos_intrp).
     utility::View<const Real, 2, utility::DeviceSpace> intrp_epos;
 };
@@ -176,14 +177,20 @@ public:
 private:
     struct LocalBuffers;
     void PrepareBuffers();
-    void FillData(Real tsec);
+    //! The buffers of local mesh n as given to the callback.
+    NumerrorData Data(int n) const;
+    //! Adds the partial sums of local mesh n (Fortran meshfield_analysis_numerror_base_evaluate_error_lc).
+    void EvaluateErrorLocal(int n, ErrorSums& sums);
+    //! Adds the partial covariances of local mesh n (Fortran ..._evaluate_covariance_lc).
+    void EvaluateCovarianceLocal(int n, const std::vector<Real>& numsol_mean, const std::vector<Real>& exactsol_mean,
+                                 Covariances& sums);
 
     const Mesh* mesh_;
     const Elem* refElem_;
     SetData set_data_;
-    utility::DualArray<Real> intrp_mat_;   //< (IntrpNp, Np)
-    utility::DualArray<Real> intw_intrp_;  //< (IntrpNp)
-    utility::DualArray<Real> epos_intrp_;  //< (IntrpNp, NDim)
+    utility::DualArray<Real> intrp_mat_;   //!< (IntrpNp, Np)
+    utility::DualArray<Real> intw_intrp_;  //!< (IntrpNp)
+    utility::DualArray<Real> epos_intrp_;  //!< (IntrpNp, NDim)
     std::vector<std::unique_ptr<LocalBuffers>> buf_;
 };
 
